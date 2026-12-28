@@ -12,10 +12,24 @@ import { threadPath } from "../kit/envAdapter";
 import type { VisualScene, VisualSceneContext } from "../kit/sdk";
 
 const threadId = "composer-workstream-review";
-const workstreams = [
+const studioWorkstreams = [
   { id: "design", name: "Design system", threads: [] },
   { id: "release", name: "Spring release", threads: [] },
-  { id: "stability", name: "Web platform stability and long-running maintenance", threads: [] },
+  { id: "platform", name: "Desktop platform stability and long-running maintenance", threads: [] },
+  { id: "accessibility", name: "Accessibility review", threads: [] },
+  { id: "adoption", name: "Adoption dashboard", threads: [] },
+  { id: "billing", name: "Billing settings", threads: [] },
+  { id: "docs", name: "Documentation", threads: [] },
+  { id: "first-run", name: "First-run experience", threads: [] },
+  { id: "notifications", name: "Notifications", threads: [] },
+  { id: "onboarding", name: "Onboarding checklist", threads: [] },
+  { id: "performance", name: "Performance metrics", threads: [] },
+  { id: "projects", name: "Project setup", threads: [] },
+  { id: "research", name: "Research library", threads: [] },
+  { id: "web", name: "Web integration", threads: [] },
+];
+const workstreams = [
+  ...studioWorkstreams,
   { id: "garden", name: "Garden plans", threads: [] },
   { id: "notes", name: "Reading notes", threads: [] },
 ];
@@ -66,8 +80,13 @@ async function capturePicker(
     const unassigned = await ctx.waitForVisible(page.getByRole("option", { name: "Unassigned" }), {
       label: "the Unassigned choice",
     });
-    if (unassigned.getBoundingClientRect().bottom > actual.bottom) {
-      throw new Error("The menu clips Unassigned with three Workstreams.");
+    const pinned = unassigned.getBoundingClientRect();
+    if (
+      !unassigned.contains(
+        document.elementFromPoint(pinned.left + 12, pinned.top + pinned.height / 2),
+      )
+    ) {
+      throw new Error("Unassigned is clipped with 14 Workstreams.");
     }
   }
   await ctx.capture(key, { title });
@@ -92,9 +111,7 @@ export const composerWorkstreamPicker: VisualScene = {
         },
       ],
       workstreams: {
-        design: "studio",
-        release: "studio",
-        stability: "studio",
+        ...Object.fromEntries(studioWorkstreams.map(({ id }) => [id, "studio"])),
         garden: "home",
         notes: "learning",
       },

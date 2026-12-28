@@ -1201,15 +1201,41 @@ it("uses create-and-assign in the thread picker and returns focus after Escape",
   await expect.element(search).not.toBeInTheDocument();
 });
 
+it("clears pending creation and returns focus to the search after a rejected request", async () => {
+  using _pickerState = { [Symbol.dispose]: resetPickerState };
+  pickerController.createAndAssign.mockRejectedValueOnce(new Error("synthetic connection failure"));
+  await using _app = await render(<ThreadWorkstreamPicker thread={mainThread} canOperate />);
+  await page.getByRole("button", { name: "Workstream for thread" }).click();
+  const search = page.getByRole("textbox", { name: "Search Workstreams" });
+  await search.fill("Fresh thread lane");
+  const create = page.getByRole("button", { name: "Create “Fresh thread lane”" });
+  await create.click();
+  await expect.element(search).toHaveFocus();
+  await expect.element(create).toBeEnabled();
+  expect(pickerController.createAndAssign).toHaveBeenCalledTimes(1);
+
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(pickerController.createAndAssign).toHaveBeenNthCalledWith(
+    2,
+    mainThread,
+    "Fresh thread lane",
+  );
+  await expect.element(search).not.toBeInTheDocument();
+});
+
 function ProfileMenuFixture({
   left,
   onChoose,
+  dock = "top",
+  workstreams = personalState.workstreams,
 }: {
   left: number;
   onChoose: (id: string | null) => void;
+  dock?: "top" | "bottom";
+  workstreams?: readonly PersonalWorkstreamView[];
 }) {
   return (
-    <div style={{ position: "absolute", left, top: 80 }}>
+    <div style={{ position: "absolute", left, [dock]: 65 }}>
       <ComposerWorkstreamMenu
         trigger={<button type="button">Workstream</button>}
         triggerLabel="Workstream"
@@ -1219,14 +1245,13 @@ function ProfileMenuFixture({
           canEdit: true,
           canEditIcons: true,
           profiles: [fakeProfile("work", "Work", "a"), fakeProfile("home", "Home", "b")],
-          profileIdByWorkstreamId: new Map([
-            ["alpha", "work"],
-            ["paused", "home"],
-          ]),
+          profileIdByWorkstreamId: new Map(
+            workstreams.map(({ id }) => [id, id === "paused" ? "home" : "work"]),
+          ),
           profileIdByThreadKey: new Map(),
         }}
         initialProfileId="work"
-        workstreams={personalState.workstreams}
+        workstreams={workstreams}
         selectedId={null}
         unassignedLabel="Unassigned"
         nameIconProjects={[]}
@@ -1237,6 +1262,58 @@ function ProfileMenuFixture({
     </div>
   );
 }
+
+it.for(["top", "bottom"] as const)(
+  "pins Unassigned below a scrolling 14-Workstream profile with the trigger at the %s",
+  async (dock) => {
+    const workstreams = Array.from({ length: 14 }, (_, index) => ({
+      ...workstream,
+      id: `lane-${index + 1}`,
+      name: `Lane ${index + 1}`,
+    }));
+    const onChoose = vi.fn();
+    await using _app = await render(
+      <ProfileMenuFixture left={250} dock={dock} workstreams={workstreams} onChoose={onChoose} />,
+      { router: false },
+    );
+    const trigger = page.getByRole("button", { name: "Workstream" });
+    await trigger.click();
+    const listbox = page.getByRole("listbox", { name: "Workstreams" });
+    await expect.element(listbox).toBeVisible();
+    const unassigned = listbox.getByRole("option", { name: "Unassigned" }).element();
+    const scrollbox = listbox.getByRole("option", { name: "Lane 1" }).element().parentElement!;
+    const pinned = unassigned.getBoundingClientRect();
+    const listBounds = listbox.element().getBoundingClientRect();
+    const triggerBounds = trigger.element().getBoundingClientRect();
+    expect(
+      dock === "top" ? listBounds.top > triggerBounds.bottom : pinned.bottom < triggerBounds.top,
+    ).toBe(true);
+    expect(pinned.top).toBeGreaterThanOrEqual(scrollbox.getBoundingClientRect().bottom);
+    expect(pinned.bottom).toBeLessThanOrEqual(listBounds.bottom);
+    expect(
+      unassigned.contains(
+        document.elementFromPoint(pinned.left + 12, pinned.top + pinned.height / 2),
+      ),
+    ).toBe(true);
+    const scrollBounds = scrollbox.getBoundingClientRect();
+    const rowBottom = (name: string) =>
+      listbox.getByRole("option", { name }).element().getBoundingClientRect().bottom;
+    expect(rowBottom("Lane 9")).toBeLessThanOrEqual(scrollBounds.bottom);
+    expect(rowBottom("Lane 10")).toBeGreaterThan(scrollBounds.bottom);
+    expect(scrollbox.scrollHeight).toBeGreaterThan(scrollbox.clientHeight);
+    expect(scrollbox.scrollTop).toBe(0);
+
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(unassigned);
+    expect(scrollbox.scrollTop).toBe(0);
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(listbox.getByRole("option", { name: "Lane 14" }).element());
+    expect(scrollbox.scrollTop).toBeGreaterThan(0);
+    expect(unassigned.getBoundingClientRect().top).toBe(pinned.top);
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith(null);
+  },
+);
 
 it("waits for profile hover intent and protects a diagonal return to Workstreams", async () => {
   const onChoose = vi.fn();

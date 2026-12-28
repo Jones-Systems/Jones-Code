@@ -12,6 +12,7 @@ import { cn } from "../../lib/utils";
 import { ProfileSwatch } from "../sidebarProfiles/ProfileSwatch";
 import { profileColors } from "../sidebarProfiles/presentation";
 import type { WorkstreamNameIconProject } from "../workstreams/WorkstreamNameIconPicker";
+import { showPersonalFailure } from "../workstreams/personalNotifications";
 import { findWorkstreamNameIconProject } from "../workstreams/workstreamNameIconMenuImages";
 import {
   WorkstreamPickerOption,
@@ -60,6 +61,7 @@ export function ComposerWorkstreamMenu({
   const searchRef = useRef<HTMLInputElement>(null);
   const profilesRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
   const createPending = useRef(false);
   const [open, setOpen] = useState(false);
@@ -96,7 +98,7 @@ export function ComposerWorkstreamMenu({
       : (byProfile.get(shownProfileId) ?? []);
   const createOffered = searching && shownWorkstreams.length === 0 && canCreate;
   const visibleRows = Math.min(
-    6,
+    9,
     Math.max(
       3,
       profiles.length,
@@ -118,7 +120,7 @@ export function ComposerWorkstreamMenu({
   function browse(profileId: string) {
     cancelHover();
     setBrowsedProfileId(profileId);
-    if (optionsRef.current) optionsRef.current.scrollTop = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }
 
   function scheduleHover(profileId: string) {
@@ -140,14 +142,24 @@ export function ComposerWorkstreamMenu({
     createPending.current = true;
     cancelHover();
     setCreating(true);
-    // Keep the search and profile available for retry if the existing creation path fails.
+    let created: boolean | undefined;
     try {
-      if (await onCreate(trimmed, shownProfileId)) setOpen(false);
-      else searchRef.current?.focus();
-    } finally {
-      createPending.current = false;
-      setCreating(false);
+      created = await onCreate(trimmed, shownProfileId);
+    } catch {
+      created = undefined;
     }
+    createPending.current = false;
+    setCreating(false);
+    if (created === undefined) {
+      showPersonalFailure({
+        action: "create",
+        reason: "unconfirmed",
+        environmentId: null,
+        dedupeKey: "create:composer:unconfirmed",
+      });
+    }
+    if (created) setOpen(false);
+    else searchRef.current?.focus();
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
@@ -327,10 +339,10 @@ export function ComposerWorkstreamMenu({
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
-                  if (optionsRef.current) optionsRef.current.scrollTop = 0;
+                  if (scrollRef.current) scrollRef.current.scrollTop = 0;
                 }}
               />
-              <div ref={optionsRef} className="min-h-0 overflow-y-auto p-1">
+              <div ref={optionsRef} className="flex min-h-0 flex-1 flex-col p-1">
                 {createOffered ? (
                   <WorkstreamPickerTooltip
                     label={trimmed}
@@ -358,32 +370,42 @@ export function ComposerWorkstreamMenu({
                     className="px-2 py-1 text-sm text-muted-foreground"
                   >{gt`No Workstreams found`}</div>
                 ) : null}
-                <div role="listbox" aria-label={gt`Workstreams`}>
-                  {shownWorkstreams.map((workstream) => {
-                    const iconProject = findWorkstreamNameIconProject(nameIconProjects, workstream);
-                    const profileId = profileIdByWorkstreamId.get(workstream.id);
-                    const profileName = profileId === undefined ? undefined : names.get(profileId);
-                    return (
-                      <WorkstreamPickerOption
-                        key={workstream.id}
-                        label={workstream.name}
-                        selected={workstream.id === selectedId}
-                        icon={
-                          iconProject ? (
-                            <ProjectFavicon project={iconProject} className="size-4 shrink-0" />
-                          ) : null
-                        }
-                        profileName={
-                          searching && profiles.length > 0
-                            ? (profileName ?? gt`No profile`)
-                            : undefined
-                        }
-                        disabled={disabled || creating}
-                        onSelect={() => choose(workstream.id)}
-                      />
-                    );
-                  })}
-                  <div aria-hidden className="mx-2 my-1 h-px bg-border" />
+                <div
+                  role="listbox"
+                  aria-label={gt`Workstreams`}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+                    {shownWorkstreams.map((workstream) => {
+                      const iconProject = findWorkstreamNameIconProject(
+                        nameIconProjects,
+                        workstream,
+                      );
+                      const profileId = profileIdByWorkstreamId.get(workstream.id);
+                      const profileName =
+                        profileId === undefined ? undefined : names.get(profileId);
+                      return (
+                        <WorkstreamPickerOption
+                          key={workstream.id}
+                          label={workstream.name}
+                          selected={workstream.id === selectedId}
+                          icon={
+                            iconProject ? (
+                              <ProjectFavicon project={iconProject} className="size-4 shrink-0" />
+                            ) : null
+                          }
+                          profileName={
+                            searching && profiles.length > 0
+                              ? (profileName ?? gt`No profile`)
+                              : undefined
+                          }
+                          disabled={disabled || creating}
+                          onSelect={() => choose(workstream.id)}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div aria-hidden className="mx-2 my-1 h-px shrink-0 bg-border" />
                   <WorkstreamPickerOption
                     label={unassignedLabel}
                     selected={selectedId === null}
