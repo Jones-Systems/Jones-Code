@@ -3,6 +3,7 @@
   "feature": "provider-order",
   "jonesOwnedPaths": [
     "apps/web/src/jones/settings/AddProviderInstanceDialog.logic.ts",
+    "apps/web/src/jones/settings/AddProviderInstanceWizard.browser.test.tsx",
     "apps/web/src/jones/settings/AddProviderInstanceWizard.tsx",
     "apps/web/src/jones/settings/AddProviderInstanceWizardSteps.tsx",
     "apps/web/src/jones/settings/ProviderInstanceCard.tsx",
