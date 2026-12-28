@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import { personalThreadKey } from "../workstreams/personal/controller.ts";
 import { createSidebarProfilesController, type SidebarProfilesConnection } from "./controller.ts";
-import { threadProfileId } from "./resolve.ts";
+import { resolveWorkstreamProfiles, threadProfileId } from "./resolve.ts";
 import { createSidebarProfilesRpcTransport } from "./transport.ts";
 
 afterEach(() => {
@@ -123,6 +123,62 @@ async function created(
 }
 
 describe("sidebar profiles", () => {
+  it("resolves unsaved and deleted Workstream memberships to the live fallback without writing them", async () => {
+    const { client, registry, servers, snapshot } = fleet({ mini: ["loose", "grouped"] });
+    const controller = client("a");
+    controller.setEnvironments([connect("mini")]);
+    const workstreams = ["free", "legacy", "explicit"].map((id) => ({ id }));
+    const resolved = () => resolveWorkstreamProfiles(registry.get(controller.state), workstreams);
+    expect([...resolved().profileIdByWorkstreamId]).toEqual([]);
+
+    const work = await created(controller, "Work");
+    const other = await created(controller, "OtHeR");
+    const home = await created(controller, "Home");
+    const mini = servers.get("mini")!;
+    const storedOther = mini.profiles.get(other)!;
+    mini.profiles.set(other, { ...storedOther, name: "  OtHeR  ", rev: storedOther.rev + 1 });
+    mini.sequence++;
+    mini.emit!(snapshot("mini"));
+    await controller.assignWorkstreams(["legacy", "explicit"], work);
+    expect(resolved().profileIdByWorkstreamId).toEqual(
+      new Map([
+        ["legacy", work],
+        ["explicit", work],
+        ["free", other],
+      ]),
+    );
+    await controller.assignWorkstreams(["explicit"], home);
+    await controller.remove(work);
+    expect(resolved().profileIdByWorkstreamId.get("legacy")).toBe(other);
+
+    const grouped = thread("mini", "grouped");
+    const groupedWorkstreams = {
+      assignmentsByThreadKey: new Map([
+        [
+          personalThreadKey(grouped),
+          {
+            threadId: grouped.id,
+            workstreamId: "legacy",
+            revision: 1,
+            updatedAt: "2026-12-23T12:00:00.000Z",
+          },
+        ],
+      ]),
+    };
+    expect(threadProfileId(resolved(), groupedWorkstreams, grouped)).toBe(other);
+    expect(threadProfileId(resolved(), groupedWorkstreams, thread("mini", "loose"))).toBeNull();
+
+    await controller.update(other, { name: "Archive" });
+    const before = snapshot("mini");
+    const writes = mini.puts;
+    expect([...resolved().profileIdByWorkstreamId.values()]).toEqual([home, home, home]);
+    expect(threadProfileId(resolved(), groupedWorkstreams, grouped)).toBe(home);
+    expect(before.memberships.find(({ id }) => id === "legacy")?.profileId).toBe(work);
+    await flush();
+    expect(snapshot("mini")).toEqual(before);
+    expect(mini.puts).toBe(writes);
+  });
+
   it("keeps icons after a v1 rename, replicates the name, and leaves the v1 peer alone once current", async () => {
     const { client, registry, servers, snapshot } = fleet({ mini: [], old: [] });
     const controller = client("a");

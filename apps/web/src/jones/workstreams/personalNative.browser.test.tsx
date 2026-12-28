@@ -1021,9 +1021,9 @@ describe("personal Workstreams native presentation", () => {
     // A read-only environment shows the profile without offering to change it.
     await act(() => registry.set(state, { ...profiles, canEdit: false }));
     await expect.element(profile).toBeDisabled();
-    // The picked profile was deleted: back to the active one, here none.
+    // The picked profile was deleted: use the only remaining profile.
     await act(() => registry.set(state, { ...profiles, profiles: [profiles.profiles[0]!] }));
-    await expect.element(profile).toHaveAccessibleName("Profile for new Workstream: No profile");
+    await expect.element(profile).toHaveAccessibleName("Profile for new Workstream: Work");
   });
   it("adds, changes and clears the icon from the ordered Workstream submenu", async () => {
     using setup = fixture();

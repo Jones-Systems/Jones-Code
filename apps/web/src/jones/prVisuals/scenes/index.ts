@@ -10,6 +10,7 @@ import { linkedRequests } from "./linkedRequests";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { settingsAppearance } from "./settingsAppearance";
 import { settingsStorage } from "./settingsStorage";
+import { sidebarAllWorkstreams } from "./sidebarAllWorkstreams";
 import { sidebarProfileIcons } from "./sidebarProfileIcons";
 import { sidebarWorkspace } from "./sidebarWorkspace";
 import { threadDetailsSideChat } from "./threadDetailsSideChat";
@@ -26,6 +27,7 @@ export const SCENE_IDS = [
   "workstreamCreate",
   "linkedRequests",
   "dispatcherMains",
+  "sidebarAllWorkstreams",
   "sidebarProfileIcons",
   "composerWorkstreamPicker",
 ] as const;
@@ -43,6 +45,7 @@ export const SCENES = {
   workstreamCreate,
   linkedRequests,
   dispatcherMains,
+  sidebarAllWorkstreams,
   sidebarProfileIcons,
   composerWorkstreamPicker,
 } satisfies Record<SceneId, VisualScene>;
