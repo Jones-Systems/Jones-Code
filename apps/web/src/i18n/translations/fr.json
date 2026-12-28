@@ -14475,5 +14475,9 @@
   "460d65c96e464656": "Utiliser la première lettre",
   "b60de9dcd105373f": "Utiliser l’icône",
   "c6dcd6ef762068be": "Modifier le profil…",
-  "d6c85250b5f791ca": "Connectez-vous à un environnement accessible en écriture qui prend en charge les icônes de profil."
+  "d6c85250b5f791ca": "Connectez-vous à un environnement accessible en écriture qui prend en charge les icônes de profil.",
+  "a9e8c91519f41f16": "No Workstreams found",
+  "ada77a24eaa6a633": ["Create “", ["name"], "”"],
+  "b1c51288cb885574": "Open Workstreams",
+  "c1686e1830394685": "Profiles"
 }

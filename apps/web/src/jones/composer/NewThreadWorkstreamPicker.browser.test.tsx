@@ -12,17 +12,21 @@ import {
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
-import { act, render } from "../../../test/render";
+import { page, userEvent } from "vite-plus/test/browser";
+import { act, fakeTimers, render } from "../../../test/render";
 import { ComposerAttachButton } from "../../components/chat/ComposerAttachmentStrip";
 import { toastManager } from "../../components/ui/toast";
+import { PortalContainerContext } from "../../components/ui/portal-container";
 import { WorkstreamNativeSidebar } from "../../components/workstreams/WorkstreamNativeSidebar";
 import {
   DraftId,
   partializeComposerDraftStoreState,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
+import { fakeProfile } from "../sidebarProfiles/fakeProfiles.test-support";
 import {
   finishWorkstreamReferenceDrag,
   insertWorkstreamReference,
@@ -32,6 +36,7 @@ import {
 } from "../workstreams/workstreamReferenceDrop";
 import type { WorkstreamNameIconProject } from "../workstreams/WorkstreamNameIconPicker";
 import { ComposerLayoutActions } from "./ComposerLayout";
+import { ComposerWorkstreamMenu } from "./ComposerWorkstreamMenu";
 import { ComposerWorkstreamStyleRow } from "./ComposerWorkstreamStyleRow";
 import {
   resetComposerWorkstreamStyle,
@@ -126,6 +131,12 @@ const pickerController = {
     ok: true,
     value: { ...workstream, id: `created:${name}`, name },
   })),
+  createAndAssign: vi.fn<PersonalWorkstreamsController["createAndAssign"]>(
+    async (_thread, name) => ({
+      ok: true,
+      value: { ...workstream, id: `created:${name}`, name },
+    }),
+  ),
   setAlwaysShow: vi.fn<NonNullable<PersonalWorkstreamsController["setAlwaysShow"]>>(
     async (_thread, alwaysShow) => ({
       ok: true,
@@ -153,6 +164,7 @@ function resetPickerState() {
   pickerController.canAssign.mockClear().mockReturnValue(true);
   pickerController.assign.mockClear();
   pickerController.create.mockClear();
+  pickerController.createAndAssign.mockClear();
   pickerController.setAlwaysShow.mockClear();
 }
 
@@ -197,11 +209,9 @@ it("selects, persists, and clears an eligible Workstream on the current draft", 
   try {
     await using _screen = await render(<DraftPicker />, { router: false });
     await page.getByRole("button", { name: "Workstream for new thread" }).click();
-    await expect.element(page.getByRole("menuitemradio", { name: "Paused" })).toBeVisible();
-    await expect
-      .element(page.getByRole("menuitemradio", { name: "Snoozed" }))
-      .not.toBeInTheDocument();
-    await page.getByRole("menuitemradio", { name: "Alpha" }).click();
+    await expect.element(page.getByRole("option", { name: "Paused" })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: "Snoozed" })).not.toBeInTheDocument();
+    await page.getByRole("option", { name: "Alpha" }).click();
     expect(
       partializeComposerDraftStoreState(useComposerDraftStore.getState()).draftThreadsByThreadKey[
         draftId
@@ -209,7 +219,7 @@ it("selects, persists, and clears an eligible Workstream on the current draft", 
     ).toBe("alpha");
 
     await page.getByRole("button", { name: "Workstream: Alpha" }).click();
-    await page.getByRole("menuitemradio", { name: "Unassigned" }).click();
+    await page.getByRole("option", { name: "Unassigned" }).click();
     await expect
       .element(page.getByRole("button", { name: "Workstream for new thread" }))
       .toBeVisible();
@@ -710,7 +720,7 @@ it("selects, reassigns, and clears the persisted thread's Workstream", async () 
     ["Workstream: Paused", "Unassigned", null],
   ] as const) {
     await page.getByRole("button", { name: from }).click();
-    await page.getByRole("menuitemradio", { name: to }).click();
+    await page.getByRole("option", { name: to }).click();
     expect(pickerController.assign).toHaveBeenLastCalledWith(mainThread, id);
     if (id === null) pickerState = personalState;
     else setAssignment(mainThread, id);
@@ -1048,7 +1058,7 @@ it.each(["Files", "text/plain"])("passes %s through the entire inline hit-zone",
   expect(target.referenceOver()).toBe(false);
 });
 
-it("renders the normal workstream menu structure with inline icons, checkmarks, and search/create", async () => {
+it("renders a single column without profiles, with inline icons, a selection check, and search/create", async () => {
   using _pickerState = { [Symbol.dispose]: resetPickerState };
   const imageDataUrl =
     "data:image/svg+xml;base64," +
@@ -1114,26 +1124,23 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
 
   await page.getByRole("button", { name: "Workstream for new thread" }).click();
 
-  const popup = document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
-  const items = [
-    ...popup.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]'),
-  ];
+  const popup = page.getByRole("dialog", { name: "Choose Workstream" }).element();
+  const items = [...popup.querySelectorAll('[role="option"]')];
   expect(items.map((el) => el.textContent?.trim())).toEqual([
-    "Search or create Workstream…",
     "FMApp Flow Setup",
     "Install Flow Work",
     "Long Running Work",
     "Unassigned",
   ]);
-  expect(popup.querySelector('[data-slot="menu-separator"]')).not.toBeNull();
+  expect(popup.querySelector("[data-composer-workstream-profiles]")).toBeNull();
+  expect(items.at(-1)?.previousElementSibling).toHaveAttribute("aria-hidden", "true");
 
   // Unassigned is checked and displays a checkmark indicator.
-  const unassigned = page.getByRole("menuitemradio", { name: "Unassigned" }).element();
-  expect(unassigned.getAttribute("aria-checked")).toBe("true");
-  expect(unassigned.querySelector('[data-slot="menu-radio-item-indicator"]')).not.toBeNull();
+  const unassigned = page.getByRole("option", { name: "Unassigned", selected: true }).element();
+  expect(unassigned.querySelector("[data-workstream-picker-check]")).not.toBeNull();
 
   // Image favicon (<img>) sits horizontally inline beside the label with a positive gap (never stacked above).
-  const imageRow = page.getByRole("menuitemradio", { name: "Install Flow Work" }).element();
+  const imageRow = page.getByRole("option", { name: "Install Flow Work" }).element();
   const img = imageRow.querySelector("img")!;
   const imageLabel = [...imageRow.querySelectorAll("span")].find(
     (span) => span.children.length === 0 && span.textContent === "Install Flow Work",
@@ -1146,7 +1153,7 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
   ).toBeLessThan(4);
 
   // Monogram favicon (FM) also sits inline with a positive gap before the label.
-  const monogramRow = page.getByRole("menuitemradio", { name: /App Flow Setup/ }).element();
+  const monogramRow = page.getByRole("option", { name: "App Flow Setup" }).element();
   const monogram = monogramRow.querySelector('[data-slot="project-monogram"]')!;
   const monogramLabel = [...monogramRow.querySelectorAll("span")].find(
     (span) => span.children.length === 0 && span.textContent === "App Flow Setup",
@@ -1158,14 +1165,234 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
     Math.abs((monoRect.top + monoRect.bottom) / 2 - (monoLabelRect.top + monoLabelRect.bottom) / 2),
   ).toBeLessThan(4);
 
-  // Clicking "Search or create Workstream…" opens the search/create dialog and lets drafts create & select one.
-  await page.getByRole("menuitem", { name: "Search or create Workstream…" }).click();
   const searchInput = page.getByRole("textbox", { name: "Search Workstreams" });
   await expect.element(searchInput).toBeVisible();
+  await searchInput.fill("Flow");
+  expect(
+    page
+      .getByRole("option")
+      .all()
+      .map((item) => item.element().getAttribute("aria-label")),
+  ).toEqual(["App Flow Setup", "Install Flow Work", "Unassigned"]);
+  await expect.element(page.getByRole("button", { name: /^Create/ })).not.toBeInTheDocument();
   await searchInput.fill("Fresh Stream");
   await page.getByRole("button", { name: "Create “Fresh Stream”" }).click();
   expect(pickerController.create).toHaveBeenCalledExactlyOnceWith({ name: "Fresh Stream" });
   expect(onChange).toHaveBeenCalledExactlyOnceWith("created:Fresh Stream");
+});
+
+it("uses create-and-assign in the thread picker and returns focus after Escape", async () => {
+  using _pickerState = { [Symbol.dispose]: resetPickerState };
+  await using _app = await render(<ThreadWorkstreamPicker thread={mainThread} canOperate />);
+  const trigger = page.getByRole("button", { name: "Workstream for thread" });
+  const search = page.getByRole("textbox", { name: "Search Workstreams" });
+  await trigger.click();
+  await expect.element(search).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(trigger).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await search.fill("Fresh thread lane");
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(pickerController.createAndAssign).toHaveBeenCalledExactlyOnceWith(
+    mainThread,
+    "Fresh thread lane",
+  );
+  expect(pickerController.create).not.toHaveBeenCalled();
+  await expect.element(search).not.toBeInTheDocument();
+});
+
+it("clears pending creation and returns focus to the search after a rejected request", async () => {
+  using _pickerState = { [Symbol.dispose]: resetPickerState };
+  pickerController.createAndAssign.mockRejectedValueOnce(new Error("synthetic connection failure"));
+  await using _app = await render(<ThreadWorkstreamPicker thread={mainThread} canOperate />);
+  await page.getByRole("button", { name: "Workstream for thread" }).click();
+  const search = page.getByRole("textbox", { name: "Search Workstreams" });
+  await search.fill("Fresh thread lane");
+  const create = page.getByRole("button", { name: "Create “Fresh thread lane”" });
+  await create.click();
+  await expect.element(search).toHaveFocus();
+  await expect.element(create).toBeEnabled();
+  expect(pickerController.createAndAssign).toHaveBeenCalledTimes(1);
+
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(pickerController.createAndAssign).toHaveBeenNthCalledWith(
+    2,
+    mainThread,
+    "Fresh thread lane",
+  );
+  await expect.element(search).not.toBeInTheDocument();
+});
+
+function ProfileMenuFixture({
+  left,
+  onChoose,
+  dock = "top",
+  workstreams = personalState.workstreams,
+}: {
+  left: number;
+  onChoose: (id: string | null) => void;
+  dock?: "top" | "bottom";
+  workstreams?: readonly PersonalWorkstreamView[];
+}) {
+  return (
+    <div style={{ position: "absolute", left, [dock]: 65 }}>
+      <ComposerWorkstreamMenu
+        trigger={<button type="button">Workstream</button>}
+        triggerLabel="Workstream"
+        disabled={false}
+        profileState={{
+          supported: true,
+          canEdit: true,
+          canEditIcons: true,
+          profiles: [fakeProfile("work", "Work", "a"), fakeProfile("home", "Home", "b")],
+          profileIdByWorkstreamId: new Map(
+            workstreams.map(({ id }) => [id, id === "paused" ? "home" : "work"]),
+          ),
+          profileIdByThreadKey: new Map(),
+        }}
+        initialProfileId="work"
+        workstreams={workstreams}
+        selectedId={null}
+        unassignedLabel="Unassigned"
+        nameIconProjects={[]}
+        canCreate={false}
+        onChoose={onChoose}
+        onCreate={async () => false}
+      />
+    </div>
+  );
+}
+
+it.for(["top", "bottom"] as const)(
+  "pins Unassigned below a scrolling 14-Workstream profile with the trigger at the %s",
+  async (dock) => {
+    const workstreams = Array.from({ length: 14 }, (_, index) => ({
+      ...workstream,
+      id: `lane-${index + 1}`,
+      name: `Lane ${index + 1}`,
+    }));
+    const onChoose = vi.fn();
+    await using _app = await render(
+      <ProfileMenuFixture left={250} dock={dock} workstreams={workstreams} onChoose={onChoose} />,
+      { router: false },
+    );
+    const trigger = page.getByRole("button", { name: "Workstream" });
+    await trigger.click();
+    const listbox = page.getByRole("listbox", { name: "Workstreams" });
+    await expect.element(listbox).toBeVisible();
+    const unassigned = listbox.getByRole("option", { name: "Unassigned" }).element();
+    const scrollbox = listbox.getByRole("option", { name: "Lane 1" }).element().parentElement!;
+    const pinned = unassigned.getBoundingClientRect();
+    const listBounds = listbox.element().getBoundingClientRect();
+    const triggerBounds = trigger.element().getBoundingClientRect();
+    expect(
+      dock === "top" ? listBounds.top > triggerBounds.bottom : pinned.bottom < triggerBounds.top,
+    ).toBe(true);
+    expect(pinned.top).toBeGreaterThanOrEqual(scrollbox.getBoundingClientRect().bottom);
+    expect(pinned.bottom).toBeLessThanOrEqual(listBounds.bottom);
+    expect(
+      unassigned.contains(
+        document.elementFromPoint(pinned.left + 12, pinned.top + pinned.height / 2),
+      ),
+    ).toBe(true);
+    const scrollBounds = scrollbox.getBoundingClientRect();
+    const rowBottom = (name: string) =>
+      listbox.getByRole("option", { name }).element().getBoundingClientRect().bottom;
+    expect(rowBottom("Lane 9")).toBeLessThanOrEqual(scrollBounds.bottom);
+    expect(rowBottom("Lane 10")).toBeGreaterThan(scrollBounds.bottom);
+    expect(scrollbox.scrollHeight).toBeGreaterThan(scrollbox.clientHeight);
+    expect(scrollbox.scrollTop).toBe(0);
+
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(unassigned);
+    expect(scrollbox.scrollTop).toBe(0);
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(listbox.getByRole("option", { name: "Lane 14" }).element());
+    expect(scrollbox.scrollTop).toBeGreaterThan(0);
+    expect(unassigned.getBoundingClientRect().top).toBe(pinned.top);
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith(null);
+  },
+);
+
+it("waits for profile hover intent and protects a diagonal return to Workstreams", async () => {
+  const onChoose = vi.fn();
+  await using _app = await render(<ProfileMenuFixture left={250} onChoose={onChoose} />, {
+    router: false,
+  });
+  await page.getByRole("button", { name: "Workstream" }).click();
+  const home = page.getByRole("button", { name: "Home" }).element();
+  const profiles = document.querySelector("[data-composer-workstream-profiles]")!;
+  const alpha = page.getByRole("option", { name: "Alpha" }).element();
+  const menu = page.getByRole("dialog", { name: "Choose Workstream" }).element();
+  const height = menu.getBoundingClientRect().height;
+  using _timers = fakeTimers();
+  const point = (type: string, options: PointerEventInit = {}) =>
+    home.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse", ...options }));
+  await act(() => {
+    point("pointerover");
+    for (let step = 0; step < 4; step += 1) {
+      vi.advanceTimersByTime(60);
+      point("pointermove", { movementX: 12, movementY: -4 });
+    }
+    point("pointerout", { relatedTarget: alpha });
+    vi.advanceTimersByTime(160);
+  });
+  expect(home.getAttribute("aria-pressed")).toBe("false");
+  expect(profiles.querySelector('[aria-pressed="true"]')).toHaveAttribute("aria-label", "Work");
+
+  await act(() => {
+    point("pointerover");
+    vi.advanceTimersByTime(139);
+  });
+  expect(home.getAttribute("aria-pressed")).toBe("false");
+  await act(() => vi.advanceTimersByTime(1));
+  expect(home.getAttribute("aria-pressed")).toBe("true");
+  expect(page.getByRole("option", { name: "Paused" }).query()).not.toBeNull();
+  expect(page.getByRole("option", { name: "Alpha" }).query()).toBeNull();
+  expect(menu.getBoundingClientRect().height).toBe(height);
+  expect(onChoose).not.toHaveBeenCalled();
+});
+
+it("keeps the profile choices and focus inside a pop-out that has no room to its left", async () => {
+  const popout = window.open("about:blank", "", "popup,width=480,height=420");
+  if (popout === null) throw new Error("expected pop-out window to open");
+  using _popout = { [Symbol.dispose]: () => popout.close() };
+  const body = popout.document.body;
+  const onChoose = vi.fn();
+  await using _app = await render(
+    createPortal(
+      <OwnerWindowContext value={popout}>
+        <PortalContainerContext value={body}>
+          <ProfileMenuFixture left={12} onChoose={onChoose} />
+        </PortalContainerContext>
+      </OwnerWindowContext>,
+      body,
+    ),
+    { router: false },
+  );
+  const trigger = body.querySelector<HTMLButtonElement>('button[aria-label="Workstream"]')!;
+  await act(() => trigger.click());
+  const search = body.querySelector<HTMLInputElement>('input[aria-label="Search Workstreams"]')!;
+  await vi.waitFor(() => expect(popout.document.activeElement).toBe(search));
+  expect(body.querySelector("[data-composer-workstream-profiles]")).toHaveAttribute(
+    "data-layout",
+    "strip",
+  );
+  expect(document.querySelector("[data-composer-workstream-options]")).toBeNull();
+
+  const PopoutKeyboardEvent = (popout as typeof window).KeyboardEvent;
+  await act(() =>
+    search.dispatchEvent(new PopoutKeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })),
+  );
+  expect(popout.document.activeElement).toHaveAttribute("aria-label", "Work");
+  await act(() =>
+    (popout.document.activeElement as HTMLElement).dispatchEvent(
+      new PopoutKeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
+  );
+  await vi.waitFor(() => expect(popout.document.activeElement).toBe(trigger));
+  expect(onChoose).not.toHaveBeenCalled();
 });
 
 it("renders the AS button beside the thread Workstream picker and toggles always-show", async () => {
