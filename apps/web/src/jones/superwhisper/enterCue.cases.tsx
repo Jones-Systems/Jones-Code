@@ -10,7 +10,7 @@ import { AttentionNotificationDock } from "~/jones/attentionNotifications/Attent
 import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentSession, sessionHasScope } from "~/state/session";
 import { ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
-import { act } from "../../../test/render";
+import { act, fakeTimers } from "../../../test/render";
 import * as enter from "./enterAppFixtures";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import { bridgeFixture } from "./superwhisperTestFixtures";
@@ -24,6 +24,11 @@ const stalling = () => vi.fn<enter.Detect>(() => new Promise(() => {}));
 const inComposerWithScreenshot: enter.Go = async (app) => {
   await enter.addScreenshot(app);
   await inComposer();
+};
+
+// These notice tests repeat a single press after the double-Enter window has elapsed.
+const spaced = async () => {
+  await act(() => vi.advanceTimersByTimeAsync(601));
 };
 
 function awaitingApproval(): FakeThread {
@@ -165,7 +170,8 @@ it.each([
     await visible(enter.waiting());
     await advance(state);
     await go(app);
-    await enter.expectEnter(app, ["thread"], { notice: alreadyRecording });
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await enter.expectEnter(app, ["thread"], { notice: alreadyRecording, between: spaced });
   },
 );
 
@@ -334,7 +340,29 @@ it.each([
 ] as const)("a check that %s never %s", async (_name, _effect, check, thread, go) => {
   await using app = await openRecording([thread], check());
   await go(app);
-  await enter.expectEnter(app, [], { notice: /^Nothing was sent\./, press: holdEnter });
+  if (go === inComposerWithScreenshot && check === failing) {
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await enter.expectEnter(app, [], {
+      notice: /^Nothing was sent\./,
+      press: holdEnter,
+      between: spaced,
+    });
+  } else {
+    await enter.expectEnter(app, [], { notice: /^Nothing was sent\./, press: holdEnter });
+  }
+});
+
+it("double Enter sends a screenshot even if the recording check fails", async () => {
+  await using app = await openRecording([newThread()], failing());
+  await inComposerWithScreenshot(app);
+  using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  await pressEnter();
+  await visible(text("Couldn't check for a Superwhisper recording"));
+  expect(sent()).toEqual([]);
+  await pressEnter();
+  await vi.waitFor(() => expect(sent()).toEqual(["message.dispatch"]));
+  await app.armed();
+  expect(app.bridge.cancel).not.toHaveBeenCalled();
 });
 
 it("while recording, Enter presses a button the arrow keys reached from a clicked one", async () => {

@@ -62,6 +62,7 @@ import { deliverQuestionTranscript, isQuestionDelivery } from "./deliverQuestion
 import { readRemovedThread } from "./finishQuestionFill";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { useSuperwhisperStore } from "./superwhisperStore";
+import { superwhisperEnterDeliveryDecision } from "./armSuperwhisperTarget";
 import {
   archivedThreadText,
   composerTargetForSuperwhisper,
@@ -653,6 +654,8 @@ export async function dispatchSuperwhisperTranscript(
   if (store.isDeliveryBlocked(delivery)) return;
   inFlightDeliveries.add(deliveryId);
   try {
+    const enterDecision = superwhisperEnterDeliveryDecision(armId);
+    if (enterDecision && (!(await enterDecision) || store.isDeliveryBlocked(delivery))) return;
     if (!handledDeliveries.has(deliveryId) && readDeliveryRecord(delivery).step !== "handled") {
       if (isQuestionDelivery(delivery)) await deliverQuestionTranscript(delivery, options);
       else await sendTranscript(delivery, options);

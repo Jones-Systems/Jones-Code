@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import type { AnyRouter } from "@tanstack/react-router";
 import {
   MessageId,
@@ -19,6 +20,10 @@ import { WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts/orchestrationV2
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  threadContextRecord,
+  workstreamContextRecord,
+} from "@t3tools/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -36,6 +41,7 @@ import {
   removePreparingComposerImages,
 } from "../../components/chat/preparingComposerImages";
 import { toastManager } from "../../components/ui/toast";
+import { fileContextReference } from "../../lib/composerContextRecords";
 import { trackPendingDraftCheckout } from "../../lib/draftWorkspaceDefaults";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../../state/entities";
@@ -63,6 +69,7 @@ import {
   bridgeFixture,
   createdAt,
   deliveryFixture,
+  fileFixture,
   localId,
   projectFixture,
   providerId,
@@ -303,6 +310,56 @@ it.each(["importing", "compressing", "uploading"] as const)(
     }
   },
 );
+
+it("sends the transcript with a thread chip, a workstream chip, a PR link, and a file", async () => {
+  const { store, draftId, threadId, target } = newDraft();
+  const thread = threadContextRecord(
+    scopeThreadRef(localId, ThreadId.make("linked-thread")),
+    "Linked thread",
+  );
+  const workstream = workstreamContextRecord("linked-workstream", "Release workstream");
+  const file = fileFixture("release-notes");
+  const pullRequest = "[Release PR](https://github.com/Jones-Systems/Jones-Code/pull/2258)";
+  const mentions = [thread, workstream, fileContextReference(file)].map(
+    formatInlineContextReference,
+  );
+  store.addThreadContexts(draftId, [thread], { appendReference: false });
+  store.addWorkstreamContexts(draftId, [workstream], { appendReference: false });
+  store.addFiles(draftId, [file], { appendReference: false });
+  store.setPrompt(draftId, [...mentions, pullRequest].join("\n"));
+  const { id: _id, file: _bytes, ...fileMetadata } = file;
+  const uploaded = { ...fileMetadata, id: "uploaded-release-notes" };
+  vi.mocked(prepareTurnAttachments).mockResolvedValueOnce([uploaded]);
+  const options = createOptions();
+  const delivery = deliveryFixture(target, "linked-draft-items");
+
+  await dispatchSuperwhisperTranscript(delivery, options);
+
+  expect(prepareTurnAttachments).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ draftTarget: draftId, attachments: [file] }),
+  );
+  expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      input: expect.objectContaining({
+        threadId,
+        message: expect.objectContaining({
+          attachments: [uploaded],
+          context: expect.objectContaining({
+            records: [
+              expect.objectContaining(thread),
+              expect.objectContaining(workstream),
+              expect.objectContaining({ kind: "file", attachmentId: uploaded.id }),
+            ],
+          }),
+        }),
+      }),
+    }),
+  );
+  const message = options.sendTurn.mock.calls[0]![0].input.message;
+  for (const text of [delivery.text, ...mentions, pullRequest])
+    expect(message.text).toContain(text);
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
 
 it.each([localId, remoteId])(
   "launches with changes made after arming on %s",

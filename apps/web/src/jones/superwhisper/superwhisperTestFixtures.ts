@@ -36,6 +36,18 @@ export function screenshotFixture(id: string) {
   };
 }
 
+export function fileFixture(id: string) {
+  const file = new File(["Notes from the fixture"], "notes.txt", { type: "text/plain" });
+  return {
+    type: "file" as const,
+    id,
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    file,
+  };
+}
+
 export function projectFixture(environmentId = localId, name = "fixture"): EnvironmentProject {
   return {
     environmentId,
