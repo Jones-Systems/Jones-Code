@@ -11,7 +11,6 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import type * as Duration from "effect/Duration";
-import * as DesktopObservability from "../../app/DesktopObservability.ts";
 import { DesktopUpdates, makeDesktopUpdateStateCell } from "../../updates/DesktopUpdatesService.ts";
 import { createInstallPlanStore } from "../installPlan/store.ts";
 import { createInstallPlanCoordinator } from "../installPlan/coordinator.ts";
@@ -21,8 +20,6 @@ import {
   type JonesDesktopUpdateController,
   type JonesDesktopUpdateOptions,
 } from "./JonesDesktopUpdatesCore.ts";
-
-const { logWarning } = DesktopObservability.makeComponentLogger("desktop-updates");
 
 type NativePorts = Pick<
   JonesDesktopUpdateOptions,
@@ -120,7 +117,12 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     initialState: yield* Ref.get(updateStateRef),
     disabledByEnv: input.disabledByEnv,
     onStagingFailure: (details) =>
-      Effect.runPromiseWith(context)(logWarning("update staging failed", details)),
+      // The picker verifier bundles this service and may not import the app's logger.
+      Effect.runPromiseWith(context)(
+        Effect.logWarning("update staging failed").pipe(
+          Effect.annotateLogs({ component: "desktop-updates", ...details }),
+        ),
+      ),
     onDownloadProgressState: (state) => Effect.runPromiseWith(context)(setState(state)),
     onState: async (state) => {
       await Effect.runPromiseWith(context)(setState(state));
