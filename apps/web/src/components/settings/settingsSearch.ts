@@ -618,9 +618,13 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "navigation-entries",
-    title: msg("Navigation entries"),
+    title: msg("Sidebar buttons"),
     to: "/settings/general",
-    searchTerms: [msg("hide show sidebar tabs pull requests issues usage prompts requests")],
+    searchTerms: [
+      msg(
+        "navigation entries hide show reorder bottom bar more menu pull requests usage prompts requests wrapped variations",
+      ),
+    ],
   },
   {
     id: "project-order",

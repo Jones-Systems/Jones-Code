@@ -1,14 +1,7 @@
 import { SidebarThreadUndoNotice } from "../../components/sidebar/SidebarThreadUndoNotice";
-import {
-  ArrowLeftIcon,
-  ChartNoAxesColumnIcon,
-  EllipsisIcon,
-  GiftIcon,
-  MicIcon,
-  InboxIcon,
-  SettingsIcon,
-} from "lucide-react";
+import { ArrowLeftIcon, EllipsisIcon, SettingsIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
+import type { SidebarButtonId } from "@t3tools/contracts/jones/sidebarButtons";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import { memo, type ReactNode } from "react";
@@ -23,12 +16,11 @@ import {
   useSidebar,
 } from "../../components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
-import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
 import { useNavigateToMainApp } from "../../components/sidebar/mainAppLocation";
 import { SidebarUpdatePill } from "../../components/sidebar/SidebarUpdatePill";
-import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { isNavigationEntryShown, navigationEntryForPath } from "./navigationEntries";
+import { SIDEBAR_BUTTONS } from "./navigationEntries";
+import { useSidebarButtonLayout } from "./useSidebarButtons";
 
 import { RemoteAdmissionCount } from "../remoteAdmission/RemoteAdmissionAttention";
 import { useAdmissionOverview } from "../remoteAdmission/useAdmission";
@@ -36,50 +28,12 @@ import { SidebarUiVariationsButton } from "../uiVariations/SidebarUiVariationsBu
 import { SidebarDatabaseLogWarning } from "../hostStatus/SidebarDatabaseLogWarning";
 import { SidebarSlowRequestWarning } from "../hostStatus/SidebarSlowRequestWarning";
 
-const primaryDestinations = [
-  {
-    path: "/settings",
-    label: "Settings",
-    icon: SettingsIcon,
-    description: "App and environment settings",
-  },
-  {
-    path: "/pull-requests",
-    label: "Pull Requests",
-    icon: PullRequestGlyph.pullRequest,
-    description: "Browse and manage pull requests",
-  },
-  {
-    path: "/usage",
-    label: "Usage",
-    icon: ChartNoAxesColumnIcon,
-    description: "Provider usage and token accounting",
-  },
-] as const;
-
-/** Rarely used destinations. They live behind the More button so the row fits a narrow sidebar. */
-const moreDestinations = [
-  {
-    path: "/requests",
-    label: "Requests",
-    icon: InboxIcon,
-    description: "Review incoming remote tasks",
-  },
-  {
-    path: "/work-queue",
-    label: "Prompts",
-    icon: MicIcon,
-    description: "Review pending, queued and sent prompts",
-  },
-  {
-    path: "/wrapped",
-    label: msg("Wrapped 2026"),
-    icon: GiftIcon,
-    description: msg("Your year in Jones Code."),
-  },
-] as const;
-
-type MoreDestination = (typeof moreDestinations)[number];
+const SETTINGS_BUTTON = {
+  path: "/settings",
+  label: msg("Settings"),
+  icon: SettingsIcon,
+  description: msg("App and environment settings"),
+} as const;
 
 function isDestinationActive(path: string, pathname: string): boolean {
   return (
@@ -90,19 +44,14 @@ function isDestinationActive(path: string, pathname: string): boolean {
   );
 }
 
-function SidebarMoreMenu({
-  destinations,
-}: {
-  readonly destinations: ReadonlyArray<MoreDestination>;
-}) {
+function SidebarMoreMenu({ buttons }: { readonly buttons: ReadonlyArray<SidebarButtonId> }) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const { held } = useAdmissionOverview();
   const isWrappedUnopened = useWrappedUnopened();
-  const requestsNeedReview =
-    held > 0 && destinations.some((destination) => destination.path === "/requests");
+  const requestsNeedReview = held > 0 && buttons.includes("requests");
   const label = requestsNeedReview ? gt`More, requests need review` : gt`More`;
 
   return (
@@ -129,26 +78,32 @@ function SidebarMoreMenu({
           <TooltipPopup side="top">{label}</TooltipPopup>
         </Tooltip>
         <MenuPopup side="top" align="start">
-          {destinations.map(({ path, label: rawLabel, icon: Icon }) => (
-            <MenuItem
-              key={path}
-              onClick={() => {
-                if (isMobile) setOpenMobile(false);
-                void navigate({ to: path });
-              }}
-            >
-              <Icon aria-hidden />
-              {m(rawLabel)}
-              {path === "/requests" ? (
-                <span className="ms-auto empty:hidden">
-                  <RemoteAdmissionCount />
-                </span>
-              ) : null}
-              {path === "/wrapped" && isWrappedUnopened ? (
-                <span aria-hidden className="ms-auto size-2 rounded-full bg-primary" />
-              ) : null}
-            </MenuItem>
-          ))}
+          {buttons.map((id) => {
+            const { path, label: rawLabel, icon: Icon } = SIDEBAR_BUTTONS[id];
+            return (
+              <MenuItem
+                key={id}
+                onClick={() => {
+                  if (isMobile) setOpenMobile(false);
+                  if (id === "uiVariations") void navigate({ to: path, hash: "ui-variations" });
+                  else if (id === "pullRequests")
+                    void navigate({ to: path, search: readPullRequestListPreferences() });
+                  else void navigate({ to: path });
+                }}
+              >
+                <Icon aria-hidden />
+                {m(rawLabel)}
+                {id === "requests" ? (
+                  <span className="ms-auto empty:hidden">
+                    <RemoteAdmissionCount />
+                  </span>
+                ) : null}
+                {id === "wrapped" && isWrappedUnopened ? (
+                  <span aria-hidden className="ms-auto size-2 rounded-full bg-primary" />
+                ) : null}
+              </MenuItem>
+            );
+          })}
         </MenuPopup>
       </Menu>
     </SidebarMenuItem>
@@ -166,77 +121,83 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
   const pathname = useLocation({ select: (location) => location.pathname });
   const { isMobile, setOpenMobile } = useSidebar();
   const pullRequestsSupported = usePullRequestsSupported();
-  const [hiddenEntries] = useHiddenNavigationEntries();
+  const layout = useSidebarButtonLayout();
+  const isWrappedUnopened = useWrappedUnopened();
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
-  const isShown = (path: string) =>
-    isNavigationEntryShown(navigationEntryForPath(path), hiddenEntries, false);
+  // UI Variations opens in place, so it never counts as the open page.
+  const isOpenPage = (id: SidebarButtonId) =>
+    id !== "uiVariations" && isDestinationActive(SIDEBAR_BUTTONS[id].path, pathname);
+  const isSupported = (id: SidebarButtonId) => id !== "pullRequests" || pullRequestsSupported;
   // The open page keeps its own button so "Back to conversation" stays one click away.
-  const rowDestinations = [
-    ...primaryDestinations,
-    ...moreDestinations.filter(({ path }) => isDestinationActive(path, pathname)),
-  ];
-  const menuDestinations = moreDestinations.filter(
-    ({ path }) => !isDestinationActive(path, pathname) && isShown(path),
-  );
+  const rowButtons = [
+    ...layout.bar,
+    ...[...layout.more, ...layout.hidden].filter((id) => isOpenPage(id)),
+  ].filter(isSupported);
+  const menuButtons = layout.more.filter((id) => !isOpenPage(id) && isSupported(id));
 
   return (
     // Wrap status and account actions together before they crowd the navigation icons.
     <div className="@container/utility">
       <div className="flex flex-wrap items-center gap-1">
         <SidebarMenu className="w-auto max-w-full flex-row flex-wrap items-center @max-[15rem]/utility:[&_[data-size=icon]]:w-7">
-          {rowDestinations.map(
-            ({ path, label: rawLabel, icon: Icon, description: rawDescription }) => {
-              if (path === "/pull-requests" && !pullRequestsSupported) return null;
-              const label = typeof rawLabel === "string" ? rawLabel : m(rawLabel);
-              const description =
-                typeof rawDescription === "string" ? rawDescription : m(rawDescription);
-              const active = isDestinationActive(path, pathname);
-              // A hidden destination stays visible while open so "Back to conversation" remains.
-              if (!isNavigationEntryShown(navigationEntryForPath(path), hiddenEntries, active)) {
-                return null;
-              }
-              return (
-                <SidebarMenuItem key={path} className="shrink-0">
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <SidebarMenuButton
-                          aria-label={active ? `Back to conversation from ${label}` : label}
-                          isActive={active}
-                          size="icon"
-                          onClick={() => {
-                            if (isMobile) setOpenMobile(false);
-                            if (active) {
-                              void returnToConversation();
-                              return;
-                            }
-                            if (path === "/pull-requests") {
-                              void navigate({ to: path, search: readPullRequestListPreferences() });
-                            } else {
-                              void navigate({ to: path });
-                            }
-                          }}
-                        >
-                          {active ? <ArrowLeftIcon /> : <Icon />}
-                          {path === "/settings" && !active && hasMcpFailures ? (
-                            <span
-                              aria-hidden
-                              className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
-                            />
-                          ) : null}
-                        </SidebarMenuButton>
-                      }
-                    />
-                    <TooltipPopup side="top">
-                      {active ? `${label} · Back to conversation` : `${label} · ${description}`}
-                    </TooltipPopup>
-                  </Tooltip>
-                </SidebarMenuItem>
-              );
-            },
-          )}
-          <SidebarUiVariationsButton />
-          {menuDestinations.length > 0 ? <SidebarMoreMenu destinations={menuDestinations} /> : null}
+          {(["settings", ...rowButtons] as const).map((id) => {
+            if (id === "uiVariations") return <SidebarUiVariationsButton key={id} />;
+            const {
+              path,
+              label: rawLabel,
+              icon: Icon,
+              description,
+            } = id === "settings" ? SETTINGS_BUTTON : SIDEBAR_BUTTONS[id];
+            const label = m(rawLabel);
+            const active = isDestinationActive(path, pathname);
+            return (
+              <SidebarMenuItem key={id} className="shrink-0">
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <SidebarMenuButton
+                        aria-label={active ? `Back to conversation from ${label}` : label}
+                        isActive={active}
+                        size="icon"
+                        className={id === "requests" ? "has-[span]:min-w-max" : undefined}
+                        onClick={() => {
+                          if (isMobile) setOpenMobile(false);
+                          if (active) {
+                            void returnToConversation();
+                            return;
+                          }
+                          if (path === "/pull-requests") {
+                            void navigate({ to: path, search: readPullRequestListPreferences() });
+                          } else {
+                            void navigate({ to: path });
+                          }
+                        }}
+                      >
+                        {active ? <ArrowLeftIcon /> : <Icon />}
+                        {id === "requests" ? <RemoteAdmissionCount /> : null}
+                        {id === "settings" && !active && hasMcpFailures ? (
+                          <span
+                            aria-hidden
+                            className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
+                          />
+                        ) : null}
+                        {id === "wrapped" && !active && isWrappedUnopened ? (
+                          <span
+                            aria-hidden
+                            className="absolute right-1 top-1 size-2 rounded-full bg-primary ring-2 ring-sidebar"
+                          />
+                        ) : null}
+                      </SidebarMenuButton>
+                    }
+                  />
+                  <TooltipPopup side="top">
+                    {active ? `${label} · Back to conversation` : `${label} · ${m(description)}`}
+                  </TooltipPopup>
+                </Tooltip>
+              </SidebarMenuItem>
+            );
+          })}
+          {menuButtons.length > 0 ? <SidebarMoreMenu buttons={menuButtons} /> : null}
         </SidebarMenu>
         <SidebarMenu className="w-auto max-w-full flex-auto flex-row flex-wrap items-center justify-end empty:hidden [&>li]:min-w-8">
           <SidebarThreadUndoNotice />

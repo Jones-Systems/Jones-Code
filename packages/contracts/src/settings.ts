@@ -11,6 +11,7 @@ import { AgentDecisionSnapshotAccessEnabled } from "./jones/decisionSnapshotAcce
 import { DispatcherDefaultModelSelection } from "./jones/dispatcherSettings.ts";
 import { AutoUpdateProviders } from "./jones/providerAutoUpdate.ts";
 import { ServerBrowserUseInstalledChrome } from "./jones/browserEngine.ts";
+import { SidebarButtons, SidebarButtonsPatch } from "./jones/sidebarButtons.ts";
 import { WorkModeEnabled } from "./jones/workMode.ts";
 import { SettingsFileProblem, settingsFileProblemMessage } from "./jones/settingsHealth.ts";
 import {
@@ -1634,6 +1635,7 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   serverBrowserUseInstalledChrome: ServerBrowserUseInstalledChrome,
+  sidebarButtons: SidebarButtons,
   workModeEnabled: WorkModeEnabled,
   workstreamAutoRouteEnabled: WorkstreamAutoRouteEnabled,
   workstreamAutoRouteExcludedIds: WorkstreamAutoRouteExcludedIds,
@@ -2460,6 +2462,7 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   serverBrowserUseInstalledChrome: Schema.optionalKey(Schema.Boolean),
+  sidebarButtons: Schema.optionalKey(SidebarButtonsPatch),
   workModeEnabled: Schema.optionalKey(Schema.Boolean),
   workstreamAutoRouteEnabled: Schema.optionalKey(Schema.Boolean),
   workstreamAutoRouteExcludedIds: Schema.optionalKey(Schema.Array(Schema.String)),
