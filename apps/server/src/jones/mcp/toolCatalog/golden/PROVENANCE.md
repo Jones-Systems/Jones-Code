@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-28 EST from `d6d616edf3` plus checklist
+subtasks. Only `t3_thread_checklist_update` changes, adding nullable
+`parentId` to items and updates.
+
 Regenerated in write mode on 2026-12-27 EST while merging `main` at
 `fc9fcf9f3e` into `f0f41ba5c0`. The catalog contains 203 tools. The two
 profile inputs keep icon support. All other entries match `main`, including

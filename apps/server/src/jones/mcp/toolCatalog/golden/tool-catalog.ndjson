@@ -135,7 +135,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"29512124d2f45f944ab6ccd1c797e6b286f244c2d751034bc34d70407dd5e021","name":"t3_thread_always_show"}
 {"enabledWhen":"always","inputSchemaSha256":"c25c4440e798209348f3722bbe8ceb79b787b56fecd2dec318ed68b6c931c17a","name":"t3_thread_apply_service_tier"}
 {"enabledWhen":"always","inputSchemaSha256":"a327d66a8c5fd5b31c80ec979d25c2f7537634ba9735776a2d7d72876a8056a1","name":"t3_thread_checklist_read"}
-{"enabledWhen":"always","inputSchemaSha256":"4bf0b06c40b3f5a383e8e661ac1f2a538452541336a2b1a357f9bcba14786d9a","name":"t3_thread_checklist_update"}
+{"enabledWhen":"always","inputSchemaSha256":"957511119eafa106a48197787ea6d5953ad007b3d8e29fcee704ed2e200759f3","name":"t3_thread_checklist_update"}
 {"enabledWhen":"always","inputSchemaSha256":"0ea09588685075ee32d65ef110e5e5b6f9ab9599bc097a62d604d9e0604a7ef1","name":"t3_thread_configure"}
 {"enabledWhen":"always","inputSchemaSha256":"d4e81a2be6ade99de6147b40665a737a13361a57ba02069924ff6d3e226e76ec","name":"t3_thread_continuity"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"67d16def097e5326b487286dee3dffa632982128898290572be9fcfe19eb6215","name":"t3_thread_dependency_release"}

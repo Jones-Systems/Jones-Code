@@ -270,6 +270,7 @@ export const make = Effect.gen(function* () {
       supportsThreadChecklists: true,
       supportsMultipleThreadChecklists: true,
       supportsEnhancedThreadChecklists: true,
+      supportsThreadChecklistSubtasks: true,
       supportsIngressProvenance: true,
       supportsMessageIngressProvenance: true,
       workstreamsPersonal: { version: 1 },

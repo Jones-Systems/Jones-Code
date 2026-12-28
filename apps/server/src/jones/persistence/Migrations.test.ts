@@ -558,6 +558,7 @@ it.effect(
           [218, "UnofferedClaudePrompts"],
           [219, "BulletproofTimers"],
           [221, "SidebarProfileIcons"],
+          [222, "ThreadChecklistSubtasks"],
         ],
       );
       assert.deepStrictEqual(
@@ -606,7 +607,10 @@ it.effect("adds sparse icons to a database with v1 sidebar profiles and membersh
       yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`,
       upstream,
     );
-    assert.equal((yield* readLedger).at(-1)?.name, "SidebarProfileIcons");
+    assert.deepStrictEqual(
+      (yield* readLedger).slice(-2).map((row) => row.name),
+      ["SidebarProfileIcons", "ThreadChecklistSubtasks"],
+    );
   }).pipe(Effect.provide(memory)),
 );
 
@@ -883,6 +887,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [218, "UnofferedClaudePrompts"],
       [219, "BulletproofTimers"],
       [221, "SidebarProfileIcons"],
+      [222, "ThreadChecklistSubtasks"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
