@@ -125,6 +125,12 @@
         "apps/web/src/jones/sidebarProfiles/**",
         "apps/web/src/components/settings/ProjectIconPickerDialog.tsx"
       ]
+    },
+    {
+      "id": "composerWorkstreamPicker",
+      "title": "Composer Workstream picker",
+      "defaultThemes": ["dark", "light"],
+      "covers": ["apps/web/src/jones/composer/*Workstream*.tsx"]
     }
   ]
 }

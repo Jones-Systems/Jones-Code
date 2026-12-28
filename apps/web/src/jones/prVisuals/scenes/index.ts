@@ -4,6 +4,7 @@
 import type { VisualScene } from "../kit/sdk";
 import { chatThreadLinks } from "./chatThreadLinks";
 import { commandPalette } from "./commandPalette";
+import { composerWorkstreamPicker } from "./composerWorkstreamPicker";
 import { dispatcherMains } from "./dispatcherMains";
 import { linkedRequests } from "./linkedRequests";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
@@ -26,6 +27,7 @@ export const SCENE_IDS = [
   "linkedRequests",
   "dispatcherMains",
   "sidebarProfileIcons",
+  "composerWorkstreamPicker",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -42,6 +44,7 @@ export const SCENES = {
   linkedRequests,
   dispatcherMains,
   sidebarProfileIcons,
+  composerWorkstreamPicker,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {
