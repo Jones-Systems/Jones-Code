@@ -58,6 +58,7 @@ function ShortcutRailsFixture({
   eligible = true,
   initialPrompt = "",
   onAccountSelect,
+  onOverlayHeightChange,
 }: {
   width: number;
   height: number;
@@ -67,6 +68,7 @@ function ShortcutRailsFixture({
   eligible?: boolean;
   initialPrompt?: string;
   onAccountSelect: ComponentProps<typeof ProviderInstanceShortcuts>["onSelect"];
+  onOverlayHeightChange?: (height: number) => void;
 }) {
   const [workspace, setWorkspace] = useState<HTMLDivElement | null>(null);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
@@ -83,6 +85,7 @@ function ShortcutRailsFixture({
     accountGroupRef,
     eligible,
     contentKey: accountCount,
+    onOverlayHeightChange,
   });
   const provider = ProviderDriverKind.make(codex ? "codex" : "opencode");
   const model = codex ? "gpt-6.2-sol" : "test-model";
@@ -507,4 +510,37 @@ it("reclaims the rail's height when accounts are hidden and measures them when t
   await screen.rerender(view(10));
   expect(band.getBoundingClientRect().height).toBe(0);
   expect(band.querySelector("button")).toBeNull();
+});
+
+it("publishes the updated composer overlay height synchronously when rails become eligible and ineligible", async () => {
+  using _effects = disableTestEffects();
+  await using screen = await render(null, { router: false });
+  const onOverlayHeightChange = vi.fn();
+  const view = (eligible: boolean) => (
+    <ShortcutRailsFixture
+      width={380}
+      height={800}
+      hero={false}
+      codex
+      accountCount={1}
+      eligible={eligible}
+      onAccountSelect={vi.fn()}
+      onOverlayHeightChange={onOverlayHeightChange}
+    />
+  );
+  await ensureViewport(380, 800);
+  await screen.rerender(view(false));
+  const overlay = screen.container.querySelector<HTMLElement>("[data-chat-composer-overlay]")!;
+  const collapsedHeight = overlay.getBoundingClientRect().height;
+  expect(onOverlayHeightChange).not.toHaveBeenCalled();
+
+  await screen.rerender(view(true));
+  const expandedHeight = overlay.getBoundingClientRect().height;
+  expect(expandedHeight).toBeGreaterThan(collapsedHeight);
+  expect(onOverlayHeightChange).toHaveBeenCalledExactlyOnceWith(expandedHeight);
+
+  onOverlayHeightChange.mockClear();
+  await screen.rerender(view(false));
+  expect(overlay.getBoundingClientRect().height).toBe(collapsedHeight);
+  expect(onOverlayHeightChange).toHaveBeenCalledExactlyOnceWith(collapsedHeight);
 });
