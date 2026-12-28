@@ -1,11 +1,17 @@
 /* oxlint-disable t3code/no-untranslated-copy -- test-only button text */
 import { RouterContextProvider } from "@tanstack/react-router";
-import type { DesktopSuperwhisperBridge } from "@t3tools/contracts/jones/superwhisper";
+import type {
+  DesktopSuperwhisperBridge,
+  SuperwhisperQuestionTarget,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { useState, type ReactNode } from "react";
 import { expect, vi } from "vite-plus/test";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { AttentionNotificationDock } from "~/jones/attentionNotifications/AttentionNotificationDock";
+import { AttentionPanelWindow } from "~/jones/attentionNotifications/AttentionPanelWindow";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import * as fake from "../../../test/fakeEnvironment";
 import { act, render, stubGlobal } from "../../../test/render";
@@ -46,6 +52,17 @@ export function interruptedThread(): FakeThread {
 export const single = (index: number) => makeQuestion(index);
 export const multi = (index: number) => makeQuestion(index, { multiSelect: true });
 
+export const questionTarget = (
+  thread: FakeThread,
+  questionId: string,
+): SuperwhisperQuestionTarget => ({
+  kind: "question",
+  environmentId: fake.ENVIRONMENT_ID,
+  threadId: thread.id,
+  requestId: thread.runtimeRequests![0]!.id,
+  questionId,
+});
+
 export const text = (shown: string | RegExp) => page.getByText(shown);
 export const button = (name: string | RegExp) => page.getByRole("button", { name });
 export const option = (name: string) => button(new RegExp(`Option ${name}`));
@@ -66,6 +83,43 @@ export const holdEnter = () => keys("{Enter>20/}");
 export const inComposer = () => click(composer());
 export const inAnswer = () => click(answerField());
 export const onMessages: Go = ({ thread }) => click(messages(thread));
+
+export function dockAnswer(doc = document) {
+  return vi.waitFor(() => {
+    const field = doc.querySelector<HTMLTextAreaElement>('[data-slot="attention-dock"] textarea');
+    expect(field).not.toBeNull();
+    return field!;
+  });
+}
+
+/** Mounts the real dock since the fake connection does not advertise pending requests in its shells. */
+export async function showQuestionDock(app: App, thread: FakeThread, poppedOut = false) {
+  const entry = {
+    kind: "input",
+    key: thread.id,
+    environmentId: fake.ENVIRONMENT_ID,
+    threadId: thread.id,
+    requestId: thread.runtimeRequests![0]!.id,
+    title: thread.title,
+    projectId: null,
+    waitingSince: null,
+  } as const;
+  await app.show(
+    <AppAtomRegistryProvider>
+      <AttentionPanelWindow active={poppedOut}>
+        {(layout) => (
+          <AttentionNotificationDock
+            entries={[entry]}
+            layout={poppedOut ? layout : "floating"}
+            surface={poppedOut ? "popout" : "dock"}
+            onOpenThread={() => {}}
+            onHide={() => {}}
+          />
+        )}
+      </AttentionPanelWindow>
+    </AppAtomRegistryProvider>,
+  );
+}
 /** In the empty message box of an interrupted thread, where Enter resumes it. */
 export async function atResume() {
   await visible(button("Resume thread"));
@@ -100,7 +154,7 @@ export const state = () => ({
 /** Enter, pressed twice, records for `arms` alone or shows one `notice`, and does nothing else. */
 export async function expectEnter(
   app: App,
-  arms: ReadonlyArray<string>,
+  arms: ReadonlyArray<string | SuperwhisperTarget>,
   { notice, press = pressEnter }: { notice?: string | RegExp; press?: () => Promise<void> } = {},
 ) {
   const before = state();
@@ -155,10 +209,11 @@ export async function startApp(
   return { ...desktop, router, [Symbol.asyncDispose]: () => resources.disposeAsync() };
 }
 
-/** The whole app on the first thread, on a desktop with the recorder. */
+/** The whole app on a desktop with the recorder. */
 export async function openRecording(
   threads: readonly [FakeThread, ...ReadonlyArray<FakeThread>],
   detect: Detect | null = recording(),
+  initialPath = path(threads[0].id),
 ) {
   await using stack = new AsyncDisposableStack();
   const [thread] = threads;
@@ -167,11 +222,11 @@ export async function openRecording(
   bridge.arm.mockImplementation(async ({ target }) => armFixture(target, `${thread.id}-${++arms}`));
   useSuperwhisperStore.getState().resetForTests();
   stack.defer(() => useSuperwhisperStore.getState().resetForTests());
-  const { router } = stack.use(await openThreads(threads));
+  const { router } = stack.use(await openThreads(threads, undefined, initialPath));
   // Added once the app is up, since a desktop shell provides far more than the recorder.
   stack.use(desktopShell({ ...bridge, ...(detect ? { detectRecording: detect } : {}) }));
   await act(() => useSuperwhisperStore.setState({ supported: true, questionTargets: true }));
-  await visible(messages(thread));
+  if (initialPath === path(thread.id)) await visible(messages(thread));
   const target = (id: string) => ({
     kind: id.startsWith("q-") ? "question" : "thread",
     environmentId: fake.ENVIRONMENT_ID,
@@ -204,10 +259,12 @@ export async function openRecording(
       await act(() => router.navigate({ to: path(next.id) }));
       await visible(messages(next));
     },
-    /** The captures so far: "thread" or a question's id for the first thread, or another's id. */
-    armed: (...ids: ReadonlyArray<string>) =>
+    /** All captures, including the full target when a question belongs to another thread. */
+    armed: (...ids: ReadonlyArray<string | SuperwhisperTarget>) =>
       vi.waitFor(() =>
-        expect(bridge.arm.mock.calls.map(([call]) => call.target)).toEqual(ids.map(target)),
+        expect(bridge.arm.mock.calls.map(([call]) => call.target)).toEqual(
+          ids.map((id) => (typeof id === "string" ? target(id) : id)),
+        ),
       ),
     [Symbol.asyncDispose]: () => resources.disposeAsync(),
   };
