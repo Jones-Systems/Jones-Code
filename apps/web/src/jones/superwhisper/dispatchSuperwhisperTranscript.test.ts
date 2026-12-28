@@ -4,6 +4,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { AnyRouter } from "@tanstack/react-router";
 import {
+  MessageId,
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
@@ -414,6 +415,102 @@ it("preserves edits made while the draft checkout is pending without sending the
   expect(prepareTurnAttachments).not.toHaveBeenCalled();
   expect(options.sendTurn).not.toHaveBeenCalled();
   expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
+
+it.each(["during preparation", "at dispatch", "with an edited transcript"] as const)(
+  "stays quiet when the owner sends the draft themselves %s",
+  async (moment) => {
+    const { store, draftId, target, threadId } = newDraft();
+    const ref = scopeThreadRef(localId, threadId);
+    const options = createOptions();
+    const delivery = {
+      ...deliveryFixture(target, `hand-sent-${moment}`),
+      folderId: `hand-sent-${moment}`,
+    };
+    const handId = MessageId.make(`by-hand-${moment}`);
+    const ownId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+    const message = (id: MessageId, text: string) => ({
+      id,
+      role: "user" as const,
+      text,
+      runId: null,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    });
+    const sendByHand = () => {
+      const text = moment === "with an edited transcript" ? "Edited first" : delivery.text;
+      const key = pendingSends.admit(localId, threadId, message(handId, text));
+      store.markDraftThreadPromoting(draftId, ref);
+      store.clearComposerContent(draftId);
+      store.finalizePromotedDraftThread(draftId);
+      // The thread can show the message, which drops the entry, before preparation ends.
+      pendingSends.dismiss(key);
+    };
+    if (moment === "at dispatch") {
+      options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+        pendingSends.admit(localId, threadId, message(ownId, delivery.text));
+        sendByHand();
+        await expect(
+          beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]),
+        ).rejects.toThrow();
+        pendingSends.failBeforeDispatch(localId, threadId, ownId);
+        return AsyncResult.failure(
+          Cause.fail(new OrchestrationDispatchCommandError({ message: "The draft changed" })),
+        );
+      });
+    } else {
+      vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+        sendByHand();
+        return [];
+      });
+    }
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(toastManager.add).not.toHaveBeenCalled();
+    expect(options.sendTurn).toHaveBeenCalledTimes(moment === "at dispatch" ? 1 : 0);
+    expect(pendingSends.get(localId, threadId, ownId)).toBeUndefined();
+    expect(store.getComposerDraft(ref)?.prompt ?? "").toBe("");
+    expect(
+      useSuperwhisperStore.getState().isDuplicateAutoSentFolder(delivery.folderId, "again"),
+    ).toBe(true);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+  },
+);
+
+it("still reports a failed send when an unrelated message leaves the transcript in the draft", async () => {
+  const { store, draftId, target, threadId } = newDraft();
+  const options = createOptions();
+  const delivery = deliveryFixture(target, "unrelated-send");
+  vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+    const id = MessageId.make("unrelated");
+    const key = pendingSends.admit(localId, threadId, {
+      id,
+      role: "user",
+      text: "Something else",
+      runId: null,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    });
+    pendingSends.dismiss(key);
+    throw new Error("Upload failed");
+  });
+  await dispatchSuperwhisperTranscript(delivery, options);
+  expect(vi.mocked(toastManager.add).mock.calls.at(-1)?.[0]?.type).toBe("error");
+  expect(store.getComposerDraft(draftId)?.prompt).toBe(delivery.text);
+});
+
+it("checks for a repository without waiting for the remote", async () => {
+  const { store, draftId, target } = newDraft();
+  store.setDraftThreadContext(draftId, { envMode: "worktree", branch: "main" });
+  await dispatchSuperwhisperTranscript(deliveryFixture(target, "local-status"), createOptions());
+  expect(runAtomCommand).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.anything(),
+    expect.objectContaining({ input: expect.objectContaining({ localOnly: true }) }),
+    expect.anything(),
+  );
 });
 
 it("rolls back only the transcript when cancelled during preparation", async () => {
