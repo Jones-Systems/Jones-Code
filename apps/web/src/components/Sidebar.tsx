@@ -974,6 +974,7 @@ function useSidebarThreads(input: {
   return {
     ...selected,
     rosterFor,
+    allProfilesSummaryThreads: summaries(null),
     recentView,
     delegatedUnderParent,
     threads,
@@ -1892,6 +1893,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     snoozeNow,
     searchableThreads,
     workstreamSummaryThreads,
+    allProfilesSummaryThreads,
     readWorkstreamPlacementThreads,
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
@@ -3408,12 +3410,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadByKey,
           operableEnvironments,
         }).activeKeysById,
-        // Filters limit writes. The order roster also includes fixed siblings outside those filters.
+        // Project and environment filters limit writes. The selected profile and the status filter
+        // are only views: the siblings they hide still move aside, keeping their order.
         reorderableKeys:
           neighbor === null || workingShelfEnabled
             ? activeReorderableThreadKeys
             : resolveSidebarReorderableThreadKeys({
-                threads: workstreamSummaryThreads,
+                threads: allProfilesSummaryThreads,
                 serverConfigs,
                 connectedEnvironmentIds,
               }).activeReorderableThreadKeys,
