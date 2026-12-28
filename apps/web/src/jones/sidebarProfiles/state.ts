@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   createSidebarProfilesController,
   createSidebarProfilesRpcTransport,
+  resolveWorkstreamProfiles,
   type SidebarProfilesConnection,
   type SidebarProfilesState,
 } from "@t3tools/client-runtime/jones/sidebarProfiles";
@@ -18,6 +19,7 @@ import {
   type DraftId,
 } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { personalWorkstreamsController } from "../../state/workstreamsPersonal";
 import { randomUUID, writerOrigin } from "../workstreams/writerIdentity";
 
 export const SELECTED_SIDEBAR_PROFILE_KEY = "jones:sidebar:profile";
@@ -98,11 +100,18 @@ const activeSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
   return get(sidebarProfilesController.state).profiles.find((profile) => profile.id === id) ?? null;
 }).pipe(Atom.keepAlive);
 
+const resolvedSidebarProfilesAtom = Atom.make((get) =>
+  resolveWorkstreamProfiles(
+    get(sidebarProfilesController.state),
+    get(personalWorkstreamsController.state).workstreams,
+  ),
+);
+
 export const readSidebarProfiles = (): SidebarProfilesState =>
-  appAtomRegistry.get(sidebarProfilesController.state);
+  appAtomRegistry.get(resolvedSidebarProfilesAtom);
 export const readActiveSidebarProfile = (): SidebarProfile | null =>
   appAtomRegistry.get(activeSidebarProfileAtom);
-export const useSidebarProfiles = () => useAtomValue(sidebarProfilesController.state);
+export const useSidebarProfiles = () => useAtomValue(resolvedSidebarProfilesAtom);
 export const useActiveSidebarProfile = () => useAtomValue(activeSidebarProfileAtom);
 
 /** The profile the sidebar around the lists still renders for, while a prepared list slides in. */

@@ -67,6 +67,11 @@ import { NewWorkstreamProfilePicker } from "../../jones/sidebarProfiles/NewWorks
 import { useNewWorkstreamProfile } from "../../jones/sidebarProfiles/useNewWorkstreamProfile";
 import { createWorkstreamsIn } from "../../jones/sidebarProfiles/workstreamMembership";
 import { WorkstreamProfileMenu } from "../../jones/sidebarProfiles/WorkstreamProfileMenu";
+import { WorkstreamProfileDisclosure } from "../../jones/sidebarProfiles/WorkstreamProfileDisclosure";
+import type {
+  AllWorkstreamProfiles,
+  WorkstreamProfileGroup,
+} from "../../jones/sidebarProfiles/useAllWorkstreamProfiles";
 import { ClosedWorkstreams } from "../../jones/workstreams/ClosedWorkstreams";
 import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
 import * as Schema from "effect/Schema";
@@ -266,7 +271,7 @@ export function WorkstreamCreateForm({
         setPending(true);
         onPendingChange(true);
         try {
-          const result = await createWorkstreamsIn(controller, () => profile.profileId, {
+          const result = await createWorkstreamsIn(controller, () => profile.membershipProfileId, {
             announceHidden: true,
           }).create({
             name: name.trim(),
@@ -375,6 +380,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
   retainedThreadKey,
   onMinimize,
   snoozedIds,
+  reorderIds,
   sharedFilter,
   onShowRecent,
   gutter,
@@ -389,6 +395,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
   retainedThreadKey: string | null;
   onMinimize: (arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>) => void;
   snoozedIds: ReadonlySet<string>;
+  reorderIds?: readonly string[] | undefined;
   sharedFilter: PersonalStatusFilter | null;
   onShowRecent?: (() => void) | undefined;
   gutter?: WorkstreamGroupGutter | undefined;
@@ -491,9 +498,11 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
         setPending(false);
       });
   };
-  const openWorkstreams = openPersonalWorkstreams(state).filter(
-    (entry) => !snoozedIds.has(entry.id),
-  );
+  const orderedIds =
+    reorderIds ??
+    openPersonalWorkstreams(state)
+      .filter((entry) => !snoozedIds.has(entry.id))
+      .map((entry) => entry.id);
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const snoozeEnvironmentId = state.environments.find(
@@ -543,7 +552,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
       if (!gutter) threadWindow.setExpanded(threadWindow.expanded);
     };
   };
-  const index = openWorkstreams.findIndex((entry) => entry.id === item.id);
+  const index = orderedIds.indexOf(item.id);
   return (
     <section
       ref={sectionRef}
@@ -822,8 +831,8 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
                 onClick={() =>
                   void run(async () => {
                     const result = await controller.reorder(item.id, {
-                      afterId: openWorkstreams[index - 1]!.id,
-                      beforeId: openWorkstreams[index - 2]?.id ?? null,
+                      afterId: orderedIds[index - 1]!,
+                      beforeId: orderedIds[index - 2] ?? null,
                     });
                     return result.ok ? { ok: true, value: undefined } : result;
                   })
@@ -832,12 +841,12 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
                 <ArrowUpIcon aria-hidden /> Move up
               </MenuItem>
               <MenuItem
-                disabled={!canEdit || pending || index === openWorkstreams.length - 1}
+                disabled={!canEdit || pending || index === orderedIds.length - 1}
                 onClick={() =>
                   void run(async () => {
                     const result = await controller.reorder(item.id, {
-                      beforeId: openWorkstreams[index + 1]!.id,
-                      afterId: openWorkstreams[index + 2]?.id ?? null,
+                      beforeId: orderedIds[index + 1]!,
+                      afterId: orderedIds[index + 2] ?? null,
                     });
                     return result.ok ? { ok: true, value: undefined } : result;
                   })
@@ -936,6 +945,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   onShowRecent,
   dropTargetId,
   snoozedIds = new Set<string>(),
+  profileWorkstreams,
 }: {
   controller: PersonalWorkstreamsController;
   interactive?: boolean;
@@ -947,6 +957,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   dropTargetId?: string | null | undefined;
   /** Not listed here: snoozed, or outside the selected sidebar profile. */
   snoozedIds?: ReadonlySet<string>;
+  profileWorkstreams?: AllWorkstreamProfiles | undefined;
   onOpenHistoryThread?: ((thread: PersonalThreadRef) => void) | undefined;
   renderMembers: (id: string | null, members: readonly T[], collapsed: boolean) => ReactNode;
   membersByGroup: ReadonlyMap<string | null, readonly T[]>;
@@ -982,8 +993,9 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
     false,
     collapsedSchema,
   );
-  useRegisterNamedWorkstreamsReveal(() => {
+  useRegisterNamedWorkstreamsReveal((workstreamId) => {
     setNamedHidden(false);
+    profileWorkstreams?.reveal(workstreamId);
   }, interactive);
   const gt = useGT();
   const namedGroupsId = useId();
@@ -1006,6 +1018,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       const memberIndex = members.findIndex(matchesThread);
       if (memberIndex === -1) continue;
       if (namedHidden) setNamedHidden(false);
+      profileWorkstreams?.reveal(item.id);
       const collapsedKey = personalGroupCollapsedKey(item.id);
       if (readLocalStorageValue(collapsedKey, false, collapsedSchema)) {
         writeLocalStorageValue(collapsedKey, false, false, collapsedSchema);
@@ -1019,6 +1032,11 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   }, interactive);
   const automaticColors = personalWorkstreamAutomaticColors(allOpenWorkstreams);
   const namedIds = openWorkstreams.map((entry) => entry.id);
+  const groupsByWorkstreamId = new Map(
+    profileWorkstreams?.groups.flatMap((group) =>
+      group.workstreamIds.map((id) => [id, group] as const),
+    ),
+  );
   const dismissRoutedPeeks = (
     ids: readonly string[],
     arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>,
@@ -1074,20 +1092,27 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   const destination = (target: HTMLElement, targetId: string, y: number) => {
     const source = draggedRef.current;
     if (!source || !state.canCreate || reorderPending.current) return null;
-    const sourceIndex = openWorkstreams.findIndex((entry) => entry.id === source);
+    const profileGroup = groupsByWorkstreamId.get(targetId);
+    if (profileWorkstreams && (profileGroup === undefined || !profileGroup.expanded)) return null;
+    const ids = profileGroup?.workstreamIds ?? namedIds;
+    const sourceIndex = ids.indexOf(source);
     if (sourceIndex < 0) return null;
-    const others = openWorkstreams.filter((entry) => entry.id !== source);
+    const others = ids.filter((id) => id !== source);
     if (targetId === source) return null;
     const header = target.querySelector("[data-workstream-header]");
     if (!header) return null;
     // Rows can make a group very tall. Header halves must remain reachable
     // drop targets in both directions regardless of the group's member count.
     const rect = header.getBoundingClientRect();
-    const index = others.findIndex((entry) => entry.id === targetId);
+    const index = others.indexOf(targetId);
     if (index < 0) return null;
     const slot = index + (y >= rect.top + rect.height / 2 ? 1 : 0);
     if (slot === sourceIndex) return null;
-    return { beforeId: others[slot - 1]?.id ?? null, afterId: others[slot]?.id ?? null };
+    return {
+      beforeId: others[slot - 1] ?? null,
+      afterId: others[slot] ?? null,
+      profileId: profileGroup?.profile.id ?? null,
+    };
   };
   const updateScrolledInsertion = useEffectEvent(({ x, y }: { x: number; y: number }) => {
     const slot = containerRef.current?.ownerDocument
@@ -1166,7 +1191,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
     if (!next) return;
     reorderPending.current = true;
     void Promise.resolve()
-      .then(() => controller.reorder(source, next))
+      .then(() => controller.reorder(source, { beforeId: next.beforeId, afterId: next.afterId }))
       .then((result) => {
         if (!result.ok) showPersonalFailure(result.failure);
       })
@@ -1221,6 +1246,65 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
         setDeletePending(false);
       });
   };
+  const openWorkstreamsById = new Map(openWorkstreams.map((item) => [item.id, item]));
+  const renderWorkstream = (item: PersonalWorkstreamView, group?: WorkstreamProfileGroup) => (
+    <div
+      key={item.id}
+      data-workstream-group-slot={item.id}
+      className="relative py-1 [content-visibility:auto]"
+      style={{
+        containIntrinsicBlockSize: `auto ${34 + 76 * Math.min(membersByGroup.get(item.id)?.length ?? 0, 5)}px`,
+      }}
+      onDragOver={(event) => dragOver(event, item.id)}
+      onDrop={(event) => drop(event, item.id)}
+    >
+      <WorkstreamInsertionLine
+        store={insertion}
+        afterId={item.id}
+        profileId={group?.profile.id ?? null}
+      />
+      <SidebarWorkstream
+        renderMembers={renderMembers}
+        item={item}
+        automaticColor={automaticColors.get(item.id)}
+        nameIconProjects={nameIconProjects}
+        newThreadAction={newThreadAction?.(item)}
+        controller={controller}
+        summary={summaries?.get(item.id) ?? emptySummary}
+        rosterTotal={rosterTotals?.get(item.id) ?? summaries?.get(item.id)?.total ?? 0}
+        members={membersByGroup.get(item.id) ?? []}
+        retainedThreadKey={retainedPeek?.workstreamId === item.id ? retainedPeek.threadKey : null}
+        onMinimize={(arrivals) => dismissRoutedPeeks([item.id], arrivals)}
+        snoozedIds={snoozedIds}
+        reorderIds={group?.workstreamIds}
+        sharedFilter={sharedStatus.filter}
+        onShowRecent={onShowRecent}
+        dragging={draggedId === item.id}
+        dropTarget={dropTargetId === item.id}
+        confirmingDelete={deleteTarget?.id === item.id}
+        onDeleteRequested={() => {
+          removedRef.current = false;
+          setDeleteTarget({ id: item.id, name: item.name });
+        }}
+        onDragStart={(event) => {
+          if (
+            event.target instanceof Element &&
+            event.target.closest("[data-workstream-header-control]")
+          ) {
+            event.preventDefault();
+            return;
+          }
+          startWorkstreamReferenceDrag(event, item.id, {
+            id: item.id,
+            name: item.name,
+          });
+          draggedRef.current = item.id;
+          setDraggedId(item.id);
+          insertion.set(null);
+        }}
+      />
+    </div>
+  );
   return (
     <div
       ref={containerRef}
@@ -1342,64 +1426,31 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       </div>
       {/* The container stays mounted so the disclosure's aria-controls always resolves. */}
       <div id={namedGroupsId} hidden={namedHidden} className="relative">
-        {!namedHidden
-          ? openWorkstreams.map((item) => (
-              <div
-                key={item.id}
-                data-workstream-group-slot={item.id}
-                className="relative py-1 [content-visibility:auto]"
-                style={{
-                  containIntrinsicBlockSize: `auto ${34 + 76 * Math.min(membersByGroup.get(item.id)?.length ?? 0, 5)}px`,
-                }}
-                onDragOver={(event) => dragOver(event, item.id)}
-                onDrop={(event) => drop(event, item.id)}
+        {!namedHidden &&
+          (profileWorkstreams === undefined ? (
+            <>
+              {openWorkstreams.map((item) => renderWorkstream(item))}
+              <WorkstreamInsertionLine store={insertion} afterId={null} />
+            </>
+          ) : (
+            profileWorkstreams.groups.map((group) => (
+              <WorkstreamProfileDisclosure
+                key={group.profile.id}
+                group={group}
+                onToggle={profileWorkstreams.toggle}
               >
-                <WorkstreamInsertionLine store={insertion} afterId={item.id} />
-                <SidebarWorkstream
-                  renderMembers={renderMembers}
-                  item={item}
-                  automaticColor={automaticColors.get(item.id)}
-                  nameIconProjects={nameIconProjects}
-                  newThreadAction={newThreadAction?.(item)}
-                  controller={controller}
-                  summary={summaries?.get(item.id) ?? emptySummary}
-                  rosterTotal={rosterTotals?.get(item.id) ?? summaries?.get(item.id)?.total ?? 0}
-                  members={membersByGroup.get(item.id) ?? []}
-                  retainedThreadKey={
-                    retainedPeek?.workstreamId === item.id ? retainedPeek.threadKey : null
-                  }
-                  onMinimize={(arrivals) => dismissRoutedPeeks([item.id], arrivals)}
-                  snoozedIds={snoozedIds}
-                  sharedFilter={sharedStatus.filter}
-                  onShowRecent={onShowRecent}
-                  dragging={draggedId === item.id}
-                  dropTarget={dropTargetId === item.id}
-                  confirmingDelete={deleteTarget?.id === item.id}
-                  onDeleteRequested={() => {
-                    removedRef.current = false;
-                    setDeleteTarget({ id: item.id, name: item.name });
-                  }}
-                  onDragStart={(event) => {
-                    if (
-                      event.target instanceof Element &&
-                      event.target.closest("[data-workstream-header-control]")
-                    ) {
-                      event.preventDefault();
-                      return;
-                    }
-                    startWorkstreamReferenceDrag(event, item.id, {
-                      id: item.id,
-                      name: item.name,
-                    });
-                    draggedRef.current = item.id;
-                    setDraggedId(item.id);
-                    insertion.set(null);
-                  }}
+                {group.workstreamIds.map((id) => {
+                  const item = openWorkstreamsById.get(id);
+                  return item === undefined ? null : renderWorkstream(item, group);
+                })}
+                <WorkstreamInsertionLine
+                  store={insertion}
+                  afterId={null}
+                  profileId={group.profile.id}
                 />
-              </div>
+              </WorkstreamProfileDisclosure>
             ))
-          : null}
-        <WorkstreamInsertionLine store={insertion} afterId={null} />
+          ))}
       </div>
       <ClosedWorkstreams
         controller={controller}

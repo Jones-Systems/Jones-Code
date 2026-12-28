@@ -11,9 +11,32 @@ export interface SidebarProfilesState {
   readonly canEditIcons: boolean;
   /** Live profiles, left to right. */
   readonly profiles: readonly SidebarProfile[];
-  /** Only memberships in live profiles. */
+  /** Live memberships, including the display fallback for Workstreams without one. */
   readonly profileIdByWorkstreamId: ReadonlyMap<string, string>;
   readonly profileIdByThreadKey: ReadonlyMap<string, string>;
+}
+
+/** The first live Other in display order, or the last live profile. */
+export function workstreamFallbackProfileId(profiles: readonly SidebarProfile[]): string | null {
+  return (
+    profiles.find((profile) => profile.name.trim().toLowerCase() === "other")?.id ??
+    profiles.at(-1)?.id ??
+    null
+  );
+}
+
+/** Adds display ownership without changing any membership that can be synced or saved. */
+export function resolveWorkstreamProfiles(
+  state: SidebarProfilesState,
+  workstreams: readonly { readonly id: string }[],
+): SidebarProfilesState {
+  const fallback = workstreamFallbackProfileId(state.profiles);
+  if (fallback === null) return state;
+  const profileIdByWorkstreamId = new Map(state.profileIdByWorkstreamId);
+  for (const { id } of workstreams) {
+    if (!profileIdByWorkstreamId.has(id)) profileIdByWorkstreamId.set(id, fallback);
+  }
+  return { ...state, profileIdByWorkstreamId };
 }
 
 /** The Workstream holding a thread, including a closed one whose group is not listed. */

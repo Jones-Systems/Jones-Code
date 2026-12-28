@@ -1399,7 +1399,7 @@
         "apps/web/src/components/HistorySwipeNavigation.browser.test.tsx",
         "apps/web/src/hooks/useHandleNewThread.test.ts"
       ],
-      "scope": "Server-owned sidebar profiles group Workstreams and unassigned threads. Profile icons and explicit clears use sparse Jones storage and converge independently of edits made by version 1 peers. The editor reuses the shared project picker with color and monogram controls omitted. Browser coverage exercises icon choice, keyboard focus, cancellation and the first-letter fallback."
+      "scope": "Server-owned sidebar profiles group Workstreams and unassigned threads. Profile icons and explicit clears use sparse Jones storage and converge independently of edits made by version 1 peers. The shared client resolves unfiled Workstreams to a live fallback. In All, the web sidebar groups Workstreams by profile with local disclosure state. The app browser tests cover profile editing, navigation, filtering, ordering, and moving Workstreams."
     },
     {
       "id": "environment-sidebar-filters",

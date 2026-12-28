@@ -9,6 +9,7 @@ import { linkedRequests } from "./linkedRequests";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { settingsAppearance } from "./settingsAppearance";
 import { settingsStorage } from "./settingsStorage";
+import { sidebarAllWorkstreams } from "./sidebarAllWorkstreams";
 import { sidebarProfileIcons } from "./sidebarProfileIcons";
 import { sidebarWorkspace } from "./sidebarWorkspace";
 import { threadDetailsSideChat } from "./threadDetailsSideChat";
@@ -26,6 +27,7 @@ export const SCENE_IDS = [
   "linkedRequests",
   "dispatcherMains",
   "sidebarProfileIcons",
+  "sidebarAllWorkstreams",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -42,6 +44,7 @@ export const SCENES = {
   linkedRequests,
   dispatcherMains,
   sidebarProfileIcons,
+  sidebarAllWorkstreams,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {

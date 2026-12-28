@@ -118,6 +118,15 @@
       ]
     },
     {
+      "id": "sidebarAllWorkstreams",
+      "title": "All Workstreams by profile",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/jones/sidebarProfiles/WorkstreamProfileDisclosure.tsx",
+        "apps/web/src/jones/sidebarProfiles/useAllWorkstreamProfiles.ts"
+      ]
+    },
+    {
       "id": "sidebarProfileIcons",
       "title": "Sidebar profile icons",
       "defaultThemes": ["dark", "light"],
