@@ -183,7 +183,7 @@ import {
   MCP_APP_OUTPUT_KEY,
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
-import { AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
+import { AgentScope, AgentScopeStopError, createScopeStopper } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
@@ -1067,6 +1067,7 @@ export class ClaudeAppendSystemPromptMissingValueError extends Schema.TaggedErro
   }
 }
 
+const isAgentScopeStopError = Schema.is(AgentScopeStopError);
 const isClaudeAgentSdkQueryRunnerError = Schema.is(ClaudeAgentSdkQueryRunnerError);
 
 const isClaudeConversationNotFound = (cause: Cause.Cause<unknown>) => {
@@ -1823,7 +1824,11 @@ export interface ClaudeAgentSdkBindings {
 
 export const makeClaudeQueryRunner = (
   sdk: ClaudeAgentSdkBindings = {},
-): Effect.Effect<ClaudeAgentSdkQueryRunnerShape, never, ClaudeQueryRunnerLayerEnv> => {
+): Effect.Effect<
+  ClaudeAgentSdkQueryRunnerShape,
+  never,
+  ClaudeQueryRunnerLayerEnv | Scope.Scope
+> => {
   const sdkQuery = sdk.query ?? query;
   return Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
@@ -1837,6 +1842,7 @@ export const makeClaudeQueryRunner = (
       yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
     );
     const catalogDirectory = state && path.join(state.stateDir, "mcp-catalogs");
+    const runnerScope = yield* Effect.scope;
     const agentScope = yield* AgentScope;
     const providerProcesses = yield* ProviderProcesses.ProviderProcesses;
     const platform = yield* HostProcess.Platform;
@@ -1996,6 +2002,7 @@ export const makeClaudeQueryRunner = (
     };
 
     /** Closed CLIs by session. Until it has exited, a CLI can still write its transcript. */
+    const closingTrees = new Map<string, ClaudeAgentSdkQuerySession["termination"]>();
     const closing = new Map<string, Promise<void>>();
     const noteClosing = (sessionId: string, exit: Promise<void>) => {
       closing.set(sessionId, exit);
@@ -2003,8 +2010,20 @@ export const makeClaudeQueryRunner = (
     };
 
     // The open span below is the tracing boundary for both attempts.
-    const openQuery = Effect.fnUntraced(function* (input: ClaudeAgentSdkQueryOpenInput) {
+    const openAttempt = Effect.fnUntraced(function* (
+      input: ClaudeAgentSdkQueryOpenInput,
+      capture: NonNullable<ClaudeAgentSdkQueryOpenInput["onWriter"]>,
+    ) {
       let sessionId = input.options.resume ?? input.options.sessionId ?? "";
+      // A timeout only ends this open. Leave the captured barrier for every later retry.
+      const priorTree = closingTrees.get(sessionId);
+      if (priorTree !== undefined) {
+        capture(priorTree);
+        yield* priorTree.pipe(
+          Effect.timeout("10 seconds"),
+          Effect.mapError((cause) => queryRunnerError(cause, "termination")),
+        );
+      }
       const lastExit = closing.get(sessionId);
       if (lastExit !== undefined) {
         const exit = yield* Effect.promise(() => lastExit).pipe(Effect.timeoutOption("10 seconds"));
@@ -2184,13 +2203,50 @@ export const makeClaudeQueryRunner = (
         hasExited: boolean;
       }> = [];
       let knownSpawnFailures = 0;
-      let rejectedQueryRetired = false;
+      let rejectedOutcome: "not_spawned" | "retired" | "unknown" = "unknown";
       const awaitCapturedExits = Effect.suspend(() =>
         Effect.forEach(processExits, Deferred.await, {
           concurrency: "unbounded",
           discard: true,
         }),
       );
+      // A launcher can leave a detached transcript writer behind. Join the same scope stop
+      // as the exit handler, then verify this launch, once, even with several exit observers.
+      const verifyTree =
+        unit && !options.spawnClaudeCodeProcess ? (launch?.awaitEmpty ?? launch?.stop) : undefined;
+      const verification = Semaphore.makeUnsafe(1);
+      let verified = false;
+      const launcherExit = Deferred.await(spawnObserved).pipe(Effect.andThen(awaitCapturedExits));
+      const termination: ClaudeAgentSdkQuerySession["termination"] =
+        verifyTree === undefined
+          ? launcherExit
+          : Effect.gen(function* () {
+              if (verified) return;
+              yield* launcherExit;
+              yield* stopper.stop();
+              yield* verifyTree.pipe(
+                Effect.mapError((cause) => queryRunnerError(cause, "termination")),
+              );
+              verified = true;
+              if (closingTrees.get(sessionId) === proof) closingTrees.delete(sessionId);
+            }).pipe(verification.withPermits(1));
+      // A caller's budget limits only its join. The same observer stays alive for
+      // late generation cleanup, even after the session itself has started closing.
+      const observe = yield* Effect.cached(
+        termination.pipe(
+          // oxlint-disable-next-line t3code/no-unbounded-retry -- observe this captured unit until proof arrives or the runner layer closes
+          Effect.retry({
+            schedule: Schedule.spaced("5 seconds"),
+            while: (error) => isAgentScopeStopError(error.cause),
+          }),
+          Effect.interruptible,
+          Effect.forkIn(runnerScope, { startImmediately: true }),
+        ),
+      );
+      const proof = observe.pipe(Effect.flatMap(Fiber.join));
+      const retainTree = () => {
+        if (sessionId && verifyTree !== undefined && !verified) closingTrees.set(sessionId, proof);
+      };
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
       const processExited = () => capturedChildren.every((owner) => owner.hasExited);
       let processExit: Promise<void> | undefined;
@@ -2254,8 +2310,70 @@ export const makeClaudeQueryRunner = (
             )
           : [];
       const closeStdio = Effect.sync(() => stdio?.close());
+      // A failed initialization and a synchronous SDK throw can both follow a successful
+      // spawn. SDK disposal and launcher exit alone cannot authorize another transcript writer.
+      const rejectOpen = Effect.fnUntraced(function* (runtime?: ReturnType<typeof sdkQuery>) {
+        closed = true;
+        stopper.beginTeardown();
+        retainTree();
+        yield* Queue.shutdown(promptQueue);
+        const dispose =
+          runtime === undefined
+            ? Effect.void
+            : Effect.tryPromise({
+                try: () => runtime[Symbol.asyncDispose](),
+                catch: (cause) => queryRunnerError(cause, "close"),
+              });
+        if (verifyTree === undefined) {
+          // Preserve the existing launcher-only cleanup and registration retries on hosts
+          // without scope custody. This does not grant permission to transfer a live writer.
+          yield* Effect.gen(function* () {
+            for (const owner of capturedChildren) {
+              if (!owner.hasExited) owner.child.kill("SIGKILL");
+            }
+            yield* awaitCapturedExits.pipe(Effect.timeout("10 seconds"));
+          }).pipe(Effect.ensuring(dispose.pipe(Effect.orDie)), Effect.orDie);
+          if (
+            capturedChildren.length > 0 &&
+            capturedChildren.length === processExits.length &&
+            processExited()
+          )
+            rejectedOutcome = "retired";
+          return;
+        }
+        for (const owner of capturedChildren) {
+          if (!owner.hasExited)
+            yield* Effect.try({
+              try: () => owner.child.kill("SIGKILL"),
+              catch: (cause) => queryRunnerError(cause, "close"),
+            }).pipe(Effect.ignore);
+        }
+        if (processExits.length === knownSpawnFailures) {
+          yield* dispose.pipe(Effect.ignore);
+          rejectedOutcome = "not_spawned";
+          if (closingTrees.get(sessionId) === proof) closingTrees.delete(sessionId);
+          return;
+        }
+        yield* observe;
+        const disposed = yield* dispose.pipe(
+          Effect.interruptible,
+          Effect.timeout("10 seconds"),
+          Effect.result,
+        );
+        if (disposed._tag === "Failure") return;
+        const result = yield* proof.pipe(
+          Effect.interruptible,
+          Effect.timeout("10 seconds"),
+          Effect.result,
+        );
+        if (result._tag === "Success") rejectedOutcome = "retired";
+      });
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
+        // A deferred SDK callback cannot add a writer after cleanup took its snapshot.
+        if (verifyTree !== undefined && (closed || verified))
+          throw queryRunnerError("Query already closed.", "query");
         const exited = Deferred.makeUnsafe<void, ClaudeAgentSdkQueryRunnerError>();
+        capture(verifyTree === undefined ? undefined : proof);
         processExits.push(exited);
         try {
           const child = spawnProcess(spawnOptions) as ClaudeSpawnedProcess &
@@ -2471,41 +2589,14 @@ export const makeClaudeQueryRunner = (
                   },
                 });
               }),
-            ).pipe(
-              Effect.onError(() =>
-                Effect.sync(stopper.beginTeardown).pipe(
-                  Effect.andThen(Queue.shutdown(promptQueue)),
-                  // SDK disposal can return before process exit; await the owned child's exit before retrying.
-                  Effect.andThen(
-                    Effect.gen(function* () {
-                      for (const owner of capturedChildren) {
-                        if (!owner.hasExited) owner.child.kill("SIGKILL");
-                      }
-                      yield* awaitCapturedExits.pipe(Effect.timeout("10 seconds"));
-                    }),
-                  ),
-                  Effect.ensuring(
-                    Effect.tryPromise({
-                      try: () => queryRuntime[Symbol.asyncDispose](),
-                      catch: (cause) => queryRunnerError(cause, "close"),
-                    }).pipe(Effect.orDie),
-                  ),
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      rejectedQueryRetired =
-                        capturedChildren.length > 0 &&
-                        capturedChildren.length === processExits.length &&
-                        capturedChildren.every((owner) => owner.hasExited);
-                    }),
-                  ),
-                  Effect.orDie,
-                ),
-              ),
-            ),
+            ).pipe(Effect.onError(() => rejectOpen(queryRuntime))),
           ),
           Effect.onError(() => Queue.shutdown(promptQueue).pipe(Effect.andThen(closeStdio))),
         ),
       ).pipe(
+        // A synchronous throw provides no SDK handle to dispose. The captured spawn is
+        // still ours. Initialization failures already ran the same cleanup with their handle.
+        Effect.onError(() => (closed || verifyTree === undefined ? Effect.void : rejectOpen())),
         Effect.mapError(
           (error) =>
             new ClaudeAgentSdkQueryRunnerError({
@@ -2515,9 +2606,9 @@ export const makeClaudeQueryRunner = (
                 refusedLaunch ||
                 (processExits.length > 0 && processExits.length === knownSpawnFailures)
                   ? "not_spawned"
-                  : error.method === "verifyAutoAccount" && rejectedQueryRetired
-                    ? "retired"
-                    : "unknown",
+                  : verifyTree === undefined && error.method !== "verifyAutoAccount"
+                    ? "unknown"
+                    : rejectedOutcome,
             }),
         ),
       );
@@ -2525,7 +2616,9 @@ export const makeClaudeQueryRunner = (
       const failedStdio = () =>
         Array.from(routes?.values() ?? []).flatMap((route) => (route.failed() ? [route.name] : []));
       return {
-        termination: Deferred.await(spawnObserved).pipe(Effect.andThen(awaitCapturedExits)),
+        confirmsWriterTreeExit: verifyTree !== undefined,
+        // A managed generation joins the same supervised proof on every exit path.
+        termination: input.onWriter && verifyTree ? proof : termination,
         // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
         reinitializeAccount: Effect.tryPromise(() => queryRuntime.reinitialize()).pipe(
           Effect.map((init) => init.account ?? {}),
@@ -2878,7 +2971,9 @@ export const makeClaudeQueryRunner = (
           stopper.beginTeardown();
           // A Stop waits for its own CLI, and a forced Stop gives it up. The first close decides,
           // because the SDK then rejects every interrupt.
-          if (processExit && sessionId && !stopped && !closed) noteClosing(sessionId, processExit);
+          if (!closed) retainTree();
+          if (!verifyTree && processExit && sessionId && !stopped && !closed)
+            noteClosing(sessionId, processExit);
           closed = true;
           return processExited() || descendants === undefined ? Effect.void : descendants.refresh;
         }).pipe(
@@ -2935,6 +3030,12 @@ export const makeClaudeQueryRunner = (
       open: Effect.fn("ClaudeAgentSdkQueryRunner.open")(function* (
         input: ClaudeAgentSdkQueryOpenInput,
       ) {
+        let scoped = false;
+        const openQuery = (attempt: ClaudeAgentSdkQueryOpenInput) =>
+          openAttempt(attempt, (proof) => {
+            scoped = proof !== undefined;
+            input.onWriter?.(proof);
+          });
         // A fresh ID may already have a transcript, so a fresh session retries under a new ID;
         // the adapter adopts it from the init message, as it does after /clear.
         const reopen = Effect.fnUntraced(function* (retry: ClaudeAgentSdkQueryOpenInput) {
@@ -2964,11 +3065,14 @@ export const makeClaudeQueryRunner = (
         );
         return yield* openQuery(input).pipe(
           Effect.catchIf(
-            (error) => isClaudeMcpRegistrationTimeoutError(error.cause),
+            (error) =>
+              (!scoped || error.nativeOutcome !== "unknown") &&
+              isClaudeMcpRegistrationTimeoutError(error.cause),
             () =>
               reopen(input).pipe(
                 Effect.catchIf(
                   (error) =>
+                    (!scoped || error.nativeOutcome !== "unknown") &&
                     userServers.length > 0 &&
                     isClaudeMcpRegistrationTimeoutError(error.cause) &&
                     error.cause.phase === "setMcpServers",
@@ -7975,6 +8079,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ProviderEventOrigin.ProviderEventProducer
         >();
         const launchedGenerations = new Set<string>();
+        // No successful launch or captured scope means there is no whole-session proof.
+        let confirmsWriterTreeExit: boolean | undefined;
         const queryEventProducers = new Map<string, ProviderEventOrigin.ProviderEventProducer>();
         const attemptedAbandonments = new Set<string>();
         // A stream can end before its queued terminal commits. Keep successful
@@ -18280,6 +18386,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           // After MCP setup, restore the launch or resume label until Claude's first message.
           const openPhase = shouldResume ? "resume" : "launch";
           // Read right before opening so an update during startup counts too.
+          const unknownOpen = (cause?: unknown) => {
+            queryBindingUnknown = true;
+            return (queryControlUnknown ??= new ProviderControlOutcomeUnknown({
+              driver: CLAUDE_PROVIDER,
+              providerSessionId: input.providerSessionId,
+              nativeThreadId,
+              operation: "retire",
+              ...(cause === undefined ? {} : { cause }),
+            }));
+          };
+          let writerExit: ClaudeAgentSdkQuerySession["termination"] | undefined;
           const openQueryRuntime = Effect.gen(function* () {
             yield* reportStartupPhase(openPhase);
             const program = yield* readProgram;
@@ -18304,6 +18421,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               threadId: turnInput.threadId,
               providerSessionId: input.providerSessionId,
               options: queryOptions,
+              onWriter: (proof) => {
+                writerExit = proof;
+                confirmsWriterTreeExit = confirmsWriterTreeExit !== false && proof !== undefined;
+              },
               mcpSession,
               ...(canRetryMcp &&
                 stalledMcpServers.size > 0 && {
@@ -18341,33 +18462,38 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 cause.nativeOutcome === "retired"
               )
                 return cause;
-              queryBindingUnknown = true;
-              queryControlUnknown = new ProviderControlOutcomeUnknown({
-                driver: CLAUDE_PROVIDER,
-                providerSessionId: input.providerSessionId,
-                nativeThreadId,
-                operation: "retire",
-                cause,
-              });
-              return queryControlUnknown;
+              return unknownOpen(cause);
             }),
-            Effect.onInterrupt(() =>
-              Effect.sync(() => {
-                // Open may already have invoked the owned spawn callback. A
-                // cancelled caller is not evidence that no native process exists.
-                queryBindingUnknown = true;
-                queryControlUnknown ??= new ProviderControlOutcomeUnknown({
-                  driver: CLAUDE_PROVIDER,
-                  providerSessionId: input.providerSessionId,
-                  nativeThreadId,
-                  operation: "retire",
+            // All exits join the launch captured above, even when no typed error survives.
+            Effect.onError((cause) =>
+              Effect.gen(function* () {
+                if (Cause.hasInterrupts(cause) || (writerExit && Cause.hasDies(cause)))
+                  unknownOpen();
+                if (!queryBindingUnknown)
+                  return yield* retireGeneration(runtimeGeneration).pipe(Effect.orDie);
+                const failure = queryControlUnknown;
+                if (!writerExit || !failure) return;
+                const retirement = makeClaudeQueryRetirement({
+                  deadline: yield* Clock.currentTimeMillis,
+                  close: Effect.void,
+                  termination: writerExit,
+                  drain: Effect.void,
+                  retire: retireGeneration(runtimeGeneration).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        queryRetirements.delete(retirement);
+                        if (queryControlUnknown !== failure) return;
+                        queryControlUnknown = undefined;
+                        queryBindingUnknown = false;
+                      }),
+                    ),
+                  ),
+                  failure: () => failure,
+                  fence: () => {},
                 });
+                queryRetirements.add(retirement);
+                yield* retirement.start;
               }),
-            ),
-            Effect.onError(() =>
-              queryBindingUnknown
-                ? Effect.void
-                : retireGeneration(runtimeGeneration).pipe(Effect.orDie),
             ),
             Effect.onError(() =>
               closedExistingNativeThreadId === nativeThreadId
@@ -18381,6 +18507,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : Effect.void,
             ),
           );
+          confirmsWriterTreeExit =
+            confirmsWriterTreeExit !== false && querySession.confirmsWriterTreeExit === true;
           // A new session's spawn applied this turn's title. A resume keeps the session's stored
           // title, so the last applied one stays authoritative until a turn compares again.
           if (!shouldResume) {
@@ -18407,14 +18535,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
           let unboundRetirement: ClaudeQueryRetirement | undefined;
           const retireUnboundQuery = Effect.fnUntraced(function* (cause?: unknown) {
-            queryBindingUnknown = true;
-            queryControlUnknown ??= new ProviderControlOutcomeUnknown({
-              driver: CLAUDE_PROVIDER,
-              providerSessionId: input.providerSessionId,
-              nativeThreadId,
-              operation: "retire",
-              ...(cause === undefined ? {} : { cause }),
-            });
+            unknownOpen(cause);
             unboundRetirement ??= makeClaudeQueryRetirement({
               deadline: (yield* Clock.currentTimeMillis) + STOP_CHILD_BUDGET_MS,
               close: querySession.close,
@@ -20551,7 +20672,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             result,
             () => initial,
           );
-          return { compacted, afterTokenCount, tokensAtCut, exited: query.exited };
+          return {
+            compacted,
+            afterTokenCount,
+            tokensAtCut,
+            exited: query.confirmsWriterTreeExit ? query.termination : query.exited,
+          };
         }, scopedInSession);
 
         const prepareCompaction = Effect.fn("ClaudeAdapter.prepareCompaction")(
@@ -20838,6 +20964,42 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
         );
 
+        const sessionHasPendingBackgroundWork = Effect.gen(function* () {
+          // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
+          if (
+            scheduledWakeupsByNativeThread.size > 0 ||
+            sessionCronsByNativeThread.size > 0 ||
+            heldTurnNotificationsByNativeThread.size > 0 ||
+            openAppToolCalls.size > 0
+          ) {
+            return true;
+          }
+          for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
+            if (roster.size > 0) {
+              return true;
+            }
+          }
+          for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
+            if (subagent.task.status === "running") {
+              return true;
+            }
+          }
+          const buffers = yield* Ref.get(wakeBuffers);
+          for (const entry of buffers.values()) {
+            if (
+              entry.messages.some(
+                (message) =>
+                  message.type === "user" ||
+                  message.type === "assistant" ||
+                  message.type === "result",
+              )
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
+
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId: adapterOptions.instanceId,
           driver: CLAUDE_PROVIDER,
@@ -20848,11 +21010,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           eventOriginMode: "captured",
-          events: Stream.fromEffectRepeat(Queue.take(events)),
+          // Jones: only a proven retirement reports the session stopped, and nothing follows it.
+          events: Stream.fromEffectRepeat(Queue.take(events)).pipe(
+            Stream.takeUntil(
+              (event) =>
+                event.type === "provider_session.updated" &&
+                event.providerSession.status === "stopped",
+            ),
+          ),
           awaitLateRetirement: Effect.suspend(() =>
             Effect.forEach([...queryRetirements], (query) => query.retired, { discard: true }),
           ).pipe(
-            // A launch with no retirement of its own, such as an interrupted open, proves nothing.
+            // A launch without a verifier cannot supply a late exit receipt.
             Effect.flatMap(() => (launchedGenerations.size === 0 ? Effect.void : Effect.never)),
           ),
           backgroundTasksEndWithProcess: true,
@@ -20866,45 +21035,78 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const requested = yield* Ref.get(requestedContinuations);
             return Array.from(requested.values()).every(({ retired }) => retired !== null);
           }),
-          hasPendingBackgroundWork: Effect.gen(function* () {
-            // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
-            if (
-              scheduledWakeupsByNativeThread.size > 0 ||
-              sessionCronsByNativeThread.size > 0 ||
-              heldTurnNotificationsByNativeThread.size > 0 ||
-              openAppToolCalls.size > 0
-            ) {
-              return true;
-            }
-            for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
-              if (roster.size > 0) {
-                return true;
-              }
-            }
-            for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
-              if (subagent.task.status === "running") {
-                return true;
-              }
-            }
-            const buffers = yield* Ref.get(wakeBuffers);
-            for (const entry of buffers.values()) {
-              if (
-                entry.messages.some(
-                  (message) =>
-                    message.type === "user" ||
-                    message.type === "assistant" ||
-                    message.type === "result",
-                )
-              ) {
-                return true;
-              }
-            }
-            return false;
-          }),
+          hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
           holdsSkillHooks: Ref.get(queryContext).pipe(
             Effect.map((live) => live !== null && !hasClaudeQueryEnded(live) && live.hasSkillHooks),
           ),
           hasPendingBackgroundWorkForThread,
+          // Jones: an unscoped CLI exit is not proof that a detached writer exited.
+          confirmsWriterTreeExit: () => confirmsWriterTreeExit === true && !queryBindingUnknown,
+          retireThreadForTransfer: Effect.fn("ClaudeAdapter.retireThreadForTransfer")(function* ({
+            providerThread,
+            allowProducerRetirement,
+          }) {
+            const refuse = (detail: string) =>
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail,
+              });
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            const generation = providerThread.runtimeIdentity?.runtimeGeneration;
+            const captured =
+              nativeThreadId == null ? undefined : boundQueriesByNativeThread.get(nativeThreadId);
+            const binding =
+              generation === undefined
+                ? undefined
+                : ProviderAdapter.runtimeBinding(providerThread, generation);
+            if (
+              captured === undefined ||
+              binding === undefined ||
+              captured.runtimeGeneration !== generation ||
+              captured.nativeThreadId !== nativeThreadId ||
+              captured.providerThread.id !== providerThread.id ||
+              captured.providerThread.appThreadId !== providerThread.appThreadId ||
+              providerThread.nativeThreadRef?.driver !== CLAUDE_PROVIDER ||
+              providerThread.providerSessionId !== input.providerSessionId ||
+              providerThread.providerInstanceId !== adapterOptions.instanceId
+            )
+              return yield* refuse("Cannot retire an unconfirmed captured Claude conversation.");
+            const beforeClose = (detail: string) =>
+              captured.stopping || captured.retirement !== undefined || queryBindingUnknown
+                ? refuse(detail)
+                : new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    reason: "retirement_refused_before_close",
+                    detail,
+                  });
+            if (!allowProducerRetirement || boundQueriesByNativeThread.size !== 1)
+              return yield* beforeClose("Another conversation still uses this Claude session.");
+            if (
+              (yield* Ref.get(activeTurn)) !== null ||
+              (yield* sessionHasPendingBackgroundWork) ||
+              (yield* liveProcessRunsBackgroundWork(captured))
+            )
+              return yield* beforeClose("The Claude session still has work running.");
+            if (!confirmsWriterTreeExit || queryBindingUnknown)
+              return yield* beforeClose(
+                "Cannot verify the complete Claude writer tree for this launch.",
+              );
+            // A close that outlives its budget reports failure, but its observer still completes
+            // on the real exit. Lost proof never completes, so the caller's own deadline ends it.
+            yield* closeCapturedQuery(captured).pipe(
+              Effect.catch((cause) => captured.retirement?.retired ?? Effect.fail(cause)),
+            );
+            yield* emitProviderEvent({
+              type: "provider_session.updated",
+              driver: CLAUDE_PROVIDER,
+              providerSession: {
+                ...session,
+                status: "stopped",
+                updatedAt: yield* DateTime.now,
+              },
+            });
+            return { binding, evidence: "producer_exited" as const };
+          }),
           captureRuntimeStop: Effect.fn("ClaudeAdapter.captureRuntimeStop")(
             function* (providerThread) {
               const captured = yield* Ref.get(queryContext);

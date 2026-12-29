@@ -468,6 +468,7 @@ function makeReplayQueryRunner(
     readonly retirementForQuery?: (input: ClaudeAdapter.ClaudeAgentSdkQueryOpenInput) => {
       readonly interrupt?: ClaudeAdapter.ClaudeAgentSdkQuerySession["interrupt"];
       readonly close?: ClaudeAdapter.ClaudeAgentSdkQuerySession["close"];
+      readonly confirmsWriterTreeExit?: boolean;
       readonly termination?: ClaudeAdapter.ClaudeAgentSdkQuerySession["termination"];
     };
   } = {},
@@ -836,6 +837,8 @@ function makeReplayQueryRunner(
           replayEffect(() => {
             assertNextOutboundFrame({ type: "query.background_tasks", toolUseId });
           }).pipe(Effect.as(true)),
+        // The replay has one synthetic writer and no subprocesses.
+        confirmsWriterTreeExit: retirement?.confirmsWriterTreeExit ?? true,
         termination: retirement?.termination ?? Effect.void,
         hasListeningServer: Effect.succeed(false),
         // A result looks for servers that need a sign-in; the replay reports none.

@@ -6,10 +6,12 @@ import {
   MessageId,
   ProjectId,
   type ProviderSessionId,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { revalidateProviderEventOrigin } from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
@@ -17,14 +19,17 @@ import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   CLAUDE_MODEL_SELECTION,
   MULTI_TURN_FIRST_PROMPT,
 } from "../../../testkit/fixtures/shared.ts";
+import { CLAUDE_BACKGROUND_TASK_WAKE_PROMPT } from "../../../testkit/fixtures/claude_background_task_wake/input.ts";
 import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import {
   ClaudeOrchestratorReplayHarness,
@@ -34,6 +39,7 @@ import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/Codex
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
+import { STOP_CHILD_BUDGET_MS } from "../provider/stopBudgets.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "./testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -130,7 +136,12 @@ const makeThread = Effect.fn("DeadWriterSwitch.makeThread")(function* (
     createdBy: "user",
     creationSource: "web",
   });
-  const send = (ordinal: number, text: string, modelSelection: ModelSelection) =>
+  const send = (
+    ordinal: number,
+    text: string,
+    modelSelection: ModelSelection,
+    restartRunId?: RunId,
+  ) =>
     orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`${name}:send:${ordinal}`),
@@ -139,7 +150,10 @@ const makeThread = Effect.fn("DeadWriterSwitch.makeThread")(function* (
       text,
       attachments: [],
       modelSelection,
-      dispatchMode: { type: "start_immediately" },
+      dispatchMode:
+        restartRunId === undefined
+          ? { type: "start_immediately" }
+          : { type: "restart_active", targetRunId: restartRunId },
       createdBy: "user",
       creationSource: "web",
     });
@@ -374,4 +388,462 @@ it.live(
         ),
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+/** The real Claude adapter over a recorded first turn, beside a second account that can take over. */
+const claudeAccountSwitch = Effect.fn("DeadWriterSwitch.claudeAccountSwitch")(function* (options: {
+  readonly name: string;
+  readonly fixture?: "multi_turn" | "claude_background_task_wake";
+  /** Ends the recording while the first turn still runs. */
+  readonly interrupted?: boolean;
+  readonly sharedHome?: boolean;
+  readonly crash?: Deferred.Deferred<void>;
+  readonly taskGate?: ReturnType<typeof makeProviderReplayGate>;
+  readonly retirement?: {
+    readonly confirmsWriterTreeExit?: boolean;
+    readonly close: Effect.Effect<void>;
+    readonly termination: Effect.Effect<void>;
+  };
+}) {
+  const cwd = yield* checkpointWorkspace(options.name);
+  const recorded = yield* readProviderReplayTranscript(
+    new URL(
+      `../../../testkit/fixtures/${options.fixture ?? "multi_turn"}/claude_transcript.ndjson`,
+      import.meta.url,
+    ),
+  );
+  const terminalIndex = recorded.entries.findIndex(
+    (entry) => entry.type === "emit_inbound" && entry.label === "result",
+  );
+  const terminal = recorded.entries[terminalIndex];
+  assert.ok(terminal?.type === "emit_inbound");
+  const interrupt = { type: "expect_outbound" as const, frame: { type: "query.interrupt" } };
+  const tasks = [];
+  if (options.taskGate !== undefined) {
+    const background = yield* readProviderReplayTranscript(
+      new URL(
+        "../../../testkit/fixtures/claude_background_task_wake/claude_transcript.ndjson",
+        import.meta.url,
+      ),
+    );
+    const result = terminal.frame as Record<string, unknown>;
+    for (const entry of background.entries) {
+      if (entry.type !== "emit_inbound") continue;
+      const frame = entry.frame as Record<string, unknown>;
+      const label = frame.subtype;
+      if (label === "task_started" || label === "task_updated" || label === "task_notification")
+        tasks.push({ ...entry, label, frame: { ...frame, session_id: result.session_id } });
+    }
+    // The reader pulls the next frame only after processing the notification.
+    const nextFrame = recorded.entries.find(
+      (entry) => entry.type === "emit_inbound" && entry.label === "rate_limit_event",
+    );
+    assert.ok(nextFrame?.type === "emit_inbound");
+    tasks.push({ ...nextFrame, label: "after_task" });
+  }
+  // An unsent outbound frame keeps the replayed process open until something closes it.
+  const transcript = yield* ClaudeOrchestratorReplayHarness.decodeTranscript({
+    ...recorded,
+    entries: [
+      ...recorded.entries.slice(0, terminalIndex),
+      ...(options.interrupted ? [interrupt, terminal, interrupt] : [terminal, ...tasks, interrupt]),
+    ],
+  });
+  const next = selection("next-claude-account");
+  const nextState = yield* adapterState;
+  const opened: Array<ProviderAdapter.ProviderAdapterSessionRuntime> = [];
+  const validStops: boolean[] = [];
+  const layerRegistry = Layer.effect(
+    Adapters.ProviderAdapterRegistryV2,
+    Effect.gen(function* () {
+      const claude = yield* (yield* Adapters.ProviderAdapterRegistryV2).get(
+        CLAUDE_MODEL_SELECTION.instanceId,
+      );
+      const observed: ProviderAdapter.ProviderAdapter["Service"] = {
+        ...claude,
+        openSession: (input) =>
+          claude.openSession(input).pipe(
+            Effect.tap((runtime) =>
+              Effect.sync(() => {
+                opened.push(runtime);
+                Object.assign(runtime, {
+                  events: runtime.events.pipe(
+                    Stream.interruptWhen(
+                      options.crash === undefined
+                        ? Effect.never
+                        : Deferred.await(options.crash).pipe(
+                            Effect.andThen(
+                              new ProviderAdapter.ProviderAdapterEventStreamError({
+                                driver: claude.driver,
+                                providerSessionId: input.providerSessionId,
+                                cause: "synthetic stream loss during retirement",
+                              }),
+                            ),
+                          ),
+                    ),
+                    Stream.tap((event) => {
+                      return event.type === "provider_session.updated" &&
+                        event.providerSession.status === "stopped"
+                        ? revalidateProviderEventOrigin(event, runtime).pipe(
+                            Effect.result,
+                            Effect.map((result) => {
+                              validStops.push(result._tag === "Success");
+                            }),
+                          )
+                        : Effect.void;
+                    }),
+                  ),
+                });
+              }),
+            ),
+          ),
+      };
+      const built = yield* Layer.build(
+        Adapters.layerFromAdapters(
+          [observed, standIn(nextState, next.instanceId, claude.driver)],
+          options.sharedHome
+            ? {
+                continuationKeys: {
+                  [CLAUDE_MODEL_SELECTION.instanceId]: "same-home",
+                  [next.instanceId]: "same-home",
+                },
+              }
+            : undefined,
+        ),
+      );
+      return yield* Adapters.ProviderAdapterRegistryV2.pipe(Effect.provide(built));
+    }),
+  ).pipe(
+    Layer.provide(
+      makeClaudeRestartReplayHarness(transcript, {
+        ...(options.retirement === undefined
+          ? {}
+          : { retirementForQuery: () => options.retirement! }),
+        ...(options.taskGate ? { replayGate: options.taskGate } : {}),
+      }).harness.makeProviderAdapterRegistryLayer(transcript),
+    ),
+  );
+  return {
+    cwd,
+    next,
+    nextState,
+    opened,
+    validStops,
+    layer: Harness.layerWithRegistry(
+      { name: options.name, runtimePolicyOverride: { cwd } },
+      layerRegistry,
+    ),
+  };
+});
+
+it.effect(
+  "an account switch ends the open idle Claude process before the next account starts",
+  () =>
+    Effect.gen(function* () {
+      const name = "open-claude-switch";
+      const closing = yield* Deferred.make<void>();
+      const exited = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(exited, undefined));
+      const setup = yield* claudeAccountSwitch({
+        name,
+        retirement: {
+          close: Deferred.succeed(closing, undefined).pipe(Effect.asVoid),
+          termination: Deferred.await(exited),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+        yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+        const first = yield* thread.settled(1);
+        assert.equal(first.run.status, "completed", first.errors.join("\n"));
+        const source = first.projection.providerSessions[0]!.id;
+        assert.isTrue(yield* sessions.isLive(source));
+
+        yield* thread.send(2, "continue on the other account", setup.next);
+        yield* Deferred.await(closing);
+        // Past the adapter's own close budget: running out of time is not proof of an exit.
+        yield* TestClock.adjust(STOP_CHILD_BUDGET_MS + 500);
+        assert.lengthOf((yield* Ref.get(setup.nextState)).opened, 0);
+        yield* Deferred.succeed(exited, undefined);
+
+        const second = yield* thread.settled(2);
+        assert.equal(second.run.status, "completed", second.errors.join("\n"));
+        assert.lengthOf((yield* Ref.get(setup.nextState)).started, 1);
+        assert.isFalse(yield* sessions.isLive(source));
+      }).pipe(Effect.scoped, Effect.provide(setup.layer));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live(
+  "an account switch during a Claude turn stops that turn and starts on the next account",
+  () =>
+    Effect.gen(function* () {
+      const name = "running-claude-switch";
+      const setup = yield* claudeAccountSwitch({ name, interrupted: true });
+      yield* Effect.gen(function* () {
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+        yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+        yield* thread.orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+        );
+        const running = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        yield* thread.send(2, "continue on the other account", setup.next, running.runs[0]!.id);
+        yield* thread.orchestrator.streamStoredEvents.pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.providerInstanceId === setup.next.instanceId &&
+              (event.payload.status === "completed" || event.payload.status === "failed"),
+          ),
+          Stream.runHead,
+        );
+        const after = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        assert.equal(
+          after.runs.at(-1)!.status,
+          "completed",
+          after.turnItems
+            .flatMap((item) => (item.type === "error" ? [item.failure.message] : []))
+            .join("\n"),
+        );
+        assert.lengthOf((yield* Ref.get(setup.nextState)).started, 1);
+        assert.isFalse(yield* sessions.isLive(running.providerSessions[0]!.id));
+      }).pipe(Effect.scoped, Effect.provide(setup.layer));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live.each([
+  "background work",
+  "another conversation",
+  "another process generation",
+  "no writer scope",
+] as const)("Claude refuses to retire a session with %s and leaves it running", (reason) =>
+  Effect.gen(function* () {
+    const name = `claude-retire-refused-${reason.replaceAll(" ", "-")}`;
+    const background = reason === "background work";
+    let closes = 0;
+    const setup = yield* claudeAccountSwitch({
+      name,
+      fixture: background ? "claude_background_task_wake" : "multi_turn",
+      retirement: {
+        confirmsWriterTreeExit: reason !== "no writer scope",
+        close: Effect.sync(() => void closes++),
+        termination: Effect.void,
+      },
+    });
+    yield* Effect.gen(function* () {
+      const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+      yield* thread.send(
+        1,
+        background ? CLAUDE_BACKGROUND_TASK_WAKE_PROMPT : MULTI_TURN_FIRST_PROMPT,
+        CLAUDE_MODEL_SELECTION,
+      );
+      const { projection, run, errors } = yield* thread.settled(1);
+      assert.equal(run.status, "completed", errors.join("\n"));
+      const writer = projection.providerThreads.find((row) => row.id === run.providerThreadId)!;
+      const refused = yield* setup.opened[0]!.retireThreadForTransfer!({
+        providerThread:
+          reason === "another process generation"
+            ? {
+                ...writer,
+                runtimeIdentity: { ...writer.runtimeIdentity!, runtimeGeneration: "replaced" },
+              }
+            : writer,
+        allowProducerRetirement: reason !== "another conversation",
+      }).pipe(Effect.flip);
+      assert.include(
+        refused.message + String("detail" in refused ? refused.detail : ""),
+        background
+          ? "still has work running"
+          : reason === "another conversation"
+            ? "Another conversation"
+            : reason === "no writer scope"
+              ? "Cannot verify the complete Claude writer tree"
+              : "unconfirmed captured Claude conversation",
+      );
+      assert.equal(closes, 0);
+    }).pipe(Effect.scoped, Effect.provide(setup.layer));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("a switch that resumes the same Claude transcript emits a valid stopped event", () =>
+  Effect.gen(function* () {
+    const name = "same-home-stop";
+    const setup = yield* claudeAccountSwitch({ name, sharedHome: true });
+    yield* Effect.gen(function* () {
+      const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+      yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+      assert.equal((yield* thread.settled(1)).run.status, "completed");
+      yield* thread.send(2, "continue", setup.next);
+      const second = yield* thread.settled(2);
+      assert.equal(second.run.status, "completed", second.errors.join("\n"));
+      assert.deepEqual(setup.validStops, [true]);
+    }).pipe(Effect.scoped, Effect.provide(setup.layer));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("a busy refusal before Claude closes permits a fresh send when the task ends", () =>
+  Effect.gen(function* () {
+    const name = "same-home-retry";
+    const gate = makeProviderReplayGate(["task_started", "task_updated", "after_task"]);
+    yield* Effect.addFinalizer(() => Effect.sync(() => gate.releaseAll()));
+    let closes = 0;
+    const setup = yield* claudeAccountSwitch({
+      name,
+      sharedHome: true,
+      taskGate: gate,
+      retirement: { close: Effect.sync(() => void closes++), termination: Effect.void },
+    });
+    yield* Effect.gen(function* () {
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+      yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+      const first = yield* thread.settled(1);
+      assert.equal(first.run.status, "completed", first.errors.join("\n"));
+      const old = first.projection.providerThreads.find(
+        (row) => row.id === first.run.providerThreadId,
+      )!;
+      const binding = ProviderAdapter.runtimeBinding(old, old.runtimeIdentity!.runtimeGeneration!)!;
+      const runtime = setup.opened[0]!;
+      assert.isTrue(yield* Effect.promise(() => gate.waitForReached("task_started")));
+      gate.release("task_started");
+      assert.isTrue(yield* Effect.promise(() => gate.waitForReached("task_updated")));
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      const refusal = yield* Effect.flip(
+        sessions.detach({
+          providerSessionId: old.providerSessionId!,
+          threadId: thread.threadId,
+          requireWriterRetirement: true,
+        }),
+      );
+      assert.equal(refusal._tag, "WriterRetirementError");
+      assert.equal(closes, 0);
+      assert.isTrue(yield* sessions.isLive(old.providerSessionId!));
+      const observer = yield* sessions.captureThreadRetirement!(binding);
+      gate.release("task_updated");
+      assert.isTrue(yield* Effect.promise(() => gate.waitForReached("after_task")));
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      gate.release("after_task");
+      yield* thread.send(2, "retry", setup.next);
+      const second = yield* thread.settled(2);
+      assert.equal(second.run.status, "completed", second.errors.join("\n"));
+      assert.isNull(observer);
+      assert.equal(closes, 1);
+      assert.lengthOf((yield* Ref.get(setup.nextState)).started, 1);
+    }).pipe(Effect.scoped, Effect.provide(setup.layer));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect(
+  "a late busy refusal settles its observer after stream loss without clearing the close fence",
+  () =>
+    Effect.gen(function* () {
+      const name = "busy-stream-loss";
+      const crash = yield* Deferred.make<void>();
+      const entered = yield* Deferred.make<void>();
+      const refuse = yield* Deferred.make<void>();
+      const closing = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<void>();
+      const setup = yield* claudeAccountSwitch({
+        name,
+        sharedHome: true,
+        crash,
+        retirement: {
+          close: Deferred.succeed(closing, undefined).pipe(Effect.asVoid),
+          termination: Deferred.await(exit),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+        yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+        const first = yield* thread.settled(1);
+        const old = first.projection.providerThreads.find(
+          (row) => row.id === first.run.providerThreadId,
+        )!;
+        const binding = ProviderAdapter.runtimeBinding(
+          old,
+          old.runtimeIdentity!.runtimeGeneration!,
+        )!;
+        const runtime = setup.opened[0]!;
+        Object.assign(runtime, {
+          retireThreadForTransfer: () =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(refuse)),
+              Effect.andThen(
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: runtime.driver,
+                  reason: "retirement_refused_before_close",
+                  detail: "busy",
+                }),
+              ),
+            ),
+        });
+        const detach = yield* sessions
+          .detach({
+            threadId: thread.threadId,
+            providerSessionId: old.providerSessionId!,
+            requireWriterRetirement: true,
+          })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(entered);
+        const observer = yield* sessions.captureThreadRetirement!(binding);
+        assert.isNotNull(observer);
+        yield* Deferred.succeed(crash, undefined);
+        yield* Deferred.await(closing);
+        assert.isFalse(yield* sessions.isLive(old.providerSessionId!));
+        yield* Deferred.succeed(refuse, undefined);
+        assert.equal((yield* Fiber.join(detach))._tag, "WriterRetirementError");
+        const proof = yield* observer!.awaitRetired.pipe(
+          Effect.result,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        const fence = yield* sessions.awaitThreadRetirement!({
+          threadId: thread.threadId,
+          instanceId: setup.next.instanceId,
+        }).pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("1 second");
+        assert.equal(proof.pollUnsafe()?._tag, "Success");
+        assert.equal((yield* Fiber.join(proof))._tag, "Failure");
+        assert.isNull(yield* sessions.captureThreadRetirement!(binding));
+        assert.isUndefined(fence.pollUnsafe());
+        yield* Deferred.succeed(exit, undefined);
+        assert.equal((yield* Fiber.join(fence))._tag, "Success");
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(exit, undefined)),
+        Effect.scoped,
+        Effect.provide(setup.layer),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("an unscoped refusal keeps the same transcript fenced after session close", () =>
+  Effect.gen(function* () {
+    const name = "no-writer-proof";
+    const setup = yield* claudeAccountSwitch({
+      name,
+      sharedHome: true,
+      retirement: { confirmsWriterTreeExit: false, close: Effect.void, termination: Effect.void },
+    });
+    yield* Effect.gen(function* () {
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+      yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+      assert.equal((yield* thread.settled(1)).run.status, "completed");
+      yield* thread.send(2, "switch account", setup.next);
+      const second = yield* thread.settled(2);
+      assert.equal(second.run.status, "failed");
+      yield* sessions.close(second.projection.providerSessions[0]!.id);
+      yield* thread.send(3, "retry after closing", setup.next);
+      const retry = yield* thread.settled(3).pipe(Effect.timeoutOption("8 seconds"));
+      assert.equal(retry._tag, "None");
+      assert.notInclude(second.errors.join("\n"), "close the previous session");
+      assert.lengthOf((yield* Ref.get(setup.nextState)).started, 0);
+    }).pipe(Effect.scoped, Effect.provide(setup.layer));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

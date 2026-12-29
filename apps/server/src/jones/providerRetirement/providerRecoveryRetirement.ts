@@ -13,7 +13,7 @@ const equivalentBinding = Schema.toEquivalence(ProviderRuntimeBinding);
 export function makeProviderRecoveryRetirements() {
   const observers: Array<{
     readonly binding: ProviderRuntimeBinding;
-    readonly completion: Deferred.Deferred<RuntimeRetirementReceipt>;
+    readonly completion: Deferred.Deferred<RuntimeRetirementReceipt, ProviderAdapterError>;
     readonly handle: CapturedRuntimeRetirement;
   }> = [];
   const find = (binding: ProviderRuntimeBinding) =>
@@ -25,7 +25,7 @@ export function makeProviderRecoveryRetirements() {
     ): CapturedRuntimeRetirement => {
       const existing = find(binding);
       if (existing !== undefined) return existing.handle;
-      const completion = Deferred.makeUnsafe<RuntimeRetirementReceipt>();
+      const completion = Deferred.makeUnsafe<RuntimeRetirementReceipt, ProviderAdapterError>();
       const handle = {
         binding,
         awaitRetired: Deferred.await(completion).pipe(Effect.tap(() => cleanup)),
@@ -34,6 +34,12 @@ export function makeProviderRecoveryRetirements() {
       return handle;
     },
     capture: (binding: ProviderRuntimeBinding) => find(binding)?.handle ?? null,
+    refuse: (handle: CapturedRuntimeRetirement, failure: ProviderAdapterError) => {
+      const index = observers.findIndex((entry) => entry.handle === handle);
+      if (index < 0) return;
+      const [observer] = observers.splice(index, 1);
+      Deferred.doneUnsafe(observer!.completion, Effect.fail(failure));
+    },
     complete: (receipt: RuntimeRetirementReceipt) => {
       const observer = find(receipt.binding);
       return observer === undefined

@@ -72,6 +72,12 @@ export function makeRetirementLedger() {
   return {
     retain,
     complete,
+    // A definite pre-close refusal did not retire this writer. Existing waiters still fail.
+    withdrawTransfer: (record: Retirement) => {
+      if (record.kind !== "transfer" || !pending.delete(record)) return false;
+      for (const threadId of record.threadIds) retiredWriters.get(record.source)?.delete(threadId);
+      return true;
+    },
     retiredWriter: (source: object, threadId: ThreadId) =>
       retiredWriters.get(source)?.has(threadId) === true,
     pendingConversation: (threadId: ThreadId, destinationKey: string | undefined) =>
@@ -81,6 +87,15 @@ export function makeRetirementLedger() {
           record.threadIds.has(threadId) &&
           (destinationKey === undefined || destinationKey === record.conversationKey),
       ),
+    // A transfer removes its attachment before the adapter answers. If the stream dies
+    // during that call the session close still owns the same writer, even after a refusal.
+    threadsForClose: (scope: Scope.Closeable, attached: ReadonlySet<ThreadId>) => {
+      const threads = new Set(attached);
+      for (const record of pending)
+        if (record.scope === scope && record.kind === "transfer")
+          for (const thread of record.threadIds) threads.add(thread);
+      return threads;
+    },
     /** Session teardowns still closing this thread's previous runtime, on any provider. */
     pendingClosures: (threadId: ThreadId) =>
       [...pending].filter(

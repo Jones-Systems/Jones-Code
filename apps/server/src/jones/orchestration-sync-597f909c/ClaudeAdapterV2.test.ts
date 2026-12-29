@@ -73,6 +73,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -86,6 +87,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { AgentScope, AgentScopeStopError } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../../orchestration-v2/workflowAgentTranscript.ts";
@@ -1006,6 +1008,7 @@ describe("ClaudeAdapter background wake turns", () => {
     readonly interrupt?: ClaudeAdapter.ClaudeAgentSdkQuerySession["interrupt"];
     readonly termination?: ClaudeAdapter.ClaudeAgentSdkQuerySession["termination"];
     readonly expectUncertainCleanup?: boolean;
+    readonly firstOpen?: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["open"];
     readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
     readonly beforeIngested?: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
     readonly setPermissionMode?: ClaudeAdapter.ClaudeAgentSdkQuerySession["setPermissionMode"];
@@ -1134,6 +1137,8 @@ describe("ClaudeAdapter background wake turns", () => {
               openedInputs.push(input);
               if (options?.open) return yield* options.open(input);
               openedOptions = input.options;
+              if (options?.firstOpen && openedInputs.length === 1)
+                return yield* options.firstOpen(input);
               if (
                 input.verifyAutoAccount &&
                 !(yield* input.verifyAutoAccount(options?.initialAccount))
@@ -6660,6 +6665,113 @@ describe("ClaudeAdapter background wake turns", () => {
             Effect.ensuring(Deferred.succeed(release, undefined)),
           );
         }).pipe(Effect.provide(providers)),
+      );
+
+      it.effect.each(["rejection", "transient", "interruption", "defect", "unscoped"] as const)(
+        "late scope proof releases a failed account generation exactly once (%s)",
+        (end) =>
+          Effect.gen(function* () {
+            let probes = 0;
+            const verifying = yield* Deferred.make<void>();
+            const stopped = yield* Deferred.make<void>();
+            const empty = yield* Deferred.make<void>();
+            const layer = ClaudeAdapter.makeLayerQueryRunner({
+              query: ({ options }) => {
+                options!.spawnClaudeCodeProcess!({
+                  command: HostProcess.ExecutablePath.defaultValue(),
+                  args: ["-e", "process.stdin.resume()"],
+                  env: {},
+                  signal: new AbortController().signal,
+                });
+                return {
+                  initializationResult: async () => ({}),
+                  close: () => {},
+                  [Symbol.asyncDispose]: async () => {},
+                } as unknown as ClaudeSdk.Query;
+              },
+            }).pipe(
+              Layer.provide(PortScanner.layerTest),
+              Layer.provide(
+                Layer.succeed(
+                  ProviderEventLoggers.ProviderEventLoggers,
+                  ProviderEventLoggers.NoOpProviderEventLoggers,
+                ),
+              ),
+              Layer.provide(
+                Layer.succeed(AgentScope, {
+                  ...AgentScope.defaultValue(),
+                  wrap: ({ command, args }) =>
+                    Effect.succeed({
+                      command,
+                      args,
+                      unit: end === "unscoped" ? undefined : "captured.scope",
+                      awaitEmpty: Effect.suspend(() => {
+                        probes++;
+                        return end === "transient" && probes === 1
+                          ? Effect.fail(
+                              new AgentScopeStopError({
+                                unit: "captured.scope",
+                                detail: "temporarily unavailable",
+                              }),
+                            )
+                          : Deferred.await(empty);
+                      }),
+                    }),
+                  stop: () => Deferred.succeed(stopped, undefined).pipe(Effect.asVoid),
+                }),
+              ),
+            );
+            const runner = Context.get(
+              yield* Layer.build(layer),
+              ClaudeAdapter.ClaudeAgentSdkQueryRunner,
+            );
+            const h = yield* makeWakeHarnessWithOptions({
+              firstOpen: (input) =>
+                runner.open({
+                  ...input,
+                  options: {
+                    ...input.options,
+                    pathToClaudeCodeExecutable: HostProcess.ExecutablePath.defaultValue(),
+                  },
+                  verifyAutoAccount: () => {
+                    if (end === "interruption")
+                      return Deferred.succeed(verifying, undefined).pipe(
+                        Effect.andThen(Effect.never),
+                      );
+                    if (end === "defect") return Effect.die("verification defect");
+                    return Effect.succeed(false);
+                  },
+                  autoUsageAccess: Effect.succeed(true),
+                }),
+            });
+            const one = yield* startOfferedTurn(h, "first").pipe(Effect.forkChild);
+            if (end === "unscoped") {
+              assert.isTrue(Exit.isFailure(yield* Fiber.await(one)));
+              assert.isFalse(h.runtime.confirmsWriterTreeExit!());
+              return;
+            }
+            if (end === "interruption") {
+              yield* Deferred.await(verifying);
+              yield* Fiber.interrupt(one).pipe(Effect.forkChild);
+            }
+            yield* Deferred.await(stopped);
+            yield* TestClock.adjust("11 seconds");
+            assert.isTrue(Exit.isFailure(yield* Fiber.await(one)));
+            const observer = yield* h.runtime.awaitLateRetirement!.pipe(
+              Effect.forkChild({ startImmediately: true }),
+            );
+            assert.isUndefined(observer.pollUnsafe());
+            yield* Deferred.succeed(empty, undefined);
+            yield* TestClock.adjust("120 seconds");
+            assert.isDefined(
+              observer.pollUnsafe(),
+              "the adapter did not receive late cleanup proof",
+            );
+            yield* Fiber.join(observer);
+            yield* startOfferedTurn(h, "second");
+            assert.equal(probes, end === "transient" ? 2 : 1);
+            assert.lengthOf(h.openedInputs, 2);
+          }).pipe(Effect.provide(providers)),
       );
 
       it.effect("fails a turn whose prompt offer never returns", () =>

@@ -694,6 +694,7 @@ export class ProviderAdapterEventStreamError extends Schema.TaggedError<Provider
 const ProviderAdapterFailureReason = Schema.Literals([
   "previous_turn_active",
   "attachment_unreadable",
+  "retirement_refused_before_close",
 ]);
 export type ProviderAdapterFailureReason = typeof ProviderAdapterFailureReason.Type;
 
@@ -1481,6 +1482,8 @@ export interface ProviderAdapterSessionRuntime {
     /** Also hide it from the provider's own clients where it can; resuming it must restore it. */
     readonly archive?: boolean;
   }) => Effect.Effect<void, ProviderAdapterError>;
+  /** Whether closing this single-conversation session also proves its whole writer tree exited. */
+  readonly confirmsWriterTreeExit?: () => boolean;
   /** Confirms writer release for the captured binding; an unsubscribe acknowledgement is insufficient. */
   readonly retireThreadForTransfer?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;

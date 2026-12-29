@@ -574,6 +574,7 @@ type TransferRetirementUpdate = readonly [
     | { readonly pending: RetirementLedger.Retirement }
     | {
         readonly record: RetirementLedger.Retirement;
+        readonly restoreLoad: () => void;
         readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
       }
     | "ordinary"
@@ -3281,7 +3282,10 @@ export const layerWithOptions = (
                   source: existing.runtime,
                   scope: existing.scope,
                   providerSessionId: input.providerSessionId,
-                  threadIds: existing.attachedThreadIds,
+                  threadIds:
+                    existing.runtime.confirmsWriterTreeExit?.() === true
+                      ? retirements.threadsForClose(existing.scope, existing.attachedThreadIds)
+                      : existing.attachedThreadIds,
                   kind: "session",
                   sessionWide: true,
                   bindings: [],
@@ -7329,7 +7333,13 @@ export const layerWithOptions = (
               } else if (currentLoadedKey !== loadedKey) return [undefined, current];
               const attachedThreadIds = new Set(latest.attachedThreadIds);
               attachedThreadIds.delete(input.threadId);
-              originalThreadLoads.get(entry.runtime)?.delete(input.threadId);
+              const loads = originalThreadLoads.get(entry.runtime);
+              const original = loads?.get(input.threadId);
+              loads?.delete(input.threadId);
+              const restoreLoad = () => {
+                if (original !== undefined && !loads?.has(input.threadId))
+                  loads?.set(input.threadId, original);
+              };
               const record = retirements.retain({
                 source: latest.runtime,
                 scope: latest.scope,
@@ -7351,7 +7361,7 @@ export const layerWithOptions = (
                 input.threadId,
               );
               return [
-                { record, idleUnloadFibers },
+                { record, idleUnloadFibers, restoreLoad },
                 new Map(current).set(sessionKey(input.providerSessionId), {
                   ...latest,
                   attachedThreadIds,
@@ -7433,21 +7443,99 @@ export const layerWithOptions = (
                 }),
             ),
           );
-          for (const binding of record.bindings)
-            recoveryRetirements.retain(binding, finishRetirement);
+          const observers = record.bindings.map((binding) => {
+            const existing = recoveryRetirements.capture(binding);
+            return existing === null
+              ? recoveryRetirements.retain(binding, finishRetirement)
+              : undefined;
+          });
+          // Only an untouched single Claude writer may be reattached. A partial close, unknown
+          // outcome or changed owner must keep its fence and its original recovery observer.
+          const restoreRefusedTransfer = (failure: ProviderAdapter.ProviderAdapterError) => {
+            const observer = observers[0];
+            if (
+              failure._tag !== "ProviderAdapterProtocolError" ||
+              failure.reason !== "retirement_refused_before_close" ||
+              entry.runtime.driver !== "claudeAgent" ||
+              entry.supportsMultipleProviderThreads ||
+              !record.sessionWide ||
+              record.bindings.length !== 1 ||
+              receipts.length !== 0 ||
+              observer === undefined
+            )
+              return Effect.void;
+            return threadAttachment.withLock(
+              threadAttachmentKey(input),
+              Ref.update(sessions, (current) => {
+                const key = sessionKey(input.providerSessionId);
+                // The stream may already have removed this session and started closing its
+                // scope. Settle only our refused observer, even when there is nothing to reattach.
+                if (recoveryRetirements.capture(observer.binding) !== observer) return current;
+                recoveryRetirements.refuse(observer, failure);
+                const latest = current.get(key);
+                if (
+                  latest?.runtime !== entry.runtime ||
+                  latest.scope !== entry.scope ||
+                  latest.attachedThreadIds.size !== 0 ||
+                  latest.loadedProviderThreadKeyByThread.has(input.threadId) ||
+                  !retirements.withdrawTransfer(record)
+                )
+                  return current;
+                captured.restoreLoad();
+                const loadedProviderThreadKeyByThread = new Map(
+                  latest.loadedProviderThreadKeyByThread,
+                );
+                if (loadedKey !== undefined)
+                  loadedProviderThreadKeyByThread.set(input.threadId, loadedKey);
+                return new Map(current).set(key, {
+                  ...latest,
+                  attachedThreadIds: new Set([input.threadId]),
+                  loadedProviderThreadKeyByThread,
+                });
+              }),
+            );
+          };
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
-              const retire = entry.runtime.retireThreadForTransfer;
+              // An unscoped Claude launch explicitly declines transfer. Runtimes without
+              // this probe can still prove retirement with an exact per-binding receipt.
+              const retire =
+                entry.runtime.driver === "claudeAgent" &&
+                entry.runtime.confirmsWriterTreeExit?.() === false
+                  ? undefined
+                  : entry.runtime.retireThreadForTransfer;
               yield* Effect.gen(function* () {
                 yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
                   discard: true,
                 });
+                // Jones: stopping a Claude turn ends its process and clears its generation, which
+                // leaves no binding to retire. End the whole session instead. Only a close that
+                // confirms every process exited completes this record.
+                if (
+                  retire !== undefined &&
+                  entry.runtime.confirmsWriterTreeExit?.() === true &&
+                  record.sessionWide &&
+                  !entry.supportsMultipleProviderThreads &&
+                  providerThreads.length > 0 &&
+                  providerThreads.every(
+                    (thread) => thread.runtimeIdentity?.runtimeGeneration === undefined,
+                  ) &&
+                  !(yield* entry.runtime.hasPendingBackgroundWork ?? Effect.succeed(false))
+                )
+                  return yield* releaseEntry({
+                    providerSessionId: input.providerSessionId,
+                    onlyIfRuntime: entry.runtime,
+                    reason: "manual_shutdown",
+                    detachedThreadId: input.threadId,
+                  });
                 if (
                   retire === undefined ||
                   !complete ||
                   record.bindings.length !== providerThreads.length
                 )
-                  return yield* Effect.fail("The captured Codex writer cannot prove retirement.");
+                  return yield* Effect.fail(
+                    "The captured provider writer cannot prove retirement.",
+                  );
                 for (const providerThread of providerThreads) {
                   const expected = record.bindings.find(
                     (binding) => binding.providerThreadId === providerThread.id,
@@ -7457,7 +7545,7 @@ export const layerWithOptions = (
                   const receipt = yield* retire({
                     providerThread,
                     allowProducerRetirement: record.sessionWide,
-                  });
+                  }).pipe(Effect.tapError(restoreRefusedTransfer));
                   if (!RetirementLedger.receiptMatches(expected, receipt.binding))
                     return yield* Effect.fail(
                       "The writer retirement receipt does not match the captured source.",

@@ -26,6 +26,7 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import type * as Scope from "effect/Scope";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -191,6 +192,8 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  /** Capture the exact writer before initialization can fail or be interrupted. */
+  readonly onWriter?: (proof: ClaudeAgentSdkQuerySession["termination"] | undefined) => void;
   readonly autoUsageAccess?: Effect.Effect<boolean>;
   /** Jones: an Auto account selection proves the running CLI's account before any turn. */
   readonly verifyAutoAccount?: (
@@ -272,6 +275,8 @@ export interface ClaudeAgentSdkQuerySession {
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /** True only when termination also verifies the complete captured writer scope. */
+  readonly confirmsWriterTreeExit?: boolean;
   /** Owned process exit (or a proved failure before spawn), independent of SDK close and stream drain. */
   readonly termination: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Completes once the CLI process has exited, after its last transcript write. */
@@ -393,7 +398,7 @@ export const layerQueryRunner: Layer.Layer<
 > = Layer.effect(
   ClaudeAgentSdkQueryRunner,
   Effect.gen(function* () {
-    const services = yield* Effect.context<ClaudeQueryRunnerLayerEnv>();
+    const services = yield* Effect.context<ClaudeQueryRunnerLayerEnv | Scope.Scope>();
     const state = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     if (Option.isSome(state)) {
       const path = yield* Path.Path;

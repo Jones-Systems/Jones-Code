@@ -566,6 +566,122 @@ describe("AgentScope service", () => {
     }),
   );
 
+  it.effect(
+    "Claude writer proof waits past stop dispatch and failed probes until the original scope empties",
+    () =>
+      withFakeSystemd(({ scope, units, cgroupRoot, failingVerbs }) =>
+        Effect.gen(function* () {
+          const launch = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "claude",
+            threadId: "a",
+          });
+          const unit = unitOf(launch);
+          exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 0 });
+          yield* scope.stop(unit);
+          assert.isDefined(launch.awaitEmpty);
+          const proof = yield* launch.awaitEmpty.pipe(Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust("100 millis");
+          assert.isUndefined(proof.pollUnsafe());
+          failingVerbs.add("show");
+          yield* TestClock.adjust("100 millis");
+          assert.isUndefined(proof.pollUnsafe());
+          failingVerbs.delete("show");
+          exitedAgent(units, cgroupRoot, unit, { populated: false, oomKills: 0 });
+          yield* TestClock.adjust("100 millis");
+          yield* Fiber.join(proof);
+        }),
+      ),
+  );
+
+  it.effect.each(["failed", "gone"] as const)(
+    "Claude scope proof distinguishes a populated failed unit from one that is %s without a cgroup",
+    (end) =>
+      withFakeSystemd(({ scope, units, cgroupRoot }) =>
+        Effect.gen(function* () {
+          const launch = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "claude",
+            threadId: "a",
+          });
+          const unit = unitOf(launch);
+          exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 1 });
+          units.set(unit, { activeState: "failed", result: "oom-kill", controlGroup: "/" + unit });
+          yield* scope.stop(unit);
+          const proof = yield* launch.awaitEmpty!.pipe(
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* TestClock.adjust("1 second");
+          assert.isUndefined(proof.pollUnsafe());
+          if (end === "gone") units.delete(unit);
+          else units.set(unit, { activeState: "failed", result: "oom-kill" });
+          yield* TestClock.adjust("130 seconds");
+          assert.isDefined(proof.pollUnsafe());
+          yield* Fiber.join(proof);
+        }),
+      ),
+  );
+
+  it.effect("Claude writer proof survives late stop retries and unreadable probes", () =>
+    withFakeSystemd(({ scope, units, cgroupRoot, failingVerbs }) =>
+      Effect.gen(function* () {
+        const launch = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "claude",
+          threadId: "a",
+        });
+        const unit = unitOf(launch);
+        exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 0 });
+        failingVerbs.add("stop");
+        yield* scope.stop(unit);
+        failingVerbs.add("show");
+        const proof = yield* launch.awaitEmpty!.pipe(
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("21 seconds");
+        assert.isUndefined(proof.pollUnsafe());
+        failingVerbs.clear();
+        exitedAgent(units, cgroupRoot, unit, { populated: false, oomKills: 0 });
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* Fiber.join(proof))._tag, "Success");
+      }),
+    ),
+  );
+
+  it.effect("Claude resumes stopping the captured unit after a prolonged systemd outage", () =>
+    withFakeSystemd(({ scope, units, cgroupRoot, failingVerbs, calls }) =>
+      Effect.gen(function* () {
+        const launch = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "claude",
+          threadId: "a",
+        });
+        const unit = unitOf(launch);
+        exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 0 });
+        failingVerbs.add("show");
+        yield* scope.stop(unit);
+        const proof = yield* launch.awaitEmpty!.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("26 seconds");
+        failingVerbs.clear();
+        const after = calls.length;
+        yield* TestClock.adjust("10 seconds");
+        assert.isUndefined(proof.pollUnsafe());
+        assert.deepEqual(
+          stopsOf(calls.slice(after)).map((args) => args.at(-1)),
+          [unit],
+        );
+        exitedAgent(units, cgroupRoot, unit, { populated: false, oomKills: 0 });
+        yield* TestClock.adjust("5 seconds");
+        yield* Fiber.join(proof);
+      }),
+    ),
+  );
+
   it.effect("stops leftover processes only in an active agent scope", () =>
     withFakeSystemd(({ scope, units, calls, cgroupRoot }) =>
       Effect.gen(function* () {
