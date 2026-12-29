@@ -111,7 +111,9 @@ const make = Effect.gen(function* () {
   });
   const report = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const { records, copies } = store.read();
+    const state = store.read();
+    const { copies } = state;
+    const records = Store.configuredRecords(state);
     const readings = latest((yield* local).readings, now);
     const revision = copies.find((c) => c.origin === here)?.revision ?? 0;
     const label = (yield* environment.getDescriptor).label;

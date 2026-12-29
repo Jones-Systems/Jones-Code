@@ -150,10 +150,12 @@ export const usagePause: VisualScene = {
         await ctx.waitUntil("the rule and its result to stay in view", () => {
           const heading = document.querySelector("#pause-rules h3");
           const reading = document.querySelector("#pause-rules details[open] li");
+          const turnOn = page.getByRole("button", { name: "Turn on", exact: true });
           if (
             heading &&
             inView(heading) &&
             result.elements().some(inView) &&
+            (frame !== "resumed" || turnOn.elements().some(inView)) &&
             (frame !== "preview" || (reading && inView(reading)))
           )
             return true;
@@ -174,7 +176,7 @@ export const usagePause: VisualScene = {
       await show("preview", title + "Preview only", "Would have paused", phone);
       await show(
         "paused",
-        title + "At the floor, with one machine unknown",
+        title + "Limit reached, with one machine unknown",
         "Paused at 150%",
         phone,
       );
@@ -184,7 +186,7 @@ export const usagePause: VisualScene = {
         "Holding new work",
         phone,
       );
-      await show("resumed", title + "Resume receipt", "Resume receipt", phone);
+      await show("resumed", title + "Rule off, work allowed to start", "Rule off", phone);
     }
   },
 };

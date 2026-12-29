@@ -160,6 +160,7 @@ export const makeLocalChecks = Effect.fn("UsagePause.makeLocalChecks")(function*
         readings: d.readings.map(({ key, left, checked }) => ({ key, left, checked })),
       });
     }
+    records.push(...Enforcement.pendingReleases(current.records, records, now));
     // Install the start fence before reading the census so a concurrent start belongs to one side.
     const before = canonicalJson(current.records.map((r) => [r.rule, r.instances, r.trigger?.at]));
     yield* store.write({ here, copies, records });
@@ -179,7 +180,7 @@ export const makeLocalChecks = Effect.fn("UsagePause.makeLocalChecks")(function*
         environmentId: here,
         revision: copy.revision,
         checked: lastCheck,
-        records: store.read().records.filter((r) => r.origin === copy.origin),
+        records: Store.configuredRecords(store.read()).filter((r) => r.origin === copy.origin),
         readings: latest(
           input.readings.filter((r) => copy.rules.some((rule) => rule.driver === r.driver)),
           now,

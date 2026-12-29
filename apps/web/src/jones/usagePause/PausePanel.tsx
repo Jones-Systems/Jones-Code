@@ -105,7 +105,7 @@ function Counts({ entries }: { entries: PauseRecord["entries"] }) {
   for (const entry of entries) counts[entry.releasedAt ? "released" : entry.state]++;
   const { stopped, interrupted, running, held, released, unverified } = counts;
   const labels = [
-    released && gt`${{ released }} released`,
+    released && gt`${{ released }} allowed to start`,
     stopped && gt`${{ stopped }} stopped`,
     interrupted && gt`${{ interrupted }} interrupted`,
     running && gt`${{ running }} still running`,
@@ -283,8 +283,19 @@ export function PausePanel({
   const [editing, setEditing] = useState<PauseProposal | null>(null);
   const { rules, proposal } = settings;
   const local = report.machines.find((m) => m.environmentId === report.here)?.receipt;
-  const replace = (rule: PauseRule) =>
-    save?.({ ...settings, rules: rules.map((r) => (r.id === rule.id ? rule : r)) });
+  const replace = (rule: PauseRule, previousId = rule.id) =>
+    save?.({ ...settings, rules: rules.map((r) => (r.id === previousId ? rule : r)) });
+  // A machine that missed the off revision must not reuse a past trigger or exception.
+  const turnOn = (rule: PauseRule) =>
+    replace(
+      {
+        ...rule,
+        id: rule.mode === "off" ? randomUUID() : rule.id,
+        mode: "on",
+        allow: [],
+      },
+      rule.id,
+    );
   const submit = async (value: PauseProposal, mode: "preview" | "on") => {
     const rule: PauseRule = {
       ...value,
@@ -398,23 +409,25 @@ export function PausePanel({
               {active ? null : <strong>{pauseText(record, resolve)} · </strong>}
               {summary(decision, rule, resolve)}
             </p>
-            {canEdit && rule.mode !== "off" ? (
+            {canEdit ? (
               <div className="flex flex-wrap items-center gap-2">
-                {rule.mode === "preview" ? (
-                  <Button size="sm" onClick={() => void replace({ ...rule, mode: "on" })}>
+                {rule.mode !== "on" ? (
+                  <Button size="sm" onClick={() => void turnOn(rule)}>
                     {gt`Turn on`}
                   </Button>
                 ) : null}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void replace({ ...rule, mode: "off" })}
-                >
-                  {active ? gt`Resume these` : gt`Turn off`}
-                </Button>
+                {rule.mode !== "off" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void replace({ ...rule, mode: "off" })}
+                  >
+                    {active ? gt`Resume and turn off rule` : gt`Turn off`}
+                  </Button>
+                ) : null}
                 {active ? (
                   <span className="text-xs text-muted-foreground">
-                    {gt`Turns this rule off. Resumes up to two per machine every 30 seconds.`}
+                    {gt`Resumes up to two per machine every 30 seconds.`}
                   </span>
                 ) : null}
               </div>
@@ -424,12 +437,7 @@ export function PausePanel({
                 {origin === report.here
                   ? coverage(report, origin, rule, resolve)
                   : gt`Copied from a linked machine`}{" "}
-                ·{" "}
-                {trigger
-                  ? rule.mode === "off"
-                    ? gt`Resume receipt`
-                    : gt`Pause receipt`
-                  : gt`Readings`}
+                · {gt`Details`}
               </summary>
               <div className="mt-2 divide-y divide-border">
                 <div className="py-3">
@@ -471,10 +479,16 @@ export function PausePanel({
                     </div>
                   ))}
                 {grouped.length ? (
-                  <div className="flex flex-wrap items-center gap-1.5 py-3">
-                    <CheckIcon className="size-3.5" aria-hidden />
-                    <span className="font-medium">{grouped.map((m) => m.label).join(", ")}</span>
-                    {trigger ? <> · {gt`Nothing to pause`}</> : null}
+                  <div className="flex items-start gap-1.5 py-3">
+                    <CheckIcon className="mt-px size-3.5 shrink-0" aria-hidden />
+                    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      <span className="min-w-0 break-words font-medium">
+                        {grouped.map((m) => m.label).join(", ")}
+                      </span>
+                      {trigger ? (
+                        <span className="text-muted-foreground">{gt`Nothing to pause`}</span>
+                      ) : null}
+                    </div>
                   </div>
                 ) : null}
               </div>

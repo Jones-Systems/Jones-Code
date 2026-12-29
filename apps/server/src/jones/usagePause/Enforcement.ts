@@ -47,6 +47,28 @@ export const needsCheck = (record: PauseRecord) =>
           entry.state === "unverified"),
     ));
 
+// Turning an ended rule back on gives it a new ID, even on peers that missed
+// the off revision. Finish any releases owed by the old activation at the
+// normal rate. Its trigger and one-turn permissions never apply to new starts.
+export function pendingReleases(
+  previous: readonly PauseRecord[],
+  configured: readonly PauseRecord[],
+  now: number,
+): PauseRecord[] {
+  const pending: PauseRecord[] = [];
+  for (const old of previous) {
+    if (
+      !old.trigger ||
+      configured.some((r) => r.origin === old.origin && r.rule.id === old.rule.id)
+    )
+      continue;
+    const ended: PauseRecord = { ...old, rule: { ...old.rule, mode: "off" } };
+    if (needsCheck(ended) || ended.entries.some((e) => e.releasedAt && now - e.releasedAt < 30_000))
+      pending.push(ended);
+  }
+  return pending;
+}
+
 // Only inspect the recovery index and exact run IDs we already owe an outcome.
 export const observe = Effect.fn("UsagePause.observe")(function* (records: readonly PauseRecord[]) {
   const sql = yield* SqlClient.SqlClient;

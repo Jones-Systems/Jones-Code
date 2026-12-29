@@ -96,10 +96,12 @@ pause starts. Existing pauses stay in effect until you resume.
 A pause holds new work, including scheduled runs and subagents. Running turns
 that support messages get a request to finish their step and save. The machine
 requests an interrupt after 15 minutes or when the full total falls ten points
-below the floor. Expand **Pause receipt** to check the readings and follow the
+below the floor. Expand **Details** to check the readings and follow the
 links to work still running. **Send anyway** lets just your held message through.
-**Resume these** turns the rule off and releases up to two held or interrupted
-turns per machine every 30 seconds. Your own stops and other rules still apply.
+**Resume and turn off rule** releases up to two held or interrupted turns per
+machine every 30 seconds. **Allowed to start** means the rule has let the turn
+through. Other rules and your own stops still apply. Choose **Turn on** to
+use the same limits again without carrying over earlier exceptions.
 Disconnected machines receive the change when the link works again.
 
 ## Choose an account for a new thread

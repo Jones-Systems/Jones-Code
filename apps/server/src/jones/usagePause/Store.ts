@@ -19,6 +19,14 @@ const State = Schema.Struct({
   records: Schema.Array(PauseRecord),
 });
 export type State = typeof State.Type;
+// Retired activations may still be finishing releases. They are not a second rule.
+export const configuredRecords = ({ copies, records }: State) =>
+  records.filter((r) =>
+    copies.some(
+      (copy) => copy.origin === r.origin && copy.rules.some((rule) => rule.id === r.rule.id),
+    ),
+  );
+
 const codec = Schema.fromJsonString(State);
 const decode = Schema.decodeEffect(codec);
 const encode = Schema.encodeEffect(codec);

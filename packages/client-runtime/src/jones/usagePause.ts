@@ -22,7 +22,7 @@ export function summary(d: PauseDecision, rule: PauseRule, m: M) {
     );
   const delta = d.total - rule.floor;
   const difference = points(Math.abs(delta));
-  if (delta === 0) return m(msg`${{ left }}% left · at the floor`);
+  if (delta === 0) return m(msg`${{ left }}% left · limit reached`);
   return delta > 0
     ? m(msg`${{ left }}% left · ${{ difference }} points above the floor`)
     : m(msg`${{ left }}% left · ${{ difference }} points below the floor`);
@@ -56,7 +56,7 @@ export function pauseText(record: PauseRecord, m: M) {
   );
 }
 export function entryText(entry: PauseEntry, record: PauseRecord, now: number, m: M) {
-  if (entry.releasedAt) return m(msg("Released"));
+  if (entry.releasedAt) return m(msg("Allowed to start"));
   switch (entry.state) {
     case "running":
       return entry.requested
@@ -69,7 +69,7 @@ export function entryText(entry: PauseEntry, record: PauseRecord, now: number, m
     case "interrupted":
       return m(msg("Interrupted"));
     case "released":
-      return m(msg("Released"));
+      return m(msg("Allowed to start"));
     case "stopped":
       return m(msg("Stopped"));
     case "unverified":

@@ -248,7 +248,12 @@ describe("Usage pause rules", () => {
             instances: [],
             trigger: selected.mode === "preview" ? null : decision,
             ...(selected.mode === "preview" ? { preview: decision } : {}),
-            entries: selected.mode === "preview" ? [] : [entry],
+            entries:
+              selected.mode === "preview"
+                ? []
+                : selected.mode === "off"
+                  ? [{ ...entry, state: "released" as const, releasedAt: now }]
+                  : [entry],
           },
         ]
       : [];
@@ -325,7 +330,7 @@ describe("Usage pause rules", () => {
     expect(testState.refresh).toHaveBeenCalledTimes(2);
   });
 
-  it("previews without enabling, shows unknown machines, and scopes Send anyway and Resume these", async () => {
+  it("previews without enabling, shows unknown machines, and scopes the send and resume actions", async () => {
     const save = vi.fn(async (_settings: PauseSettings) => true);
     const panel = (selected?: PauseRule) => (
       <PausePanel
@@ -349,6 +354,7 @@ describe("Usage pause rules", () => {
     });
     await screen.rerender(panel(preview));
     await expect.element(screen.getByText(/Would have paused/)).toBeVisible();
+    await expect.element(screen.getByText(/150% left · limit reached/).first()).toBeVisible();
     await button("Turn on").click();
     expect(save.mock.lastCall?.[0].rules[0]).toMatchObject({ mode: "on" });
     await screen.rerender(panel(rule));
@@ -368,9 +374,31 @@ describe("Usage pause rules", () => {
       ...rule,
       allow: [{ environmentId: here, runId: entry.runId }],
     });
-    await button("Resume these").click();
+    await button("Resume and turn off rule").click();
     expect(save.mock.lastCall?.[0].rules).toEqual([{ ...rule, mode: "off" }]);
   });
+
+  it("turns a rule back on with the same limits and a fresh activation", async () => {
+    const off: PauseRule = {
+      ...rule,
+      mode: "off",
+      allow: [{ environmentId: here, runId: entry.runId }],
+      expected: ["account-0", "account-1"],
+    };
+    const save = vi.fn(async (_settings: PauseSettings) => true);
+    await using screen = await render(
+      <PausePanel report={report(off)} settings={{ rules: [off], proposal: null }} save={save} />,
+    );
+    await expect.element(screen.getByRole("button", { name: "Turn off" })).not.toBeInTheDocument();
+    await screen.getByText(/Test server unknown · Details/).click();
+    await expect.element(screen.getByText("Allowed to start", { exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: "Turn on" }).click();
+    const next = save.mock.calls[0]?.[0].rules;
+    expect(next).toHaveLength(1);
+    expect(next?.[0]).toEqual({ ...off, id: expect.any(String), mode: "on", allow: [] });
+    expect(next?.[0]?.id).not.toBe(off.id);
+  });
+
   it("distinguishes held starts from stopped work and retains different machine readings", async () => {
     const limited = { ...rule, fallback: null };
     const partial: PauseDecision = {
@@ -387,8 +415,10 @@ describe("Usage pause rules", () => {
     );
     await expect
       .element(screen.getByRole("status"))
-      .toHaveTextContent("Holding new work · couldn’t read Library. Running work continues.");
-    await screen.getByText(/Pause receipt/).click();
+      .toHaveTextContent(
+        "Codex · Holding new work · couldn’t read Library. Running work continues.",
+      );
+    await screen.getByText(/Test server unknown · Details/).click();
     expect(screen.getByText("Library", { exact: true }).elements()).toHaveLength(1);
     expect(screen.getByText("Profile 1", { exact: true }).elements()).toHaveLength(2);
   });
@@ -398,7 +428,7 @@ describe("Usage pause rules", () => {
     await using screen = await render(
       <PausePanel report={report(rule)} settings={{ rules: [rule], proposal: null }} />,
     );
-    await screen.getByText(/Pause receipt/).click();
+    await screen.getByText(/Test server unknown · Details/).click();
     await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
     await expect
       .element(screen.getByRole("status"))

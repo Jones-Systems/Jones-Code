@@ -36,7 +36,13 @@ import * as Config from "../../config.ts";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Settings from "../../serverSettings.ts";
 import { StartHolds, holds } from "../usagePause/admission.ts";
-import { actions, observe, reconcile, sendAnyway } from "../usagePause/Enforcement.ts";
+import {
+  actions,
+  observe,
+  pendingReleases,
+  reconcile,
+  sendAnyway,
+} from "../usagePause/Enforcement.ts";
 import { evaluate, inventory, staleKey } from "../usagePause/policy.ts";
 import { makeLocalChecks } from "../usagePause/LocalChecks.ts";
 import * as PauseStore from "../usagePause/Store.ts";
@@ -379,6 +385,32 @@ describe("Usage pause decisions and receipts", () => {
     };
     expect(actions([released], starts, now + 29_999)).toHaveLength(0);
     expect(actions([released], starts, now + 30_000)).toHaveLength(2);
+
+    const next = evaluate(here, { ...rule, id: "fresh" }, read(90, 90), now + 1);
+    const draining = pendingReleases([released], [next], now + 1);
+    expect(next.trigger).toBeNull();
+    expect(actions([next, ...draining], starts, now + 29_999)).toHaveLength(0);
+    expect(actions([next, ...draining], starts, now + 30_000)).toHaveLength(2);
+    // A disconnected peer might receive the new ID without ever seeing the off revision.
+    const missedOff = pendingReleases([record!], [next], now + 1);
+    expect(missedOff[0]?.rule.mode).toBe("off");
+    expect(holds(here, [next, ...missedOff])[0]?.runs).toEqual(starts.map((r) => r.runId));
+    expect(
+      PauseStore.configuredRecords({
+        here,
+        copies: [
+          {
+            origin: here,
+            revision: 3,
+            rules: [next.rule],
+            triggers: [],
+            readings: [],
+            session: null,
+          },
+        ],
+        records: [next, ...missedOff],
+      }),
+    ).toEqual([next]);
   });
 });
 
