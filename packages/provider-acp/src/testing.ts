@@ -34,6 +34,8 @@ export interface FakeAcpRuntimeOptions {
   readonly models?: EffectAcpSchema.SessionModelState;
   readonly modelConfigId?: string;
   readonly acceptsHttpMcpServers?: boolean;
+  /** Jones: the agent process's confirmed exit. Unset means the fake cannot prove one. */
+  readonly processExitConfirmed?: AcpSessionRuntime["Service"]["processExitConfirmed"];
   /** When true, custom `onPrompt` handlers must resolve `promptOptions.dispatched` themselves. */
   readonly manualDispatch?: boolean;
   readonly onInitialize?: () => Effect.Effect<
@@ -502,6 +504,9 @@ export const makeFakeAcpRuntime = Effect.fn("AcpTesting.makeFakeAcpRuntime")(fun
   const runtime: AcpSessionRuntime["Service"] = {
     // Jones: the fake owns no native process tree to contain.
     processContainment: "none",
+    ...(options.processExitConfirmed === undefined
+      ? {}
+      : { processExitConfirmed: options.processExitConfirmed }),
     handleRequestPermission: (handler) =>
       Effect.sync(() => {
         permissionHandler = handler;
