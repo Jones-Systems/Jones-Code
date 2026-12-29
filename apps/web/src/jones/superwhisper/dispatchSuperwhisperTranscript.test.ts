@@ -49,7 +49,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
 import { environmentThreadDetails } from "../../state/threads";
-import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { pendingSends } from "../pendingSends/store";
@@ -894,6 +894,110 @@ it.each(["disconnected", "rejected"] as const)(
   },
 );
 
+it.each([
+  "next draft with a file",
+  "next draft with a completed upload",
+  "empty composer",
+  "edited merged draft",
+  "rejected send",
+] as const)("reconciles a Superwhisper send with %s", async (scenario) => {
+  const threadId = ThreadId.make(`recover-${scenario}`);
+  const ref = scopeThreadRef(localId, threadId);
+  const store = useComposerDraftStore.getState();
+  const options = createOptions(ref);
+  const delivery = deliveryFixture({ ...ref, kind: "thread" }, `recover-${scenario}`);
+  const file = fileFixture("next-draft-file");
+  const linkedThread = threadContextRecord(ref, "A thread link for the next draft");
+  const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+  vi.mocked(readThreadShell).mockReturnValue(makeThreadFixture({ ...ref, id: threadId }));
+  store.setPrompt(ref, "Draft A");
+  const submittedText = `Draft A\n\n${delivery.text}`;
+  const message = {
+    id: messageId,
+    role: "user" as const,
+    text: submittedText,
+    runId: null,
+    createdAt,
+    updatedAt: createdAt,
+    streaming: false,
+  };
+  let beforeRestore: ReturnType<typeof store.getComposerDraft> = null;
+  options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+    const key = pendingSends.admit(localId, threadId, message);
+    await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+    expect(store.getComposerDraft(ref)?.prompt ?? "").toBe("");
+    pendingSends.issuing(key);
+    if (scenario !== "empty composer" && scenario !== "rejected send") {
+      store.setPrompt(ref, "  Draft B with its own text\n");
+      store.addFiles(ref, [file], { appendReference: true });
+      store.addThreadContexts(ref, [linkedThread], { appendReference: true });
+      beforeRestore = store.getComposerDraft(ref);
+    }
+    pendingSends.finish(key, scenario === "rejected send" ? "rejected" : "unknown");
+    return AsyncResult.failure(
+      Cause.fail(new OrchestrationDispatchCommandError({ message: "Send failed" })),
+    );
+  });
+
+  try {
+    await dispatchSuperwhisperTranscript(delivery, options);
+    const pending = pendingSends.get(localId, threadId, messageId);
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          message: expect.objectContaining({ messageId, text: submittedText }),
+        }),
+      }),
+    );
+    const merged = store.getComposerDraft(ref);
+    expect(merged?.prompt).toContain(submittedText);
+    if (scenario === "rejected send") {
+      expect(pending?.delivery).toBe("failed");
+      expect(merged?.prompt).toBe(submittedText);
+      return;
+    }
+    expect(pending?.delivery).toBe("uncertain");
+    if (scenario === "edited merged draft") store.setPrompt(ref, `${merged!.prompt}\nAn edit`);
+    let expected = scenario === "edited merged draft" ? store.getComposerDraft(ref) : beforeRestore;
+    if (scenario === "next draft with a completed upload") {
+      const attachmentId = "uploaded-next-draft-file";
+      store.setFileUpload(ref, file.id, localId, attachmentId);
+      expect(expected).not.toBeNull();
+      expected = {
+        ...expected!,
+        files: [{ ...file, uploadedAttachmentId: attachmentId, uploadEnvironmentId: localId }],
+      };
+    }
+    const projection = makeThreadProjectionFixture();
+    pendingSends.reconcile(localId, threadId, {
+      ...projection,
+      messages: [
+        {
+          ...message,
+          threadId,
+          nodeId: null,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: projection.updatedAt,
+          updatedAt: projection.updatedAt,
+        },
+      ],
+    });
+
+    expect(pendingSends.get(localId, threadId, messageId)?.delivery).toBe("accepted");
+    expect(store.getComposerDraft(ref)).toEqual(expected);
+    if (scenario === "next draft with a file") {
+      expect(store.getComposerDraft(ref)?.files[0]?.file).toBe(file.file);
+    }
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.sendTurn).toHaveBeenCalledOnce();
+  } finally {
+    const pending = pendingSends.get(localId, threadId, messageId);
+    if (pending) pendingSends.dismiss(pending.key);
+  }
+});
+
 /** Storage as an earlier window left it, with this delivery at a step. */
 function reloadedDuring(step: "drafted" | "sending", id: string, left: string) {
   const entries = new Map<string, string>();
@@ -965,6 +1069,64 @@ it.each(["accepted", "rejected", "accepted late"] as const)(
     }
   },
 );
+
+it.each(["matching suffix", "matching insertion range"] as const)(
+  "leaves the next draft untouched when replaying a send with a %s",
+  async (match) => {
+    const { store, draftId, delivery, ref, ...options } = reloadedDuring("sending", match, "");
+    const prompt =
+      match === "matching suffix"
+        ? `My next draft ends with this.\n\n${delivery.text}`
+        : `${delivery.text}\n\nMore of my next draft.`;
+    store.setPrompt(draftId, prompt);
+    const nextDraft = store.getComposerDraft(draftId);
+    if (match === "matching insertion range") {
+      recordDeliveryStep(delivery, "sending", {
+        insertedRange: { start: 0, end: delivery.text.length },
+      });
+    }
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(store.getComposerDraft(ref)).toEqual(nextDraft);
+    const messageId = `superwhisper:${delivery.deliveryId}`;
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          commandId: messageId,
+          message: expect.objectContaining({ messageId, text: delivery.text }),
+        }),
+      }),
+    );
+  },
+);
+
+it("leaves an archived thread's draft alone when replaying a send", async () => {
+  const { store, draftId, delivery, ref, ...options } = reloadedDuring(
+    "sending",
+    "replayed-into-archive",
+    "The next draft",
+  );
+  store.markDraftThreadPromoting(draftId, ref);
+  store.finalizePromotedDraftThread(draftId);
+  const nextDraft = store.getComposerDraft(ref);
+  const projection = makeThreadProjectionFixture();
+  vi.spyOn(environmentThreadDetails, "statusAtom").mockReturnValue(Atom.make("live") as never);
+  vi.spyOn(environmentThreadDetails, "quietThreadAtom").mockReturnValue(
+    Atom.make({
+      projection: {
+        ...projection,
+        thread: { ...projection.thread, id: ref.threadId, archivedAt: projection.updatedAt },
+      },
+    }) as never,
+  );
+
+  await dispatchSuperwhisperTranscript(delivery, options);
+
+  expect(store.getComposerDraft(ref)).toEqual(nextDraft);
+  expect(options.sendTurn).not.toHaveBeenCalled();
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
 
 it.each(["not created yet", "deleted", "deleted while open"] as const)(
   "says a thread was deleted unless a draft is still becoming it: %s",
