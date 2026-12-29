@@ -457,7 +457,10 @@ export const startsOrContinuesThreads = <P, A, E, R>(
   handle: (params: P, gate: ThreadStartGate) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
   checkForwarding?: (params: P) => Effect.Effect<void, OrchestratorMcpFailure>,
+  options?: { readonly allowUnattachedConversation: (params: P, forwarded: boolean) => boolean },
 ) => {
+  const callerFor = (params: P, forwarded: boolean) =>
+    options?.allowUnattachedConversation(params, forwarded) ? writingCallerBase : writingCaller;
   const started = Effect.fn("McpToolAccess.startsOrContinuesThreads.started")(function* (
     caller: Caller,
     params: P,
@@ -475,7 +478,7 @@ export const startsOrContinuesThreads = <P, A, E, R>(
   return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
+        const caller = yield* callerFor(params, false);
         const { limits } = caller;
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         const gate: ThreadStartGate = {
@@ -502,7 +505,7 @@ export const startsOrContinuesThreads = <P, A, E, R>(
         return yield* handle(params, gate);
       }),
     (params: P) =>
-      Effect.flatMap(writingCaller, (caller) => started(caller, params)).pipe(
+      Effect.flatMap(callerFor(params, true), (caller) => started(caller, params)).pipe(
         Effect.tap(() => checkForwarding?.(params) ?? Effect.void),
       ),
   );

@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as Conversation from "../../conversationWorkspace/ConversationPolicy.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { assert, it } from "@effect/vitest";
 import {
@@ -623,6 +624,7 @@ const launchedAtPeer = {
  */
 const launchingAgent = Effect.fn("test.launchingAgent")(function* (
   peerRefuses: () => boolean = () => false,
+  unattached = false,
 ) {
   const h = makeClientLaunchHarness({ serverSettings: { threadGroupsEnabled: true } });
   const notices = yield* Queue.unbounded<{ readonly text: string; readonly replayed: boolean }>();
@@ -677,6 +679,25 @@ const launchingAgent = Effect.fn("test.launchingAgent")(function* (
   const services = yield* Layer.build(
     Layer.mergeAll(
       observed,
+      ...(unattached
+        ? [
+            Layer.mock(Conversation.ConversationPolicy)({
+              ownsPath: () => false,
+              assertAttached: (threadId) =>
+                Effect.fail(
+                  new Conversation.ConversationWorkspaceError({
+                    threadId,
+                    reason: "attach_required",
+                  }),
+                ),
+              readHandoff: () => Effect.succeed(null),
+            }),
+            Layer.mock(Git.GitVcsDriver)({
+              listWorktreePaths: () => Effect.succeed(["/linked"]),
+              findWorktreePath: (_root, path) => Effect.succeed(path),
+            }),
+          ]
+        : []),
       Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.undefined }),
       ServerConfig.layerTest(process.cwd(), { prefix: "jones-launch-notice-" }).pipe(
         Layer.provide(NodeServices.layer),
@@ -737,6 +758,33 @@ const launchingAgent = Effect.fn("test.launchingAgent")(function* (
     waits,
   };
 });
+
+it.effect("an unattached agent can launch remotely or in a separate worktree only", () =>
+  Effect.gen(function* () {
+    const agent = yield* launchingAgent(() => false, true);
+    const message = "Isolated task";
+    for (const request of [
+      {},
+      { environmentId: baseScope.environmentId },
+      { workspaceStrategy: { type: "root" } },
+      { workspaceStrategy: { type: "auto" } },
+      { workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo" } },
+    ]) {
+      assert.equal((yield* agent.launch({ ...request, message })).code, "attach_required");
+    }
+    assert.equal(
+      (yield* agent.launch({ environmentId: peerId, message })).threadId,
+      launchedAtPeer.threadId,
+    );
+    for (const workspaceStrategy of [
+      { type: "worktree", baseRef: "main" },
+      { type: "existing_worktree", worktreePath: "/linked" },
+    ]) {
+      const result = yield* agent.launch({ workspaceStrategy, message });
+      assert.isString(result.threadId, JSON.stringify(result));
+    }
+  }),
+);
 
 it.effect("a keyed launch wakes its caller once when it ends, also after a retry", () =>
   Effect.gen(function* () {
