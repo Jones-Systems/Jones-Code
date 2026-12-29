@@ -1406,6 +1406,40 @@ describe("DesktopSuperwhisperService", () => {
     ),
   );
 
+  check("follows Superwhisper's app folder when it changes between captures", function* () {
+    let parent: string | null = null;
+    const { service, homeDir, dir, writeFolder, watches, settle, deliveries, acknowledge } =
+      yield* fixture({ readAppFolderDirectory: async () => parent });
+    parent = homeDir;
+
+    const first = draft("first-folder");
+    yield* service.arm({ target: first, modeProfile: "raw" });
+    yield* writeFolder("first", { rawResult: "first capture" });
+    yield* settle;
+    assert.deepEqual(deliveries(), [[first, "first capture"]]);
+    assert.deepEqual(yield* acknowledge, ["delivered", null]);
+
+    parent = NodePath.join(homeDir, "Moved");
+    const movedRecordingsDir = NodePath.join(parent, "superwhisper", "recordings");
+    yield* Effect.promise(() => NodeFSP.mkdir(movedRecordingsDir, { recursive: true }));
+    const second = draft("second-folder");
+    assert.equal((yield* service.arm({ target: second, modeProfile: "raw" })).state, "armed");
+    assert.deepEqual(watches, [dir, movedRecordingsDir]);
+
+    const folder = NodePath.join(movedRecordingsDir, "second");
+    yield* Effect.promise(() => NodeFSP.mkdir(folder));
+    assert.isTrue(yield* detects(service));
+    yield* Effect.promise(async () => {
+      await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
+      await NodeFSP.writeFile(NodePath.join(folder, "meta.json"), '{"rawResult":"second capture"}');
+    });
+    yield* settle;
+    assert.deepEqual(deliveries(), [
+      [first, "first capture"],
+      [second, "second capture"],
+    ]);
+  });
+
   check(
     "never re-binds a cancelled recent recording to a newly armed thread while it keeps processing",
     function* () {
