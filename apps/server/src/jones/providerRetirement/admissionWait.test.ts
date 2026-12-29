@@ -159,3 +159,49 @@ it.effect("a multi-record conversation barrier cannot resume after only its firs
     yield* Fiber.join(waiting);
   }),
 );
+
+it.effect("the initial wait of a later barrier cannot admit proof at 111 seconds", () =>
+  Effect.gen(function* () {
+    const { record, deadline } = yield* fixture;
+    yield* TestClock.adjust("109 seconds");
+    const waiting = yield* awaitRetirementForAdmission(
+      awaitWriterRetirement(record, 10_000),
+      deadline,
+      Effect.void,
+    ).pipe(Effect.result, Effect.forkChild);
+    yield* TestClock.adjust("2 seconds");
+    yield* Deferred.succeed(record.completion, undefined);
+    const result = yield* Fiber.join(waiting);
+    assert.equal(result._tag, "Failure");
+    if (result._tag === "Failure")
+      assert.equal(result.failure._tag, "WriterRetirementWaitExpiredError");
+    yield* awaitWriterRetirement(record, 10_000);
+  }),
+);
+
+it.effect("thirteen closures share one initial wait and retain all late observers", () =>
+  Effect.gen(function* () {
+    const records = yield* Effect.forEach(Array.from({ length: 13 }), () =>
+      fixture.pipe(Effect.map(({ record }) => record)),
+    );
+    const initial = yield* awaitWriterRetirements(records, 10_000).pipe(
+      Effect.result,
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("9 seconds");
+    yield* Deferred.succeed(records[0]!.completion, undefined);
+    yield* TestClock.adjust("1 second");
+    assert.isDefined(initial.pollUnsafe());
+    const result = yield* Fiber.join(initial);
+    if (result._tag !== "Failure" || result.failure._tag !== "WriterRetirementPendingError")
+      return assert.fail("The lease holder must receive the remaining wait.");
+    const observer = yield* result.failure.awaitCompletion.pipe(Effect.forkChild);
+    for (const record of records.slice(1, -1)) {
+      yield* Deferred.succeed(record.completion, undefined);
+    }
+    yield* TestClock.adjust("1 second");
+    assert.isUndefined(observer.pollUnsafe());
+    yield* Deferred.succeed(records.at(-1)!.completion, undefined);
+    yield* Fiber.join(observer);
+  }),
+);
