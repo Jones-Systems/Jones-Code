@@ -81,7 +81,11 @@ import type {
   PreparationHold,
 } from "./backgroundPreparationPolicy.ts";
 import type { prepareJonesStage, JonesPreparedStage, JonesStagingRoots } from "./stagingJobs.ts";
-import type { hashMacApp, stageJonesMacApp } from "./jonesMacStaging.ts";
+import {
+  checkStagedMacAppReadability,
+  type hashMacApp,
+  type stageJonesMacApp,
+} from "./jonesMacStaging.ts";
 
 const SourceHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/));
 const BuildMetadata = Schema.Struct({
@@ -689,13 +693,7 @@ export class JonesDesktopUpdateController {
       return;
     let message: string;
     try {
-      await Promise.all([
-        NodeFSP.access(stage.executablePath, NodeFS.constants.R_OK),
-        NodeFSP.access(
-          NodePath.join(stage.appPath, "Contents", "Resources", "app.asar"),
-          NodeFS.constants.R_OK,
-        ),
-      ]);
+      await checkStagedMacAppReadability(stage);
       return;
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code;
