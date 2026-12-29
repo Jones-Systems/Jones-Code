@@ -210,6 +210,11 @@ interface Arm {
    * made since, or one whose WAV or files no longer match the fingerprint here.
    */
   readonly passed: Map<string, string | null>;
+  /** Folders that were there when it was armed. Any other was made since, or moved in. */
+  readonly knownIds: ReadonlySet<string>;
+  /** When it was armed, or earlier if the wall clock was set back since. */
+  armedAtMs: number;
+  readonly armedAwakeMs: number;
   /** The recording it is for if the empty folder that was the newest one turns out an import. */
   beforeImport: { readonly importId: string; readonly id: string } | null;
   /** The paused recording it waits for, unless a new one starts first. */
@@ -242,6 +247,8 @@ const EMPTY_IMPORT_MS = 3_000;
 // Superwhisper finishes a recording that failed at once without any audio.
 const NO_AUDIO_MS = 100;
 const FAILED_RESTART_MS = 30_000;
+// Some disks only store even seconds, so a file can seem a little older than it is.
+const FILE_TIME_MARGIN_MS = 2_000;
 const RECORDING_FAILED =
   "The last recording failed, but this thread is still waiting. Start another within 30 seconds.";
 const BELONGS_ELSEWHERE =
@@ -1392,6 +1399,27 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       if (now - retry.lastProgressAtMs >= quietLimitMs(retry.audioMs)) return yield* sendFirst;
     });
 
+    /**
+     * Whether a folder that appeared after `arm` was armed holds only what was written before that.
+     * Then it was moved or copied here, and nobody said its words for this capture. A copy can have
+     * a new folder, so only an empty one goes by the folder's own time.
+     */
+    function predatesArm(arm: Arm, { id, stats, files }: RecordingFolder): boolean {
+      if (arm.knownIds.has(id)) return false;
+      const { wavStats, metaMtimeMs } = files;
+      const writtenAtMs = files.bothMissing
+        ? stats.birthtimeMs
+        : Math.max(wavStats?.mtimeMs ?? 0, metaMtimeMs ?? 0);
+      return writtenAtMs > 0 && writtenAtMs < arm.armedAtMs - FILE_TIME_MARGIN_MS;
+    }
+
+    /** Leaves a folder from before `arm` alone for good, or until an unfinished recording goes on. */
+    function passMovedFolder(arm: Arm, { id, files }: RecordingFolder) {
+      const { modeProfile } = arm.status;
+      const result = assessRecording(files, { modeProfile, modeHints: arm.modeHints });
+      arm.passed.set(id, recordingPhase(result) === "finished" ? null : filesFingerprint(files));
+    }
+
     /** Puts an arm back in line after its folder turned out not to be a live recording. */
     const releaseBinding = Effect.fnUntraced(function* (
       arm: Arm,
@@ -1481,6 +1509,11 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         const { files, stats } = observed.folder;
         const liveMs = binding.boundAudioMs + binding.lastReadAtMs - binding.boundAtMs;
         if (isImportedRecording(observed.folder, liveMs)) {
+          return yield* releaseBinding(arm, binding);
+        }
+        // A copy only gets its old times back once each file is complete.
+        if (predatesArm(arm, observed.folder)) {
+          passMovedFolder(arm, observed.folder);
           return yield* releaseBinding(arm, binding);
         }
         if (!binding.hasObservedRecordingFiles && files.hasRecordingFiles) {
@@ -1585,6 +1618,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       // Map iteration is insertion ordered. Concurrent arm calls take the same mutex.
       for (const arm of activeArms.values()) {
         if (!canScan(arm)) continue;
+        const sinceArmedMs = nowAwakeMs() - arm.armedAwakeMs;
+        arm.armedAtMs = Math.min(arm.armedAtMs, Date.parse(nowWallIso()) - sinceArmedMs);
         const key = folderKey(arm.root.stats);
         const noteWaiting = () => {
           if (activeArms.has(arm.status.armId) && waitingForRecording(arm)) {
@@ -1651,6 +1686,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           const claim = claimedFolders.get(candidateKey);
           if (claim) {
             if (claim.hasObservedRecordingFiles) arm.passed.set(id, null);
+            continue;
+          }
+          if (predatesArm(arm, folder)) {
+            passMovedFolder(arm, folder);
             continue;
           }
           if (quietFiles !== undefined) {
@@ -1809,6 +1848,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           modeHints,
           modeHintsVersion,
           passed: new Map<string, string | null>(),
+          knownIds: new Set([detected.folderId]),
           beforeImport: null,
           paused: null,
           liveFolder: folder,
@@ -1876,6 +1916,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         modeHints,
         modeHintsVersion,
         passed,
+        knownIds: new Set(ids),
         beforeImport,
         paused,
         liveFolder,
@@ -2028,6 +2069,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           modeHints,
           modeHintsVersion,
           passed,
+          knownIds,
           beforeImport,
           paused,
           liveFolder,
@@ -2042,6 +2084,9 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           startClockMs: pressedAtMs,
           failed: false,
           passed,
+          knownIds,
+          armedAtMs: Date.parse(status.armedAt),
+          armedAwakeMs: pressedAtMs,
           beforeImport,
           paused,
           binding: null,

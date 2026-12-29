@@ -375,6 +375,8 @@ describe("DesktopSuperwhisperService", () => {
           assert.deepEqual(watches, [dir]);
           assert.deepEqual(yield* service.listPendingDeliveries, []);
 
+          // New folders have the real time, which the simulated clock must not be ahead of.
+          jumpWall(-4_000);
           yield* writeFolder("fresh", {
             rawResult: "new transcription",
             modeName: "Voice",
@@ -639,6 +641,8 @@ describe("DesktopSuperwhisperService", () => {
       const arm = yield* service.arm({ target });
       assert.include(arm, { state: "armed", boundFolderId: null });
 
+      // New folders have the real time, which the simulated clock must not be ahead of.
+      jumpWall(-10_000);
       yield* writeFolder("next", { rawResult: "next words", modeName: "Voice" });
       yield* settle;
       assert.deepEqual(deliveries(), [[target, "next words"]]);
@@ -771,10 +775,11 @@ describe("DesktopSuperwhisperService", () => {
           jumpWall(700_000);
         }
         const { target } = yield* service.arm({ target: draft(source), modeProfile: "raw" });
+        // New folders have the real time, which the simulated clock must not be ahead of.
+        if (source === "progressed") jumpWall(-700_000);
         yield* startFolder("ghost");
         yield* tick();
         yield* startFolder("another-empty");
-        if (source === "progressed") jumpWall(-700_000);
         yield* tick();
         assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "ghost");
 
@@ -1055,6 +1060,8 @@ describe("DesktopSuperwhisperService", () => {
       assert.equal(arm.state, "armed");
       yield* tick();
       assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+      // New folders have the real time, which the simulated clock must not be ahead of.
+      jumpWall(-5_000);
       yield* writeFolder("current-empty", empty);
       yield* settle;
       const expected = { armId: arm.armId, folderId: "current-empty", durationMs: 17_538 };
