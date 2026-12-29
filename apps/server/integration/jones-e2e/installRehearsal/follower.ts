@@ -420,7 +420,14 @@ export async function startFollower(profile: FollowerProfile): Promise<FollowerH
       Layer.provide(Layer.succeed(FleetUpdates, fleet)),
       Layer.provide(updates),
       Layer.provide(
-        Layer.succeed(JonesSourceRelation, JonesSourceRelation.of({ relation: sourceRelation })),
+        Layer.succeed(
+          JonesSourceRelation,
+          JonesSourceRelation.of({
+            relation: sourceRelation,
+            // The synthetic fleet has a commit history but no GitHub pull requests.
+            changes: () => Effect.succeed({ status: "unavailable", changes: [] }),
+          }),
+        ),
       ),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(auth),
