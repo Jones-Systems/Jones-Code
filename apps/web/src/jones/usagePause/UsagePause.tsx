@@ -29,6 +29,25 @@ export function UsagePause({
   ) : null;
 }
 
+type ChangeState = "idle" | "busy" | "failed";
+
+async function applyChange(
+  command: () => Promise<{ readonly _tag: "Success" | "Failure" }>,
+  setState: (state: ChangeState) => void,
+  refresh: () => void,
+) {
+  setState("busy");
+  let saved: boolean;
+  try {
+    saved = (await command())._tag === "Success";
+  } catch {
+    saved = false;
+  }
+  setState(saved ? "idle" : "failed");
+  if (saved) refresh();
+  return saved;
+}
+
 function Connected({
   environmentId,
   settings,
@@ -46,7 +65,8 @@ function Connected({
   const operate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const send = useAtomCommand(serverEnvironment.pauseSendAnyway);
   const update = useAtomCommand(serverEnvironment.updateSettings);
-  const [busy, setBusy] = useState(false);
+  const [state, setState] = useState<ChangeState>("idle");
+  const busy = state === "busy";
   if (result._tag !== "Success" || result.value.here !== environmentId)
     return threadId ? null : (
       <p className="text-xs text-muted-foreground">
@@ -56,17 +76,20 @@ function Connected({
       </p>
     );
   const snapshot = result.value;
-  const save = async (next: PauseSettings) => {
-    if (busy || !write) return false;
-    setBusy(true);
-    try {
-      const result = await update({ environmentId, input: { patch: { usagePauseRules: next } } });
-      if (result._tag === "Success") refresh();
-      return result._tag === "Success";
-    } finally {
-      setBusy(false);
-    }
-  };
+  const error =
+    state === "failed" ? (
+      <p className="text-xs text-muted-foreground" role="alert">
+        {gt`The request failed.`}
+      </p>
+    ) : null;
+  const save = (next: PauseSettings) =>
+    busy || !write
+      ? Promise.resolve(false)
+      : applyChange(
+          () => update({ environmentId, input: { patch: { usagePauseRules: next } } }),
+          setState,
+          refresh,
+        );
   if (threadId) {
     const record = snapshot.machines
       .find((m) => m.environmentId === environmentId)
@@ -82,25 +105,24 @@ function Connected({
     );
     const onSend =
       held && write && operate && !busy
-        ? async () => {
-            setBusy(true);
-            try {
-              const result = await send({ environmentId, input: { runId: held.runId } });
-              if (result._tag === "Success") refresh();
-            } finally {
-              setBusy(false);
-            }
-          }
+        ? () =>
+            void applyChange(
+              () => send({ environmentId, input: { runId: held.runId } }),
+              setState,
+              refresh,
+            )
         : undefined;
     return (
       <div className="mb-2">
         <PauseBanner record={record} onSend={onSend} />
+        {error}
       </div>
     );
   }
   return (
     <SettingsSearchTarget className="px-4 py-3" id="pause-rules">
       <PausePanel report={snapshot} settings={settings} busy={busy} {...(write ? { save } : {})} />
+      {error}
     </SettingsSearchTarget>
   );
 }

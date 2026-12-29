@@ -7,7 +7,7 @@
     "apps/web/src/jones/usagePause/",
     "packages/client-runtime/src/jones/usagePause.ts"
   ],
-  "hookPaths": [],
+  "hookPaths": ["apps/mobile/src/features/usage/UsageRouteScreen.tsx"],
   "tombstones": [],
   "allowedImports": [
     {
@@ -19,7 +19,7 @@
       "to": "apps/mobile/src/jones/usagePause/UsagePause.tsx"
     },
     {
-      "from": "apps/mobile/src/features/usage/UsageLimitsPooled.tsx",
+      "from": "apps/mobile/src/features/usage/UsageRouteScreen.tsx",
       "to": "apps/mobile/src/jones/usagePause/UsagePause.tsx"
     },
     {

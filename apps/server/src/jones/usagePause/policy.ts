@@ -130,11 +130,7 @@ export function latest(readings: readonly PauseReading[], now: number) {
   return [...byKey.values()];
 }
 
-export function decide(
-  rule: PauseRule,
-  readings: readonly PauseReading[],
-  now: number,
-): PauseDecision {
+function decide(rule: PauseRule, readings: readonly PauseReading[], now: number): PauseDecision {
   const values = readings.flatMap((r) => (r.left === null ? [] : [r.left]));
   const total = values.length
     ? Math.round(values.reduce((a, b) => a + b, 0) * 1_000_000) / 1_000_000

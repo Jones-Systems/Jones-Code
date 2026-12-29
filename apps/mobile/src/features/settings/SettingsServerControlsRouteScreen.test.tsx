@@ -13,6 +13,7 @@ const { Children, mocks } = vi.hoisted(() => ({
   mocks: {
     branchNaming: { onChange: (_patch: ServerSettingsPatch) => {} },
     updateSettings: vi.fn(),
+    config: {},
     alert: vi.fn(),
     targets: [] as ReturnType<typeof environment>[],
     /** Known computers a write cannot reach: offline, or connected without their settings yet. */
@@ -46,7 +47,7 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => AsyncResult.success({}),
+  useAtomValue: (atom: unknown) => (atom === mocks.config ? null : AsyncResult.success({})),
   useAtomSet: () => () => {},
 }));
 vi.mock("../../state/preferences", () => ({
@@ -69,7 +70,9 @@ vi.mock("../../state/session", () => ({
         .filter((environmentId) => !mocks.readOnly.has(environmentId)),
     ),
 }));
-vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: {} } }));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: { updateSettings: {}, configValueAtom: () => mocks.config },
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({ environments: [...mocks.targets, ...mocks.unreachable] }),
 }));

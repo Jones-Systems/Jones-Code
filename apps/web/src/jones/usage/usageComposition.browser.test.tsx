@@ -1,5 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PauseReport, PauseRule, PauseSettings } from "@t3tools/contracts/jones/usagePause";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { TokenAccountingReadResult } from "@t3tools/contracts/tokenAccounting";
 import { USAGE_CONTRACT_VERSION, type UsageSummaryInput } from "@t3tools/contracts/usage";
 import { AVAILABLE_CONNECTION_STATE } from "@t3tools/client-runtime/connection";
@@ -8,6 +11,11 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { page } from "vite-plus/test/browser";
+import { UsagePause } from "../usagePause/UsagePause";
+import { environmentSession } from "../../state/session";
+import { PausePanel } from "../usagePause/PausePanel";
+import "~/index.css";
 import { act, render } from "../../../test/render";
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";
@@ -19,6 +27,8 @@ const testState = vi.hoisted(() => ({
   connections: new Map(),
   useUsage: vi.fn(),
   read: vi.fn(),
+  change: vi.fn(),
+  refresh: vi.fn(),
   refreshProviders: vi.fn(async () => undefined),
   navigate: vi.fn(),
 }));
@@ -33,21 +43,30 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@effect/atom-react")>();
   return {
     ...actual,
-    useAtomValue: (atom: Atom.Atom<unknown>) => {
+    useAtomRefresh: () => testState.refresh,
+    useAtomValue: (atom: Atom.Atom<unknown>, select?: (value: unknown) => unknown) => {
       if (
         atom === environmentPresentations.presentationsAtom ||
         atom === environmentPresentations.presentationsWithProvidersAtom
       ) {
         return testState.presentations;
       }
-      if (testState.connections.has(atom)) return testState.connections.get(atom);
+      if (testState.connections.has(atom)) {
+        const value = testState.connections.get(atom);
+        return select ? select(value) : value;
+      }
       return actual.useAtomValue(atom);
     },
   };
 });
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: unknown) =>
-    command === serverEnvironment.readTokenAccounting ? testState.read : testState.refreshProviders,
+    command === serverEnvironment.readTokenAccounting
+      ? testState.read
+      : command === serverEnvironment.updateSettings ||
+          command === serverEnvironment.pauseSendAnyway
+        ? testState.change
+        : testState.refreshProviders,
 }));
 vi.mock("../../state/usage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/usage")>()),
@@ -128,6 +147,8 @@ function setup(): Disposable {
       testState.connections = new Map();
       testState.useUsage.mockReset();
       testState.read.mockReset();
+      testState.change.mockReset();
+      testState.refresh.mockReset();
       testState.refreshProviders.mockClear();
       testState.navigate.mockReset();
     },
@@ -172,5 +193,171 @@ describe("UsagePage saved accounting composition", () => {
     ).toBe(false);
     expect(dialog.querySelector('[aria-label="Additional usage ranges"]')).toBeNull();
     expect(testState.read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Usage pause rules", () => {
+  const now = Date.parse("2026-12-29T07:30:00Z");
+  const here = EnvironmentId.make("studio");
+  const driver = ProviderDriverKind.make("codex");
+  const rule: PauseRule = {
+    driver,
+    id: "studio-floor",
+    floor: 150,
+    fallback: 50,
+    allow: [],
+    expected: [],
+    mode: "on",
+  };
+  const readings = [70, 80].map((left, i) => ({
+    key: "account-" + i,
+    label: "Profile " + i,
+    driver,
+    checked: now,
+    reset: null,
+    left,
+  }));
+  const decision = { readings, at: now, total: 150, reason: "combined" as const };
+  const entry = {
+    threadId: ThreadId.make("plants"),
+    runId: RunId.make("one"),
+    owner: true,
+    title: "Choose plants",
+    attempted: false,
+    notified: false,
+    requested: false,
+    state: "held" as const,
+    releasedAt: null,
+  };
+  function report(selected?: PauseRule): PauseReport {
+    const records = selected
+      ? [
+          {
+            origin: here,
+            rule: selected,
+            decision,
+            instances: [],
+            trigger: selected.mode === "preview" ? null : decision,
+            ...(selected.mode === "preview" ? { preview: decision } : {}),
+            entries: selected.mode === "preview" ? [] : [entry],
+          },
+        ]
+      : [];
+    return {
+      here,
+      machines: [
+        ...["studio", "build", "office"].map((label, i) => {
+          const environmentId = EnvironmentId.make(label);
+          return {
+            environmentId,
+            label,
+            receipt: {
+              environmentId,
+              revision: 1,
+              checked: now,
+              records: i ? records.map((r) => ({ ...r, entries: [] })) : records,
+              readings,
+            },
+          };
+        }),
+        { label: "Test server", environmentId: EnvironmentId.make("test"), receipt: null },
+      ],
+    };
+  }
+  it("keeps the draft editable after a rejected save and lets the owner retry a failed send", async () => {
+    using _state = setup();
+    const query = serverEnvironment.pauseReport({ environmentId: here, input: {} });
+    testState.connections.set(serverEnvironment.configValueAtom(here), {
+      environment: { capabilities: { usagePauseRules: true } },
+      settings: { usagePauseRules: { rules: [], proposal: null } },
+    });
+    testState.connections.set(
+      environmentSession.sessionStateAtom(here),
+      AsyncResult.success({
+        authenticated: true,
+        permissions: [AuthSettingsWriteScope, AuthOrchestrationOperateScope],
+      }),
+    );
+    testState.connections.set(query, AsyncResult.success(report()));
+    testState.change
+      .mockRejectedValueOnce(new Error("Disconnected"))
+      .mockResolvedValueOnce({ _tag: "Success" });
+    await using screen = await render(<UsagePause environmentId={here} />);
+    const button = (name: string) => screen.getByRole("button", { name, exact: true });
+    await button("Add rule").click();
+    await button("Preview only").click();
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await expect.element(screen.getByLabelText("Combined floor")).toHaveValue(150);
+    expect(testState.refresh).not.toHaveBeenCalled();
+    await button("Preview only").click();
+    await expect.element(button("Add rule")).toBeVisible();
+    expect(testState.refresh).toHaveBeenCalledTimes(1);
+    testState.connections.set(query, AsyncResult.success(report(rule)));
+    testState.change
+      .mockResolvedValueOnce({ _tag: "Failure" })
+      .mockResolvedValueOnce({ _tag: "Success" });
+    await screen.rerender(<UsagePause environmentId={here} threadId={entry.threadId} />);
+    await button("Send anyway").click();
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    expect(testState.refresh).toHaveBeenCalledTimes(1);
+    await button("Send anyway").click();
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    expect(testState.change).toHaveBeenLastCalledWith({
+      environmentId: here,
+      input: { runId: entry.runId },
+    });
+    expect(testState.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("previews without enabling, shows unknown machines, and scopes Send anyway and Resume these", async () => {
+    const save = vi.fn(async (_settings: PauseSettings) => true);
+    const panel = (selected?: PauseRule) => (
+      <PausePanel
+        report={report(selected)}
+        settings={{ rules: selected ? [selected] : [], proposal: null }}
+        save={save}
+      />
+    );
+    await using screen = await render(panel());
+    const button = (name: string) => screen.getByRole("button", { name, exact: true });
+    await button("Add rule").click();
+    await expect.element(screen.getByLabelText("Combined floor")).toHaveValue(150);
+    await expect.element(screen.getByLabelText("Fallback")).toHaveValue(50);
+    await button("Preview only").click();
+    const preview = save.mock.calls[0]?.[0].rules[0];
+    expect(preview).toMatchObject({
+      mode: "preview",
+      floor: 150,
+      fallback: 50,
+      expected: ["account-0", "account-1"],
+    });
+    await screen.rerender(panel(preview));
+    await expect.element(screen.getByText(/Would have paused/)).toBeVisible();
+    await button("Turn on").click();
+    expect(save.mock.lastCall?.[0].rules[0]).toMatchObject({ mode: "on" });
+    await screen.rerender(panel(rule));
+    await screen.getByText(/3 of 4 machines confirmed · Test server unknown/).click();
+    await expect
+      .element(screen.getByRole("link", { name: "Choose plants" }))
+      .toHaveAttribute("href", "/studio/plants");
+    await button("Send anyway").click();
+    expect(save.mock.lastCall?.[0].rules[0]).toEqual({
+      ...rule,
+      allow: [{ environmentId: here, runId: entry.runId }],
+    });
+    await button("Resume these").click();
+    expect(save.mock.lastCall?.[0].rules).toEqual([{ ...rule, mode: "off" }]);
+  });
+  it("keeps readings and receipts available at phone width without write access", async () => {
+    await page.viewport(390, 844);
+    await using screen = await render(
+      <PausePanel report={report(rule)} settings={{ rules: [rule], proposal: null }} />,
+    );
+    await screen.getByText(/Pause receipt/).click();
+    await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent("Codex · Paused at 150% left until you resume");
+    expect(screen.container.scrollWidth).toBeLessThanOrEqual(390);
   });
 });
