@@ -1,5 +1,12 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { msg } from "gt-react-native";
+import { msg, type M } from "gt-react-native";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -75,5 +82,32 @@ export function buildCancelQueuedRunCommand(input: {
       runId: input.runId,
       threadId: input.threadId,
     },
+  };
+}
+
+const QUEUE_ACTION_FAILURE_TITLES = {
+  send: msg("Could not send queued message"),
+  move: msg("Could not save the queued message"),
+  remove: msg("Could not remove the queued message"),
+} as const;
+
+/** What to tell the person when a queue action fails, or null when there is nothing to say. */
+export function queueActionFailure(
+  action: keyof typeof QUEUE_ACTION_FAILURE_TITLES,
+  result: AtomCommandResult<unknown, unknown> | null,
+  m: M,
+): { readonly title: string; readonly message: string } | null {
+  if (result?._tag !== "Failure") return null;
+  // The server may have removed it before the connection went.
+  if (action === "remove" && isAtomCommandOutcomeUnknown(result)) {
+    return {
+      title: m(msg("Could not confirm that the queued message was removed")),
+      message: m(msg("Check the queue when you are connected again.")),
+    };
+  }
+  if (isAtomCommandInterrupted(result)) return null;
+  return {
+    title: m(QUEUE_ACTION_FAILURE_TITLES[action]),
+    message: errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("Try again.")),
   };
 }

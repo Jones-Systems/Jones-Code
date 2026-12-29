@@ -1,6 +1,13 @@
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as RpcClientError from "effect/rpc/RpcClientError";
+import { mSource } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveThreadQueueRowControls } from "./threadQueueControlPresentation";
+import {
+  queueActionFailure,
+  resolveThreadQueueRowControls,
+} from "./threadQueueControlPresentation";
 
 describe("threadQueueControlPresentation", () => {
   it.each([
@@ -47,5 +54,34 @@ describe("threadQueueControlPresentation", () => {
 
     expect(guest.canEdit).toBe(false);
     expect(guest.canDismiss).toBe(true);
+  });
+
+  it.each([
+    { action: "send", title: "Could not send queued message" },
+    { action: "move", title: "Could not save the queued message" },
+    { action: "remove", title: "Could not remove the queued message" },
+  ] as const)("says why a queue $action did not happen", ({ action, title }) => {
+    const offline = AsyncResult.failure(Cause.fail(new Error("Studio is not connected.")));
+
+    expect(queueActionFailure(action, offline, mSource)).toEqual({
+      title,
+      message: "Studio is not connected.",
+    });
+    expect(queueActionFailure(action, AsyncResult.success(undefined), mSource)).toBeNull();
+  });
+
+  it("does not claim a removal failed when the connection went before the answer", () => {
+    const lostReply = Cause.fail(
+      new RpcClientError.RpcClientError({
+        reason: new RpcClientError.RpcClientDefect({ message: "socket closed", cause: null }),
+      }),
+    );
+
+    for (const cause of [lostReply, Cause.interrupt()]) {
+      expect(queueActionFailure("remove", AsyncResult.failure(cause), mSource)).toEqual({
+        title: "Could not confirm that the queued message was removed",
+        message: "Check the queue when you are connected again.",
+      });
+    }
   });
 });

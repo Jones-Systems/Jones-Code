@@ -77,9 +77,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   REMOVE_QUEUED_MESSAGE_ACCESSIBILITY_LABEL,
   buildCancelQueuedRunCommand,
+  queueActionFailure,
   resolveThreadQueueRowControls,
 } from "./threadQueueControlPresentation";
-import { useGT, useMessages, msg, T } from "gt-react-native";
+import { useGT, useMessages, T } from "gt-react-native";
 
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
@@ -347,15 +348,12 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               : null;
     busyRef.current = false;
     setBusyRunId(null);
-    if (action !== "remove" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        beforeRunId !== undefined
-          ? m(msg("Could not save the queued message"))
-          : m(msg("Could not send queued message")),
-        errorDisplayMessage(error, m) ?? m(msg("Try again.")),
-      );
-    }
+    const failure = queueActionFailure(
+      beforeRunId !== undefined ? "move" : action === "remove" ? "remove" : "send",
+      result,
+      m,
+    );
+    if (failure !== null) Dialog.alert(failure.title, failure.message);
   };
 
   const content = (

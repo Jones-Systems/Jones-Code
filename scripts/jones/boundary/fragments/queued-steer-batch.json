@@ -13,7 +13,11 @@
     "packages/shared/src/jones/queuedSteerBatch.test.ts",
     "packages/shared/src/jones/queuedSteerBatch.ts"
   ],
-  "hookPaths": ["packages/contracts/src/chatAttachment.ts"],
+  "hookPaths": [
+    "apps/mobile/src/features/threads/threadQueueControlPresentation.test.ts",
+    "apps/mobile/src/features/threads/threadQueueControlPresentation.ts",
+    "packages/contracts/src/chatAttachment.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
