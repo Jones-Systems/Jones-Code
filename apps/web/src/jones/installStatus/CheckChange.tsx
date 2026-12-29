@@ -93,7 +93,21 @@ function Answers({
         if (recent) {
           const summary = Object.entries(words)
             .flatMap(([status, word]) => {
-              const names = rows.filter((row) => row.status === status).map((row) => row.name);
+              const names = rows
+                .filter((row) => row.status === status)
+                .flatMap((row) => {
+                  if (
+                    !row.part ||
+                    !rows.some(
+                      (other) =>
+                        other.machineIndex === row.machineIndex &&
+                        other.part !== row.part &&
+                        other.status === status,
+                    )
+                  )
+                    return [row.name];
+                  return row.part === "server" ? [row.label] : [];
+                });
               return names.length ? [word + " · " + names.join(", ")] : [];
             })
             .join("   /   ");
@@ -127,7 +141,10 @@ function Answers({
             </div>
             <ul className="space-y-2">
               {rows.map((row) => (
-                <li key={row.name} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <li
+                  key={row.machineIndex + "-" + row.part}
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1"
+                >
                   <span className="font-medium text-foreground [overflow-wrap:anywhere]">
                     {row.name}
                   </span>

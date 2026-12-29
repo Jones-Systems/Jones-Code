@@ -16,7 +16,11 @@ const changes = [
   "Remember the last open file",
   "Show the reason an update paused",
   "Open links in the selected browser",
-].map((title, index) => ({ number: 342 - index, title, sha: fix }));
+].map((title, index) => ({
+  number: 342 - index,
+  title,
+  sha: index === 1 ? fix : (342 - index).toString(16).padStart(40, "0"),
+}));
 
 export const installChange: VisualScene = {
   id: "installChange",
@@ -27,7 +31,7 @@ export const installChange: VisualScene = {
     const app = await ctx.mountApp({
       route: null,
       threads: [],
-      http: async (path, fallback) => {
+      http: async (path, fallback, query) => {
         switch (path) {
           case "/api/jones-updates/machine-builds":
             return Response.json({
@@ -37,13 +41,22 @@ export const installChange: VisualScene = {
               desktop: { version: "0.1.18", sha: fix },
             });
           case "/api/jones-updates/changes":
-            return Response.json({ status: "ok", changes });
+            return Response.json({
+              status: "ok",
+              changes:
+                query.get("ref") === "recent"
+                  ? changes
+                  : changes.filter((change) => query.get("ref") === "pr-" + change.number),
+            });
           case "/api/jones-updates/source-relation":
             return Response.json({
               repository: "Jones-Systems/Jones-Code",
-              base: previous,
-              head: fix,
-              relation: "ahead",
+              base: query.get("base"),
+              head: query.get("head"),
+              relation:
+                changes.findIndex((change) => change.sha === query.get("head")) < 2
+                  ? "ahead"
+                  : "behind",
               observedAt: "2026-03-17T19:12:28.000Z",
             });
           default:
@@ -61,7 +74,7 @@ export const installChange: VisualScene = {
         label: "ten recent merges",
       });
       const input = page.getByRole("textbox", { name: "Check a pull request or commit" });
-      await input.fill(fix);
+      await input.fill("#341");
       await userEvent.click(page.getByRole("button", { name: "Check", exact: true }));
       await ctx.waitForVisible(target, { label: "server waiting for restart" });
       await ctx.waitForVisible("[data-change-check] [role=status] [data-tone=success]", {

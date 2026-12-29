@@ -37,7 +37,7 @@ export function changeRows(
     if (order === "unknown") return null;
     return order === "current" || order === "ahead";
   };
-  return machines.flatMap(({ label, builds, offline, checkedAt }) => {
+  return machines.flatMap(({ label, builds, offline, checkedAt }, machineIndex) => {
     const server = builds?.server;
     const desktop = builds?.desktop;
     const separate =
@@ -59,6 +59,7 @@ export function changeRows(
                 : "missing";
       return {
         label,
+        machineIndex,
         part: separate ? (index === 0 ? ("server" as const) : ("desktop" as const)) : null,
         build,
         checkedAt,
