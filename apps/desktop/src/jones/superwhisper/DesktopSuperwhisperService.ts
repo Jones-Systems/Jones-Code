@@ -64,7 +64,12 @@ import {
   type RetryCandidate,
   type RetrySource,
 } from "./retranscription.ts";
-import { readSuperwhisperModeHintsWithStats, resolveSuperwhisperRoot } from "./rootResolver.ts";
+import {
+  readSuperwhisperAppFolderDirectory,
+  readSuperwhisperModeHintsWithStats,
+  resolveSuperwhisperRoot,
+  type AppFolderDirectoryReader,
+} from "./rootResolver.ts";
 
 export class DesktopSuperwhisperService extends Context.Service<
   DesktopSuperwhisperService,
@@ -89,6 +94,7 @@ export class DesktopSuperwhisperService extends Context.Service<
 interface ServiceOptions {
   readonly platform: string;
   readonly homeDir: string;
+  readonly readAppFolderDirectory?: AppFolderDirectoryReader;
   readonly stateFilePath?: string;
   readonly nowMonotonicMs?: () => number;
   readonly nowWallIso?: () => string;
@@ -688,6 +694,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
   function* ({
     platform,
     homeDir,
+    readAppFolderDirectory,
     stateFilePath,
     nowMonotonicMs = () => performance.now(),
     nowWallIso = () => DateTime.formatIso(DateTime.nowUnsafe()),
@@ -1694,7 +1701,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
 
     const resolveRoot = (overrideDir?: string | null) =>
       Effect.promise(() =>
-        resolveSuperwhisperRoot({ platform, homeDir, overrideDir: overrideDir ?? null }),
+        resolveSuperwhisperRoot({
+          platform,
+          homeDir,
+          overrideDir: overrideDir ?? null,
+          readAppFolderDirectory,
+        }),
       );
     const getRoot = settings.get.pipe(
       Effect.flatMap((value) => resolveRoot(value.superwhisperRecordingsDir)),
@@ -2047,6 +2059,7 @@ export const layer = Layer.effect(
     return yield* makeDesktopSuperwhisperService({
       platform: environment.platform,
       homeDir: environment.homeDirectory,
+      readAppFolderDirectory: readSuperwhisperAppFolderDirectory,
       stateFilePath: NodePath.join(environment.stateDir, "superwhisper-consumed.json"),
       autoRetranscribe: jarvis.autoRetranscribe,
     });
