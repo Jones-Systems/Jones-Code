@@ -640,7 +640,7 @@ export const make = Effect.gen(function* () {
     input: WorktreeMcpHandoffInput & { readonly continuationPrompt?: string | undefined },
     beforeWrite: Effect.Effect<void, WorktreeMcpFailure> = Effect.void,
     continuationAttachments: ReadonlyArray<ChatAttachment> = [],
-    callerRunId: RunId | null = null,
+    callerRunId?: RunId | null,
   ) {
     if (Option.isNone(conversationPolicy))
       return yield* failure("operation_failed", "Conversation handoff service unavailable.");
@@ -830,19 +830,23 @@ export const make = Effect.gen(function* () {
     if (worktreePath === null)
       return yield* failure("operation_failed", "Handoff journal has no checkout path.");
     const commandKey = `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(requestId)}`;
-    const bindCommandIds = (member: string) => {
-      const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
-      return [original, CommandId.make(`${original}:resume`)] as const;
-    };
+    const resumeMessageId = WorkspaceInterrupt.resumeMessageId(commandKey);
+    const bindCommandIds = (member: string) =>
+      WorkspaceInterrupt.bindCommandIds(commandKey, member);
     const duty = yield* WorkspaceDuty.hooks;
-    return yield* Effect.uninterruptible(
+    const automatic = callerRunId != null && input.continuationPrompt === undefined;
+    const bindAndSetup = Effect.uninterruptible(
       Effect.gen(function* () {
         const releaseDuty = yield* duty
           .hold(worktreePath, "handoff", threadId)
           .pipe(asOperationFailed("Workspace handoff duty refused"));
         return yield* Effect.gen(function* () {
           if (record.phase === "checkout_created") {
-            for (const member of record.members) {
+            // A committed automatic resume must also prove the other members were bound.
+            const members = automatic
+              ? [...record.members.filter((id) => id !== threadId), threadId]
+              : record.members;
+            for (const member of members) {
               const memberId = ThreadId.make(member);
               const fresh = yield* loadThread({ thread: { threadId: memberId } });
               if (
@@ -881,6 +885,9 @@ export const make = Effect.gen(function* () {
                   branch: input.branch,
                   worktreePath,
                   expectedWorktreePath: fresh.thread.worktreePath,
+                  ...(memberId === threadId && automatic && fresh.thread.worktreePath === null
+                    ? { continuation: { messageId: resumeMessageId, resumeRunId: callerRunId } }
+                    : {}),
                 })
                 .pipe(
                   Effect.provideService(ConversationPolicy.CurrentHandoffBinding, commandId),
@@ -948,6 +955,11 @@ export const make = Effect.gen(function* () {
                                 scriptName: result.scriptName,
                                 terminalId: result.terminalId,
                               }),
+                              Effect.catch((error) =>
+                                automatic
+                                  ? Effect.succeed(ConversationPolicy.unconfirmedSetup)
+                                  : Effect.fail(error),
+                              ),
                             )
                           : Effect.succeed<WorktreeMcpSetupScriptStatus>(
                               result.status === "skipped-for-link"
@@ -955,9 +967,22 @@ export const make = Effect.gen(function* () {
                                 : { status: "no-script" },
                             ),
                       ),
+                      Effect.catch((error) =>
+                        automatic
+                          ? Effect.succeed({
+                              status: "failed" as const,
+                              detail: "Project setup failed.",
+                            })
+                          : Effect.fail(error),
+                      ),
                       asOperationFailed("Setup outcome must be reconciled before retry"),
                     );
             record = yield* step({ phase: "setup_done", setup });
+          } else if (record.phase === "setup_issued" && automatic) {
+            record = yield* step({
+              phase: "setup_done",
+              setup: ConversationPolicy.unconfirmedSetup,
+            });
           } else if (record.phase === "setup_issued")
             return yield* failure(
               "handoff_in_progress",
@@ -967,7 +992,14 @@ export const make = Effect.gen(function* () {
           const continueCommandId = CommandId.make(`${commandKey}:continue`);
           const continuation: WorktreeMcpContinuationStatus =
             input.continuationPrompt === undefined
-              ? { status: "skipped" }
+              ? yield* WorkspaceInterrupt.afterSetup(
+                  threadManagement,
+                  threadId,
+                  resumeMessageId,
+                  callerRunId !== undefined,
+                ).pipe(
+                  asOperationFailed("Unable to check or advance the handoff queue after setup"),
+                )
               : yield* threadManagement
                   .sendToThread({
                     projectId: project.id,
@@ -987,7 +1019,7 @@ export const make = Effect.gen(function* () {
                     })),
                     Effect.provideService(WorkspaceInterrupt.CurrentHandoffFollowUp, {
                       commandId: continueCommandId,
-                      callerRunId,
+                      callerRunId: callerRunId ?? null,
                       bindCommandIds: bindCommandIds(threadId),
                     }),
                     Effect.catchIf(
@@ -1008,13 +1040,16 @@ export const make = Effect.gen(function* () {
             startedFromOrigin: record.startedFromOrigin,
             setupScript: record.setup ?? { status: "skipped" },
             continuation,
-            note: `Handoff recorded at source commit ${record.commit}. The current provider turn ends after the workspace changes; continuation is ${continuation.status}. Conversation directory: ${directory ?? "none"}. Nonempty content is retained with its original owner obligation.`,
+            note: `Handoff recorded at source commit ${record.commit}. The current provider turn ends after the workspace changes; continuation is ${continuation.status}. Conversation directory: ${directory ?? "none"}. Nonempty content is retained with its original owner obligation. ${ConversationPolicy.setupNote(record.setup)}`.trimEnd(),
           };
           record = yield* step({ phase: "done", result });
           return result;
         }).pipe(Effect.ensuring(releaseDuty.pipe(Effect.orDie)));
       }),
     );
+    return yield* automatic
+      ? threadManagement.withHandoffSetup(threadId, bindAndSetup)
+      : bindAndSetup;
   });
 
   const handoff: WorktreeMcpService["Service"]["handoff"] = Effect.fn("WorktreeMcpService.handoff")(

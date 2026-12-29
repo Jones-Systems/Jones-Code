@@ -52,6 +52,7 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import * as OrphanedRunRecords from "../jones/orchestration/OrphanedRunRecords.ts";
 import { recoverLiveAnswerDelivery } from "../jones/orchestration/LiveAnswerRecovery.ts";
 import { OrchestratorV2 } from "./Orchestrator.ts";
@@ -641,6 +642,8 @@ export const make = Effect.gen(function* () {
                   ),
                 )).values(),
             ];
+      // The committed workspace move already has its own continuation. Preserve owner holds.
+      const handoffResume = WorkspaceInterrupt.pendingResume(queuedRuns, queuedMessages);
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
@@ -887,6 +890,7 @@ export const make = Effect.gen(function* () {
         ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
       ];
       for (const [index, run] of heldRuns.entries()) {
+        if (run.id === handoffResume?.id) continue;
         if (bufferedMessageIds.has(run.userMessageId)) {
           runs.push(run);
           continue;
@@ -1397,7 +1401,7 @@ export const make = Effect.gen(function* () {
         });
       }
       const restartCandidate =
-        continueAfterRestart && trigger === "startup"
+        handoffResume === undefined && continueAfterRestart && trigger === "startup"
           ? restartContinuationRun(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
@@ -1503,6 +1507,7 @@ export const make = Effect.gen(function* () {
         retiredEffects = result.cancelledEffectCount;
       }
       return {
+        resumeHandoff: handoffResume !== undefined,
         terminalizedRuns: runs.length,
         stoppedSessions,
         closedRequests: requests.length,
@@ -1559,6 +1564,7 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
+    const handoffThreads: ThreadId[] = [];
     let terminalizedRuns = 0;
     let stoppedSessions = 0;
     let closedRequests = 0;
@@ -1631,6 +1637,7 @@ export const make = Effect.gen(function* () {
           );
           if (reconciled === undefined) continue;
           const { projection, result } = reconciled;
+          if (result.resumeHandoff) handoffThreads.push(threadId);
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);
@@ -1652,6 +1659,12 @@ export const make = Effect.gen(function* () {
       );
       // Eventless outbox cancellations also wait for the group's durable commit.
       if (cancelledEffectIds.length > 0) yield* outbox.signalCancellations(cancelledEffectIds);
+    }
+    if (trigger === "startup" && Option.isSome(orchestrator)) {
+      for (const threadId of handoffThreads)
+        yield* orchestrator.value
+          .advanceHandoffQueue(threadId)
+          .pipe(Effect.ignore({ log: "Warn" }));
     }
     if (trigger === "startup" && Option.isSome(orphanedRunRecords)) {
       // Best effort: records it cannot close stay open, as they were before.

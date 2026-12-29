@@ -1205,6 +1205,16 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
   );
   const layerRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.layer.pipe(
+    // Startup recovery advances committed handoff messages through the live queue.
+    Layer.provide(
+      options.recoverOnStartup
+        ? layerOrchestratorProvided.pipe(
+            Layer.provide(ProviderTurnStartServiceTestkit.layerWorkspace),
+            Layer.provide(layerServerConfig),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          )
+        : Layer.empty,
+    ),
     Layer.provide(
       // Environment identity needs the platform while it is built, not as a sibling.
       Layer.mergeAll(
@@ -1261,7 +1271,7 @@ export function layerWithRegistryAndServices<Error>(
     return layerReplayRuntime;
   }
   // Build recovery before runtime so it commits before the effect worker claims work.
-  const layerStartupRecovery: Layer.Layer<never, ReplayInfrastructureError> =
+  const layerStartupRecovery: Layer.Layer<never, Error | ReplayInfrastructureError> =
     options.recoverOnStartup === true
       ? Layer.effectDiscard(
           ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService.use(

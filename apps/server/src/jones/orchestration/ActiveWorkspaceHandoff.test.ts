@@ -75,20 +75,22 @@ const handoffInput = {
   branch: "work/handoff-regression",
   startFromOrigin: false,
   runSetupScript: false,
-  continuationPrompt: "continue",
   clientRequestId: requestId,
 };
-const request = JSON.stringify({
-  callerThreadId: threadId,
-  branch: handoffInput.branch,
-  baseRef: null,
-  startFromOrigin: false,
-  runSetupScript: false,
-  continuationPrompt: "continue",
-  continuationAttachments: [],
-});
+const legacyHandoffInput = { ...handoffInput, continuationPrompt: "continue" };
+const request = (automatic: boolean) =>
+  JSON.stringify({
+    callerThreadId: threadId,
+    branch: handoffInput.branch,
+    baseRef: null,
+    startFromOrigin: false,
+    runSetupScript: false,
+    continuationPrompt: automatic ? null : "continue",
+    continuationAttachments: [],
+  });
 
 it.live.each([
+  "automatic agent resume",
   "handoff",
   "handoff after background work",
   "handoff without terminal",
@@ -100,6 +102,8 @@ it.live.each([
   "failure after lease",
 ] as const)("active workspace transition: %s", (scenario) =>
   Effect.gen(function* () {
+    const automatic =
+      scenario === "automatic agent resume" || scenario === "handoff after background work";
     let background: "busy" | "unavailable" | "idle" =
       scenario === "handoff after background work" ? "busy" : "idle";
     const started = yield* Deferred.make<void>();
@@ -601,12 +605,12 @@ it.live.each([
       );
       const cfg = Context.get(yield* Layer.build(fixtureConfig), ServerConfig.ServerConfig);
       assert.notEqual(cfg.baseDir, actualConfigs[0]!.baseDir);
-      let record: Conversation.HandoffRecord = {
+      const journal = yield* Delegation.handoffJournal(sql, {
         revision: 1,
         members: [threadId],
         threadId,
         requestId,
-        request,
+        request: request(automatic),
         commit: "synthetic-commit",
         baseRef: "main",
         startedFromOrigin: false,
@@ -614,7 +618,7 @@ it.live.each([
         path: cfg.baseDir,
         setup: null,
         result: null,
-      };
+      });
       const worktree = yield* Worktree.make.pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -641,11 +645,8 @@ it.live.each([
               ownsPath: (path) => path === cfg.baseDir,
               registerTurnAttachment: () => Effect.void,
               lookup: () => Effect.succeed(null),
-              readHandoff: () => Effect.succeed(record),
-              updateHandoff: (_old, patch) =>
-                Effect.sync(
-                  () => (record = { ...record, ...patch, revision: record.revision + 1 }),
-                ),
+              readHandoff: journal.readHandoff,
+              updateHandoff: journal.updateHandoff,
               markAttached: () => Effect.void,
               dispose: () => Effect.succeed(null),
             }),
@@ -671,8 +672,8 @@ it.live.each([
               providerSessionId: running.providerThreads[0]!.providerSessionId!,
             },
           },
-          handoffInput,
-          null,
+          automatic ? handoffInput : legacyHandoffInput,
+          automatic ? initialRun.id : null,
         );
       if (scenario === "handoff after background work") {
         const command = CommandId.make(
@@ -691,7 +692,7 @@ it.live.each([
             refused.message,
             `Blocked by session ${running.providerThreads[0]!.providerSessionId!} (claudeAgent)`,
           );
-          assert.equal(record.phase, "checkout_created");
+          assert.equal((yield* journal.readHandoff()).phase, "checkout_created");
           assert.isTrue(Option.isNone(yield* threads.getCommandReceipt(command)));
           assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "running");
           assert.isTrue(yield* sessions.isLive(running.providerThreads[0]!.providerSessionId!));
@@ -700,7 +701,7 @@ it.live.each([
       }
       const result = yield* attach();
       assert.equal(result.continuation.status, "scheduled");
-      assert.equal(record.phase, "done");
+      assert.equal((yield* journal.readHandoff()).phase, "done");
       if (scenario === "handoff unresponsive") {
         yield* Deferred.await(unresponsiveFinished);
         return;
@@ -762,12 +763,26 @@ it.live.each([
             r.id === initialRun.id && ["failed", "interrupted", "completed"].includes(r.status),
         ),
       );
-      assert.equal(ended.runs.find((r) => r.id === initialRun.id)?.status, "interrupted");
+      assert.equal(
+        ended.runs.find((r) => r.id === initialRun.id)?.status,
+        automatic ? "completed" : "interrupted",
+      );
       const complete = yield* waitFor(
         (p) =>
           p.runs.length === 2 &&
           p.runs.every((r) => ["failed", "interrupted", "completed"].includes(r.status)),
       );
+      if (automatic) {
+        assert.isFalse(complete.turnItems.some((item) => item.type === "run_interrupt_request"));
+        const notices = complete.messages.filter(
+          ({ notification }) => notification?.source.kind === "system",
+        );
+        assert.lengthOf(notices, 1);
+        assert.equal(notices[0]?.notification?.sourceRunId, initialRun.id);
+        assert.equal(complete.runs[1]?.userMessageId, notices[0]?.id);
+        assert.include(result.note, "scheduled");
+        assert.deepEqual(yield* attach(), result);
+      }
       assert.equal(starts, 2);
       assert.isFalse(complete.runs.some((r) => r.queueHeld));
       assert.equal(complete.runs[1]?.status, "completed");
@@ -814,6 +829,177 @@ const expectOneWake = Effect.fn("ActiveWorkspaceHandoff.expectOneWake")(function
   );
   assert.isTrue(settled.runs.every(({ status }) => Delegation.isEnded(status)));
 });
+
+it.live.each(["bound", "setup_issued", "continuation_issued", "done"] as const)(
+  "a lost journal write before %s replays one bind and resume even from a different run",
+  (phase) =>
+    Delegation.scenario((f) =>
+      Effect.gen(function* () {
+        f.failOnceBefore(phase);
+        const failed = yield* f.attach().pipe(Effect.flip);
+        assert.include(failed.message, "Unable to record handoff progress");
+        const retry = yield* f.attach(Effect.void, RunId.make("run:retry"));
+        assert.equal(retry.continuation.status, "scheduled");
+        yield* f.finishFollowUp;
+        assert.deepEqual(yield* f.attach(Effect.void, RunId.make("run:later")), retry);
+        // The caller may finish before the retry. Recovery then records that setup never ran.
+        assert.equal(f.setupCount(), retry.setupScript.status === "failed" ? 0 : 1);
+        const finished = yield* f.waitFor("the settled handoff", () => true);
+        assert.deepEqual(
+          finished.runs.map((run) => run.status),
+          ["completed", "completed"],
+        );
+        assert.equal(
+          finished.messages.find(({ id }) => id === finished.runs[1]!.userMessageId)?.notification
+            ?.sourceRunId,
+          finished.runs[0]!.id,
+        );
+      }),
+    ),
+);
+
+it.live.each(["start", "write"] as const)(
+  "a setup %s failure warns the resumed agent once",
+  (where) =>
+    Delegation.scenario((f) =>
+      Effect.gen(function* () {
+        f.failSetup(where);
+        const result = yield* f.attach();
+        assert.equal(result.setupScript.status, "failed");
+        assert.equal(result.continuation.status, "scheduled");
+        assert.include(result.note, where === "start" ? "setup failed" : "setup is unconfirmed");
+        const run = Delegation.followUpRun(yield* f.followUpRunning)!;
+        const prompt = f.provider.prompts.get(run.id)!;
+        assert.include(prompt, where === "start" ? "setup failed" : "setup is unconfirmed");
+        assert.include(prompt, "Check the checkout");
+        yield* f.finishFollowUp;
+        assert.deepEqual(yield* f.attach(), result);
+        assert.equal(f.setupCount(), 1);
+        assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
+      }),
+    ),
+);
+
+it.live.each(["bound", "setup_issued", "setup_done", "continuation_issued"] as const)(
+  "queue recovery after a crash before %s releases the committed resume once",
+  (phase) =>
+    Delegation.restartScenario(
+      (f) =>
+        Effect.gen(function* () {
+          f.failOnceBefore(phase);
+          const failed = yield* f.attach().pipe(Effect.flip);
+          assert.include(failed.message, "Unable to record handoff progress");
+          const cut = yield* f.waitFor(
+            "caller completion",
+            (p) => p.runs[0]?.status === "completed",
+          );
+          assert.equal(Delegation.followUpRun(cut)?.status, "queued");
+          assert.equal(f.setupCount(), phase === "bound" || phase === "setup_issued" ? 0 : 1);
+        }),
+      (f) =>
+        Effect.gen(function* () {
+          const run = Delegation.followUpRun(yield* f.followUpRunning)!;
+          const prompt = f.provider.prompts.get(run.id)!;
+          if (phase === "continuation_issued") assert.notInclude(prompt, "Check the checkout");
+          else {
+            assert.include(
+              prompt,
+              phase === "setup_done" ? "setup is unconfirmed" : "setup did not run",
+            );
+            assert.include(prompt, "Check the checkout");
+          }
+          yield* f.finishFollowUp;
+          yield* f.advanceQueue;
+          const receipt = yield* f.attach(Effect.void, RunId.make("run:retry"));
+          assert.equal(receipt.continuation.status, "scheduled");
+          assert.equal(
+            receipt.setupScript.status,
+            phase === "continuation_issued" ? "no-script" : "failed",
+          );
+          assert.equal(f.setupCount(), 0);
+          assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
+        }),
+    ),
+);
+
+it.live("startup leaves a stopped handoff cancelled even with an unfinished setup journal", () =>
+  Delegation.restartScenario(
+    (f) =>
+      Effect.gen(function* () {
+        f.failOnceBefore("setup_done");
+        yield* f.attach().pipe(Effect.flip);
+        yield* f.stop;
+        yield* f.waitFor("stopped caller", (p) => Delegation.isEnded(p.runs[0]!.status));
+      }),
+    (f) =>
+      Effect.gen(function* () {
+        yield* f.advanceQueue;
+        const snapshot = yield* f.waitFor("after restart", () => true);
+        assert.equal(Delegation.followUpRun(snapshot)?.status, "cancelled");
+        assert.equal(f.provider.prompts.size, 0);
+        assert.equal(f.setupCount(), 0);
+      }),
+  ),
+);
+
+it.live("a failed setup releases the resume, later message and delegated result in turn", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const child = yield* f.delegate("waiting");
+      f.failSetup("write");
+      yield* f.attach(
+        Effect.gen(function* () {
+          yield* f.queueLater;
+          yield* f.waitFor("caller completion", (p) => p.runs[0]?.status === "completed");
+          yield* f.advanceQueue;
+          const queued = yield* f.waitFor("both queued", () => true);
+          assert.deepEqual(
+            queued.runs.map((run) => run.status),
+            ["completed", "queued", "queued"],
+          );
+        }).pipe(Effect.orDie),
+      );
+      yield* f.finishFollowUp;
+      yield* f.waitFor("later message", (p) =>
+        p.runs.some((run) => run.userMessageId === "later" && f.runWithTurn(run.id)(p)),
+      );
+      yield* f.provider.complete(Delegation.parentId);
+      yield* child.finish;
+      yield* expectOneWake(f, child.taskId);
+    }),
+  ),
+);
+
+it.live("Stop during an unconfirmed setup cancels the automatic resume", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      f.failSetup("write");
+      const receipt = yield* f.attach(f.stop);
+      assert.equal(receipt.setupScript.status, "failed");
+      yield* f.advanceQueue;
+      const run = Delegation.followUpRun(
+        yield* f.waitFor("cancelled", (p) => Delegation.followUpRun(p)?.status === "cancelled"),
+      )!;
+      assert.isNull(run.startedAt);
+    }),
+  ),
+);
+
+it.live("a queued handoff waits for setup even when the caller has already completed", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      const duringSetup = Effect.gen(function* () {
+        yield* f.waitFor("caller completion", (p) => p.runs[0]?.status === "completed");
+        yield* f.advanceQueue;
+        const queued = yield* f.waitFor("the queued resume", () => true);
+        assert.equal(Delegation.followUpRun(queued)?.status, "queued");
+      }).pipe(Effect.orDie);
+      const result = yield* f.attach(duringSetup);
+      assert.deepEqual(result.continuation, { status: "scheduled", delivery: "queued" });
+      yield* f.finishFollowUp;
+    }),
+  ),
+);
 
 it.live.each(["always", "settled_only"] as const)(
   "a local child that finishes after the attach wakes its parent once: %s",
@@ -935,7 +1121,9 @@ it.live.each([
               Delegation.delivery(p, child.taskId) === "disposed",
           );
           assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
-          assert.lengthOf(stopped.runs, 1);
+          assert.lengthOf(stopped.runs, moment === "before the attach" ? 1 : 2);
+          if (moment === "after the attach")
+            assert.equal(Delegation.followUpRun(stopped)?.status, "cancelled");
         }),
       unreadSteer,
     ),
@@ -996,10 +1184,25 @@ it.live.each(["caller still ending", "caller ended"] as const)(
             ? callerEnded.pipe(Effect.orDie, Effect.andThen(f.stop))
             : f.stop,
         );
-        assert.equal(result.continuation.status, "skipped");
-        assert.isUndefined(Delegation.followUpRun(yield* expectDiscarded(f, child, 1)));
+        assert.deepEqual(result.continuation, { status: "scheduled", delivery: "queued" });
+        const cancelled = Delegation.followUpRun(yield* expectDiscarded(f, child, 2));
+        assert.equal(cancelled?.status, "cancelled");
+        assert.isNull(cancelled?.startedAt);
       }),
     ),
+);
+
+it.live("an interrupt of the caller during setup cancels only its automatic resume", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      yield* f.attach(f.interrupt);
+      const projection = yield* f.waitFor(
+        "cancelled resume",
+        (p) => Delegation.followUpRun(p)?.status === "cancelled",
+      );
+      assert.isNull(Delegation.followUpRun(projection)?.startedAt);
+    }),
+  ),
 );
 
 it.live("an owner's Stop just before the attach cancels the follow-up and the results", () =>
