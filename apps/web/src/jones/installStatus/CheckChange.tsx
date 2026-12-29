@@ -10,8 +10,7 @@ import { Input } from "../../components/ui/input";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { StatusBadge } from "./StatusParts";
 import { changeReads, machineReads, type MachineTarget } from "./changeReads";
-import { changeRows, parseChange, type Machine } from "./changeStatus";
-import { installDeviceNames } from "./deviceNames";
+import { changeRows, changeSummary, parseChange, type Machine } from "./changeStatus";
 
 const tones = {
   running: "success",
@@ -91,26 +90,18 @@ function Answers({
                 : row.label,
         }));
         if (recent) {
-          const summary = Object.entries(words)
-            .flatMap(([status, word]) => {
-              const names = rows
-                .filter((row) => row.status === status)
-                .flatMap((row) => {
-                  if (
-                    !row.part ||
-                    !rows.some(
-                      (other) =>
-                        other.machineIndex === row.machineIndex &&
-                        other.part !== row.part &&
-                        other.status === status,
-                    )
-                  )
-                    return [row.name];
-                  return row.part === "server" ? [row.label] : [];
-                });
-              return names.length ? [word + " · " + names.join(", ")] : [];
-            })
-            .join("   /   ");
+          const { allRunning, missing, restart, unknown } = changeSummary(rows);
+          const summary = allRunning
+            ? gt`On all machines`
+            : [
+                missing.length ? gt`Missing on ${{ machines: missing.join(", ") }}` : null,
+                restart.length
+                  ? gt`Waiting for restart on ${{ machines: restart.join(", ") }}`
+                  : null,
+                unknown.length ? gt`Can’t tell on ${{ machines: unknown.join(", ") }}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || words.unknown;
           return (
             <li key={change.number}>
               <button
@@ -192,15 +183,12 @@ export function CheckChange({ compact }: { compact: boolean }) {
   const [expanded, setExpanded] = useState(!compact);
   const { environments } = useEnvironments();
   const id = usePrimaryEnvironmentId();
-  const names = installDeviceNames(
-    environments.map((env) => ({ key: env.environmentId, label: env.displayLabel })),
-  );
   const targets = environments.map(
     ({ environmentId, displayLabel, connection, serverConfig }): MachineTarget => {
       const descriptor = serverConfig?.environment;
       return {
         id: environmentId,
-        label: names.get(environmentId)?.short ?? displayLabel,
+        label: displayLabel,
         connected: connection.phase === "connected",
         legacy:
           descriptor?.environmentId === environmentId

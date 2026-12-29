@@ -69,3 +69,27 @@ export function changeRows(
     });
   });
 }
+
+/** Collapse matching desktop/server exceptions, but name the part if only one is affected. */
+export function changeSummary(
+  rows: readonly (ReturnType<typeof changeRows>[number] & { name: string })[],
+) {
+  const groups = { missing: [] as string[], restart: [] as string[], unknown: [] as string[] };
+  for (const row of rows) {
+    if (row.status === "running") continue;
+    const both =
+      row.part &&
+      rows.some(
+        (other) =>
+          other.machineIndex === row.machineIndex &&
+          other.part !== row.part &&
+          other.status === row.status,
+      );
+    if (both && row.part === "desktop") continue;
+    groups[row.status].push(both ? row.label : row.name);
+  }
+  return {
+    allRunning: rows.length > 0 && rows.every((row) => row.status === "running"),
+    ...groups,
+  };
+}

@@ -1,6 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
-import { changeRows, parseChange, type Machine } from "./changeStatus";
+import { changeRows, changeSummary, parseChange, type Machine } from "./changeStatus";
 import {
   buildCurrency,
   canceledPlanSummary,
@@ -326,6 +326,37 @@ describe("Install change check", () => {
       changeRows([machine(newer)], fix, [{ base: newer, head: older, relation: "behind" }])[0]
         ?.status,
     ).toBe("unknown");
+  });
+
+  it("summarizes only exceptions and requires positive evidence for every machine", () => {
+    const summarize = (hosts: Machine[]) =>
+      changeSummary(
+        changeRows(hosts, fix, comparisons).map((row) => ({
+          ...row,
+          name: row.part ? row.label + " " + row.part : row.label,
+        })),
+      );
+    expect(summarize([]).allRunning).toBe(false);
+    expect(summarize([machine(fix), machine(newer)]).allRunning).toBe(true);
+    expect(summarize([machine(fix), machine(null)]).allRunning).toBe(false);
+    const mini = machine(older, fix);
+    expect(
+      summarize([
+        { ...machine(fix), label: "VPS" },
+        { ...machine(null), label: "Laptop" },
+        { ...machine(older), label: "Test Server" },
+        { ...mini, builds: { ...mini.builds!, desktop: { version: "3", sha: fix } } },
+      ]),
+    ).toEqual({
+      allRunning: false,
+      missing: ["Test Server"],
+      restart: ["Mini server"],
+      unknown: ["Laptop"],
+    });
+    expect(
+      summarize([{ ...mini, builds: { ...mini.builds!, desktop: { version: "1", sha: older } } }])
+        .restart,
+    ).toEqual(["Mini"]);
   });
 
   it("keeps different desktop and server builds visible even on the same machine", () => {

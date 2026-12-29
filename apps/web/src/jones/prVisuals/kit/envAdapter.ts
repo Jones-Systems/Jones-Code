@@ -68,6 +68,7 @@ export interface VisualSeed {
     path: string,
     fallback: () => Promise<Response>,
     query: URLSearchParams,
+    headers: Headers,
   ) => Promise<Response>;
   readonly projects?: ReadonlyArray<SeedProject>;
   /** The thread the memory router opens, or null for the app's index. */
@@ -345,7 +346,12 @@ export async function installSeed(seed: VisualSeed): Promise<InstalledEnvironmen
         const read = () => fallback(input, init);
         const method = init?.method ?? (input instanceof Request ? input.method : "GET");
         return url.origin === window.location.origin && method === "GET"
-          ? http(url.pathname, read, url.searchParams)
+          ? http(
+              url.pathname,
+              read,
+              url.searchParams,
+              new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)),
+            )
           : read();
       };
       disposables.push({
