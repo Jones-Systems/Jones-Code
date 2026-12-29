@@ -170,11 +170,15 @@ it.effect.each([
                 status: "queued",
               })),
             } as never),
-          advanceHandoffQueue: (id) =>
-            Effect.sync(() => {
-              assert.equal(id, threadId);
-              assert.equal(setupCount, 1);
-            }),
+          withHandoffSetup: (id, work) =>
+            work.pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  assert.equal(id, threadId);
+                  assert.equal(setupCount, 1);
+                }),
+              ),
+            ),
           getCommandReceipt: (commandId) =>
             Effect.succeedSome({
               commandId,
@@ -386,7 +390,7 @@ it.effect.each([
             "operation_failed",
           );
           assert.equal((yield* policy.readHandoff(threadId))?.phase, "checkout_created");
-          assert.deepEqual(binds, [original]);
+          assert.deepEqual(automatic ? binds.slice(-1) : binds, [original]);
           const conflict = yield* worktree
             .handoff(scope, { ...request, clientRequestId: "changed" }, null)
             .pipe(Effect.flip);
@@ -492,7 +496,11 @@ it.effect.each([
         assert.equal(created, 1);
         assert.equal(setupCount, 1);
         assert.equal(sent.size, 1);
-        if (automatic) assert.deepEqual(binds.slice(0, 2), [original, `${original}:resume`]);
+        if (automatic)
+          assert.deepEqual(
+            binds.filter((id) => id.startsWith(original)),
+            [original, `${original}:resume`],
+          );
         if (scenario === "legacy-busy") assert.deepEqual(binds, [original, `${original}:resume`]);
         assert.equal(result.continuation.status, "scheduled");
         assert.deepEqual(

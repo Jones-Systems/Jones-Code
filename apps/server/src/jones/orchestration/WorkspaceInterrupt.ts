@@ -1,6 +1,7 @@
 import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { WorktreeMcpContinuationStatus } from "@t3tools/contracts/worktreeMcp";
@@ -10,7 +11,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import type { ThreadManagementServiceShape } from "../../orchestration-v2/ThreadManagementService.ts";
-import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import * as Conversation from "../conversationWorkspace/ConversationPolicy.ts";
 
 /** The interrupt a workspace change records on the run that asked for it. Nobody pressed Stop. */
 export const WORKSPACE_CHANGED_REASON = "Workspace changed.";
@@ -102,52 +103,61 @@ export const isHandoffResume = (message: OrchestrationV2ConversationMessage) =>
   message.creationSource === "server" &&
   message.notification?.source.kind === "system";
 
-/**
- * Read the original notification even if the bind events have been pruned or another run
- * retried the call. Wake the normal queue after setup without ever sending a second message.
- */
+export const pendingResume = (
+  queued: readonly OrchestrationV2Run[],
+  messages: readonly OrchestrationV2ConversationMessage[],
+) => {
+  const resume = messages.find(isHandoffResume);
+  return resume && queued.find((run) => run.userMessageId === resume.id && !run.queueHeld);
+};
+
+/** A live setup blocks every automatic queue start. Nothing survives a process restart.
+ * Release on errors too: the caller may have detached before its tool got a reply. */
+export const makeSetupGate = <Error>(
+  advance: (threadId: ThreadId) => Effect.Effect<void, Error>,
+) => {
+  const active = new Set<ThreadId>();
+  const withHandoffSetup = <A, E, R>(threadId: ThreadId, work: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => active.add(threadId)),
+      () => work,
+      () =>
+        Effect.sync(() => active.delete(threadId)).pipe(
+          Effect.andThen(advance(threadId)),
+          Effect.ignore({ log: "Warn" }),
+        ),
+    );
+  return { withHandoffSetup, active: (threadId: ThreadId) => active.has(threadId) };
+};
+
+/** A retry reports the original notification even if the bind events have been pruned. */
 export const afterSetup = Effect.fn("WorkspaceInterrupt.afterSetup")(function* (
-  threads: Pick<ThreadManagementServiceShape, "getThreadRecords" | "advanceHandoffQueue">,
+  threads: Pick<ThreadManagementServiceShape, "getThreadRecords">,
   threadId: ThreadId,
   messageId: MessageId,
   agentCall: boolean,
 ) {
   const skipped: WorktreeMcpContinuationStatus = { status: "skipped" };
   if (!agentCall) return skipped;
-  const { messages, runs } = yield* threads.getThreadRecords(threadId, ["messages", "runs"], {
+  const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
     messageIds: [messageId],
-    runForMessageId: messageId,
   });
-  if (!messages.some((message) => message.id === messageId && isHandoffResume(message)))
-    return skipped;
-  if (
-    runs.some((run) => run.userMessageId === messageId && run.status === "queued" && !run.queueHeld)
-  )
-    yield* threads.advanceHandoffQueue(threadId);
-  return { status: "scheduled", delivery: "queued" } as const;
+  return messages.some((message) => message.id === messageId && isHandoffResume(message))
+    ? ({ status: "scheduled", delivery: "queued" } as const)
+    : skipped;
 });
 
-/**
- * Detach can finish the caller before setup has even started. Check the shared journal
- * on every attempt to start its resume, including queue recovery after a server restart.
- */
+/** Outside the live gate, an unfinished journal belongs to an abandoned handoff. */
 export const resumeDecision = Effect.fn("WorkspaceInterrupt.resumeDecision")(function* (
   sql: SqlClient.SqlClient,
-  tables: JonesTablePresence,
   threadId: ThreadId,
-  messageId: MessageId,
+  message: OrchestrationV2ConversationMessage,
 ) {
-  // A targeted run.interrupt need not hold the rest of the queue.
-  const commandKey = messageId.slice(resumePrefix.length);
+  const commandKey = message.id.slice(resumePrefix.length);
   if (yield* stoppedSinceAttach(sql, threadId, bindCommandIds(commandKey, threadId)))
     return "cancel" as const;
-  if (!(yield* tables("jones_conversation_handoffs"))) return "hold" as const;
-  const ready = yield* sql`
-    SELECT 1 FROM jones_conversation_handoffs
-    WHERE thread_id = COALESCE((
-      SELECT json_extract(binding, '$.ownerThreadId') FROM jones_conversation_bindings
-      WHERE thread_id = ${threadId}
-    ), ${threadId})
-    AND json_extract(record, '$.phase') IN ('setup_done','continuation_issued','done')`;
-  return ready.length > 0 ? ("start" as const) : ("hold" as const);
+  const setup = yield* Conversation.recoverCommittedHandoff(sql, threadId, commandKey);
+  const warning = Conversation.setupNote(setup);
+  if (!warning || message.text.includes(warning)) return message;
+  return { ...message, text: `${message.text} ${warning}` };
 });

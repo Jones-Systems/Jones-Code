@@ -881,6 +881,9 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
   readonly recoverCodexFailover: Effect.Effect<void>;
   readonly recoverPlannedUpdateQueues: Effect.Effect<void>;
   readonly advanceHandoffQueue: (threadId: ThreadId) => Effect.Effect<void, OrchestratorV2Error>;
+  readonly withHandoffSetup: ReturnType<
+    typeof WorkspaceInterrupt.makeSetupGate
+  >["withHandoffSetup"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly finalizeDelegatedTask: (threadId: ThreadId) => Effect.Effect<void>;
@@ -4038,6 +4041,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>;
     };
   };
+  const advanceHandoffQueue = Effect.fn("Orchestrator.advanceHandoffQueue")(
+    (threadId: ThreadId): Effect.Effect<void, OrchestratorV2Error> =>
+      threadDispatch
+        .withLock(threadId, startNextQueuedRun(threadId, { latestRunEnded: true }))
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+  );
+  const handoffSetup = WorkspaceInterrupt.makeSetupGate(advanceHandoffQueue);
   const attemptNextQueuedRun = Effect.fn("Orchestrator.attemptNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -4046,6 +4056,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       if (options?.completedRestartContinuation !== undefined)
         yield* releaseRestartHolds(threadId, options.completedRestartContinuation);
+      if (handoffSetup.active(threadId)) return;
       if (options?.reviewed === undefined && !(yield* projectionStore.canStartQueuedRun(threadId)))
         return;
       // A reviewed start reads the whole queue; other starts read the runs they name and the latest.
@@ -4146,22 +4157,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       selected.runId = storedQueuedRun.id;
-      const queuedMessage = projection.messages.find(
+      let queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
       if (queuedMessage !== undefined && WorkspaceInterrupt.isHandoffResume(queuedMessage)) {
-        const decision = yield* WorkspaceInterrupt.resumeDecision(
-          sql,
-          tables,
-          threadId,
-          queuedMessage.id,
-        );
-        if (decision === "hold") return;
+        const decision = yield* WorkspaceInterrupt.resumeDecision(sql, threadId, queuedMessage);
         if (decision === "cancel") {
           yield* writeSystemEvents(
             queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
           );
           return true;
+        }
+        if (decision !== queuedMessage) {
+          queuedMessage = { ...decision, updatedAt: yield* DateTime.now };
+          yield* writeSystemEvents([
+            {
+              type: "message.updated",
+              threadId,
+              runId: storedQueuedRun.id,
+              providerInstanceId: storedQueuedRun.providerInstanceId,
+              occurredAt: queuedMessage.updatedAt,
+              payload: queuedMessage,
+            },
+          ]);
         }
       }
       const queuedWake = queuedMessage?.delegatedCompletion;
@@ -28635,11 +28653,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     followUpCommandOwner,
     recoverCodexFailover: codexFailover.recoverCodexFailover,
     recoverPlannedUpdateQueues,
-    advanceHandoffQueue: Effect.fn("OrchestratorV2.advanceHandoffQueue")((threadId: ThreadId) =>
-      threadDispatch
-        .withLock(threadId, startNextQueuedRun(threadId, { latestRunEnded: true }))
-        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
-    ),
+    advanceHandoffQueue,
+    withHandoffSetup: handoffSetup.withHandoffSetup,
     resumeQueuedRuns,
     recoverDelegatedTasks,
     finalizeDelegatedTask,

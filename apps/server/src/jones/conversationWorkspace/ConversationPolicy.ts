@@ -106,10 +106,76 @@ const HandoffRecordSchema = Schema.Struct({
 });
 const decodeBinding = Schema.decodeEffect(Schema.fromJsonString(BindingRecord));
 const decodeSnapshot = Schema.decodeEffect(Schema.fromJsonString(SnapshotRecord));
-const decodeHandoff = Schema.decodeEffect(Schema.fromJsonString(HandoffRecordSchema));
+export const decodeHandoff = Schema.decodeEffect(Schema.fromJsonString(HandoffRecordSchema));
 const encodeBinding = Schema.encodeEffect(Schema.fromJsonString(BindingRecord));
 const encodeSnapshot = Schema.encodeEffect(Schema.fromJsonString(SnapshotRecord));
 const encodeHandoff = Schema.encodeEffect(Schema.fromJsonString(HandoffRecordSchema));
+const decodeBranch = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ branch: Schema.String })),
+);
+export const unconfirmedSetup = {
+  status: "failed",
+  detail: "Project setup is unconfirmed. It may already have run.",
+} as const;
+export const setupNote = (setup: WorktreeMcpSetupScriptStatus | null) =>
+  setup?.status === "failed"
+    ? `${setup.detail} Check the checkout before relying on it. Do not blindly repeat setup.`
+    : "";
+
+// The caller binds last. A committed resume therefore proves all shared checkouts were
+// bound, even if the process died before recording the caller's attachment or setup.
+export const recoverCommittedHandoff = Effect.fn("ConversationPolicy.recoverCommittedHandoff")(
+  function* (sql: SqlClient.SqlClient, threadId: ThreadId, commandKey: string) {
+    const [row] = yield* sql<{ record: string }>`
+    SELECT record FROM jones_conversation_handoffs
+    WHERE thread_id = COALESCE((
+      SELECT json_extract(binding, '$.ownerThreadId') FROM jones_conversation_bindings
+      WHERE thread_id = ${threadId}
+    ), ${threadId})`;
+    if (row === undefined) return unconfirmedSetup;
+    const record = yield* decodeHandoff(row.record);
+    if (
+      commandKey !==
+        `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(record.requestId)}` ||
+      record.path === null
+    )
+      return unconfirmedSetup;
+    if (record.phase === "done") return record.setup;
+    const setup =
+      record.setup ??
+      (record.phase === "setup_issued"
+        ? unconfirmedSetup
+        : ({
+            status: "failed",
+            detail: "Project setup did not run before the handoff was interrupted.",
+          } as const));
+    const { branch } = yield* decodeBranch(record.request);
+    const result: WorktreeMcpHandoffResult = {
+      worktreePath: record.path,
+      branch,
+      baseRef: record.baseRef,
+      startedFromOrigin: record.startedFromOrigin,
+      setupScript: setup,
+      continuation: { status: "scheduled", delivery: "queued" },
+      note: `Recovered the checkout at ${record.commit}. Continuation scheduled. ${setupNote(setup)}`,
+    };
+    const next = yield* encodeHandoff({
+      ...record,
+      setup,
+      result,
+      phase: "done",
+      revision: record.revision + 1,
+    });
+    if (record.phase === "checkout_created")
+      yield* sql`UPDATE jones_conversation_bindings SET binding=json_set(binding, '$.state', 'attached')
+      WHERE thread_id=${threadId} AND json_extract(binding,'$.state')='conversation'`;
+    yield* sql`UPDATE jones_conversation_handoffs SET record=${next}
+    WHERE thread_id=${record.threadId} AND record=${row.record}`;
+    return setup;
+  },
+  (effect, sql) => effect.pipe(sql.withTransaction),
+);
+
 export class ConversationWorkspaceError extends Schema.TaggedError<ConversationWorkspaceError>()(
   "ConversationWorkspaceError",
   {

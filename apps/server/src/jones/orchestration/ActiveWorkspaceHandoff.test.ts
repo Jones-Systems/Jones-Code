@@ -842,7 +842,8 @@ it.live.each(["bound", "setup_issued", "continuation_issued", "done"] as const)(
         assert.equal(retry.continuation.status, "scheduled");
         yield* f.finishFollowUp;
         assert.deepEqual(yield* f.attach(Effect.void, RunId.make("run:later")), retry);
-        assert.equal(f.setupCount(), 1);
+        // The caller may finish before the retry. Recovery then records that setup never ran.
+        assert.equal(f.setupCount(), retry.setupScript.status === "failed" ? 0 : 1);
         const finished = yield* f.waitFor("the settled handoff", () => true);
         assert.deepEqual(
           finished.runs.map((run) => run.status),
@@ -857,21 +858,129 @@ it.live.each(["bound", "setup_issued", "continuation_issued", "done"] as const)(
     ),
 );
 
-it.live("recovery holds the resume when setup acknowledgement was lost", () =>
+it.live.each(["start", "write"] as const)(
+  "a setup %s failure warns the resumed agent once",
+  (where) =>
+    Delegation.scenario((f) =>
+      Effect.gen(function* () {
+        f.failSetup(where);
+        const result = yield* f.attach();
+        assert.equal(result.setupScript.status, "failed");
+        assert.equal(result.continuation.status, "scheduled");
+        assert.include(result.note, where === "start" ? "setup failed" : "setup is unconfirmed");
+        const run = Delegation.followUpRun(yield* f.followUpRunning)!;
+        const prompt = f.provider.prompts.get(run.id)!;
+        assert.include(prompt, where === "start" ? "setup failed" : "setup is unconfirmed");
+        assert.include(prompt, "Check the checkout");
+        yield* f.finishFollowUp;
+        assert.deepEqual(yield* f.attach(), result);
+        assert.equal(f.setupCount(), 1);
+        assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
+      }),
+    ),
+);
+
+it.live.each(["bound", "setup_issued", "setup_done", "continuation_issued"] as const)(
+  "queue recovery after a crash before %s releases the committed resume once",
+  (phase) =>
+    Delegation.restartScenario(
+      (f) =>
+        Effect.gen(function* () {
+          f.failOnceBefore(phase);
+          const failed = yield* f.attach().pipe(Effect.flip);
+          assert.include(failed.message, "Unable to record handoff progress");
+          const cut = yield* f.waitFor(
+            "caller completion",
+            (p) => p.runs[0]?.status === "completed",
+          );
+          assert.equal(Delegation.followUpRun(cut)?.status, "queued");
+          assert.equal(f.setupCount(), phase === "bound" || phase === "setup_issued" ? 0 : 1);
+        }),
+      (f) =>
+        Effect.gen(function* () {
+          const run = Delegation.followUpRun(yield* f.followUpRunning)!;
+          const prompt = f.provider.prompts.get(run.id)!;
+          if (phase === "continuation_issued") assert.notInclude(prompt, "Check the checkout");
+          else {
+            assert.include(
+              prompt,
+              phase === "setup_done" ? "setup is unconfirmed" : "setup did not run",
+            );
+            assert.include(prompt, "Check the checkout");
+          }
+          yield* f.finishFollowUp;
+          yield* f.advanceQueue;
+          const receipt = yield* f.attach(Effect.void, RunId.make("run:retry"));
+          assert.equal(receipt.continuation.status, "scheduled");
+          assert.equal(
+            receipt.setupScript.status,
+            phase === "continuation_issued" ? "no-script" : "failed",
+          );
+          assert.equal(f.setupCount(), 0);
+          assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
+        }),
+    ),
+);
+
+it.live("startup leaves a stopped handoff cancelled even with an unfinished setup journal", () =>
+  Delegation.restartScenario(
+    (f) =>
+      Effect.gen(function* () {
+        f.failOnceBefore("setup_done");
+        yield* f.attach().pipe(Effect.flip);
+        yield* f.stop;
+        yield* f.waitFor("stopped caller", (p) => Delegation.isEnded(p.runs[0]!.status));
+      }),
+    (f) =>
+      Effect.gen(function* () {
+        yield* f.advanceQueue;
+        const snapshot = yield* f.waitFor("after restart", () => true);
+        assert.equal(Delegation.followUpRun(snapshot)?.status, "cancelled");
+        assert.equal(f.provider.prompts.size, 0);
+        assert.equal(f.setupCount(), 0);
+      }),
+  ),
+);
+
+it.live("a failed setup releases the resume, later message and delegated result in turn", () =>
   Delegation.scenario((f) =>
     Effect.gen(function* () {
-      f.failOnceBefore("setup_done");
-      const failed = yield* f.attach().pipe(Effect.flip);
-      assert.include(failed.message, "Unable to record handoff progress");
-      yield* f.waitFor("caller completion", (p) => p.runs[0]?.status === "completed");
-      const retry = yield* f.attach(Effect.void, RunId.make("run:retry")).pipe(Effect.flip);
-      assert.include(retry.message, "handoff_unknown: setup was issued");
-      yield* f.advanceQueue;
-      assert.equal(f.setupCount(), 1);
-      assert.equal(
-        Delegation.followUpRun(yield* f.waitFor("held resume", () => true))?.status,
-        "queued",
+      const child = yield* f.delegate("waiting");
+      f.failSetup("write");
+      yield* f.attach(
+        Effect.gen(function* () {
+          yield* f.queueLater;
+          yield* f.waitFor("caller completion", (p) => p.runs[0]?.status === "completed");
+          yield* f.advanceQueue;
+          const queued = yield* f.waitFor("both queued", () => true);
+          assert.deepEqual(
+            queued.runs.map((run) => run.status),
+            ["completed", "queued", "queued"],
+          );
+        }).pipe(Effect.orDie),
       );
+      yield* f.finishFollowUp;
+      yield* f.waitFor("later message", (p) =>
+        p.runs.some((run) => run.userMessageId === "later" && f.runWithTurn(run.id)(p)),
+      );
+      yield* f.provider.complete(Delegation.parentId);
+      yield* child.finish;
+      yield* expectOneWake(f, child.taskId);
+    }),
+  ),
+);
+
+it.live("Stop during an unconfirmed setup cancels the automatic resume", () =>
+  Delegation.scenario((f) =>
+    Effect.gen(function* () {
+      f.failSetup("write");
+      const receipt = yield* f.attach(f.stop);
+      assert.equal(receipt.setupScript.status, "failed");
+      yield* f.advanceQueue;
+      const run = Delegation.followUpRun(
+        yield* f.waitFor("cancelled", (p) => Delegation.followUpRun(p)?.status === "cancelled"),
+      )!;
+      assert.isNull(run.startedAt);
     }),
   ),
 );
