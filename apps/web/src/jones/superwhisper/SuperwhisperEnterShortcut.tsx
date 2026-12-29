@@ -1,5 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import {
+  getSuperwhisperTargetKey,
   isSuperwhisperKeyInThread,
   type DesktopSuperwhisperBridge,
   type SuperwhisperTarget,
@@ -15,10 +16,11 @@ import {
 import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
-import { armSuperwhisperTarget } from "./armSuperwhisperTarget";
+import { armSuperwhisperTarget, type SuperwhisperArmOptions } from "./armSuperwhisperTarget";
 import type { ComposerEnterDraft } from "./composerEnterDraft";
 import { startComposerEnterPair, watchComposerEnterEdits } from "./composerEnterPair";
 import { isFocusFromKeyboard, trackKeyboardFocus } from "./keyboardFocus";
+import { pressQuestionCapture, questionCaptureTargets } from "./pressQuestionCapture";
 import { showSuperwhisperEnterCue, type SuperwhisperEnterBlock } from "./superwhisperEnterCue";
 import {
   getDesktopSuperwhisperBridge,
@@ -28,6 +30,10 @@ import {
 } from "./superwhisperStore";
 
 type Detect = NonNullable<DesktopSuperwhisperBridge["detectRecording"]>;
+type RecordingCheck = {
+  readonly state: "running" | "stopped" | "taken" | "none" | "unknown";
+  readonly recordingIdentity?: string | undefined;
+};
 
 /** A slower answer counts as unknown, so Enter never appears stuck. */
 const CHECK_TIMEOUT_MS = 1_000;
@@ -100,7 +106,7 @@ type EnterAction = { readonly itemDraft: ComposerEnterDraft | null } & (
       readonly kind: "attach";
       readonly id: string;
       readonly captureKey: string;
-      readonly attach: (keepCapture?: Promise<boolean>) => void;
+      readonly attach: (options: SuperwhisperArmOptions) => void;
     }
   /**
    * The recording already goes where this Enter would send it. Once the capture has `taken` one,
@@ -174,24 +180,26 @@ function isCaptureRecording(): boolean {
  * On a clicked button it also matters that the recording has `stopped`, and whether an earlier
  * capture has `taken` it. Older desktops can tell neither, so theirs keeps `running`.
  */
-async function checkRecording(
-  detect: Detect,
-  onControl: boolean,
-): Promise<"running" | "stopped" | "taken" | "none" | "unknown"> {
+async function checkRecording(detect: Detect, onControl: boolean): Promise<RecordingCheck> {
   const isLive = isCaptureRecording();
-  if (isLive && !onControl) return "running";
-  const timeout = Promise.withResolvers<"unknown">();
-  const timer = window.setTimeout(() => timeout.resolve("unknown"), CHECK_TIMEOUT_MS);
+  if (isLive && !onControl) return { state: "running" };
+  const fallback: RecordingCheck = { state: isLive ? "running" : "unknown" };
+  const timeout = Promise.withResolvers<RecordingCheck>();
+  const timer = window.setTimeout(() => timeout.resolve(fallback), CHECK_TIMEOUT_MS);
   try {
     return await Promise.race([
-      detect().then(({ available, stopped, taken }) => {
-        if (onControl && available && stopped) return taken ? "taken" : "stopped";
-        return available || isLive ? "running" : "none";
+      detect().then<RecordingCheck>(({ available, stopped, taken, recordingIdentity }) => {
+        if (!available) return { state: isLive ? "running" : "none" };
+        if (onControl && stopped && taken) return { state: "taken" };
+        return {
+          state: onControl && stopped ? "stopped" : "running",
+          recordingIdentity: taken ? undefined : recordingIdentity,
+        };
       }),
-      timeout.promise.then((unknown) => (isLive ? "running" : unknown)),
+      timeout.promise,
     ]);
   } catch {
-    return isLive ? "running" : "unknown";
+    return fallback;
   } finally {
     window.clearTimeout(timer);
   }
@@ -282,7 +290,8 @@ function EnterShortcutListener({
     const card = place === "composer" ? null : form.querySelector(QUESTION_CARD_SELECTOR);
     // The card's own button knows the open question, and is absent if that takes no written answer.
     const recorder = card?.querySelector<HTMLButtonElement>("button[data-question-capture]");
-    const { questionRequest, questionId } = recorder?.dataset ?? {};
+    const questionTarget = recorder ? questionCaptureTargets.get(recorder) : undefined;
+    const questionRequest = questionTarget && getSuperwhisperTargetKey(questionTarget);
     if (place === "answer" && !questionRequest) return null;
 
     const key = questionRequest ?? threadKey;
@@ -304,12 +313,13 @@ function EnterShortcutListener({
     if (card?.querySelector('[data-pending-user-input-toggle="collapsed"]')) {
       return blocked("minimized");
     }
-    if (recorder && !recorder.disabled) {
+    if (recorder && !recorder.disabled && questionTarget) {
       return {
         kind: "attach",
-        id: `${key} ${questionId}`,
+        id: `${key} ${questionTarget.questionId}`,
         captureKey: key,
-        attach: () => recorder.click(),
+        attach: ({ recordingIdentity }) =>
+          pressQuestionCapture(questionTarget, router, recordingIdentity),
         itemDraft,
       };
     }
@@ -319,7 +329,7 @@ function EnterShortcutListener({
       kind: "attach",
       id: threadKey,
       captureKey: threadKey,
-      attach: (keepCapture) => void armSuperwhisperTarget(target, router, keepCapture),
+      attach: (options) => void armSuperwhisperTarget(target, router, options),
       itemDraft,
     };
   });
@@ -351,7 +361,10 @@ function EnterShortcutListener({
         left.kind === right?.kind && left.id === right.id;
       const beside = readBeside?.();
       checking = true;
-      const recording = await checkRecording(detect, readBeside !== undefined);
+      const { state: recording, recordingIdentity } = await checkRecording(
+        detect,
+        readBeside !== undefined,
+      );
       checking = false;
       if (itemPress?.cancelled) return;
       let current = signal.aborted ? null : read();
@@ -368,7 +381,7 @@ function EnterShortcutListener({
       else if (current.kind === "attached") showCue("attached");
       else {
         const takesRecording = recording !== "none" && !isCaptureInLine();
-        current.attach(itemPress?.keepCapture);
+        current.attach({ keepCapture: itemPress?.keepCapture, recordingIdentity });
         if (takesRecording) firstInLine = current.captureKey;
       }
     };

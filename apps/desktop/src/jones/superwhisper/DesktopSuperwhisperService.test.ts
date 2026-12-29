@@ -7,7 +7,11 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { SuperwhisperEvent, SuperwhisperTarget } from "@t3tools/contracts/jones/superwhisper";
+import type {
+  SuperwhisperEvent,
+  SuperwhisperRecordingCheck,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -225,6 +229,12 @@ const detects = (service: Service) =>
 const found = (state: { readonly stopped?: true; readonly taken?: true }) => {
   return { available: true, stopped: false, taken: false, ...state };
 };
+function assertDetected(check: SuperwhisperRecordingCheck, state: { readonly stopped?: true }) {
+  const { recordingIdentity, ...status } = check;
+  assert.isString(recordingIdentity);
+  assert.deepEqual(status, found(state));
+}
+
 const armStates = (service: Service) =>
   Effect.map(service.listActiveArms, (arms) =>
     arms.map(({ state, boundFolderId }) => [state, boundFolderId]),
@@ -496,6 +506,144 @@ describe("DesktopSuperwhisperService", () => {
     yield* settle;
     assert.deepEqual(deliveries(), [[target, "finished during setup"]]);
   });
+
+  check("delivers the detected recording when it finishes before arming", function* () {
+    const { service, writeFolder, replaceMeta, jumpWall, settle, deliveries } = yield* fixture();
+    const target = thread("enter");
+    yield* writeFolder("detected", { rawResult: "" });
+    const { available, recordingIdentity } = yield* service.detectRecording;
+    assert.isTrue(available);
+    yield* replaceMeta("detected", { rawResult: "the detected words", modeName: "Voice" });
+    jumpWall(10_000);
+    yield* service.arm({ target, recordingIdentity });
+    yield* writeFolder("next", { rawResult: "unrelated words", modeName: "Voice" });
+    yield* settle;
+
+    assert.deepEqual(deliveries(), [[target, "the detected words"]]);
+  });
+
+  it.effect.each([
+    { change: "was delivered", reason: "already taken" },
+    { change: "was claimed", reason: "already taken" },
+    { change: "was deleted", reason: "could not be verified" },
+    { change: "was replaced", reason: "could not be verified" },
+    { change: "was moved into a replacement root", reason: "could not be verified" },
+  ] as const)("holds an exact arm when its detected recording $change", ({ change, reason }) =>
+    run(function* () {
+      const { service, dir, writeFolder, replaceMeta, settle, acknowledge, deliveries, ended } =
+        yield* fixture();
+      const target = thread("enter");
+      const owner = thread("earlier-capture");
+      yield* writeFolder("detected", { rawResult: "" });
+      const { recordingIdentity } = yield* service.detectRecording;
+      assert.isString(recordingIdentity);
+
+      if (change === "was delivered" || change === "was claimed") {
+        yield* service.arm({ target: owner });
+        if (change === "was delivered") {
+          yield* replaceMeta("detected", { rawResult: "first words", modeName: "Voice" });
+          yield* settle;
+          assert.deepEqual(yield* acknowledge, ["delivered", null]);
+        }
+      } else {
+        const path = NodePath.join(dir, "detected");
+        yield* Effect.promise(async () => {
+          if (change === "was deleted") await NodeFSP.rm(path, { recursive: true });
+          else if (change === "was replaced") await NodeFSP.rename(path, `${path}-original`);
+          else {
+            await NodeFSP.rename(dir, `${dir}-original`);
+            await NodeFSP.mkdir(dir);
+            await NodeFSP.rename(NodePath.join(`${dir}-original`, "detected"), path);
+          }
+        });
+        if (change === "was replaced") {
+          yield* writeFolder("detected", { rawResult: "replacement words", modeName: "Voice" });
+        }
+      }
+
+      const arm = yield* service.arm({ target, recordingIdentity });
+      assert.include(arm, { state: "held", boundFolderId: null });
+      assert.include(arm.reason ?? "", reason);
+      assert.deepEqual(ended(), ["held", arm.reason]);
+
+      yield* writeFolder("next", { rawResult: "unrelated words", modeName: "Voice" });
+      yield* settle;
+      assert.deepEqual(deliveries(), change === "was delivered" ? [[owner, "first words"]] : []);
+      assert.isFalse((yield* service.listActiveArms).some(({ armId }) => armId === arm.armId));
+    }),
+  );
+
+  check("binds the detected recording while it is still running", function* () {
+    const { service, writeFolder, replaceMeta, settle, deliveries } = yield* fixture();
+    const target = thread("enter");
+    yield* writeFolder("detected", { rawResult: "" });
+    const { recordingIdentity } = yield* service.detectRecording;
+    assert.isString(recordingIdentity);
+    const arm = yield* service.arm({ target, recordingIdentity });
+    assert.include(arm, { state: "bound", boundFolderId: "detected" });
+
+    yield* replaceMeta("detected", { rawResult: "first words", modeName: "Voice" });
+    yield* settle;
+    assert.deepEqual(deliveries(), [[target, "first words"]]);
+  });
+
+  check("does not switch an exact arm from an empty folder to a later recording", function* () {
+    const { service, dir, startFolder, writeFolder, settle, deliveries, ended } = yield* fixture();
+    const target = thread("enter");
+    yield* startFolder("empty");
+    const { recordingIdentity } = yield* service.detectRecording;
+    assert.isString(recordingIdentity);
+    const arm = yield* service.arm({ target, recordingIdentity });
+    assert.include(arm, { state: "bound", boundFolderId: "empty" });
+
+    yield* writeFolder("next", { rawResult: "unrelated words", modeName: "Voice" });
+    yield* settle;
+    assert.deepEqual(yield* armStates(service), [["bound", "empty"]]);
+    yield* Effect.promise(() => NodeFSP.rmdir(NodePath.join(dir, "empty")));
+    yield* settle;
+    assert.deepEqual(deliveries(), []);
+    assert.deepEqual(yield* service.listActiveArms, []);
+    assert.match(ended()?.[1] ?? "", /could not be verified|cancelled/);
+  });
+
+  check("queues for the next recording when the check says another capture has it", function* () {
+    const { service, writeFolder, replaceMeta, settle, deliveries } = yield* fixture();
+    const owner = thread("earlier-capture");
+    const target = thread("enter");
+    yield* writeFolder("taken", { rawResult: "" });
+    yield* service.arm({ target: owner });
+    const detection = yield* service.detectRecording;
+    assert.deepEqual(detection, found({ taken: true }));
+    const arm = yield* service.arm({ target, recordingIdentity: detection.recordingIdentity });
+    assert.include(arm, { state: "armed", boundFolderId: null });
+
+    yield* replaceMeta("taken", { rawResult: "first words", modeName: "Voice" });
+    yield* settle;
+    yield* writeFolder("next", { rawResult: "next words", modeName: "Voice" });
+    yield* settle;
+    assert.deepEqual(deliveries(), [
+      [owner, "first words"],
+      [target, "next words"],
+    ]);
+  });
+
+  check(
+    "an arm without a recording identity keeps the existing next-recording behavior",
+    function* () {
+      const { service, writeFolder, replaceMeta, jumpWall, settle, deliveries } = yield* fixture();
+      const target = thread("enter");
+      yield* writeFolder("detected", { rawResult: "" });
+      assert.isTrue(yield* detects(service));
+      yield* replaceMeta("detected", { rawResult: "first words", modeName: "Voice" });
+      jumpWall(10_000);
+      const arm = yield* service.arm({ target });
+      assert.include(arm, { state: "armed", boundFolderId: null });
+
+      yield* writeFolder("next", { rawResult: "next words", modeName: "Voice" });
+      yield* settle;
+      assert.deepEqual(deliveries(), [[target, "next words"]]);
+    },
+  );
 
   check("ignores a completed folder born within the arm's fractional millisecond", function* () {
     const armedAt = "2026-12-13T18:39:44.123Z";
@@ -1525,13 +1673,13 @@ describe("DesktopSuperwhisperService", () => {
       Effect.gen(function* () {
         const { service, writeFolder, replaceMeta, jumpWall } = yield* fixture();
         yield* writeFolder("dictated", { rawResult: "", modeName: "Default" });
-        assert.deepEqual(yield* service.detectRecording, found({}));
+        assertDetected(yield* service.detectRecording, {});
         yield* replaceMeta("dictated", {
           rawResult: "awaiting formatting",
           modeName: "Default",
           languageModelName: "Synthetic model",
         });
-        assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+        assertDetected(yield* service.detectRecording, { stopped: true });
         // The recording has stopped, so formatting that never arrives does not hold Enter for long.
         jumpWall(180_000);
         assert.isFalse(yield* detects(service));
@@ -1960,7 +2108,7 @@ describe("DesktopSuperwhisperService", () => {
 
       reads.mockClear();
       modeReads.mockClear();
-      assert.deepEqual(yield* service.detectRecording, found({}));
+      assertDetected(yield* service.detectRecording, {});
       assert.equal(reads.mock.calls.length, 2);
       assert.equal(modeReads.mock.calls.length, 0);
 
@@ -1994,7 +2142,7 @@ describe("DesktopSuperwhisperService", () => {
         births.set(skewedFolder, { birthMs: baseMs + 10_000, mtimeMs: baseMs + 20_300 });
       });
       wallMs = baseMs + 25_000;
-      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+      assertDetected(yield* service.detectRecording, { stopped: true });
     },
   );
 
@@ -2086,7 +2234,7 @@ describe("DesktopSuperwhisperService", () => {
         modeName: "Voice",
         languageModelName: "Synthetic model",
       });
-      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+      assertDetected(yield* service.detectRecording, { stopped: true });
       assert.equal(reads.mock.calls.length, 1);
 
       // Finish again, re-populate cache, then swap meta.json for a symlink -> must fail closed.
@@ -2284,7 +2432,7 @@ describe("DesktopSuperwhisperService", () => {
         }
         await NodeFSP.utimes(metaPath, before.atime, before.mtime);
       });
-      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+      assertDetected(yield* service.detectRecording, { stopped: true });
 
       // Once settled strictly past RACY_STAT_MARGIN_MS, caches populate and hit; rolling the
       // clock backwards invalidates cached entries instead of trusting future/racy stats.
@@ -2388,7 +2536,7 @@ describe("DesktopSuperwhisperService", () => {
       yield* service.cancel({ armId: secondRawArm.armId });
 
       reads.mockClear();
-      assert.deepEqual(yield* service.detectRecording, found({ stopped: true }));
+      assertDetected(yield* service.detectRecording, { stopped: true });
       assert.equal(reads.mock.calls.length, 1);
 
       // Once llmResult arrives, the settled finished recording is eligible for finishedFolderCache.
@@ -2519,7 +2667,7 @@ describe("DesktopSuperwhisperService", () => {
           JSON.stringify({ name: "Custom", key: "custom", languageModelID: "claude-sonnet" }),
         ),
       );
-      assert.deepEqual(yield* syntaxFx.service.detectRecording, found({ stopped: true }));
+      assertDetected(yield* syntaxFx.service.detectRecording, { stopped: true });
       assert.equal(modeReads.mock.calls.length, 3);
       const syntaxArm = yield* syntaxFx.service.arm({ target: draft("healed-syntax") });
       assert.include(syntaxArm, { state: "bound", boundFolderId: "fmt-syntax" });
@@ -2563,7 +2711,7 @@ describe("DesktopSuperwhisperService", () => {
       assert.equal(modeReads.mock.calls.length, 1);
 
       // Next detectRecording with identical file/dir stats self-heals and caches cleanly.
-      assert.deepEqual(yield* transientFx.service.detectRecording, found({ stopped: true }));
+      assertDetected(yield* transientFx.service.detectRecording, { stopped: true });
       assert.equal(modeReads.mock.calls.length, 2);
 
       // Subsequent arm() hits the healed cache and binds the active formatted recording.

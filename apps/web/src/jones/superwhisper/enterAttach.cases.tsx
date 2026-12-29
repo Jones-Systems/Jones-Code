@@ -70,6 +70,43 @@ it.each<[string, FakeThread, enter.Go, string, typeof holdEnter?]>([
   if (arms === "thread") await visible(enter.waiting());
 });
 
+it.each([
+  ["message box", inComposer, "thread"],
+  ["answer box", inAnswer, "q-1"],
+] as const)("Enter in the %s arms for the recording the desktop saw", async (_place, go, arm) => {
+  const recordingIdentity = "detected-recording";
+  const detect = vi.fn<enter.Detect>().mockResolvedValue({ available: true, recordingIdentity });
+  await using app = await openRecording([newThread(single(1))], detect);
+  await go();
+  await enter.expectEnter(app, [arm]);
+  expect(app.bridge.arm.mock.calls[0]?.[0].recordingIdentity).toBe(recordingIdentity);
+});
+
+it.each([
+  ["an older desktop", { available: true }],
+  ["a recording already taken", { available: true, taken: true, recordingIdentity: "taken" }],
+] as const)("Enter keeps the identity-free arm for %s", async (_case, check) => {
+  await using app = await openRecording(
+    [newThread()],
+    vi.fn<enter.Detect>().mockResolvedValue(check),
+  );
+  await inComposer();
+  await enter.expectEnter(app, ["thread"]);
+  expect(app.bridge.arm.mock.calls[0]?.[0]).not.toHaveProperty("recordingIdentity");
+});
+
+it("the waveform button still arms without checking for a recording identity", async () => {
+  const detect = vi.fn<enter.Detect>().mockResolvedValue({
+    available: true,
+    recordingIdentity: "detected-recording",
+  });
+  await using app = await openRecording([newThread()], detect);
+  await click(button("Consume Superwhisper recording"));
+  await app.armed("thread");
+  expect(detect).not.toHaveBeenCalled();
+  expect(app.bridge.arm.mock.calls[0]?.[0]).not.toHaveProperty("recordingIdentity");
+});
+
 const itemDrafts = [
   ["a dragged thread chip", enter.dragThreadIntoComposer],
   ["a workstream chip", enter.addWorkstream],
