@@ -283,8 +283,10 @@ export function PausePanel({
   const [editing, setEditing] = useState<PauseProposal | null>(null);
   const { rules, proposal } = settings;
   const local = report.machines.find((m) => m.environmentId === report.here)?.receipt;
-  const replace = (rule: PauseRule, previousId = rule.id) =>
-    save?.({ ...settings, rules: rules.map((r) => (r.id === previousId ? rule : r)) });
+  const replace = (rule: PauseRule, previousId?: string) => {
+    const id = previousId ?? rule.id;
+    return save?.({ ...settings, rules: rules.map((r) => (r.id === id ? rule : r)) });
+  };
   // A machine that missed the off revision must not reuse a past trigger or exception.
   const turnOn = (rule: PauseRule) =>
     replace(
