@@ -7442,12 +7442,19 @@ export const layerWithOptions = (
                 yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
                   discard: true,
                 });
-                // Jones: without a per-thread retirement, closing the thread's own session is the proof.
+                // Jones: without a per-thread retirement, closing the thread's own session is the
+                // proof, but only for an adapter that can confirm its processes exited.
+                const processesExited = entry.runtime.closedProcessesExited;
                 const closesWithSession =
                   retire === undefined &&
                   record.sessionWide &&
-                  !entry.supportsMultipleProviderThreads;
+                  !entry.supportsMultipleProviderThreads &&
+                  processesExited !== undefined &&
+                  entry.runtime.backgroundTasksEndWithProcess === true;
                 if (closesWithSession) {
+                  // The close alone must not admit the replacement: the exit proof and the
+                  // cleanup below come after it.
+                  retirements.completeByOwner(record);
                   yield* releaseEntry({
                     providerSessionId: input.providerSessionId,
                     onlyIfRuntime: entry.runtime,
@@ -7455,8 +7462,11 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     detachedThreadId: input.threadId,
                   }).pipe(Effect.ignoreCause({ log: true }));
-                  // The release returns before a slow close ends. Only the close itself is proof.
-                  if (!(yield* scopeClosures.closedSuccessfully(entry.scope, { wait: true })))
+                  // The release returns before a slow close ends.
+                  if (
+                    !(yield* scopeClosures.closedSuccessfully(entry.scope, { wait: true })) ||
+                    !(yield* processesExited)
+                  )
                     return yield* Effect.fail(
                       "The previous provider session did not close cleanly.",
                     );

@@ -57,6 +57,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -3483,6 +3484,48 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
         assert.equal(agy.spawnCount(), 2);
         assert.deepEqual(resumedSessions, [SESSION_ID]);
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect.each([true, false])(
+    "reports whether its agent process exited (%s) without failing the close",
+    (confirmed) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const agy = yield* openAgyHarness({
+          runtime: { processExitConfirmed: Effect.succeed(confirmed) },
+        }).pipe(Scope.provide(scope));
+        yield* Scope.close(scope, Exit.void);
+        assert.equal(yield* agy.harness.session.closedProcessesExited!, confirmed);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("still counts a replacement agent process that failed to start", () =>
+    Effect.gen(function* () {
+      const failed = () => Effect.fail(acpTransportError("The replacement did not start."));
+      const promptStarted = yield* Deferred.make<void>();
+      const promptCancelled = yield* Deferred.make<void>();
+      const scope = yield* Scope.make();
+      const agy = yield* openAgyHarness({
+        runtime: (index) => ({
+          processExitConfirmed: Effect.succeed(index === 0),
+          ...(index === 0 ? {} : { onStart: failed, onResumeSession: failed }),
+          onCancel: () => Deferred.succeed(promptCancelled, undefined).pipe(Effect.asVoid),
+          onPrompt: () =>
+            Deferred.succeed(promptStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(promptCancelled)),
+              Effect.as({ stopReason: "cancelled" as const }),
+            ),
+        }),
+      }).pipe(Scope.provide(scope));
+      const turn = yield* agy.thread.startTurn("turn 1");
+      yield* Deferred.await(promptStarted);
+      yield* turn.interrupt({ requestRuntimeRestart: true });
+      yield* turn.awaitTerminal();
+      assert.isTrue(Exit.isFailure(yield* agy.thread.startTurn("turn 2").pipe(Effect.exit)));
+      assert.isAbove(agy.spawnCount(), 1);
+      yield* Scope.close(scope, Exit.void);
+      assert.isFalse(yield* agy.harness.session.closedProcessesExited!);
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // regression: #53466 detach running non-daemon command after reply end so queued turns run and wake

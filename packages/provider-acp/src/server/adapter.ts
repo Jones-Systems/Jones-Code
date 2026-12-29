@@ -6,6 +6,7 @@ import {
   makePromptDeliveryEvidence,
   retireInactiveRuntime,
 } from "../jones/inactivityRetirement.ts";
+import { makeProcessExitProof } from "../jones/processExitProof.ts";
 import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import type {
   MessageId,
@@ -4829,6 +4830,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let runtimeScope: Scope.Closeable | undefined;
         let runtimeStartedAt = 0;
         let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
+        const processExitProof = makeProcessExitProof();
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
         // The process environment carries this thread's identity and MCP access.
         let runtimeThreadId: ThreadId | null = null;
@@ -11455,6 +11457,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               Effect.provideService(AgentScope, agentScope),
               Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
             );
+          processExitProof.track(runtime);
           yield* observeProducerExit(runtimeGeneration, runtime);
           commitCallbackProducer(runtimeGeneration);
         });
@@ -11548,6 +11551,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 Effect.provideService(AgentScope, agentScope),
                 Effect.provideService(AgentScopeThreadId, threadId ?? undefined),
               );
+            // Tracked before it starts: a replacement that fails to start may still be running.
+            processExitProof.track(replacementRuntime);
             yield* observeProducerExit(replacementGeneration, replacementRuntime);
             yield* replacementRuntime.handleSessionUpdate((notification) =>
               Effect.suspend(() => handleCandidateSessionUpdate(notification)),
@@ -15364,7 +15369,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }),
           ...(flavor.closeSessionOnStop ? { closeSessionOnStop: true as const } : {}),
           ...(flavor.backgroundTasksEndWithProcess === true
-            ? { backgroundTasksEndWithProcess: true as const }
+            ? {
+                backgroundTasksEndWithProcess: true as const,
+                closedProcessesExited: processExitProof.allExited,
+              }
             : {}),
           // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks
           // (includeSubagents) keep the session-wide answer they used before this probe existed.

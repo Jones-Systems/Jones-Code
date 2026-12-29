@@ -717,6 +717,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
+    readonly closedProcessesExited?: Effect.Effect<boolean>;
     readonly canResumeAfterRestart?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -860,6 +861,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.backgroundTasksEndWithProcess === false
             ? {}
             : { backgroundTasksEndWithProcess: true as const }),
+          ...(options.closedProcessesExited === undefined
+            ? {}
+            : { closedProcessesExited: options.closedProcessesExited }),
           ...(options.canResumeAfterRestart === undefined
             ? {}
             : { canResumeAfterRestart: options.canResumeAfterRestart }),
@@ -1035,6 +1039,7 @@ function layerTest(input: {
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
+  readonly closedProcessesExited?: Effect.Effect<boolean>;
   readonly canResumeAfterRestart?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -1154,6 +1159,9 @@ function layerTest(input: {
       ...(input.backgroundTasksEndWithProcess === undefined
         ? {}
         : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
+      ...(input.closedProcessesExited === undefined
+        ? {}
+        : { closedProcessesExited: input.closedProcessesExited }),
       ...(input.canResumeAfterRestart === undefined
         ? {}
         : { canResumeAfterRestart: input.canResumeAfterRestart }),
@@ -16021,6 +16029,7 @@ it.effect.each(["prompt", "slow", "failed"] as const)(
             state,
             idleTimeoutMs: 60_000,
             capabilities: ExclusiveCapabilities,
+            closedProcessesExited: Effect.succeed(true),
             ...(close === "prompt"
               ? {}
               : {
@@ -16032,6 +16041,86 @@ it.effect.each(["prompt", "slow", "failed"] as const)(
         ),
       );
     }),
+);
+
+it.effect.each([
+  ["cannot confirm that its processes exited", {}],
+  ["lost the exit of one of its processes", { closedProcessesExited: Effect.succeed(false) }],
+  [
+    "leaves background tasks running after its process",
+    { closedProcessesExited: Effect.succeed(true), backgroundTasksEndWithProcess: false },
+  ],
+] as const)("a session close is no proof for an adapter that %s", ([, claim]) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("close-is-no-proof");
+      const detached = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(detached));
+      const replacement = yield* fixture.manager
+        .open({
+          ...fixture.input,
+          providerSessionId: ProviderSessionId.make("close-is-no-proof:replacement"),
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* Ref.get(state)).openCount, 1, "no second writer");
+      yield* Fiber.interrupt(replacement);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          capabilities: ExclusiveCapabilities,
+          ...claim,
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("a closed session admits its replacement only once its last process exited", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const exited = yield* Deferred.make<boolean>();
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("late-process-exit");
+      const detach = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* Ref.get(state)).closeCount, 1, "the old session closed cleanly");
+      assert.isUndefined(detach.pollUnsafe(), "its close alone is no proof");
+      yield* Deferred.succeed(exited, true);
+      assert.isTrue(Exit.isSuccess(yield* Fiber.join(detach)));
+      yield* fixture.manager.open({
+        ...fixture.input,
+        providerSessionId: ProviderSessionId.make("late-process-exit:replacement"),
+      });
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          capabilities: ExclusiveCapabilities,
+          closedProcessesExited: Deferred.await(exited),
+        }),
+      ),
+    );
+  }),
 );
 
 it.effect("completed pooled transfer survives a replacement open failure before reservation", () =>
