@@ -158,6 +158,21 @@ export const jonesUpdatesHttpApiLayer = HttpApiBuilder.group(
             return stampProgressReportedAt(state, yield* Clock.currentTimeMillis);
           }),
         )
+        .handle("machineBuilds", () =>
+          Effect.gen(function* () {
+            yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+            yield* noStore;
+            if (Option.isNone(diagnostics)) return yield* failEnvironmentInternal("internal_error");
+            return yield* diagnostics.value.machineBuilds;
+          }),
+        )
+        .handle("changes", ({ query }) =>
+          Effect.gen(function* () {
+            yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+            yield* noStore;
+            return yield* sourceRelation.changes(query.ref);
+          }),
+        )
         .handle("sourceRelation", ({ query }) =>
           Effect.gen(function* () {
             yield* requireEnvironmentScope(AuthOrchestrationReadScope);

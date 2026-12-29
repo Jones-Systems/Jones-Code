@@ -39,6 +39,12 @@ manager; renderer-only checks do not prove minimize or stacking.
 The [host-status companion entry](host-status.md) covers telemetry continuity
 across thread, draft, panel and Settings navigation, with focused runtime evidence.
 
+At `/install-status`, enter a Jones Code PR number or commit in **Check a pull
+request or commit**. Check the desktop and server rows when their builds
+differ, then choose a recent merge. The [Install scene](../../apps/web/src/jones/prVisuals/scenes/installChange.ts)
+uses synthetic build and GitHub responses in both themes and at phone width.
+Leaving the page clears the lookup.
+
 The desktop sidebar's [Install status](../user/updating.md#install-status)
 opens from the update pill or **Install options** in Settings and offers All
 and single-device views. Before downloading, test all and individual auto-install

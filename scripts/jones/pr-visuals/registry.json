@@ -140,6 +140,12 @@
       "title": "Composer Workstream picker",
       "defaultThemes": ["dark", "light"],
       "covers": ["apps/web/src/jones/composer/*Workstream*.tsx"]
+    },
+    {
+      "id": "installChange",
+      "title": "Check a change on the Install page",
+      "defaultThemes": ["dark", "light"],
+      "covers": ["apps/web/src/jones/installStatus/**"]
     }
   ]
 }

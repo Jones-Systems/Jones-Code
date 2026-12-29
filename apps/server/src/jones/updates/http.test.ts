@@ -1191,6 +1191,11 @@ function fixture(
     reconcileOperation: (operationId) => Effect.succeed({ state: "absent" as const, operationId }),
   });
   const relation = Layer.succeed(SourceRelation.JonesSourceRelation, {
+    changes: (ref) =>
+      Effect.sync(() => {
+        calls.push({ action: "changes", input: ref });
+        return { status: "unmerged" as const, changes: [] };
+      }),
     relation: (pair) =>
       Effect.sync(() => {
         calls.push({ action: "sourceRelation", input: pair });
@@ -1213,6 +1218,12 @@ function fixture(
     ),
   );
   const diagnostics = Layer.succeed(InstallDiagnostics, {
+    machineBuilds: Effect.succeed({
+      environmentId: EnvironmentId.make("fixture"),
+      server: { version: "1", sha: null },
+      desktop: null,
+      installed: null,
+    }),
     read: (input) =>
       Effect.sync(() => {
         calls.push({ action: "diagnostics", input });
@@ -1526,6 +1537,23 @@ describe("qualified update HTTP authority and decoding", () => {
       expect(body.progress).toEqual({ ...progress, reportedAt: expect.any(String) });
       expect(body.progress?.reportedAt).not.toBe(progress.reportedAt);
       expect(body.lastCheck).toEqual({ at: "2026-11-10T00:00:00.000Z", outcome: "succeeded" });
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  test("change and build reads need only read scope and reject arbitrary refs", async () => {
+    const app = fixture(["orchestration:read"]);
+    try {
+      const get = (path: string) =>
+        app.handler(new Request("http://fixture/api/jones-updates/" + path));
+      for (const path of ["changes?ref=pr-24", "machine-builds"]) {
+        const response = await get(path);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+      }
+      expect((await get("changes?ref=main")).status).toBe(400);
+      expect(app.calls).toEqual([{ action: "changes", input: "pr-24" }]);
     } finally {
       await app.dispose();
     }

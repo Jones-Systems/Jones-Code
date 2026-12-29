@@ -3,6 +3,7 @@ import {
   JonesActionsError,
   type JonesSourceRelationKind,
 } from "@t3tools/shared/jones/jonesActions";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { describe, expect } from "vite-plus/test";
@@ -213,6 +214,81 @@ describe("JonesSourceRelation", () => {
         [BASE, HEAD],
         [BASE, OTHER],
       ]);
+    }),
+  );
+});
+
+describe("Jones change lookup", () => {
+  const pull = {
+    number: 24,
+    title: "A fix",
+    merged_at: "2026-10-21T00:00:00Z",
+    updated_at: "2026-10-22T00:00:00Z",
+    merge_commit_sha: HEAD,
+    head: { sha: OTHER },
+  };
+  it.effect("uses the squash result and ignores speculative merge commits", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const service = SourceRelation.make({
+        compare: async () => "ahead",
+        api: async (endpoint) => {
+          calls.push(endpoint);
+          if (endpoint.endsWith("/25")) return { ...pull, number: 25, merged_at: null };
+          if (endpoint.includes("/commits/")) return { sha: BASE };
+          return pull;
+        },
+      });
+      const answer = yield* service.changes("pr-24");
+      expect(answer.changes).toEqual([{ number: 24, title: "A fix", sha: HEAD }]);
+      expect(yield* service.changes("pr-24")).toEqual(answer);
+      expect((yield* service.changes("pr-25")).status).toBe("unmerged");
+      expect((yield* service.changes(BASE.slice(0, 8))).changes[0]?.sha).toBe(BASE);
+      expect((yield* service.changes("main")).status).toBe("unavailable");
+      expect(calls).toEqual([
+        "repos/Jones-Systems/Jones-Code/pulls/24",
+        "repos/Jones-Systems/Jones-Code/pulls/25",
+        "repos/Jones-Systems/Jones-Code/commits/aaaaaaaa",
+      ]);
+    }),
+  );
+  it.effect("orders by merge time even when an older PR had a recent comment", () =>
+    Effect.gen(function* () {
+      const service = SourceRelation.make({
+        compare: async () => "ahead",
+        api: async () => [
+          { ...pull, merged_at: null },
+          ...Array.from({ length: 12 }, (_, i) => ({
+            ...pull,
+            number: i + 1,
+            merged_at: DateTime.formatIso(DateTime.makeUnsafe(T0 + i * 1000)),
+          })),
+        ],
+      });
+      expect((yield* service.changes("recent")).changes.map((pr) => pr.number)).toEqual([
+        12, 11, 10, 9, 8, 7, 6, 5, 4, 3,
+      ]);
+    }),
+  );
+  it.effect("backs off when GitHub is unreachable and keeps exact IDs usable", () =>
+    Effect.gen(function* () {
+      let calls = 0;
+      let clock = T0;
+      const service = SourceRelation.make({
+        compare: async () => "ahead",
+        now: () => clock,
+        api: async () => {
+          calls++;
+          if (calls === 1) throw new Error("unavailable");
+          return pull;
+        },
+      });
+      expect((yield* service.changes("pr-24")).status).toBe("unavailable");
+      expect((yield* service.changes("pr-24")).status).toBe("unavailable");
+      expect((yield* service.changes(BASE)).changes[0]?.sha).toBe(BASE);
+      clock += 11_000;
+      expect((yield* service.changes("pr-24")).status).toBe("ok");
+      expect(calls).toBe(2);
     }),
   );
 });

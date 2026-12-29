@@ -452,7 +452,7 @@ it.effect("reads local install status and forwards an exact environment target o
     operations: [],
   });
   const services = Layer.mergeAll(
-    Layer.succeed(InstallDiagnostics, {
+    Layer.mock(InstallDiagnostics)({
       read: (params, access) =>
         Effect.sync(() => {
           calls.push(["local", params, access.fenced]);

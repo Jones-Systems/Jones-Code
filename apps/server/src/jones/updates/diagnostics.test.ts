@@ -475,6 +475,70 @@ const peerReport: JonesInstallDiagnosticsReport = {
 
 describe("linked install diagnostics", () => {
   it.effect(
+    "reports the server and desktop separately and only uses this machine's active manifest",
+    () =>
+      Effect.gen(function* () {
+        const { baseDir, write } = yield* Effect.promise(fixture);
+        const source = { repository: "Jones-Systems/Jones-Code" as const, sha, tree: sha };
+        const config = yield* Config.ServerConfig.pipe(
+          Effect.provide(
+            Config.ServerConfig.layerTest(baseDir, baseDir).pipe(Layer.provide(NodeServices.layer)),
+          ),
+        );
+        const dependencies = Layer.mergeAll(
+          Layer.succeed(Config.ServerConfig, { ...config, mode: "desktop" }),
+          Layer.mock(Environment.ServerEnvironment)({
+            getDescriptor: Effect.succeed({
+              environmentId: laptop,
+              label: "Laptop",
+              platform: { os: "darwin", arch: "arm64" },
+              serverVersion: "2",
+              jonesSource: source,
+              capabilities: { repositoryIdentity: false },
+            }),
+          }),
+          Layer.mock(JonesUpdates)({
+            operationReceiptReadsSupported: true,
+            fleetOperationsSupported: true,
+            state: () =>
+              Effect.succeed({
+                ...state,
+                environmentId: laptop,
+                currentVersion: "3",
+                installedSource: { ...source, sha: target },
+              }),
+          }),
+          Layer.mock(FleetUpdates)({}),
+          Layer.mock(PeerLinks.PeerLinks)({}),
+          Layer.mock(PeerClient.PeerMcpClient)({}),
+        );
+        const read = Effect.flatMap(InstallDiagnostics, (service) => service.machineBuilds).pipe(
+          Effect.provide(layer.pipe(Layer.provide(dependencies))),
+        );
+        const manifest = {
+          protocol: 1,
+          owner: "desktop",
+          version: "3",
+          sourceSha: target,
+          sourceTree: sha,
+        };
+        yield* Effect.promise(() =>
+          write("jones-active-install.json", { ...manifest, environmentId: mini }),
+        );
+        expect(yield* read).toEqual({
+          environmentId: laptop,
+          server: { version: "2", sha },
+          desktop: { version: "3", sha: target },
+          installed: null,
+        });
+        yield* Effect.promise(() =>
+          write("jones-active-install.json", { ...manifest, environmentId: laptop }),
+        );
+        expect((yield* read).installed).toBe(target);
+      }),
+  );
+
+  it.effect(
     "binds the exact unexpired link and returns peer failures alongside the local report",
     () =>
       Effect.gen(function* () {

@@ -3945,6 +3945,7 @@
         "apps/web/src/jones/installStatus/entrypoints.test.ts",
         "apps/web/src/jones/installStatus/execution.test.ts",
         "apps/web/src/jones/installStatus/executionJournal.test.ts",
+        "apps/web/src/jones/installStatus/changeStatus.test.ts",
         "apps/web/src/jones/installStatus/deviceNames.test.ts",
         "apps/web/src/jones/installStatus/panelUi.test.ts",
         "apps/web/src/jones/installStatus/statusSummary.test.ts",

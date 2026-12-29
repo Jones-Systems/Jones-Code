@@ -11,6 +11,9 @@ import {
   ImportedHistoryUnavailable,
 } from "./importedHistory.ts";
 import {
+  JonesMachineBuilds,
+  JonesChangeQuery,
+  JonesChangeResult,
   JonesUpdateDownloadInput,
   JonesUpdateExactInput,
   JonesNativePrepareInput,
@@ -449,6 +452,21 @@ export const makeJonesHttpGroups = ({
         }),
         headers: OptionalBearerHeaders,
         success: JonesInstallDiagnosticsReport,
+        error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      HttpApiEndpoint.get("machineBuilds", "/api/jones-updates/machine-builds", {
+        headers: OptionalBearerHeaders,
+        success: JonesMachineBuilds,
+        error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      HttpApiEndpoint.get("changes", "/api/jones-updates/changes", {
+        query: JonesChangeQuery,
+        headers: OptionalBearerHeaders,
+        success: JonesChangeResult,
         error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
       }).middleware(EnvironmentAuthenticatedAuth),
     )

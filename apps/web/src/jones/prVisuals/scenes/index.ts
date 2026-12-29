@@ -6,6 +6,7 @@ import { chatThreadLinks } from "./chatThreadLinks";
 import { commandPalette } from "./commandPalette";
 import { composerWorkstreamPicker } from "./composerWorkstreamPicker";
 import { dispatcherMains } from "./dispatcherMains";
+import { installChange } from "./installChange";
 import { linkedRequests } from "./linkedRequests";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { settingsAppearance } from "./settingsAppearance";
@@ -30,6 +31,7 @@ export const SCENE_IDS = [
   "sidebarAllWorkstreams",
   "sidebarProfileIcons",
   "composerWorkstreamPicker",
+  "installChange",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -48,6 +50,7 @@ export const SCENES = {
   sidebarAllWorkstreams,
   sidebarProfileIcons,
   composerWorkstreamPicker,
+  installChange,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {
