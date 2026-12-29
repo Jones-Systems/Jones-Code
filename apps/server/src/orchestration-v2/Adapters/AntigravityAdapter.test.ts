@@ -3501,28 +3501,23 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
 
   it.effect("still counts a replacement agent process that failed to start", () =>
     Effect.gen(function* () {
-      const failed = () => Effect.fail(acpTransportError("The replacement did not start."));
-      const promptStarted = yield* Deferred.make<void>();
-      const promptCancelled = yield* Deferred.make<void>();
       const scope = yield* Scope.make();
       const agy = yield* openAgyHarness({
         runtime: (index) => ({
           processExitConfirmed: Effect.succeed(index === 0),
-          ...(index === 0 ? {} : { onStart: failed, onResumeSession: failed }),
-          onCancel: () => Deferred.succeed(promptCancelled, undefined).pipe(Effect.asVoid),
-          onPrompt: () =>
-            Deferred.succeed(promptStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(promptCancelled)),
-              Effect.as({ stopReason: "cancelled" as const }),
-            ),
+          ...(index === 0
+            ? {}
+            : { onStart: () => Effect.fail(acpTransportError("The replacement did not start.")) }),
         }),
       }).pipe(Scope.provide(scope));
-      const turn = yield* agy.thread.startTurn("turn 1");
-      yield* Deferred.await(promptStarted);
-      yield* turn.interrupt({ requestRuntimeRestart: true });
-      yield* turn.awaitTerminal();
-      assert.isTrue(Exit.isFailure(yield* agy.thread.startTurn("turn 2").pipe(Effect.exit)));
-      assert.isAbove(agy.spawnCount(), 1);
+      const replaced = yield* agy.harness
+        .ensureThread({
+          threadId: ThreadId.make("thread-antigravity-replacement"),
+          forceNewNativeThread: true,
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(replaced));
+      assert.equal(agy.spawnCount(), 2);
       yield* Scope.close(scope, Exit.void);
       assert.isFalse(yield* agy.harness.session.closedProcessesExited!);
     }).pipe(Effect.provide(layerSession)),
