@@ -141,17 +141,8 @@ const claudeEntry = "apps/server/src/claude-history-worker.ts";
 const claudeWorker = "apps/server/src/claudeHistoryWorker.ts";
 const claudeCommand = "apps/server/src/cli/claudeHistory.ts";
 
-function claudeRepository(t) {
-  // Exercise the exact pinned launch and its worker imports with a small editable caller.
-  const source = (file) =>
-    NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../../..", file), "utf8");
-  const packages = [
-    "effect",
-    "@anthropic-ai/claude-agent-sdk",
-    "@t3tools/provider-core",
-    "@t3tools/shared",
-  ];
-  return repository(t, {
+function lockedPackages(packages) {
+  return {
     "pnpm-lock.yaml": packages.map((name) => "  '" + name + "@1.0.0': {}").join("\n"),
     ...Object.fromEntries(
       packages.map((name) => [
@@ -159,6 +150,20 @@ function claudeRepository(t) {
         JSON.stringify({ name, version: "1.0.0" }),
       ]),
     ),
+  };
+}
+
+function claudeRepository(t) {
+  // Exercise the exact pinned launch and its worker imports with a small editable caller.
+  const source = (file) =>
+    NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../../..", file), "utf8");
+  return repository(t, {
+    ...lockedPackages([
+      "effect",
+      "@anthropic-ai/claude-agent-sdk",
+      "@t3tools/provider-core",
+      "@t3tools/shared",
+    ]),
     "apps/server/src/feature.ts": 'import "./orchestration-v2/Adapters/ClaudeAdapter.ts";',
     [claudeAdapter]: 'import "../../jones/provider/claudeHistoryWorkerLaunch.ts";',
     [claudeLaunch]: source(claudeLaunch),
@@ -314,6 +319,387 @@ export const tree = NodeFS.readdirSync(new URL("./fixtures/tree", import.meta.ur
   // The unrelated test never reads those fixtures.
   NodeAssert.equal(digest(root, "src/other.test.ts"), digest(repository(t), "src/other.test.ts"));
 });
+
+function configFixture(packages = []) {
+  return {
+    ...lockedPackages(["effect", "@t3tools/shared", ...packages]),
+    "apps/server/src/config.ts": NodeFS.readFileSync(
+      new URL("../../../apps/server/src/config.ts", import.meta.url),
+    ),
+    "apps/server/src/attachmentStore.ts": "export {};",
+    "apps/server/src/noCopyOnWrite.ts": "export {};",
+    "apps/server/src/jones/serverParallelism/config.ts": "export {};",
+    "apps/server/src/jones/updates/configComposition.ts": "export {};",
+  };
+}
+
+NodeTest.test(
+  "only the pinned Git fixtures ignore the checkout index and explicit metadata reads run fresh",
+  (t) => {
+    const file = "apps/server/src/git/GitManager.test.ts";
+    const source = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../../..", file),
+      "utf8",
+    );
+    const root = repository(t, {
+      [file]: source,
+      ...Object.fromEntries(
+        Array.from(source.matchAll(/from "(\.[^"]+)"/g), ([, name]) => {
+          const path = NodePath.join(NodePath.dirname(file), name);
+          NodeAssert.ok(path.startsWith("apps/server/"));
+          return [path, "export {};"];
+        }),
+      ),
+      ...configFixture([
+        "@t3tools/contracts",
+        "@effect/platform-node",
+        "@effect/vitest",
+        "vite-plus",
+        "@t3tools/provider-core",
+        "@t3tools/source-control-core",
+      ]),
+      ".git/index": "checkout",
+      ".git/hooks/pre-commit": "hook",
+      ".github/workflows/example.yml": "workflow",
+      "apps/server/src/feature.test.ts": `
+      const here = import.meta.url;
+      const fixtures = [".git/index", ".git/hooks", "../../../.git", "../../../.git/index",
+        ".github/workflows/example.yml"];`,
+    });
+    NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+    write(
+      root,
+      "apps/server/src/feature.test.ts",
+      `
+      import "./git/GitManager.test.ts";
+      const here = import.meta.url;
+      const workflow = ".github/workflows/example.yml";`,
+    );
+    const before = digest(root);
+    append(root, ".git/index");
+    append(root, ".git/hooks/pre-commit");
+    NodeAssert.equal(digest(root), before);
+    append(root, ".github/workflows/example.yml");
+    NodeAssert.notEqual(digest(root), before);
+    append(root, file);
+    NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+    for (const target of [
+      'new URL("../../../.git/index", import.meta.url)',
+      '"../../.git/index"',
+    ]) {
+      write(
+        root,
+        "apps/server/src/feature.test.ts",
+        'import * as fs from "node:fs"; fs.readFileSync(' + target + ");",
+      );
+      NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+    }
+  },
+);
+
+NodeTest.test("composed and symlinked checkout metadata reads run fresh", (t) => {
+  const root = repository(t, { ".git/HEAD": "ref: refs/heads/main\n" });
+  NodeFS.symlinkSync("../../.git", NodePath.join(root, "apps/server/metadata"), "dir");
+  const prelude = `
+    import * as fs from "node:fs";
+    import * as path from "node:path";
+    import { createRequire } from "node:module";
+    const require = createRequire(import.meta.url);
+    const root = "../..";
+  `;
+  for (const target of [
+    'path.resolve("../..", ".git/HEAD")',
+    'path.join("../..", ".git/HEAD")',
+    'path.join(path.resolve(root), ".git", "HEAD")',
+    'path.join(root, ".git", "HEAD")',
+    '"metadata/HEAD"',
+    'path.resolve("metadata", "HEAD")',
+    'path.join("metadata", "HEAD")',
+  ]) {
+    write(root, "apps/server/src/feature.ts", prelude + `fs.readFileSync(${target});`);
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.eligible, false, target);
+    NodeAssert.match(result.reason, /^git-metadata:/, target);
+  }
+  write(
+    root,
+    "apps/server/src/feature.ts",
+    prelude + 'const head = path.join(root, ".git", "HEAD"); fs.readFileSync(head);',
+  );
+  NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+  write(
+    root,
+    "apps/server/src/feature.ts",
+    prelude + 'const head = path.join(root, ".git", "HEAD"); export const fixture = head;',
+  );
+  NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+  write(
+    root,
+    "apps/server/src/feature.ts",
+    prelude + 'export const fixture = path.join(temp, ".git", "HEAD");',
+  );
+  digest(root);
+});
+
+NodeTest.test("unreviewed Git metadata literals run fresh independently of the reader", (t) => {
+  const root = repository(t, {
+    ...lockedPackages(["effect"]),
+    ".git/HEAD": "ref: refs/heads/main\n",
+    ".git/refs/heads/main": "commit",
+  });
+  for (const read of [
+    `import * as Effect from "effect/Effect";
+      import * as FileSystem from "effect/FileSystem";
+      import * as Path from "effect/Path";
+      Effect.flatMap(FileSystem.FileSystem, (fs) =>
+        Effect.flatMap(Path.Path, (path) => fs.readFileString(path.resolve("../..", ".git/HEAD"))));`,
+    'fs.readFileSync(path.normalize(path.resolve("../..", ".git/HEAD")));',
+    'const read = fs.readFileSync; read(path.resolve("../..", ".git/HEAD"));',
+    'fs.readFileSync("../../" + ".git/HEAD");',
+    'fs.readFileSync("../../" + "\\x2egit/HEAD");',
+    "fs.readFileSync(`${root}/.git/HEAD`);",
+    "fs.readFileSync(`../../.git/refs/heads/${branch}`);",
+    'fs.readFileSync(path.join("../..", ".git/refs", branch));',
+  ]) {
+    write(
+      root,
+      "apps/server/src/feature.ts",
+      `
+      import * as fs from "node:fs";
+      import * as path from "node:path";
+      import { createRequire } from "node:module";
+      const require = createRequire(import.meta.url);
+      const root = "../..";
+      const branch = "main";
+      ${read}`,
+    );
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.eligible, false, read);
+    NodeAssert.match(result.reason, /^git-metadata:/, read);
+  }
+});
+
+NodeTest.test("invalid and overlong path probes make only their owner run fresh", (t) => {
+  for (const path of ["bad\\0path", "x".repeat(300), "./" + "x".repeat(300)]) {
+    const root = repository(t, {
+      "apps/server/src/feature.ts": `
+        import * as fs from "node:fs";
+        import * as assert from "node:assert";
+        assert.throws(() => fs.readFileSync("${path}"));`,
+    });
+    const inputs = inspector(root);
+    NodeAssert.match(inputs.inspect(path.replace("\\0", "\0")).reason, /^invalid-path:/);
+    for (let i = 0; i < 2; i++) {
+      const result = inputs.inspect("src/feature.test.ts");
+      NodeAssert.equal(result.eligible, false);
+      NodeAssert.match(result.reason, /^invalid-path:apps\/server\/src\/feature\.ts$/);
+    }
+    NodeAssert.ok(inputs.inspect("src/other.test.ts").eligible);
+  }
+});
+
+NodeTest.test("only the pinned migration scan limits shared inputs to non-test TypeScript", (t) => {
+  const setup = startup + "migrationTemplateStore.globalSetup.ts";
+  const store = "apps/server/src/jones/persistence/migrationTemplateStore.ts";
+  const production = (file) =>
+    NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../../..", file), "utf8");
+  const persistence = "apps/server/src/persistence/";
+  const root = repository(t, {
+    [setup]: production(setup),
+    [store]: production(store),
+    [persistence + "Migrations.test.ts"]: "export {};",
+    [persistence + "nested/seed.sql"]: "seed",
+    [persistence + "nested/schema.ts"]: "export {};",
+    "apps/server/src/reader.ts":
+      'import * as fs from "node:fs"; fs.readdirSync(new URL("./persistence",import.meta.url));',
+    "apps/server/src/reader.test.ts": 'import "./reader.ts";',
+  });
+  const initial = digest(root);
+  const direct = digest(root, "src/persistence/Migrations.test.ts");
+  const reader = digest(root, "src/reader.test.ts");
+  append(root, persistence + "Migrations.test.ts");
+  NodeAssert.equal(digest(root), initial);
+  NodeAssert.notEqual(digest(root, "src/persistence/Migrations.test.ts"), direct);
+  NodeAssert.notEqual(digest(root, "src/reader.test.ts"), reader);
+  append(root, persistence + "nested/seed.sql");
+  NodeAssert.equal(digest(root), initial);
+  append(root, persistence + "nested/schema.ts");
+  const changed = digest(root);
+  NodeAssert.notEqual(changed, initial);
+  write(root, "apps/server/src/jones/persistence/new.ts", "export {};");
+  NodeAssert.notEqual(digest(root), changed);
+  append(root, store);
+  NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^shared-inputs:/);
+  write(root, store, production(store));
+  for (let i = 0; i < 400; i++) write(root, persistence + i + ".test.ts", "");
+  NodeAssert.match(inspector(root).shared().problem, /^tree-too-large:/);
+});
+
+NodeTest.test(
+  "a changed qualified runtime still tracks checkout reads alongside createRequire",
+  (t) => {
+    const workflow = ".github/workflows/artifact-desktop-mac.yml";
+    const root = repository(t, {
+      [workflow]: "before",
+      "apps/server/src/feature.test.ts": 'import "./jones/cloud/qualifiedRuntime.ts";',
+      "apps/server/src/jones/cloud/qualifiedRuntime.ts": `
+      import * as NodeModule from "node:module";
+      import * as fs from "node:fs";
+      const load = NodeModule.createRequire(import.meta.url);
+      fs.readFileSync(new URL("../../../../../${workflow}", import.meta.url));`,
+    });
+    const before = digest(root);
+    append(root, workflow);
+    NodeAssert.notEqual(digest(root), before);
+  },
+);
+
+NodeTest.test("the MCP cwd exception cannot escape through callers or forwarded options", (t) => {
+  const from = '"../testkit/McpToolkitSupport.ts"';
+  const namespace = "import * as M from " + from + "; ";
+  const named = "import {makeMcpTestBaseLayer as make} from " + from + "; ";
+  const root = repository(t, {
+    "apps/server/testkit/McpToolkitSupport.ts": "export const makeMcpTestBaseLayer = () => {};",
+  });
+  for (const caller of [
+    namespace + 'M.makeMcpTestBaseLayer({name:"fixture"})',
+    named + "make()",
+    named + "make({...(settings ? {settings} : {})})",
+  ]) {
+    write(root, "apps/server/src/feature.test.ts", caller);
+    digest(root);
+  }
+  for (const caller of [
+    namespace + "M.makeMcpTestBaseLayer({baseDir:process.cwd()})",
+    named + 'make({"baseDir":"../../apps"})',
+    named + "make({[key]:dir})",
+    named + "make({...options})",
+    named + "make({...(flag ? {baseDir:dir} : {})})",
+    named + "make({__proto__:options})",
+    named + "make(options)",
+    named + "export {make}",
+    namespace + "const fn=M.makeMcpTestBaseLayer; fn(options)",
+    namespace + "const other=M; other.makeMcpTestBaseLayer(options)",
+    namespace + "M[name](options)",
+    "export * from " + from,
+    "const M = await import(" + from + "); M.makeMcpTestBaseLayer(options)",
+    "require(" + from + ").makeMcpTestBaseLayer(options)",
+  ]) {
+    write(root, "apps/server/src/feature.test.ts", caller);
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.eligible, false, caller);
+    NodeAssert.match(result.reason, /^(?:anchored-path-escape|unverified-mcp-base):/, caller);
+  }
+});
+
+NodeTest.test("unreviewed ServerConfig receivers and Bun imports run fresh", (t) => {
+  const root = repository(t, {
+    "apps/server/src/config.ts": "export const ServerConfig = {};",
+    "apps/server/src/feature.test.ts":
+      'import * as C from "./config.ts"; C.ServerConfig.layerTest(process.cwd(),{prefix:"test"});',
+    "apps/server/src/conversations/open.ts": 'import "bun:sqlite";',
+    "apps/server/src/open.test.ts": 'import "./conversations/open.ts";',
+  });
+  NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^anchored-path-escape:/);
+  NodeAssert.match(inspector(root).inspect("src/open.test.ts").reason, /^unresolved-import:/);
+  write(
+    root,
+    "apps/server/src/config.ts",
+    NodeFS.readFileSync(new URL("../../../apps/server/src/config.ts", import.meta.url)),
+  );
+  for (const call of [
+    'C.Other.layerTest(process.cwd(),{prefix:"test"})',
+    "C.ServerConfig.layerTest(process.cwd(),import.meta.dirname)",
+    'function use(process) { C.ServerConfig.layerTest(process.cwd(),{prefix:"test"}) }',
+    'C.ServerConfig.layerTest(options?.baseDir ?? process.cwd(),{prefix:"test"})',
+  ]) {
+    write(root, "apps/server/src/feature.test.ts", 'import * as C from "./config.ts"; ' + call);
+    NodeAssert.match(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      /^anchored-path-escape:/,
+      call,
+    );
+  }
+});
+
+NodeTest.test("layerTest never treats a checkout or unproven base directory as scratch", (t) => {
+  const root = repository(t, {
+    ...configFixture(),
+    "apps/server/testkit/fixtures/example/data.txt": "fixture",
+  });
+  for (const receiver of ["C", "C.ServerConfig"]) {
+    const caller = (base) => `
+      import * as C from "./config.ts";
+      import * as path from "node:path";
+      import * as FileSystem from "effect/FileSystem";
+      const relative = "testkit/fixtures/example";
+      function* use(options, other) {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ directory: relative });
+        const fake = yield* other.makeTempDirectoryScoped();
+        const temp = yield* fs.makeTempDirectoryScoped({ prefix: "scratch-" });
+        const real = yield* fs.realPath(temp);
+        ${receiver}.layerTest(process.cwd(), ${base});
+      }`;
+    write(root, "apps/server/src/feature.test.ts", caller('{ prefix: "scratch-" }'));
+    digest(root);
+    for (const base of [
+      '"testkit/fixtures/example"',
+      'path.resolve("testkit/fixtures/example")',
+      'path.join("testkit", "fixtures", "example")',
+      "relative",
+      "options.baseDir",
+      'options.baseDir ?? { prefix: "scratch-" }',
+      "directory",
+      "fake",
+      "temp",
+      "real",
+      '{prefix: "scratch-", ...options}',
+    ]) {
+      write(root, "apps/server/src/feature.test.ts", caller(base));
+      const result = inspector(root).inspect("src/feature.test.ts");
+      NodeAssert.equal(result.eligible, false, base);
+      NodeAssert.match(
+        result.reason,
+        /^anchored-path-escape:apps\/server\/src\/feature\.test\.ts:/,
+        base,
+      );
+    }
+  }
+});
+
+NodeTest.test(
+  "an injected filesystem can redirect a scoped test directory into the checkout",
+  (t) => {
+    const root = repository(t, {
+      ...configFixture(),
+      "apps/server/testkit/fixtures/example/data.txt": "fixture",
+    });
+    for (const argument of ["base", '{ prefix: "scratch-" }']) {
+      // Use the exact path of a reviewed caller, with changed source.
+      write(
+        root,
+        "apps/server/src/environmentTheme.test.ts",
+        `
+      import * as C from "./config.ts";
+      import * as FileSystem from "effect/FileSystem";
+      import * as Effect from "effect/Effect";
+      const fake = FileSystem.makeNoop({
+        makeTempDirectoryScoped: () => Effect.succeed("testkit/fixtures/example")
+      });
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const base = yield* fs.makeTempDirectoryScoped();
+        return C.ServerConfig.layerTest(process.cwd(), ${argument});
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fake));`,
+      );
+      NodeAssert.match(
+        inspector(root).inspect("src/environmentTheme.test.ts").reason,
+        /^anchored-path-escape:/,
+      );
+    }
+  },
+);
 
 NodeTest.test("static, literal dynamic, re-exported and resolved imports are all followed", (t) => {
   const files = {
@@ -1097,6 +1483,26 @@ NodeTest.test(
     NodeAssert.ok(
       entries.size > excluded.size,
       "most of the planned server suite remains reusable",
+    );
+    for (const file of [
+      "src/git/GitManager.test.ts",
+      "src/jones/provider/UnsentStartRecovery.integration.test.ts",
+      "src/peer/RemoteDelegation.test.ts",
+      "src/jones/updates/desktopInstall.test.ts",
+    ]) {
+      const result = inputs.inspect(file);
+      NodeAssert.ok(result.eligible, JSON.stringify(result));
+      NodeAssert.ok(!result.paths().some((path) => path.startsWith(".git/")), file);
+      NodeAssert.ok(
+        !result.paths().some((path) => path.startsWith(".github/workflows/artifact-")),
+        file,
+      );
+    }
+    NodeAssert.ok(
+      inputs
+        .inspect("src/peer/RemoteDelegation.test.ts")
+        .paths()
+        .includes("apps/server/src/jones/cloud/qualifiedRuntime.ts"),
     );
     for (const [file, reason] of [
       ["src/jones/composition/BootWorkers.test.ts", "directory-scan"],

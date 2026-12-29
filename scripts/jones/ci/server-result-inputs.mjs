@@ -33,6 +33,7 @@ const isTestCode = (path) =>
   /(?:^|\/)(?:testkit|testFixtures|fixtures|testUtils|testing|[^/]+-testing)\//i.test(path) ||
   /\.(?:test|spec|story|stories|testkit|fixture)\.[^.]+$/.test(path);
 
+const desktopInstallHash = "9ec1b77288fffb18655c82743af7073d4a8654a40f9f9a3b3eda93a4a5bd38ca";
 const selfPath = NodeURL.fileURLToPath(import.meta.url);
 
 /** The shared files every server test depends on, relative to the repository root. */
@@ -305,6 +306,9 @@ function* requireTargets(program, source) {
 export function createServerInputs(options) {
   const root = NodeFS.realpathSync(options.root);
   const server = NodePath.join(root, options.serverDir ?? "apps/server");
+  const gitDir = NodePath.join(root, ".git");
+  const gitMetadata = (path) => path === gitDir || path.startsWith(gitDir + NodePath.sep);
+  const mcpSupport = NodePath.join(server, "testkit/McpToolkitSupport.ts");
   const alwaysFresh = new Set(options.alwaysFresh ?? []);
   const toolchain = options.toolchain ?? readToolchain(root);
   // A computed import is vetted per file and exact expression, so a new or edited one fails closed.
@@ -339,6 +343,8 @@ export function createServerInputs(options) {
     return NodeFS.readFileSync(file);
   }
 
+  const invalidPath = (error) =>
+    error?.code === "ERR_INVALID_ARG_VALUE" || error?.code === "ENAMETOOLONG";
   const canonicalPaths = new Map();
   function canonical(file) {
     if (canonicalPaths.has(file)) return canonicalPaths.get(file);
@@ -348,7 +354,8 @@ export function createServerInputs(options) {
       try {
         const real = NodeFS.realpathSync(file);
         if (inside(real)) result = real;
-      } catch {
+      } catch (error) {
+        if (invalidPath(error)) throw error;
         result = null;
       }
     }
@@ -494,14 +501,6 @@ export function createServerInputs(options) {
 
   function resolveSpecifier(specifier, from, mode) {
     if (NodeModule.isBuiltin(specifier)) return { external: true };
-    // This branch is guarded by process.versions.bun and can only load Bun's builtin.
-    if (
-      specifier === "bun:sqlite" &&
-      mode === "import" &&
-      from === NodePath.join(server, "src/conversations/open.ts") &&
-      rawFile(from).hash === "13f79cbc08cceb407956d7d5ac6ea8e39f7866b35a0b163d916ef2f4cc3c7552"
-    )
-      return { external: true };
     if (/^\.{1,2}(?:\/|$)/.test(specifier)) {
       const file = resolveFile(NodePath.resolve(NodePath.dirname(from), specifier));
       return file ? { files: [file] } : null;
@@ -511,9 +510,11 @@ export function createServerInputs(options) {
     return resolvePackage(specifier, from, mode);
   }
 
-  function treeDigest(dir) {
-    if (trees.has(dir)) return trees.get(dir);
+  function treeDigest(dir, migrationSources = false) {
+    const key = migrationSources ? "migration:" + dir : dir;
+    if (trees.has(key)) return trees.get(key);
     const entries = [];
+    let count = 0;
     let bytes = 0;
     let problem;
     const walk = (current) => {
@@ -525,19 +526,26 @@ export function createServerInputs(options) {
           problem = "unbounded-tree:" + relative(dir);
           return;
         }
+        // Bound traversal even when the source predicate omits an entry.
+        if (++count > maxTreeFiles) {
+          problem = "tree-too-large:" + relative(dir);
+          return;
+        }
         const path = NodePath.join(current, entry.name);
         if (entry.isDirectory()) {
-          entries.push([relative(path), "directory"]);
+          if (!migrationSources) entries.push([relative(path), "directory"]);
           walk(path);
         } else if (entry.isFile()) {
+          // Match digestSources only for the pinned setup. An ordinary fixture
+          // scan of the very same directory still needs every file.
+          if (migrationSources && (!path.endsWith(".ts") || path.endsWith(".test.ts"))) continue;
           // Data in a named directory is hashed, not executed: its imports are not followed.
           const info = rawFile(path);
           bytes += info.size;
           if (info.problem) problem = info.problem;
           entries.push([relative(path), info.hash, info.mode]);
         } else problem = "unbounded-tree:" + relative(dir);
-        if (entries.length > maxTreeFiles || bytes > maxTreeBytes)
-          problem = "tree-too-large:" + relative(dir);
+        if (bytes > maxTreeBytes) problem = "tree-too-large:" + relative(dir);
       }
     };
     try {
@@ -546,8 +554,15 @@ export function createServerInputs(options) {
       problem = "unreadable-tree:" + relative(dir);
     }
     const result = { problem, hash: sha256(JSON.stringify(entries)) };
-    trees.set(dir, result);
+    trees.set(key, result);
     return result;
+  }
+
+  function recordTree(info, file, target, migrationSources = false) {
+    const tree = treeDigest(target, migrationSources);
+    if (tree.problem) info.problem ??= tree.problem + ":from:" + relative(file);
+    const name = relative(target);
+    info.trees.push([migrationSources ? "migration:" + name : name, tree.hash]);
   }
 
   function pathInputs(file, source, program, found, info, importedFiles) {
@@ -647,6 +662,7 @@ export function createServerInputs(options) {
     const imports = new Map();
     const boundScanProperties = new Set();
     const testConfigNamespaces = new Set();
+    const mcpImports = new Map();
     const effectPath = new Set();
     const effectFileSystem = new Set();
     const nativeModule = moduleMethods(program);
@@ -657,6 +673,11 @@ export function createServerInputs(options) {
         const key = binding(specifier.local);
         const imported = specifier.imported?.name;
         const from = statement.source.value;
+        if (importedFiles.get(from)?.includes(mcpSupport)) {
+          if (specifier.type === "ImportNamespaceSpecifier") mcpImports.set(key, "namespace");
+          else if ((imported ?? literal(specifier.imported)) === "makeMcpTestBaseLayer")
+            mcpImports.set(key, "factory");
+        }
         if (
           testCode &&
           /^\.{1,2}\//.test(from) &&
@@ -778,10 +799,91 @@ export function createServerInputs(options) {
       node?.type === "CallExpression" &&
       method(node.callee) === "cwd" &&
       node.callee.object?.name === "process";
+    const testConfig = (node) => {
+      const receiver =
+        node?.type === "MemberExpression" && !node.computed && node.property.name === "ServerConfig"
+          ? node.object
+          : node;
+      return receiver?.type === "Identifier" && testConfigNamespaces.has(binding(receiver));
+    };
+    // Only a closed set of properties proves the pinned factory will use its default cwd.
+    function omitsBaseDir(options) {
+      if (options.type === "ParenthesizedExpression") return omitsBaseDir(options.expression);
+      if (options.type === "ConditionalExpression")
+        return omitsBaseDir(options.consequent) && omitsBaseDir(options.alternate);
+      return (
+        options.type === "ObjectExpression" &&
+        options.properties.every((entry) =>
+          entry.type === "SpreadElement"
+            ? omitsBaseDir(entry.argument)
+            : entry.type === "Property" &&
+              !entry.computed &&
+              !["baseDir", "__proto__"].includes(property(entry)),
+        )
+      );
+    }
+    // Aliases, opaque spreads, escaped namespaces and even explicit scratch
+    // overrides must run fresh. The caller might supply a checkout directory.
+    function safeMcpUse(node, parent, kind) {
+      if (
+        parent.type === "ImportSpecifier" ||
+        parent.type === "ImportNamespaceSpecifier" ||
+        parent.type === "TSQualifiedName"
+      )
+        return true;
+      let callee = node;
+      if (kind === "namespace") {
+        if (parent.type !== "MemberExpression" || parent.object !== node || parent.computed)
+          return false;
+        if (parent.property.name !== "makeMcpTestBaseLayer") return true;
+        callee = parent;
+      }
+      const call = parents.get(callee);
+      if (call?.type !== "CallExpression" || call.callee !== callee) return false;
+      if (!call.arguments.length) return true;
+      return call.arguments.length === 1 && omitsBaseDir(call.arguments[0]);
+    }
     const pathMethod =
       /^(?:join|resolve|dirname|relative|basename|extname|normalize|isAbsolute|parse|fileURLToPath|pathToFileURL|fromFileUrl|toFileUrl)$/;
     const wrappers =
       /^(?:AwaitExpression|YieldExpression|ChainExpression|ParenthesizedExpression|TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|TSTypeAssertion)$/;
+
+    // A prefix asks config.ts to allocate its own directory. A local override
+    // of that allocator can redirect even a prefix into the checkout.
+    const overridesTempDirectory =
+      testCode &&
+      nodes.some(
+        (node) => node.type === "Property" && property(node) === "makeTempDirectoryScoped",
+      );
+    function prefixOptions(node) {
+      if (node?.type !== "ObjectExpression" || node.properties.length !== 1) return false;
+      const [entry] = node.properties;
+      return (
+        entry.type === "Property" &&
+        !entry.computed &&
+        entry.kind === "init" &&
+        property(entry) === "prefix"
+      );
+    }
+
+    // These callers allocate their explicit bases under NodeServices.layer.
+    // A FileSystem service in any other caller could return a checkout directory.
+    const vettedScratchBase =
+      {
+        "src/desktopUpdate/DesktopAppUpdate.test.ts":
+          "64b145be6fa21e971d7c560f8c67ca6037e37710517fd199592f706f62dfe5f4",
+        "src/environmentTheme.test.ts":
+          "12825401d0868dec406f4888a22146dd180656fdf30a4c473b9999774add8d3b",
+        "src/jones/orchestration/DelegatedNoticeDisposition.integration.test.ts":
+          "4704c97bcf6e3466835cb4df10b1e6368b9feb3ca36eb072629b776433727b24",
+        "src/jones/settings/AgentSettingsService.test.ts":
+          "86bfd6718bcf2d3f9576382cf3ac29ef30125b56e29cf32aed4a56753a9c3d76",
+        "src/jones/startRefusal/integration.testkit.ts":
+          "bf3cc16c73ac8ecdcc6c05ba574de75fa081d98a847c64479f625602b9022c31",
+        "src/jones/updates/desktopInstall.test.ts": desktopInstallHash,
+        "src/jones/updates/launcherHandoff.test.ts":
+          "3a6c6d05d61398b3feee0b9534b76516afeadb2345efef315caebe1f9ee949ce",
+      }[posix(NodePath.relative(server, file))] === info.hash;
 
     function pathChildren(node) {
       if (wrappers.test(node.type)) return [node.argument ?? node.expression];
@@ -959,10 +1061,12 @@ export function createServerInputs(options) {
       }
       if (path === null) return fail("dynamic-path");
       if (!inside(path)) return fail("outside-path");
+      if (gitMetadata(path)) return fail("git-metadata");
       const prefix = path.endsWith(NodePath.sep) ? path : path + NodePath.sep;
       if (navigation && (path === dir || dir.startsWith(prefix))) return;
       const target = canonical(path);
       if (target) {
+        if (gitMetadata(target)) return fail("git-metadata");
         if (scan && !NodeFS.statSync(target).isDirectory()) return fail("directory-scan");
         found.add(target);
       } else if (!NodeFS.existsSync(path) && !scan) info.trees.push([relative(path), "absent"]);
@@ -980,6 +1084,12 @@ export function createServerInputs(options) {
         "001adfdcaebacad90eafe78bf82c7151f94766c96fcb1fc13753569c0d9c6291" &&
       rawFile(NodePath.join(server, migrationSetup)).hash ===
         "08a3c4919e9aef1a83f21489d87c256a9c1d239f79b4d0c370c773b3d3c83caa";
+    function checkLiteralPath(text) {
+      if (text === undefined) return;
+      const target = NodePath.resolve(server, text);
+      if (gitMetadata(target) || (inside(target) && gitMetadata(canonical(target) ?? target)))
+        fail("git-metadata");
+    }
     const pathIo =
       /^(?:access|exists|stat|lstat|real[Pp]ath|readFile|readFileString|writeFile|writeFileString|copyFile|rename|open|createReadStream|createWriteStream|readlink|mkdir|rm|remove|unlink|chmod)(?:Sync)?$/;
 
@@ -1100,6 +1210,10 @@ export function createServerInputs(options) {
 
     for (const node of nodes) {
       const parent = parents.get(node);
+      if (mcpImports.size && node.type === "Identifier") {
+        const kind = mcpImports.get(binding(node));
+        if (kind && !safeMcpUse(node, parent, kind)) fail("unverified-mcp-base");
+      }
       if (
         builtinFilesystem.test(node.source?.value) &&
         (node.type === "ExportAllDeclaration" ||
@@ -1217,6 +1331,16 @@ export function createServerInputs(options) {
         continue;
       }
       if (pathMethod.test(pathMethodName) || (node.type === "NewExpression" && name === "URL")) {
+        if (pathMethodName === "join" || pathMethodName === "resolve") {
+          const parts = node.arguments.map(knownString);
+          if (!parts.includes(undefined))
+            checkLiteralPath(
+              pathMethodName === "join"
+                ? NodePath.join(...parts)
+                : NodePath.resolve(server, ...parts),
+            );
+          else if (parts.includes(".git") && implicitCheckout(node)) fail("git-metadata");
+        }
         const composed = anchor(node);
         if (composed === null && /^(?:join|resolve)$/.test(pathMethodName) && !vettedMonitor)
           fail("dynamic-path");
@@ -1229,7 +1353,7 @@ export function createServerInputs(options) {
         vettedMigrationScan()
       ) {
         for (const path of ["src/persistence", "src/jones/persistence"])
-          found.add(NodePath.join(server, path));
+          recordTree(info, file, NodePath.join(server, path), true);
         continue;
       }
       // On the Node versions used in CI, isEntrypoint compares import.meta.main.
@@ -1271,16 +1395,21 @@ export function createServerInputs(options) {
         info.hash === "b37f1eebf497422bef547304aaa91eee240a658bbc707ee07d4af27bb4e642f7" &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
           "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
-      // The verified test config uses this ambient cwd as a setting and provisions its
-      // own scratch directory. Explicit checkout-derived path arguments still escape.
+      // The verified test config uses this ambient cwd only as a setting.
       const vettedTestConfig =
         testCode &&
         name === "layerTest" &&
         node.arguments.length === 2 &&
-        namespace(node.callee.object, testConfigNamespaces) &&
-        method(first?.callee) === "cwd" &&
-        first.callee.object?.name === "process" &&
+        testConfig(node.callee.object) &&
+        ((workingDirectory(first) &&
+          first.arguments.length === 0 &&
+          binding(first.callee.object) === "process") ||
+          (file === mcpSupport &&
+            info.hash === "db9b46aa14960b174f5e6e9469ec790f5d871bde59577883647c99d311bfdd7f" &&
+            sourceText(first) === "options?.baseDir ?? process.cwd()")) &&
         anchor(node.arguments[1]) === undefined &&
+        ((!overridesTempDirectory && prefixOptions(node.arguments[1])) ||
+          (vettedScratchBase && node.arguments[1].type === "Identifier")) &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
           "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
       if (
@@ -1307,6 +1436,7 @@ export function createServerInputs(options) {
         for (const path of paths) {
           const input = anchor(path);
           if (input !== undefined) track(input, { navigation: realPath.test(fileMethodName) });
+          checkLiteralPath(knownString(path));
         }
         // An ambient cwd in a production runtime descriptor is not a module-relative
         // path. An explicit cwd lookup in I/O, path construction, tests or a local
@@ -1350,9 +1480,43 @@ export function createServerInputs(options) {
   }
 
   // Path-like string literals that name an existing file or directory.
-  function literalInputs(file, source, typeOffsets) {
+  function literalInputs(file, source, typeOffsets, info, program) {
     const found = new Set();
     const dir = NodePath.dirname(file);
+    const serverPath = posix(NodePath.relative(server, file));
+    // Only these exact files use the Git metadata names below for temporary
+    // repositories or synthetic checkout records. Any edit needs a new review.
+    const gitFixture =
+      {
+        "src/git/GitManager.test.ts":
+          "e8f8ad8ddf58f95be015d88bca675384dca655023c9d411e0cccdcdca9a2260b",
+        "src/jones/ordinaryCheckout/CheckoutCommit.testkit.ts":
+          "90403572c766e243cb65f3d6ff48f9eff47b8ad0972d153dfee2773750b0531b",
+        "src/jones/ordinaryCheckout/LaunchPreparation.testkit.ts":
+          "102a55868e490564a345ba1cc92026cbe5a35d4f59d1218eaf129e2853245f31",
+        "src/mcp/toolkits/project/handlers.test.ts":
+          "f1445cb8dc477fabac26ff2359c1f6aa78b83d4008e57ac09208614f9124bc6c",
+        "src/workspace/WorkspaceEntries.test.ts":
+          "1c62d638757b56121d0bcfddcaa2e57d9791b712ddf8cb2359f0290e459cb5b7",
+        "src/workspace/WorkspaceSearchIndex.test.ts":
+          "4f444efb720fac0dbc07be20371975fc639035fd8300da90bdc25a577b62c2de",
+      }[serverPath] === info.hash;
+    // Look at decoded literal segments independently of how a reader combines
+    // them. Comments and synthetic absolute paths outside the checkout are not
+    // checkout metadata. A leading slash may continue a path from another segment.
+    if (!gitFixture && /\.git|\\[ux]/.test(source)) {
+      for (const node of syntaxNodes(program)) {
+        const text = node.type === "TemplateElement" ? node.value.cooked : literal(node);
+        if (!text?.includes(".git") || text === ".git") continue;
+        if (
+          text.startsWith("/.git/") ||
+          [root, server, dir].some((base) => gitMetadata(NodePath.resolve(base, text)))
+        ) {
+          info.problem ??= "git-metadata:" + relative(file);
+          return found;
+        }
+      }
+    }
     // A literal that climbs to an ancestor only navigates; the files below it are named separately.
     const navigates = (target) => dir === target || dir.startsWith(target + NodePath.sep);
     const relativeLiteral = /(["'`])(\.{1,2}\/[^"'`\\\n$]*)\1/g;
@@ -1363,10 +1527,25 @@ export function createServerInputs(options) {
       if (target && !navigates(target)) found.add(target);
     }
     if (pathAnchor.test(source)) {
+      // createRequire(import.meta.url) for Electron's original-fs and the test's
+      // config cwd are unrelated to these receipt identifiers. Any edit restores
+      // full literal scanning. Explicit anchored reads are always checked separately.
+      const workflowIdentifiers =
+        {
+          "src/jones/cloud/qualifiedRuntime.ts":
+            "9800658cd83d4ea135a524d99acdc5e77e4d84ad457b831095c66842862c6a9e",
+          "src/jones/updates/desktopInstall.test.ts": desktopInstallHash,
+        }[serverPath] === info.hash;
       const plain = /(["'`])([\w@+.-]+(?:\/[\w@+.-]+)*)\1/g;
       for (const match of source.matchAll(plain)) {
         if (typeOffsets.has(match.index)) continue;
         const text = match[2];
+        if (gitFixture && text.startsWith(".git/")) continue;
+        if (
+          workflowIdentifiers &&
+          /^\.github\/workflows\/artifact-(?:desktop-mac|cli-linux|cli-mac)\.yml$/.test(text)
+        )
+          continue;
         if (text.length > 200 || (!text.includes("/") && !/\.\w{1,8}$/.test(text))) continue;
         for (const base of [dir, root]) {
           if (base === root && !text.includes("/")) continue;
@@ -1403,6 +1582,18 @@ export function createServerInputs(options) {
     if (known) return known;
     const info = { hash: "", size: 0, deps: [], trees: [], problem: undefined };
     files.set(file, info);
+    try {
+      return scanFile(file, info);
+    } catch (error) {
+      // Cache the failure with this file. A partially scanned module must never
+      // become reusable on the next traversal through a different importer.
+      if (!invalidPath(error)) throw error;
+      info.problem = "invalid-path:" + relative(file);
+      return info;
+    }
+  }
+
+  function scanFile(file, info) {
     let bytes;
     try {
       bytes = readFile(file);
@@ -1440,7 +1631,7 @@ export function createServerInputs(options) {
       const typeOnly =
         (item.type === "ImportDeclaration" ? item.importKind : item.exportKind) === "type";
       if (typeOnly) typeOffsets.add(item.source.start);
-      specifiers.push([item.source.value, typeOnly]);
+      specifiers.push([item.source.value, typeOnly, "import", item.type]);
     }
     for (const item of module.dynamicImports) {
       const expression = source.slice(item.moduleRequest.start, item.moduleRequest.end);
@@ -1465,13 +1656,20 @@ export function createServerInputs(options) {
     }
     const deps = new Set();
     const importedFiles = new Map();
-    for (const [specifier, typeOnly, mode = "import"] of specifiers) {
+    for (const [specifier, typeOnly, mode = "import", declaration] of specifiers) {
       const resolved = resolveSpecifier(specifier, file, mode);
       if (!resolved) {
         if (!typeOnly) info.problem ??= "unresolved-import:" + relative(file) + ":" + specifier;
       } else if (resolved.files) {
         info.trees.push(...(resolved.bindings ?? []));
         for (const target of resolved.files) {
+          // Only a static import in test code goes through the caller checks in pathInputs.
+          if (
+            target === mcpSupport &&
+            !typeOnly &&
+            (declaration !== "ImportDeclaration" || !isTestCode(relative(file)))
+          )
+            info.problem ??= "unverified-mcp-base:" + relative(file);
           // Erased imports still contribute their source bytes but cannot execute helpers.
           if (typeOnly) {
             const raw = rawFile(target);
@@ -1501,7 +1699,7 @@ export function createServerInputs(options) {
       }
     }
     info.runtimeDeps = [...deps];
-    const found = literalInputs(file, source, typeOffsets);
+    const found = literalInputs(file, source, typeOffsets, info, parsed.program);
     if (vettedRawAsset) found.clear();
     else if (
       (importedFiles.size &&
@@ -1514,6 +1712,10 @@ export function createServerInputs(options) {
     )
       pathInputs(file, source, parsed.program, found, info, importedFiles);
     for (const target of found) {
+      if (gitMetadata(target)) {
+        info.problem ??= "git-metadata:" + relative(file);
+        continue;
+      }
       let stat;
       try {
         stat = NodeFS.statSync(target);
@@ -1522,9 +1724,7 @@ export function createServerInputs(options) {
         continue;
       }
       if (stat.isDirectory()) {
-        const tree = treeDigest(target);
-        if (tree.problem) info.problem ??= tree.problem + ":from:" + relative(file);
-        info.trees.push([relative(target), tree.hash]);
+        recordTree(info, file, target);
       } else if (stat.isFile()) {
         deps.add(target);
       }
@@ -1649,7 +1849,13 @@ export function createServerInputs(options) {
     if (common.problem)
       return { eligible: false, reason: "shared-inputs:" + common.problem, chain: common.chain };
     const absolute = NodePath.join(server, test);
-    const real = canonical(absolute);
+    let real;
+    try {
+      real = canonical(absolute);
+    } catch (error) {
+      if (!invalidPath(error)) throw error;
+      return { eligible: false, reason: "invalid-path:" + test };
+    }
     if (!real || real !== absolute) return { eligible: false, reason: "not-canonical:" + test };
     const result = closure([real]);
     if (result.problem) return { eligible: false, reason: result.problem, chain: result.chain() };

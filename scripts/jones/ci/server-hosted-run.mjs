@@ -7,6 +7,7 @@ import {
   cacheEscapeAlarm,
   caseOutcomes,
   childEnvironment,
+  escapeWorkflowMessage,
   failedAudit,
   freshPlan,
   planShard,
@@ -43,6 +44,7 @@ function report(plan, planned, shard, summary) {
         mode: plan.mode,
         reason: plan.reason,
         detail: plan.detail,
+        stage: plan.stage,
         planned: planned.length,
         hits,
         reused: plan.cachedFiles.length,
@@ -52,10 +54,11 @@ function report(plan, planned, shard, summary) {
         manifestSha256: plan.manifestSha256 ?? null,
       }),
   );
-  if (plan.mode === "fallback")
-    console.log(
-      `::notice title=Server result cache::Running the full shard (${plan.reason}${plan.detail ? `: ${plan.detail}` : ""}).`,
-    );
+  if (plan.mode === "fallback" && plan.reason !== "main-fresh-baseline") {
+    const message = [plan.stage, plan.reason, plan.detail].filter(Boolean).join(": ");
+    const escaped = escapeWorkflowMessage(message);
+    console.log(`::notice title=Server result cache::Running the full shard (${escaped}).`);
+  }
 }
 
 /**
@@ -82,8 +85,16 @@ export async function runHostedShard({
 
   let plan;
   if (Number(env.GITHUB_RUN_ATTEMPT) > 1) plan = freshPlan(planned, "rerun");
+  // hostedServer admits pushes only on canonical main, which must produce fresh evidence.
+  else if (env.GITHUB_EVENT_NAME === "push")
+    plan = freshPlan(planned, prepared ? "unexpected-manifest" : "main-fresh-baseline");
   else if (!prepared || prepared.reason)
-    plan = freshPlan(planned, prepared?.reason ?? "missing-manifest");
+    plan = freshPlan(
+      planned,
+      prepared?.reason ?? "missing-manifest",
+      prepared?.detail,
+      prepared?.stage,
+    );
   else {
     try {
       // Discovery can set NODE_ENV. Fingerprint the original test step snapshot.
@@ -151,7 +162,7 @@ export async function runHostedShard({
     const json = JSON.stringify(alarm);
     const message = `Fresh audit disagreed with the cached result for ${audit.file} (${audit.differing.join(", ")}).`;
     console.log(json);
-    const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+    const escaped = escapeWorkflowMessage(message);
     console.log(`::error title=Server result cache audit::${escaped}`);
     NodeFS.writeFileSync(NodePath.join(env.RUNNER_TEMP, "server-cache-escape.json"), json + "\n", {
       flag: "wx",

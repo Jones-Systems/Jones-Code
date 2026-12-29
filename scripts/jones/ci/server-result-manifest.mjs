@@ -31,6 +31,9 @@ const commitPattern = /^[a-f0-9]{40}$/;
 
 export const sha256 = (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
 
+export const escapeWorkflowMessage = (message) =>
+  message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+
 /** A reason the shard runs fresh. Never a test failure. */
 export class CacheFallback extends Error {
   constructor(reason, detail) {
@@ -256,22 +259,57 @@ export async function workerRequest(
       throw new CacheFallback("timeout");
     if (/redirect/i.test(String(error?.cause?.message ?? error?.message)))
       throw new CacheFallback("redirect");
-    throw new CacheFallback("network-error", error?.cause?.code ?? error?.name);
+    // Never put arbitrary exception text or a request URL into the credential-free handoff.
+    const code = error?.cause?.code;
+    const detail = [
+      "ECONNRESET",
+      "ECONNREFUSED",
+      "EAI_AGAIN",
+      "ENOTFOUND",
+      "ETIMEDOUT",
+      "UND_ERR_SOCKET",
+      "UND_ERR_CONNECT_TIMEOUT",
+      "UND_ERR_BODY_TIMEOUT",
+    ].includes(code)
+      ? code
+      : undefined;
+    throw new CacheFallback("network-error", detail);
   }
 }
 
-/**
- * The exact `value` bytes of the entry whose SHA-256 the canonical main marker named. Shards read
- * together, so a busy Worker turns some away with a 5xx while others succeed seconds later. This
- * read changes nothing: repeat it once rather than run the whole shard fresh.
- */
+// Shards arrive together. Jitter each retry independently to avoid another burst.
+// Only the Worker request (including its streamed CBOR) is repeatable. GitHub, OIDC,
+// association misses and manifest integrity checks stay outside the retry loop.
+async function retryManifestRequest(
+  operation,
+  { sleep = NodeTimersPromises.setTimeout, retryDelayMs },
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (
+        attempt >= 3 ||
+        !(error instanceof CacheFallback) ||
+        !/^(?:server-error-5\d\d|rate-limited|timeout|network-error|malformed-cbor)$/.test(
+          error.reason,
+        )
+      )
+        throw error;
+      await sleep(retryDelayMs ?? 5_000 + Math.floor(Math.random() * 5_000));
+    }
+  }
+}
+
+/** The exact `value` bytes of the entry whose SHA-256 the canonical main marker named. */
 export async function fetchManifestBytes({
   endpoint,
   token,
   identity,
   expectedSha256,
   timeoutMs = 15_000,
-  retryDelayMs = 5_000 + Math.random() * 5_000,
+  retryDelayMs,
+  sleep,
   fetchImpl,
 }) {
   const body = encodeEnvelope({ key: manifestKey(identity), secondary_key: secondaryKey });
@@ -288,12 +326,13 @@ export async function fetchManifestBytes({
     fetchImpl,
   };
   const url = trimSlash(endpoint) + "/fetch";
-  const { bytes } = await workerRequest(url, request).catch(async (error) => {
-    if (!error.reason?.startsWith("server-error-")) throw error;
-    await NodeTimersPromises.setTimeout(retryDelayMs);
-    return workerRequest(url, request);
-  });
-  const response = decodeFetchResponse(bytes);
+  const response = await retryManifestRequest(
+    async () => {
+      const { bytes } = await workerRequest(url, request);
+      return decodeFetchResponse(bytes);
+    },
+    { sleep, retryDelayMs },
+  );
   if (response.kind !== "exact") throw new CacheFallback("miss", "association only");
   const match = response.entries.find((entry) => sha256(entry.value) === expectedSha256);
   if (!match) throw new CacheFallback("sha256-mismatch", response.entries.length + " candidates");
@@ -306,11 +345,16 @@ export async function storeManifestBytes({
   identity,
   value,
   timeoutMs = 60_000,
+  retryDelayMs,
+  sleep,
   fetchImpl,
 }) {
   if (value.length > valueLimit) throw new CacheFallback("value-too-large", String(value.length));
+  // A timeout can follow an accepted store. Resend the exact same producer key,
+  // inline manifest, authorization and multipart boundary, even in that case.
   const request = storeRequest(identity, value);
-  await workerRequest(trimSlash(endpoint) + "/store", {
+  const url = trimSlash(endpoint) + "/store";
+  const options = {
     method: "POST",
     headers: {
       "Content-Type": request.contentType,
@@ -320,7 +364,8 @@ export async function storeManifestBytes({
     body: request.body,
     timeoutMs,
     fetchImpl,
-  });
+  };
+  await retryManifestRequest(() => workerRequest(url, options), { sleep, retryDelayMs });
 }
 
 export async function requestOidcToken({
@@ -331,7 +376,8 @@ export async function requestOidcToken({
   fetchImpl,
 }) {
   if (!url || !requestToken) throw new CacheFallback("missing-oidc");
-  const target = new URL(url);
+  const target = URL.parse(url);
+  if (!target) throw new CacheFallback("malformed-oidc");
   target.searchParams.set("audience", audience);
   const { bytes } = await workerRequest(target.href, {
     method: "GET",
@@ -390,7 +436,7 @@ export function caseOutcomes(report, serverRoot) {
   return outcomes;
 }
 
-export function buildManifest({ producer, runtime, shardCount, entries }) {
+export function buildManifest({ producer, runtime, shardCount, entries, sharedDigest }) {
   const files = {};
   for (const [file, entry] of [...entries].sort(([a], [b]) => (a < b ? -1 : 1))) {
     files[file] = {
@@ -402,7 +448,7 @@ export function buildManifest({ producer, runtime, shardCount, entries }) {
     };
   }
   const bytes = Buffer.from(
-    JSON.stringify({ schema: manifestSchema, producer, runtime, shardCount, files }),
+    JSON.stringify({ schema: manifestSchema, producer, runtime, shardCount, sharedDigest, files }),
   );
   if (bytes.length > valueLimit) throw new CacheFallback("value-too-large", String(bytes.length));
   return { bytes, sha256: sha256(bytes) };
@@ -417,6 +463,11 @@ export function parseManifest(bytes, producer, runtime) {
     throw new CacheFallback("manifest-invalid", "not JSON");
   }
   if (manifest?.schema !== manifestSchema) throw new CacheFallback("manifest-invalid", "schema");
+  if (
+    manifest.sharedDigest !== undefined &&
+    (typeof manifest.sharedDigest !== "string" || !sha256Pattern.test(manifest.sharedDigest))
+  )
+    throw new CacheFallback("manifest-invalid", "sharedDigest");
   const bound = manifest.producer;
   if (
     bound?.repository !== producer.repository ||
@@ -561,7 +612,7 @@ export async function resolveProducer({
   let closest;
   let closestDistance = Infinity;
   let examined = 0;
-  for (const run of runs.workflow_runs) {
+  for (const run of runs.workflow_runs.slice(0, lookback)) {
     if (
       run?.head_branch !== "main" ||
       run.event !== "push" ||
@@ -574,12 +625,15 @@ export async function resolveProducer({
     )
       continue;
     if (examined >= candidates) break;
-    examined += 1;
     const markers = (await runArtifacts(api, repository, run.id, options))
       .filter((artifact) => artifact?.expired === false)
       .map((artifact) => parseMarkerName(artifact.name))
       .filter((marker) => marker?.commit12 === run.head_sha.slice(0, 12))
       .sort((a, b) => Number(b.attempt) - Number(a.attempt));
+    // A green tree replay skips publication. Bound these extra artifact probes
+    // by lookback while retaining the existing budget for failed workflows.
+    if (run.conclusion === "success" && !markers.length) continue;
+    examined += 1;
     let verified;
     const checkedAttempts = new Set();
     for (const marker of markers) {
@@ -719,11 +773,12 @@ export function chooseAudit(hits, { commit, run, shard }) {
  * Split a shard into verified reusable files and files to run fresh. Returns a fallback
  * plan instead of throwing for any cache problem.
  */
-export function freshPlan(files, reason, detail) {
+export function freshPlan(files, reason, detail, stage) {
   return {
     mode: "fallback",
     reason,
     detail: detail ?? null,
+    ...(stage ? { stage } : {}),
     freshFiles: [...files],
     cachedFiles: [],
     audit: null,
@@ -739,7 +794,9 @@ export async function prepareManifest({
   allowLoopbackHttp,
   timeoutMs,
   retryDelayMs,
+  sleep,
 }) {
+  let stage = "github";
   try {
     const config = cacheEnvironment(env, { allowLoopbackHttp });
     if (!config.enabled) return { reason: config.reason };
@@ -751,6 +808,7 @@ export async function prepareManifest({
       fetchImpl,
       timeoutMs,
     });
+    stage = "fetch";
     const bytes = await fetchManifestBytes({
       endpoint: config.endpoint,
       token: config.readToken,
@@ -759,7 +817,9 @@ export async function prepareManifest({
       fetchImpl,
       timeoutMs,
       retryDelayMs,
+      sleep,
     });
+    stage = "integrity";
     parseManifest(bytes, producer, runtime);
     const epoch = cacheEpoch(env);
     return {
@@ -768,19 +828,22 @@ export async function prepareManifest({
       ...(epoch ? { cacheEpoch: epoch } : {}),
     };
   } catch (error) {
-    return { reason: error instanceof CacheFallback ? error.reason : "prepare-error" };
+    if (!(error instanceof CacheFallback)) return { reason: "prepare-error", stage };
+    if (error.reason === "malformed-cbor" || error.reason === "value-too-large") stage = "decode";
+    if (error.reason === "sha256-mismatch") stage = "integrity";
+    return { reason: error.reason, detail: error.detail ?? null, stage };
   }
 }
 
 export function planShard({ files, shard, env, inputs, runtime, prepared }) {
-  const fresh = (reason, detail) => freshPlan(files, reason, detail);
+  const fresh = (reason, detail, stage) => freshPlan(files, reason, detail, stage);
   if (Number(env.GITHUB_RUN_ATTEMPT) > 1) return fresh("rerun");
   try {
-    if (prepared.reason) return fresh(prepared.reason);
+    if (prepared.reason) return fresh(prepared.reason, prepared.detail, prepared.stage);
     const { producer, value } = prepared;
     const bytes = Buffer.from(value, "base64");
     if (producer.repository !== canonicalRepository || sha256(bytes) !== producer.manifestSha256)
-      return fresh("sha256-mismatch");
+      return fresh("sha256-mismatch", null, "integrity");
     const manifest = parseManifest(bytes, producer, runtime);
     const cached = [];
     const misses = [];
@@ -795,10 +858,16 @@ export function planShard({ files, shard, env, inputs, runtime, prepared }) {
       run: env.GITHUB_RUN_ID,
       shard,
     });
+    let detail = null;
+    if (!cached.length && manifest.sharedDigest) {
+      const current = inputs.shared?.().digest;
+      if (current)
+        detail = current === manifest.sharedDigest ? "all-files-changed" : "shared-inputs-changed";
+    }
     return {
       mode: "r2",
       reason: cached.length === 0 ? "no-hits" : null,
-      detail: null,
+      detail,
       producer,
       manifest,
       manifestSha256: producer.manifestSha256,
@@ -807,7 +876,7 @@ export function planShard({ files, shard, env, inputs, runtime, prepared }) {
       audit,
     };
   } catch (error) {
-    if (error instanceof CacheFallback) return fresh(error.reason, error.detail);
+    if (error instanceof CacheFallback) return fresh(error.reason, error.detail, "integrity");
     return fresh("planner-error", error?.name);
   }
 }
@@ -959,6 +1028,7 @@ export function shardEvidence({
       mode: plan.mode,
       reason: plan.reason,
       detail: plan.detail,
+      ...(plan.stage ? { stage: plan.stage } : {}),
       producer: plan.producer ?? null,
       manifestSha256: plan.manifestSha256 ?? null,
       cached: plan.cachedFiles.length,
@@ -1076,7 +1146,13 @@ export function buildRunManifest({
     else if (!input.eligible) excluded.set(file, input.reason.split(":")[0]);
     else entries.set(file, { ...outcome, inputDigest: input.inputDigest });
   }
-  const manifest = buildManifest({ producer, runtime, shardCount: expectedShards, entries });
+  const manifest = buildManifest({
+    producer,
+    runtime,
+    shardCount: expectedShards,
+    entries,
+    sharedDigest: inputs.shared?.().digest,
+  });
   return {
     ...manifest,
     producer,
@@ -1096,6 +1172,7 @@ export async function publish(
     expectedShards,
     runtime,
     fetchImpl,
+    sleep,
     allowLoopbackHttp = false,
   } = {},
 ) {
@@ -1120,28 +1197,37 @@ export async function publish(
     `Server result manifest: ${built.entries} of ${built.files} files reusable, ` +
     `${built.bytes.length} bytes, sha256 ${built.sha256}.`;
   console.log(summary);
+  let stage = "store";
   try {
     const endpoint = env.JONES_TASK_CACHE_URL;
     if (!cleanEndpoint(endpoint, { allowLoopbackHttp }))
       throw new CacheFallback("invalid-endpoint");
+    stage = "oidc";
     const oidcToken = await requestOidcToken({
       url: env.ACTIONS_ID_TOKEN_REQUEST_URL,
       requestToken: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
       audience: trimSlash(endpoint),
       fetchImpl,
     });
+    stage = "store";
     await storeManifestBytes({
       endpoint,
       oidcToken,
       identity: built.producer,
       value: built.bytes,
       fetchImpl,
+      sleep,
     });
   } catch (error) {
     if (!(error instanceof CacheFallback)) throw error;
-    console.log(`::warning title=Server result cache::Manifest not published (${error.reason}).`);
+    const detail = error.detail ? ` (${error.detail})` : "";
+    const message = `Manifest not published (${error.reason}). Stage ${stage}${detail}.`;
+    console.log(`::warning title=Server result cache::${escapeWorkflowMessage(message)}`);
     append(env.GITHUB_OUTPUT, "published=false\n");
-    append(env.GITHUB_STEP_SUMMARY, `${summary}\n\nNot published: \`${error.reason}\`.\n`);
+    append(
+      env.GITHUB_STEP_SUMMARY,
+      `${summary}\n\nNot published at ${stage}: \`${error.reason}\`${detail}.\n`,
+    );
     return;
   }
   const name = markerName({ ...built.producer, sha256: built.sha256 });
