@@ -640,7 +640,7 @@ export const make = Effect.gen(function* () {
     input: WorktreeMcpHandoffInput & { readonly continuationPrompt?: string | undefined },
     beforeWrite: Effect.Effect<void, WorktreeMcpFailure> = Effect.void,
     continuationAttachments: ReadonlyArray<ChatAttachment> = [],
-    callerRunId: RunId | null = null,
+    callerRunId?: RunId | null,
   ) {
     if (Option.isNone(conversationPolicy))
       return yield* failure("operation_failed", "Conversation handoff service unavailable.");
@@ -830,10 +830,9 @@ export const make = Effect.gen(function* () {
     if (worktreePath === null)
       return yield* failure("operation_failed", "Handoff journal has no checkout path.");
     const commandKey = `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(requestId)}`;
-    const bindCommandIds = (member: string) => {
-      const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
-      return [original, CommandId.make(`${original}:resume`)] as const;
-    };
+    const resumeMessageId = WorkspaceInterrupt.resumeMessageId(commandKey);
+    const bindCommandIds = (member: string) =>
+      WorkspaceInterrupt.bindCommandIds(commandKey, member);
     const duty = yield* WorkspaceDuty.hooks;
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
@@ -881,6 +880,12 @@ export const make = Effect.gen(function* () {
                   branch: input.branch,
                   worktreePath,
                   expectedWorktreePath: fresh.thread.worktreePath,
+                  ...(memberId === threadId &&
+                  callerRunId != null &&
+                  input.continuationPrompt === undefined &&
+                  fresh.thread.worktreePath === null
+                    ? { continuation: { messageId: resumeMessageId, resumeRunId: callerRunId } }
+                    : {}),
                 })
                 .pipe(
                   Effect.provideService(ConversationPolicy.CurrentHandoffBinding, commandId),
@@ -967,7 +972,14 @@ export const make = Effect.gen(function* () {
           const continueCommandId = CommandId.make(`${commandKey}:continue`);
           const continuation: WorktreeMcpContinuationStatus =
             input.continuationPrompt === undefined
-              ? { status: "skipped" }
+              ? yield* WorkspaceInterrupt.afterSetup(
+                  threadManagement,
+                  threadId,
+                  resumeMessageId,
+                  callerRunId !== undefined,
+                ).pipe(
+                  asOperationFailed("Unable to check or advance the handoff queue after setup"),
+                )
               : yield* threadManagement
                   .sendToThread({
                     projectId: project.id,
@@ -987,7 +999,7 @@ export const make = Effect.gen(function* () {
                     })),
                     Effect.provideService(WorkspaceInterrupt.CurrentHandoffFollowUp, {
                       commandId: continueCommandId,
-                      callerRunId,
+                      callerRunId: callerRunId ?? null,
                       bindCommandIds: bindCommandIds(threadId),
                     }),
                     Effect.catchIf(

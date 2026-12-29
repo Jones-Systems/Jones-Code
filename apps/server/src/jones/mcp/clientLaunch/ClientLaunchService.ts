@@ -25,6 +25,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as Git from "../../../vcs/GitVcsDriver.ts";
 import type { Caller } from "../../../mcp/threadAccess.ts";
 import { unavailable } from "../../../mcp/threadAccess.ts";
+import { assertUnattachedDelegation } from "../delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { callerLinkOrigin } from "../../../mcp/linkOrigin.ts";
 import {
   existingAccountRoutingWorkspaceRequired,
@@ -54,6 +55,37 @@ import {
   type Claim,
 } from "./ClientLaunchKeys.ts";
 import { makeOriginStore } from "../../remoteAdmissionOrigin/OriginStore.ts";
+
+// The access wrapper has already resolved a local environment id to a local call.
+export const allowUnattachedConversation = (
+  input: Pick<ClientLaunchRequest, "workspaceStrategy">,
+  forwarded: boolean,
+) =>
+  forwarded ||
+  input.workspaceStrategy?.type === "worktree" ||
+  input.workspaceStrategy?.type === "existing_worktree";
+
+export const checkExistingWorktree = Effect.fn("ClientLaunch.checkExistingWorktree")(function* (
+  strategy: Extract<ThreadLaunch.ThreadLaunchWorkspaceStrategy, { type: "existing_worktree" }>,
+  projectId: ClientLaunchRequest["projectId"],
+  { caller }: Caller,
+) {
+  if (caller === undefined) return;
+  const projects = yield* Project.ProjectService;
+  yield* assertUnattachedDelegation({
+    parentThreadId: caller.id,
+    strategy,
+    git: yield* Git.GitVcsDriver,
+    project: projects
+      .getById(projectId ?? caller.projectId)
+      .pipe(
+        Effect.mapError(unavailable),
+        Effect.flatMap(
+          Option.match({ onSome: Effect.succeed, onNone: () => Effect.fail(unavailable()) }),
+        ),
+      ),
+  });
+});
 
 const AutoAdmission = Schema.fromJsonString(
   Schema.Struct({

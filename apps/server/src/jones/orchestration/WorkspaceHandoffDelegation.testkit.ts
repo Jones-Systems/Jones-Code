@@ -24,6 +24,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -55,7 +56,6 @@ const handoffInput = {
   branch: "work/handoff-delegation",
   startFromOrigin: false,
   runSetupScript: true,
-  continuationPrompt: "continue in the worktree",
   clientRequestId: requestId,
 };
 const handoffRequest = JSON.stringify({
@@ -64,7 +64,7 @@ const handoffRequest = JSON.stringify({
   baseRef: null,
   startFromOrigin: false,
   runSetupScript: true,
-  continuationPrompt: handoffInput.continuationPrompt,
+  continuationPrompt: null,
   continuationAttachments: [],
 });
 
@@ -252,6 +252,46 @@ const makeProvider = (unreadSteer?: UnreadSteer) => {
 export const isEnded = (status: string) =>
   ["completed", "interrupted", "failed", "cancelled"].includes(status);
 
+/** Keep the queue recovery reader and the policy fixture on the same journal. */
+export const handoffJournal = Effect.fn("WorkspaceHandoffDelegation.handoffJournal")(function* (
+  sql: SqlClient.SqlClient,
+  initial: Conversation.HandoffRecord,
+) {
+  const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+  let record = initial;
+  let failBefore: Conversation.HandoffRecord["phase"] | undefined;
+  const { threadId } = record;
+  yield* sql`INSERT INTO jones_conversation_handoffs(thread_id, record) VALUES (${threadId}, ${yield* encode(record)})`;
+  const updateHandoff: Conversation.ConversationPolicy["Service"]["updateHandoff"] = (
+    _old,
+    patch,
+  ) =>
+    Effect.suspend(() => {
+      if (failBefore !== undefined && patch.phase === failBefore) {
+        failBefore = undefined;
+        return Effect.fail(
+          new Conversation.ConversationWorkspaceError({ threadId, reason: "storage" }),
+        );
+      }
+      record = { ...record, ...patch, revision: record.revision + 1 };
+      return encode(record).pipe(
+        Effect.flatMap(
+          (value) =>
+            sql`UPDATE jones_conversation_handoffs SET record=${value} WHERE thread_id=${threadId}`,
+        ),
+        Effect.orDie,
+        Effect.as(record),
+      );
+    });
+  return {
+    readHandoff: () => Effect.succeed(record),
+    updateHandoff,
+    failOnceBefore: (phase: Conversation.HandoffRecord["phase"]) => {
+      failBefore = phase;
+    },
+  };
+});
+
 const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function* (
   provider: ReturnType<typeof makeProvider>,
 ) {
@@ -405,7 +445,7 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
     };
   });
 
-  let record: Conversation.HandoffRecord = {
+  const journal = yield* handoffJournal(sql, {
     revision: 1,
     members: [parentId],
     threadId: parentId,
@@ -418,8 +458,9 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
     path: process.cwd(),
     setup: null,
     result: null,
-  };
-  // Setup runs after the attach commits and before the follow-up is sent.
+  });
+  // The resume is committed at attachment but must not start until setup finishes.
+  let setupCount = 0;
   let duringSetup: Effect.Effect<void> = Effect.void;
   const worktree = yield* Worktree.make.pipe(
     Effect.provide(
@@ -447,16 +488,18 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
           ownsPath: () => false,
           registerTurnAttachment: () => Effect.void,
           lookup: () => Effect.succeed(null),
-          readHandoff: () => Effect.succeed(record),
-          updateHandoff: (_old, patch) =>
-            Effect.sync(() => (record = { ...record, ...patch, revision: record.revision + 1 })),
+          readHandoff: journal.readHandoff,
+          updateHandoff: journal.updateHandoff,
           markAttached: () => Effect.void,
           dispose: () => Effect.succeed(null),
         }),
         Layer.mock(GitWorkflow.GitWorkflowService)({}),
         Layer.mock(Setup.ProjectSetupScriptRunner)({
           runForThread: () =>
-            Effect.suspend(() => duringSetup).pipe(Effect.as({ status: "no-script" as const })),
+            Effect.suspend(() => {
+              setupCount++;
+              return duringSetup;
+            }).pipe(Effect.as({ status: "no-script" as const })),
         }),
         Layer.mock(VcsStatus.VcsStatusBroadcaster)({}),
         NodeServices.layer,
@@ -514,13 +557,28 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
     delegateRemotely,
     attach,
     stop,
+    interrupt: orchestrator
+      .dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("interrupt-caller"),
+        threadId: parentId,
+        runId: caller.id,
+        holdQueue: false,
+      })
+      .pipe(Effect.asVoid, Effect.orDie),
+    failOnceBefore: journal.failOnceBefore,
+    setupCount: () => setupCount,
+    advanceQueue: orchestrator.resumeQueuedRuns.pipe(Effect.asVoid, Effect.orDie),
     followUpRunning,
     finishFollowUp,
   };
 });
 
 export const followUpRun = (projection: OrchestrationV2ThreadProjection) => {
-  const message = projection.messages.find(({ text }) => text === handoffInput.continuationPrompt);
+  const message = projection.messages.find(
+    ({ notification }) =>
+      notification?.source.kind === "system" && notification.summary === "Resumed thread",
+  );
   return message === undefined
     ? undefined
     : projection.runs.find((run) => run.userMessageId === message.id);

@@ -701,6 +701,7 @@ export interface ThreadManagementServiceShape
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<boolean>;
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
+  readonly advanceHandoffQueue: Orchestrator.OrchestratorV2["Service"]["advanceHandoffQueue"];
   readonly getCommandReceipt: CommandReceiptStore.CommandReceiptStoreV2["Service"]["getByCommandId"];
   readonly getDispatchDeliveryEvidence: (
     command: OrchestrationV2Command,
@@ -3286,6 +3287,7 @@ const make = Effect.gen(function* () {
     assertProviderInstanceEnabled,
     isProviderInstanceEnabledForProject,
     hasReceipt,
+    advanceHandoffQueue: orchestrator.advanceHandoffQueue,
     getCommandReceipt: receipts.getByCommandId,
     getDispatchDeliveryEvidence: Effect.fn("ThreadManagementService.getDispatchDeliveryEvidence")(
       (command: Parameters<ThreadManagementServiceShape["getDispatchDeliveryEvidence"]>[0]) =>

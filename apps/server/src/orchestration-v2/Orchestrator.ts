@@ -880,6 +880,7 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
   readonly followUpCommandOwner: import("../jones/remoteDelegation/FollowUp.ts").FollowUpCommandOwner["Service"];
   readonly recoverCodexFailover: Effect.Effect<void>;
   readonly recoverPlannedUpdateQueues: Effect.Effect<void>;
+  readonly advanceHandoffQueue: (threadId: ThreadId) => Effect.Effect<void, OrchestratorV2Error>;
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly finalizeDelegatedTask: (threadId: ThreadId) => Effect.Effect<void>;
@@ -4148,6 +4149,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
+      if (queuedMessage !== undefined && WorkspaceInterrupt.isHandoffResume(queuedMessage)) {
+        const decision = yield* WorkspaceInterrupt.resumeDecision(
+          sql,
+          tables,
+          threadId,
+          queuedMessage.id,
+        );
+        if (decision === "hold") return;
+        if (decision === "cancel") {
+          yield* writeSystemEvents(
+            queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
+          );
+          return true;
+        }
+      }
       const queuedWake = queuedMessage?.delegatedCompletion;
       const queuedRunId = storedQueuedRun.id;
       // Hold mixed wakes in their slots until scoped fan-out has removed the owned members.
@@ -20279,7 +20295,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
             )).messages;
     const bufferedMessageIds = new Set(
-      queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
+      queuedMessages
+        .filter(
+          (message) =>
+            isBufferedProviderNotification(message) || WorkspaceInterrupt.isHandoffResume(message),
+        )
+        .map((message) => message.id),
     );
     // Jones: Stop replaces a restart or checkout hold, so a later completion leaves this work held.
     const recordedHolds = yield* queueHolds
@@ -28614,6 +28635,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     followUpCommandOwner,
     recoverCodexFailover: codexFailover.recoverCodexFailover,
     recoverPlannedUpdateQueues,
+    advanceHandoffQueue: Effect.fn("OrchestratorV2.advanceHandoffQueue")((threadId: ThreadId) =>
+      threadDispatch
+        .withLock(threadId, startNextQueuedRun(threadId, { latestRunEnded: true }))
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
+    ),
     resumeQueuedRuns,
     recoverDelegatedTasks,
     finalizeDelegatedTask,

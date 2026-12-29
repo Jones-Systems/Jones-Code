@@ -230,6 +230,9 @@ it.effect(
           const first = yield* service.startTurn(input.threadId, "turn:first");
           assert.isNotNull(first);
           assert.include(first!.context, "AGENTS.md");
+          assert.notInclude(first!.context, "continuationPrompt");
+          assert.include(first!.context, "resumes automatically");
+          assert.include(first!.context, "attach early");
           yield* Effect.promise(async () => {
             await NodeFSP.writeFile(NodePath.join(repo, "AGENTS.md"), "second instructions\n");
             git(repo, "add", ".");

@@ -15,6 +15,7 @@ import {
 } from "../jones/provider/providerSessionClosures.ts";
 import * as StalledRetryEscalation from "../jones/provider/StalledRetryEscalation.ts";
 import * as DutyRelease from "../jones/workspaceRetirement/DutyRelease.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as DecisionSnapshotAccess from "../jones/mcp/decisionSnapshot/access.ts";
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "../jones/cloud/shutdownBudget.ts";
@@ -8696,7 +8697,15 @@ export const layerWithOptions = (
                 return;
             }
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];
-            if (currentEntry?.supportsMultipleProviderThreads === true) {
+            if (
+              currentEntry !== undefined &&
+              (currentEntry.supportsMultipleProviderThreads ||
+                (input.detail === WorkspaceInterrupt.WORKSPACE_CHANGED_REASON &&
+                  (yield* WorkspaceInterrupt.hasPendingDelegatedNotice(
+                    projectionStore,
+                    input.threadId,
+                  ))))
+            ) {
               const projection = yield* Effect.option(
                 projectionStore.getThreadRecords(input.threadId, [
                   "providerThreads",

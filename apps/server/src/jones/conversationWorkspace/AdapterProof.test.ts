@@ -8,7 +8,7 @@ import * as NodeChildProcess from "node:child_process";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqlite from "@t3tools/shared/nodeSqliteClient";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -77,6 +77,7 @@ it.effect.each([
   { driver: "codex", scenario: "terminal" },
   { driver: "claudeAgent", scenario: "nonempty" },
   { driver: "codex", scenario: "shared" },
+  { driver: "codex", scenario: "automatic-shared-retry" },
 ] as const)("$driver adapter runtime: $scenario", ({ driver, scenario }) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -110,7 +111,9 @@ it.effect.each([
         archivedAt: null,
       };
       const members = new Map([[threadId, thread]]);
+      const automatic = scenario === "automatic-shared-retry";
       const legacy =
+        automatic ||
         scenario === "legacy-busy" ||
         scenario === "other-rejection" ||
         scenario === "checkout-drift";
@@ -119,6 +122,9 @@ it.effect.each([
       let created = 0;
       let setupCount = 0;
       const sent = new Map<string, string>();
+      const attachments = [
+        { type: "image", id: "proof", name: "proof.png", mimeType: "image/png", sizeBytes: 12 },
+      ] as const;
       const database = NodeSqlite.layer({ filename: ":memory:" });
       const setupLayer = Layer.unwrap(
         Effect.gen(function* () {
@@ -151,7 +157,24 @@ it.effect.each([
       ).pipe(Layer.provide(database));
       const external = Layer.mergeAll(
         Layer.mock(Threads.ThreadManagementService)({
-          getThreadRecords: (id) => Effect.succeed({ thread: members.get(id)! } as never),
+          getThreadRecords: (id) =>
+            Effect.succeed({
+              thread: members.get(id)!,
+              messages: Array.from(sent.values(), (messageId) => ({
+                id: messageId,
+                creationSource: "server",
+                notification: { source: { kind: "system" } },
+              })),
+              runs: Array.from(sent.values(), (userMessageId) => ({
+                userMessageId,
+                status: "queued",
+              })),
+            } as never),
+          advanceHandoffQueue: (id) =>
+            Effect.sync(() => {
+              assert.equal(id, threadId);
+              assert.equal(setupCount, 1);
+            }),
           getCommandReceipt: (commandId) =>
             Effect.succeedSome({
               commandId,
@@ -176,6 +199,13 @@ it.effect.each([
                         ? "unrelated refusal"
                         : Policy.backgroundWorkRefusal,
                   });
+                if (command.continuation !== undefined) {
+                  assert.isTrue(automatic);
+                  assert.equal(command.threadId, threadId);
+                  assert.equal(command.continuation.resumeRunId, RunId.make("run:retry"));
+                  assert.equal(setupCount, 0);
+                  sent.set(command.commandId, command.continuation.messageId);
+                }
                 const target = members.get(command.threadId)!;
                 target.worktreePath = command.worktreePath ?? target.worktreePath;
                 target.branch = command.branch ?? target.branch;
@@ -184,6 +214,10 @@ it.effect.each([
             }),
           sendToThread: (input) =>
             Effect.sync(() => {
+              if (scenario === "registered-callback") {
+                assert.equal(input.text, "Continue the original conversation in the checkout.");
+                assert.deepEqual(input.attachments, attachments);
+              }
               sent.set(input.commandId, input.text);
               return { delivery: "queued" as const } as never;
             }),
@@ -285,7 +319,7 @@ it.effect.each([
           baseRef: "main",
         });
         const childId = ThreadId.make("thread:shared:c9");
-        if (scenario === "shared") {
+        if (scenario === "shared" || automatic) {
           members.set(childId, { ...thread, id: childId });
           yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES(${childId},${JSON.stringify({ id: childId, projectId })},NULL)`;
           yield* policy.inherit(childId, threadId);
@@ -337,19 +371,24 @@ it.effect.each([
           branch: "work/c9-proof",
           continuationPrompt: "Continue the original conversation in the checkout.",
         };
+        const request = automatic
+          ? { clientRequestId: input.clientRequestId, branch: input.branch }
+          : input;
         if (scenario === "nonempty")
           yield* Effect.promise(() =>
             NodeFSP.writeFile(NodePath.join(binding.path, "owner-note"), "retain"),
           );
         if (legacy) {
           assert.equal(
-            (yield* worktree.handoff(scope, input, null).pipe(Effect.flip)).code,
+            (yield* worktree
+              .handoff(scope, request, automatic ? RunId.make("run:initial") : null)
+              .pipe(Effect.flip)).code,
             "operation_failed",
           );
           assert.equal((yield* policy.readHandoff(threadId))?.phase, "checkout_created");
           assert.deepEqual(binds, [original]);
           const conflict = yield* worktree
-            .handoff(scope, { ...input, clientRequestId: "changed" }, null)
+            .handoff(scope, { ...request, clientRequestId: "changed" }, null)
             .pipe(Effect.flip);
           assert.equal(conflict.code, "invalid_request");
           assert.equal(created, 1);
@@ -413,8 +452,17 @@ it.effect.each([
         // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         const result = yield* Effect.gen(function* () {
           if (scenario !== "registered-callback")
-            return yield* worktree.handoff(scope, input, null);
-          yield* policy.attachForTurn(threadId, "run:registered", input.continuationPrompt, []);
+            return yield* worktree.handoff(
+              scope,
+              request,
+              automatic ? RunId.make("run:retry") : null,
+            );
+          yield* policy.attachForTurn(
+            threadId,
+            "run:registered",
+            input.continuationPrompt,
+            attachments,
+          );
           const journal = yield* policy.readHandoff(threadId);
           assert.equal(journal?.phase, "done");
           assert.equal(journal?.requestId, "adapter-fallback:run:registered");
@@ -422,7 +470,12 @@ it.effect.each([
           assert.isNotNull(journal?.result);
           // Re-enter the registered boundary after attachment: the durable receipt
           // must replay without issuing checkout/setup/continuation again.
-          yield* policy.attachForTurn(threadId, "run:registered", input.continuationPrompt, []);
+          yield* policy.attachForTurn(
+            threadId,
+            "run:registered",
+            input.continuationPrompt,
+            attachments,
+          );
           assert.deepEqual(yield* policy.readHandoff(threadId), journal);
           return journal!.result!;
         });
@@ -430,8 +483,8 @@ it.effect.each([
           assert.deepEqual(
             yield* worktree.handoff(
               scope,
-              input,
-              null,
+              request,
+              automatic ? RunId.make("run:lost-reply") : null,
               Effect.die("Replay must not reacquire live execution"),
             ),
             result,
@@ -439,6 +492,7 @@ it.effect.each([
         assert.equal(created, 1);
         assert.equal(setupCount, 1);
         assert.equal(sent.size, 1);
+        if (automatic) assert.deepEqual(binds.slice(0, 2), [original, `${original}:resume`]);
         if (scenario === "legacy-busy") assert.deepEqual(binds, [original, `${original}:resume`]);
         assert.equal(result.continuation.status, "scheduled");
         assert.deepEqual(
@@ -463,7 +517,7 @@ it.effect.each([
             yield* Effect.promise(() => NodeFSP.stat(binding.path).catch(() => null)),
             null,
           );
-        if (scenario === "shared") {
+        if (scenario === "shared" || automatic) {
           assert.equal(members.get(childId)!.worktreePath, checkout);
           const lateId = ThreadId.make("thread:shared:late:c9");
           members.set(lateId, { ...thread, id: lateId, worktreePath: null });
