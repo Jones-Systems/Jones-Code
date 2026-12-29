@@ -48,6 +48,41 @@ async function writeScratch(scratch: string): Promise<string> {
   return asar;
 }
 
+it.skipIf(electron === undefined && !isCi)(
+  "checks the physical staged app files under Electron run-as-node",
+  async () => {
+    if (electron === undefined)
+      throw new Error(
+        "Electron is not provisioned. Run `vp run --filter @t3tools/desktop ensure:electron` before this test.",
+      );
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-asar-availability-"));
+    try {
+      await writeScratch(root);
+      const appPath = NodePath.join(root, "Jones Code.app");
+      const executablePath = NodePath.join(appPath, "Contents", "MacOS", "Jones Code");
+      await NodeFSP.mkdir(NodePath.dirname(executablePath), { recursive: true });
+      await NodeFSP.writeFile(executablePath, "fixture");
+      const result = NodeChildProcess.spawnSync(
+        electron,
+        [
+          "--input-type=module",
+          "-e",
+          `const { checkStagedMacAppReadability } = await import(process.argv[1]);
+           await checkStagedMacAppReadability({ appPath: process.argv[2], executablePath: process.argv[3] });`,
+          new URL("./jonesMacStaging.ts", import.meta.url).href,
+          appPath,
+          executablePath,
+        ],
+        { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8", timeout: 30_000 },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+    } finally {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 // Reads the patched and raw views of one archive, then removes a scratch tree both ways.
 const probe = String.raw`
 const patched = require('node:fs');

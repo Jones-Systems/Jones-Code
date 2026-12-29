@@ -47,6 +47,19 @@ export function bundleFileSystem(
   return versions.electron === undefined ? NodeFS : (load("original-fs") as typeof NodeFS);
 }
 
+export async function checkStagedMacAppReadability(
+  stage: Pick<StagedMacApp, "appPath" | "executablePath">,
+): Promise<void> {
+  const fs = bundleFileSystem();
+  await Promise.all([
+    fs.promises.access(stage.executablePath, fs.constants.R_OK),
+    fs.promises.access(
+      NodePath.join(stage.appPath, "Contents", "Resources", "app.asar"),
+      fs.constants.R_OK,
+    ),
+  ]);
+}
+
 /** Publish a completion receipt only after its copied app payload is durable. */
 async function syncMacAppTree(path: string): Promise<void> {
   const fs = bundleFileSystem().promises;
