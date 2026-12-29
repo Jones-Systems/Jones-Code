@@ -1,3 +1,4 @@
+import { StartHolds, allowsStart } from "../jones/usagePause/admission.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import type * as Statement from "effect/sql/Statement";
@@ -409,6 +410,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   EffectOutboxV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const pauseHolds = yield* StartHolds;
     const discardedSteerBatches = makeDiscardedSteerBatchStore(sql);
     const wakeSteerOutcomes = makeWakeSteerOutcomes(sql);
     const scopedStops = makeTaskStopStore(sql);
@@ -622,6 +624,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`1 = 1`
         }
         AND ${lanePredicate(lane)}
+        AND ${allowsStart(sql, pauseHolds)}
         AND NOT EXISTS (
           SELECT 1
           FROM orchestration_v2_effect_outbox AS active
@@ -1226,6 +1229,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 AND COALESCE(json_extract(candidate.payload_json, '$.preparedForRestart'), 0) = 1)
               AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
               AND ${lanePredicate(lane)}
+              AND ${allowsStart(sql, pauseHolds)}
             `;
             const candidate = yield* sql`
               SELECT 1

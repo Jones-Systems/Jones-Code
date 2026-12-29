@@ -1,3 +1,4 @@
+import { PauseSettings } from "./jones/usagePause.ts";
 import { DeviceDisplayName } from "./jones/devicePresentation.ts";
 import {
   storageCleanupReportFields,
@@ -1903,6 +1904,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
   // User-chosen ids preserve rows across edits; undecodable entries round-trip untouched.
+  usagePauseRules: PauseSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed({ rules: [], proposal: null })),
+  ),
   usageLimitSources: Schema.Record(UsageLimitSourceId, UsageLimitSourceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2657,6 +2661,7 @@ export const ServerSettingsPatch = Schema.Struct({
    */
   setProviderInstanceOrder: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
   // Merge per source to avoid racing other edits; null removes an entry.
+  usagePauseRules: Schema.optionalKey(PauseSettings),
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
   ),

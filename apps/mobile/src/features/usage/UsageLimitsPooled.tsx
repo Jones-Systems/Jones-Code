@@ -1,3 +1,4 @@
+import { UsagePause } from "../../jones/usagePause/UsagePause";
 import { usageLimitsShowUsedAtom } from "../../state/preferences";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -589,6 +590,9 @@ export function UsageLimitsSection({
   const gt = useGT();
   return (
     <View className="gap-4">
+      {[...selected.keys()].map((environmentId) => (
+        <UsagePause key={environmentId} environmentId={environmentId} />
+      ))}
       {pools.length === 0 &&
       notices.length === 0 &&
       failedLabels.length === 0 &&

@@ -1,0 +1,70 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "usage-pause",
+  "jonesOwnedPaths": [
+    "apps/mobile/src/jones/usagePause/",
+    "apps/server/src/jones/usagePause/",
+    "apps/web/src/jones/usagePause/",
+    "packages/client-runtime/src/jones/usagePause.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/features/settings/ThreadSettingsSections.tsx",
+      "to": "apps/mobile/src/jones/usagePause/UsagePause.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/usagePause/UsagePause.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/usage/UsageLimitsPooled.tsx",
+      "to": "apps/mobile/src/jones/usagePause/UsagePause.tsx"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/handlers.ts",
+      "to": "apps/server/src/jones/usagePause/replica.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/tools.ts",
+      "to": "apps/server/src/jones/usagePause/replica.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
+      "to": "apps/server/src/jones/usagePause/admission.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/usagePause/PauseRules.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/usagePause/Store.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/usagePause/PauseRules.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/usagePause/UsagePause.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/usagePause/UsagePause.tsx"
+    },
+    {
+      "from": "apps/web/src/components/usage/UsageLimits.tsx",
+      "to": "apps/web/src/jones/usagePause/UsagePause.tsx"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/usagePause.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/usagePause.ts"
+    }
+  ]
+}

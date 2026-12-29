@@ -5687,6 +5687,18 @@
         "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
       ],
       "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
+    },
+    {
+      "id": "usage-pause",
+      "tests": [
+        "apps/server/src/jones/usagePause/policy.test.ts",
+        "apps/server/src/jones/usagePause/replication.test.ts",
+        "apps/server/src/jones/usagePause/admission.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/web/src/jones/usagePause/PausePanel.browser.test.tsx"
+      ],
+      "scope": "Usage pause rules use the pooled account resolver, a link-only replica tool, a durable local record and the V2 start claim and wake predicates. Shared settings, capability, RPC, server composition and renderer hooks expose the feature to independently upgraded clients. Settings agents can stage proposals. The read-only mobile view and PR visual scenes share the desktop account and receipt contract."
     }
   ]
 }

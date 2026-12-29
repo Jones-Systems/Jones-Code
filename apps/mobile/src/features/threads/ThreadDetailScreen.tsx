@@ -1,3 +1,4 @@
+import { UsagePause } from "../../jones/usagePause/UsagePause";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { approvalRedirectTarget } from "../../jones/questionAnswer/composerDispatch";
 import type { InputRequestPager } from "../../jones/questionAnswer/requestSelection";
@@ -2447,6 +2448,10 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      <UsagePause
+                        environmentId={props.environmentId}
+                        threadId={props.selectedThread.id}
+                      />
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
                         automaticAccountLabel={props.draftMode?.automaticAccountLabel}

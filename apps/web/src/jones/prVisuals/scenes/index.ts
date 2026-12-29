@@ -14,6 +14,7 @@ import { sidebarAllWorkstreams } from "./sidebarAllWorkstreams";
 import { sidebarProfileIcons } from "./sidebarProfileIcons";
 import { sidebarWorkspace } from "./sidebarWorkspace";
 import { threadDetailsSideChat } from "./threadDetailsSideChat";
+import { usagePause } from "./usagePause";
 import { workstreamCreate } from "./workstreamCreate";
 
 export const SCENE_IDS = [
@@ -30,6 +31,7 @@ export const SCENE_IDS = [
   "sidebarAllWorkstreams",
   "sidebarProfileIcons",
   "composerWorkstreamPicker",
+  "usagePause",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -48,6 +50,7 @@ export const SCENES = {
   sidebarAllWorkstreams,
   sidebarProfileIcons,
   composerWorkstreamPicker,
+  usagePause,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {

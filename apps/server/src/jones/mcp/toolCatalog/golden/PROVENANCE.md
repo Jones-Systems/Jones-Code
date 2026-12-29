@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-29 EST from `9464262bf0` with the
+usage pause change. The catalog adds one link-only `t3_pause_replica` tool
+for a total of 204. Existing inputs and visibility are unchanged.
+
 Regenerated in write mode on 2026-12-27 EST while merging `main` at
 `fc9fcf9f3e` into `f0f41ba5c0`. The catalog contains 203 tools. The two
 profile inputs keep icon support. All other entries match `main`, including

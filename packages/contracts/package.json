@@ -46,6 +46,7 @@
     "./jones/attentionInbox": "./src/jones/attentionInbox.ts",
     "./jones/authClientPresentation": "./src/jones/authClientPresentation.ts",
     "./jones/browserHandoff": "./src/jones/browserHandoff.ts",
+    "./jones/usagePause": "./src/jones/usagePause.ts",
     "./jones/bulletproofTimer": "./src/jones/bulletproofTimer.ts",
     "./jones/checkoutOwed": "./src/jones/checkoutOwed.ts",
     "./jones/clientLaunch": "./src/jones/clientLaunch.ts",

@@ -1,3 +1,4 @@
+import { UsagePause } from "../jones/usagePause/UsagePause";
 import { createPortal } from "react-dom";
 import { resolveComposerProviderSelection } from "../jones/composer/providerSelection";
 import { useReportFocusRightPanel } from "../jones/focusMode/FocusModeLayoutContext";
@@ -4681,6 +4682,12 @@ export default function ChatView(props: ChatViewProps) {
                   data-chat-composer-stack="true"
                   className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
                 >
+                  {activeThread ? (
+                    <UsagePause
+                      environmentId={activeThread.environmentId}
+                      threadId={activeThread.id}
+                    />
+                  ) : null}
                   {importedHistoryContinuationEligible(serverProjection) && activeThread ? (
                     <ContinuationChoiceBanner
                       key={`${activeThread.environmentId}:${activeThread.id}`}

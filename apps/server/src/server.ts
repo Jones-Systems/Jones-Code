@@ -1,3 +1,5 @@
+import * as PauseRules from "./jones/usagePause/PauseRules.ts";
+import * as PauseStore from "./jones/usagePause/Store.ts";
 import * as Dispatcher from "./jones/dispatcher/DispatcherSlotService.ts";
 import * as AttentionRegistration from "./jones/attentionInbox/registration.ts";
 import * as SidebarProfiles from "./jones/sidebarProfiles/service.ts";
@@ -1298,6 +1300,7 @@ const layerMakeRoutes = Layer.mergeAll(
     // Links to other environments, shared by Settings (WebSocket) and agents (/mcp).
     Layer.provide(
       Layer.mergeAll(
+        PauseRules.layer.pipe(Layer.provide(Scheduler.layer)),
         BulletproofTimers.layer.pipe(
           Layer.provide(TimerDelivery.layer.pipe(Layer.provide(IngressProvenance.layer))),
           Layer.provide(Scheduler.layer),
@@ -1784,6 +1787,7 @@ export const layerApplication = Layer.unwrap(
         ),
       )
       .pipe(
+        Layer.provide(PauseStore.layer.pipe(Layer.provide(ServerEnvironment.layerIdentity))),
         Layer.provide(DatabaseMigrationProgress.layer),
         Layer.provide(layerApplicationObservability),
         Layer.provideMerge(FetchHttpClient.layer),

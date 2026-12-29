@@ -1,3 +1,4 @@
+import { UsagePause } from "../../jones/usagePause/UsagePause";
 import { useUiStateStore } from "../../uiStateStore";
 import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { useAtomValue } from "@effect/atom-react";
@@ -2225,6 +2226,11 @@ export function ThreadsSettingsPanel() {
   const { environment, connectedEnvironments, target, scope, configPending } = useSettingsScope();
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
   const environmentId = environment?.environmentId ?? null;
+  const pauseOrigin =
+    environmentId ??
+    connectedEnvironments.find(
+      (item) => item.serverConfig?.environment.capabilities.usagePauseRules,
+    )?.environmentId;
   const hasServerTargets = connectedEnvironments.length > 0;
   const mixedResponseStreamingMode = useScopedSettingsMixed(["responseStreamingMode"]);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
@@ -2349,6 +2355,9 @@ export function ThreadsSettingsPanel() {
       ) : null}
 
       <SettingsSection id="usage-limits" title={gt`Usage limits`}>
+        {!isProjectScope && pauseOrigin ? (
+          <UsagePause key={pauseOrigin} environmentId={pauseOrigin} />
+        ) : null}
         <SettingsRow
           serverScoped
           {...setting("auto-resume-limited-threads")}

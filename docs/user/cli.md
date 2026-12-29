@@ -56,6 +56,18 @@ t3 settings set sidebarButtons '{"bar":["pullRequests","usage","prompts"],"more"
 t3 settings reset sidebarButtons
 ```
 
+Use `t3 settings get usagePauseRules` to read the local rules and pending
+proposal. On the owner's request, an agent can prepare a rule for review.
+
+```sh
+t3 settings set usagePauseRules '{"proposal":{"driver":"codex","floor":150,"fallback":50}}'
+```
+
+The same value works in `t3_settings_update` under `set.usagePauseRules`.
+Use `t3_settings_read` to check it. Use `null` for no fallback. The proposal
+stays off until you review it in [Pause rules](./usage.md#pause-rules).
+Resetting this key clears only the proposal. Agents cannot alter active rules.
+
 Add `--environment-id <id>` to change a linked computer, or `--project <id>` for
 a project's own value. A key and value set one setting; `--patch` takes a JSON
 object and sets several.

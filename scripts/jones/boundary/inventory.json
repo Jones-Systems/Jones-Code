@@ -7,6 +7,7 @@
   },
   "baseline": "d36eb1d8eb6f3f857a624b91b8f48ee5363ba7e3",
   "paths": {
+    "scripts/jones/boundary/fragments/usage-pause.json": "jones-owned",
     "apps/mobile-nitro/src/features/newChat/NewChatScreen.tsx": "accepted-shared",
     "apps/web/src/components/ui/shared-tooltip.tsx": "accepted-shared",
     "apps/web/src/components/ui/tooltip.tsx": "accepted-shared",

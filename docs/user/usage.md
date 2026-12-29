@@ -72,6 +72,36 @@ t3 usage cost --since 2026-09-01 --until 2026-09-26
     says "Usage isn't available from this sign-in."
 - **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
 
+### Pause rules
+
+In **Settings → Threads → Usage limits** or **Usage → Limits**, choose **Add rule**.
+Each provider starts with no rule. Pick the provider and the combined session
+percentage to keep. For example, 80% left on one Codex account plus 70% on
+another reaches a 150% floor. The same login counts once across linked machines
+when the reports identify it. A spent weekly limit contributes zero.
+
+**Preview only** records when the rule would have paused. **Turn on** starts
+enforcement. Check the list of machines before relying on it. A full-access
+link copies the rule, account labels and readings to the other machine and
+returns its receipt, including thread titles. Each confirmed machine checks
+independently, even while disconnected. An unknown machine may still have an
+older rule. Cloud agents cannot be stopped. The phone shows status only.
+
+After ten minutes a reading needs a fresh check. If that check fails, the
+optional fallback can pause work when any readable account is strictly below
+the fallback percentage, for example 50%. Without a fallback, a partial sum
+at or below the floor holds new work only. If nothing is readable, no new
+pause starts. Existing pauses stay in effect until you resume.
+
+A pause holds new work, including scheduled runs and subagents. Running turns
+that support messages get a request to finish their step and save. The machine
+requests an interrupt after 15 minutes or when the full total falls ten points
+below the floor. Expand **Pause receipt** to check the readings and follow the
+links to work still running. **Send anyway** lets just your held message through.
+**Resume these** turns the rule off and releases up to two held or interrupted
+turns per machine every 30 seconds. Your own stops and other rules still apply.
+Disconnected machines receive the change when the link works again.
+
 ## Choose an account for a new thread
 
 With multiple accounts for the same provider on your connected environment, open the new-thread model picker and choose **Codex Auto** or **Claude Auto**. The server selects a verified native subscription that supports the requested model and settings, using the available allowance and reset times. API keys and custom endpoints remain available as explicit picks.

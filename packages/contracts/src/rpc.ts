@@ -1,3 +1,4 @@
+import { PauseReport, PauseSendAnyway } from "./jones/usagePause.ts";
 import {
   AccountRoutingControlError,
   AccountRoutingPreview,
@@ -695,6 +696,8 @@ export const WS_METHODS = {
   mcpGatewaySignOut: "mcpGateway.signOut",
   providerMcpSignInComplete: "provider.mcpSignIn.complete",
   providerAuthStart: "provider.auth.start",
+  providerPauseSendAnyway: "provider.pauseSendAnyway",
+  providerPauseReport: "provider.pauseReport",
   providerConsumeResetCredit: "provider.consumeResetCredit",
   providerAuthComplete: "provider.auth.complete",
   chatGptReconnectProfile: "provider.chatgpt.reconnect-profile",
@@ -1059,6 +1062,17 @@ const WsServerUpdateProviderRpc = Rpc.make(WS_METHODS.serverUpdateProvider, {
 });
 
 const ProviderSetupRpcError = Schema.Union([ProviderSetupError, EnvironmentAuthorizationError]);
+
+const WsProviderPauseSendAnywayRpc = Rpc.make(WS_METHODS.providerPauseSendAnyway, {
+  payload: PauseSendAnyway,
+  success: PauseReport,
+  error: EnvironmentAuthorizationError,
+});
+const WsProviderPauseReportRpc = Rpc.make(WS_METHODS.providerPauseReport, {
+  payload: Schema.Struct({}),
+  success: PauseReport,
+  error: EnvironmentAuthorizationError,
+});
 
 const WsProviderConsumeResetCreditRpc = Rpc.make(WS_METHODS.providerConsumeResetCredit, {
   payload: ProviderConsumeResetCreditInput,
@@ -3049,6 +3063,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsToolsListRpc,
   WsToolsAgentMcpServersRpc,
   WsServerUpdateProviderRpc,
+  WsProviderPauseReportRpc,
+  WsProviderPauseSendAnywayRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,
   WsProviderAuthCompleteRpc,

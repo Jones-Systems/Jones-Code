@@ -1,3 +1,4 @@
+import * as UsagePause from "./jones/usagePause/PauseRules.ts";
 import { dispatcherRpcHandlers } from "./jones/dispatcher/ws.ts";
 import {
   historyMirrorRpcHandlers,
@@ -2607,6 +2608,8 @@ export const layerServerConfigWsRpc = (options: {
           settingsClient,
         );
         const capabilities = { ...environment.capabilities };
+        if (canManageProviders && Option.isSome(yield* Effect.serviceOption(UsagePause.PauseRules)))
+          capabilities.usagePauseRules = true;
         delete capabilities.savedTokenAccounting;
         if (yield* tokenAccounting.isAvailable) capabilities.savedTokenAccounting = true;
         const discovery = yield* resolveOpenDiscoveryForConfig({
@@ -3790,6 +3793,7 @@ export const layerWsRpc = (
           return supportsThreadMove ? wire : legacyThreadMoveProjection(wire);
         };
         const sql = yield* SqlClient.SqlClient;
+        const pauseRules = yield* Effect.serviceOption(UsagePause.PauseRules);
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
         const intakeContext = yield* Effect.context<
           | ThreadManagementService.ThreadManagementService
@@ -4779,6 +4783,30 @@ export const layerWsRpc = (
             ),
           [WS_METHODS.serverUpdateProvider]: (input) =>
             providerMaintenanceRunner.updateProvider(input),
+          [WS_METHODS.providerPauseSendAnyway]: ({ runId }) =>
+            authorizeEffect(
+              AuthOrchestrationOperateScope,
+              authorizeEffect(
+                AuthProvidersManageScope,
+                Option.isSome(pauseRules)
+                  ? pauseRules.value.sendAnyway(runId)
+                  : Effect.fail(
+                      new EnvironmentAuthorizationError({
+                        message: "Usage pause rules unavailable",
+                        requiredScope: AuthProvidersManageScope,
+                      }),
+                    ),
+              ),
+            ),
+          [WS_METHODS.providerPauseReport]: () =>
+            Option.isSome(pauseRules)
+              ? pauseRules.value.report
+              : Effect.fail(
+                  new EnvironmentAuthorizationError({
+                    message: "Usage pause rules unavailable",
+                    requiredScope: AuthProvidersManageScope,
+                  }),
+                ),
           [WS_METHODS.providerConsumeResetCredit]: (input) =>
             consumeResetCredit(input).pipe(
               Effect.provideService(

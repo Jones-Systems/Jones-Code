@@ -266,6 +266,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   // Earlier Auto servers can admit a new worktree but cannot release its prepared run.
   accountAutoRoutingWorktree: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Boolean),
+  usagePauseRules: Schema.optionalKey(Schema.Boolean),
   /** An enrolled adapter can explicitly read one configured, canonically validated saved report. */
   savedTokenAccounting: Schema.optionalKey(Schema.Boolean),
   usageModelAliases: Schema.optionalKey(Schema.Boolean),
