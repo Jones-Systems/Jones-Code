@@ -66,12 +66,7 @@ interface SimulatedFolder {
   finished: boolean;
 }
 /** A folder with the dates it had elsewhere, before it was moved into the recordings folder. */
-interface MovedFolder {
-  /** Also the words that were spoken. */
-  readonly id: string;
-  /** Negative for one from before the session. */
-  readonly startMs: number;
-  readonly seconds: number;
+interface MovedFolder extends Pick<Dictation, "id" | "startMs" | "seconds"> {
   readonly holds?: "transcript" | "unformatted" | "audio" | "nothing";
   /** Whether it was copied, so that only its files keep their dates. */
   readonly copied?: boolean;
@@ -712,10 +707,7 @@ describe("a folder moved in while a thread waits", () => {
   const fresh = { id: "fresh", startMs: 40_000, seconds: 30 };
   type Session = Effect.Success<ReturnType<typeof makeSession>>;
   /** Arms thread A after 10 s, and checks what it got in the end. */
-  const waits = (
-    prepare: (session: Session) => void,
-    sent: ReadonlyArray<readonly [string, string]>,
-  ) =>
+  const waits = (prepare: (session: Session) => void, sent: Outcome["sent"] = [["a", "fresh"]]) =>
     Effect.gen(function* () {
       const session = yield* makeSession();
       prepare(session);
@@ -734,13 +726,10 @@ describe("a folder moved in while a thread waits", () => {
     { name: "audio that was never transcribed", startMs: HOURS_AGO, holds: "audio" },
     { name: "a recording cancelled before its first files", startMs: HOURS_AGO, holds: "nothing" },
   ] as const)("passes over $name and sends what is said next", ({ name: _name, ...moved }) =>
-    waits(
-      (session) => {
-        session.at(20_000, () => session.moveIn({ id: "old", seconds: 10, ...moved }));
-        session.dictate(fresh);
-      },
-      [["a", "fresh"]],
-    ),
+    waits((session) => {
+      session.at(20_000, () => session.moveIn({ id: "old", seconds: 10, ...moved }));
+      session.dictate(fresh);
+    }),
   );
 
   it.effect("sends nothing when nothing is said after a whole history was moved in", () =>
@@ -753,27 +742,21 @@ describe("a folder moved in while a thread waits", () => {
   );
 
   it.effect("sends the running recording, not the history moved in beside it", () =>
-    waits(
-      (session) => {
-        session.dictate({ ...fresh, startMs: 5_000 });
-        session.at(12_000, () => session.moveIn({ id: "old", startMs: HOURS_AGO, seconds: 10 }));
-      },
-      [["a", "fresh"]],
-    ),
+    waits((session) => {
+      session.dictate({ ...fresh, startMs: 5_000 });
+      session.at(12_000, () => session.moveIn({ id: "old", startMs: HOURS_AGO, seconds: 10 }));
+    }),
   );
 
   it.effect("passes over a transcript that is still being copied when it is first seen", () =>
-    waits(
-      (session) => {
-        const old = { id: "old", startMs: HOURS_AGO, seconds: 10 };
-        session.at(20_000, () => session.moveIn({ ...old, holds: "nothing", copied: true }));
-        // Until a file is complete, it has the time of the copy.
-        session.at(21_000, () => session.copyAudio("old", 1));
-        session.at(22_000, () => session.finishCopy(old));
-        session.dictate(fresh);
-      },
-      [["a", "fresh"]],
-    ),
+    waits((session) => {
+      const old = { id: "old", startMs: HOURS_AGO, seconds: 10 };
+      session.at(20_000, () => session.moveIn({ ...old, holds: "nothing", copied: true }));
+      // Until a file is complete, it has the time of the copy.
+      session.at(21_000, () => session.copyAudio("old", 1));
+      session.at(22_000, () => session.finishCopy(old));
+      session.dictate(fresh);
+    }),
   );
 
   it.effect("sends a paused recording that goes on after it was moved in", () =>
@@ -791,16 +774,13 @@ describe("a folder moved in while a thread waits", () => {
     { name: "back an hour", restoredAtMs: null },
     { name: "back an hour until it was transcribed", restoredAtMs: 73_000 },
   ])("sends what is said after the clock was set $name", ({ restoredAtMs }) =>
-    waits(
-      (session) => {
-        session.at(15_000, () => session.adjustClock(-3_600_000));
-        if (restoredAtMs !== null) {
-          session.at(restoredAtMs, () => session.adjustClock(3_600_000));
-        }
-        session.dictate(fresh);
-      },
-      [["a", "fresh"]],
-    ),
+    waits((session) => {
+      session.at(15_000, () => session.adjustClock(-3_600_000));
+      if (restoredAtMs !== null) {
+        session.at(restoredAtMs, () => session.adjustClock(3_600_000));
+      }
+      session.dictate(fresh);
+    }),
   );
 });
 
