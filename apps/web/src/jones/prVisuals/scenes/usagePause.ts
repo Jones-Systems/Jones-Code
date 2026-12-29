@@ -112,6 +112,14 @@ export const usagePause: VisualScene = {
       },
     });
     await ctx.waitForVisible('[data-slot="sidebar-inner"]', { label: "workspace" });
+    const inView = (element: Element) => {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return (
+        width > 0 &&
+        height > 0 &&
+        element.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+      );
+    };
     const show = async (frame: Frame, title: string, text: string, phone = false) => {
       current = fixture(frame);
       await updateFakeServerConfig((config) => ({
@@ -124,14 +132,35 @@ export const usagePause: VisualScene = {
       await app.router.navigate({ to: "/settings/threads" });
       const query = serverEnvironment.pauseReport;
       if (query) appAtomRegistry.refresh(query({ environmentId: ENVIRONMENT_ID, input: {} }));
-      const section = await ctx.waitForVisible("#usage-limits", { label: "Usage limits" });
-      if (ctx.side === "after") {
-        await ctx.waitForVisible(page.getByText(text, { exact: false }).first(), { label: text });
-        const details = section.querySelector("details");
-        if (details) details.open = frame === "paused" || frame === "resumed";
-      }
-      section.scrollIntoView({ block: "start", behavior: "instant" });
+      await ctx.waitForVisible("#usage-limits", { label: "Usage limits" });
+      const result = page.getByText(text, { exact: false }).first();
+      if (ctx.side === "after") await ctx.waitForVisible(result, { label: text });
+      // Navigation can restore the scroll position after the section first renders.
       await ctx.settle();
+      const position = () => {
+        const details = document.querySelector("#pause-rules details");
+        if (details instanceof HTMLDetailsElement) details.open = frame !== "incomplete";
+        document
+          .querySelector("#usage-limits")
+          ?.scrollIntoView({ block: "start", behavior: "instant" });
+      };
+      position();
+      await ctx.settle();
+      if (ctx.side === "after") {
+        await ctx.waitUntil("the rule and its result to stay in view", () => {
+          const heading = document.querySelector("#pause-rules h3");
+          const reading = document.querySelector("#pause-rules details[open] li");
+          if (
+            heading &&
+            inView(heading) &&
+            result.elements().some(inView) &&
+            (frame !== "preview" || (reading && inView(reading)))
+          )
+            return true;
+          position();
+          return false;
+        });
+      }
       await ctx.captureAnchored((phone ? "phone-" : "") + frame, {
         title,
         anchor: "#usage-limits",
@@ -152,7 +181,7 @@ export const usagePause: VisualScene = {
       await show(
         "incomplete",
         title + "Holding starts on an incomplete reading",
-        "Paused (incomplete reading)",
+        "Holding new work",
         phone,
       );
       await show("resumed", title + "Resume receipt", "Resume receipt", phone);

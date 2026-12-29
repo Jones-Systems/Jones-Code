@@ -32,12 +32,21 @@ export function pauseText(record: PauseRecord, m: M) {
   const provider = providerName(rule.driver);
   if (rule.mode === "off") return m(msg("Rule off"));
   if (!trigger) {
-    if (rule.mode === "preview")
+    if (rule.mode === "preview") {
+      if (record.preview?.reason === "incomplete") return m(msg("Would have held new work"));
       return record.preview ? m(msg("Would have paused")) : m(msg("Preview only"));
+    }
     return m(msg("Watching"));
   }
-  if (trigger.reason === "incomplete")
-    return m(msg`${{ provider }} · Paused (incomplete reading) until you resume`);
+  if (trigger.reason === "incomplete") {
+    const accounts = trigger.readings
+      .filter((r) => r.left === null)
+      .map((r) => r.label)
+      .join(", ");
+    return m(
+      msg`${{ provider }} · Holding new work · couldn’t read ${{ accounts }}. Running work continues.`,
+    );
+  }
   if (trigger.reason === "fallback")
     return m(
       msg`${{ provider }} · Paused because a readable account fell below ${{ floor: rule.fallback ?? 0 }}% until you resume`,

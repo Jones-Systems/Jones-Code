@@ -1,7 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { PauseReport, PauseRule, PauseSettings } from "@t3tools/contracts/jones/usagePause";
+import type {
+  PauseDecision,
+  PauseReport,
+  PauseRule,
+  PauseSettings,
+} from "@t3tools/contracts/jones/usagePause";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { TokenAccountingReadResult } from "@t3tools/contracts/tokenAccounting";
 import { USAGE_CONTRACT_VERSION, type UsageSummaryInput } from "@t3tools/contracts/usage";
@@ -217,7 +222,7 @@ describe("Usage pause rules", () => {
     reset: null,
     left,
   }));
-  const decision = { readings, at: now, total: 150, reason: "combined" as const };
+  const combined = { readings, at: now, total: 150, reason: "combined" as const };
   const entry = {
     threadId: ThreadId.make("plants"),
     runId: RunId.make("one"),
@@ -229,7 +234,11 @@ describe("Usage pause rules", () => {
     state: "held" as const,
     releasedAt: null,
   };
-  function report(selected?: PauseRule): PauseReport {
+  function report(
+    selected?: PauseRule,
+    decision: PauseDecision = combined,
+    remote: PauseDecision = decision,
+  ): PauseReport {
     const records = selected
       ? [
           {
@@ -255,7 +264,14 @@ describe("Usage pause rules", () => {
               environmentId,
               revision: 1,
               checked: now,
-              records: i ? records.map((r) => ({ ...r, entries: [] })) : records,
+              records: i
+                ? records.map((r) => ({
+                    ...r,
+                    decision: remote,
+                    trigger: r.trigger ? remote : null,
+                    entries: [],
+                  }))
+                : records,
               readings,
             },
           };
@@ -337,6 +353,13 @@ describe("Usage pause rules", () => {
     expect(save.mock.lastCall?.[0].rules[0]).toMatchObject({ mode: "on" });
     await screen.rerender(panel(rule));
     await screen.getByText(/3 of 4 machines confirmed · Test server unknown/).click();
+    await expect.element(screen.getByText("Profile 0", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("build, office")).toBeVisible();
+    await expect.element(screen.getByText(/Nothing to pause/)).toBeVisible();
+    await expect.element(screen.getByText("1 held", { exact: true })).toBeVisible();
+    expect(screen.container.textContent).not.toMatch(
+      /\b0 (stopped|interrupted|still running|held)/,
+    );
     await expect
       .element(screen.getByRole("link", { name: "Choose plants" }))
       .toHaveAttribute("href", "/studio/plants");
@@ -348,6 +371,28 @@ describe("Usage pause rules", () => {
     await button("Resume these").click();
     expect(save.mock.lastCall?.[0].rules).toEqual([{ ...rule, mode: "off" }]);
   });
+  it("distinguishes held starts from stopped work and retains different machine readings", async () => {
+    const limited = { ...rule, fallback: null };
+    const partial: PauseDecision = {
+      ...combined,
+      reason: "incomplete",
+      total: 70,
+      readings: [readings[0]!, { ...readings[1]!, label: "Library", left: null }],
+    };
+    await using screen = await render(
+      <PausePanel
+        report={report(limited, partial, combined)}
+        settings={{ rules: [limited], proposal: null }}
+      />,
+    );
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent("Holding new work · couldn’t read Library. Running work continues.");
+    await screen.getByText(/Pause receipt/).click();
+    expect(screen.getByText("Library", { exact: true }).elements()).toHaveLength(1);
+    expect(screen.getByText("Profile 1", { exact: true }).elements()).toHaveLength(2);
+  });
+
   it("keeps readings and receipts available at phone width without write access", async () => {
     await page.viewport(390, 844);
     await using screen = await render(

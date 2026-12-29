@@ -58,6 +58,63 @@ export function PauseBanner({
   );
 }
 
+const evidenceFor = (r: PauseRecord) => r.trigger ?? r.preview ?? r.decision;
+
+function sameReadings(a: PauseRecord, b: PauseRecord) {
+  const first = evidenceFor(a).readings;
+  const second = evidenceFor(b).readings;
+  if (first.length !== second.length) return false;
+  const byKey = new Map(first.map((r) => [r.key, r]));
+  return second.every((r) => {
+    const shared = byKey.get(r.key);
+    return (
+      shared && shared.left === r.left && shared.label === r.label && shared.checked === r.checked
+    );
+  });
+}
+
+function Readings({ record }: { record: PauseRecord }) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const evidence = evidenceFor(record);
+  return (
+    <div className="space-y-2">
+      {record.trigger || record.preview ? (
+        <p>
+          {date(evidence.at)} · {summary(evidence, record.rule, resolve)}
+        </p>
+      ) : null}
+      <ul className="space-y-1 text-muted-foreground">
+        {evidence.readings.map((r) => (
+          <li className="flex flex-wrap items-baseline justify-between gap-x-3" key={r.key}>
+            <span className="min-w-0 break-all">{r.label}</span>
+            <span className="tabular-nums">
+              {r.left === null ? gt`Unreadable` : gt`${{ left: points(r.left) }}% left`}
+              {r.checked > 0 ? " · " + date(r.checked) : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Counts({ entries }: { entries: PauseRecord["entries"] }) {
+  const gt = useGT();
+  const counts = { stopped: 0, interrupted: 0, running: 0, held: 0, released: 0, unverified: 0 };
+  for (const entry of entries) counts[entry.releasedAt ? "released" : entry.state]++;
+  const { stopped, interrupted, running, held, released, unverified } = counts;
+  const labels = [
+    released && gt`${{ released }} released`,
+    stopped && gt`${{ stopped }} stopped`,
+    interrupted && gt`${{ interrupted }} interrupted`,
+    running && gt`${{ running }} still running`,
+    held && gt`${{ held }} held`,
+    unverified && gt`${{ unverified }} unknown`,
+  ].filter(Boolean);
+  return <p>{labels.length ? labels.join(" · ") : gt`Nothing to pause`}</p>;
+}
+
 function Receipt({
   record,
   now,
@@ -74,32 +131,9 @@ function Receipt({
   const gt = useGT();
   const resolve = useMessages();
   const { trigger, entries } = record;
-  const evidence = trigger ?? record.preview ?? record.decision;
-  const count = (state: PauseEntry["state"]) => entries.filter((e) => e.state === state).length;
   return (
     <div className="space-y-2">
-      {trigger || record.preview ? (
-        <p>
-          {date(evidence.at)} · {summary(evidence, record.rule, resolve)}
-        </p>
-      ) : null}
-      <ul className="space-y-1 text-muted-foreground">
-        {evidence.readings.map((r) => (
-          <li className="flex flex-wrap items-baseline justify-between gap-x-3" key={r.key}>
-            <span className="min-w-0 break-all">{r.label}</span>
-            <span className="tabular-nums">
-              {r.left === null ? gt`Unreadable` : gt`${{ left: points(r.left) }}% left`}
-              {r.checked > 0 ? " · " + date(r.checked) : ""}
-            </span>
-          </li>
-        ))}
-      </ul>
-      {trigger ? (
-        <p className="text-foreground">
-          {record.rule.mode === "off" ? gt`${{ released: count("released") }} released · ` : null}
-          {gt`${{ stopped: count("stopped") }} stopped · ${{ interrupted: count("interrupted") }} interrupted · ${{ running: count("running") }} still running · ${{ held: count("held") }} held`}
-        </p>
-      ) : null}
+      {trigger ? <Counts entries={entries} /> : null}
       <ul className="space-y-1">
         {entries.map((e) => (
           <li key={e.runId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -325,7 +359,19 @@ export function PausePanel({
           save &&
           origin === report.here &&
           rules.some((r) => r.id === rule.id && r.mode === rule.mode);
-        const machines = machinesFor(report, origin, rule);
+        const machines = machinesFor(report, origin, rule).map((machine) => {
+          const local = machine.record;
+          if (!local) return { ...machine, shared: false, differentTime: false, grouped: false };
+          const shared = sameReadings(record, local);
+          const differentTime = date(evidenceFor(local).at) !== date(evidenceFor(record).at);
+          const grouped =
+            shared &&
+            !differentTime &&
+            !local.entries.length &&
+            Boolean(local.trigger) === Boolean(record.trigger);
+          return { ...machine, shared, differentTime, grouped };
+        });
+        const grouped = machines.filter((machine) => machine.grouped);
         const active = !!trigger && rule.mode === "on";
         return (
           <section key={origin + rule.id} className="space-y-2 border-t border-border pt-3">
@@ -386,34 +432,51 @@ export function PausePanel({
                   : gt`Readings`}
               </summary>
               <div className="mt-2 divide-y divide-border">
-                {machines.map((m) => (
-                  <div key={m.environmentId} className="space-y-2 py-3">
-                    <div className="flex flex-wrap items-center gap-1.5 font-medium">
-                      {m.record ? <CheckIcon className="size-3.5" aria-hidden /> : null}
-                      {m.label} · {m.record && m.receipt ? date(m.receipt.checked) : gt`Unknown`}
+                <div className="py-3">
+                  <Readings record={record} />
+                </div>
+                {machines
+                  .filter((m) => !m.grouped && (m.record || origin !== report.here))
+                  .map((m) => (
+                    <div key={m.environmentId} className="space-y-2 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                        {m.record ? <CheckIcon className="size-3.5" aria-hidden /> : null}
+                        {m.label}
+                        {m.record ? null : " · " + gt`Unknown`}
+                        {m.shared && m.differentTime && m.record
+                          ? " · " + date(evidenceFor(m.record).at)
+                          : null}
+                      </div>
+                      {m.record && !m.shared ? <Readings record={m.record} /> : null}
+                      {m.record ? (
+                        <Receipt
+                          here={report.here}
+                          record={m.record}
+                          now={m.receipt?.checked ?? decision.at}
+                          environmentId={m.environmentId}
+                          {...(canEdit && active
+                            ? {
+                                send: (e: PauseEntry) =>
+                                  void replace({
+                                    ...rule,
+                                    allow: [
+                                      ...rule.allow,
+                                      { environmentId: m.environmentId, runId: e.runId },
+                                    ],
+                                  }),
+                              }
+                            : {})}
+                        />
+                      ) : null}
                     </div>
-                    {m.record ? (
-                      <Receipt
-                        here={report.here}
-                        record={m.record}
-                        now={m.receipt?.checked ?? decision.at}
-                        environmentId={m.environmentId}
-                        {...(canEdit && active
-                          ? {
-                              send: (e: PauseEntry) =>
-                                void replace({
-                                  ...rule,
-                                  allow: [
-                                    ...rule.allow,
-                                    { environmentId: m.environmentId, runId: e.runId },
-                                  ],
-                                }),
-                            }
-                          : {})}
-                      />
-                    ) : null}
+                  ))}
+                {grouped.length ? (
+                  <div className="flex flex-wrap items-center gap-1.5 py-3">
+                    <CheckIcon className="size-3.5" aria-hidden />
+                    <span className="font-medium">{grouped.map((m) => m.label).join(", ")}</span>
+                    {trigger ? <> · {gt`Nothing to pause`}</> : null}
                   </div>
-                ))}
+                ) : null}
               </div>
             </details>
           </section>
