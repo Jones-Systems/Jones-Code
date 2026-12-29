@@ -138,32 +138,87 @@ function restoreClearedComposer(
     if (!current?.replyTo && submitted.replyTo) state.setReplyTo(target, submitted.replyTo);
     return;
   }
+  replaceComposerContent(target, submitted);
+}
+
+function replaceComposerContent(
+  target: ComposerThreadTarget,
+  previous: ComposerThreadDraftState | null,
+) {
+  const state = useComposerDraftStore.getState();
+  const current = state.getComposerDraft(target);
   const key = resolveComposerDraftKey(state, target);
   if (key === null) return;
-  // Preserve the exact stashed uploads, references and text. A new picker change can
-  // coexist with the restored content.
-  useComposerDraftStore.setState({
-    draftsByThreadKey: {
-      ...state.draftsByThreadKey,
-      [key]: current
-        ? {
-            ...current,
-            prompt: submitted.prompt,
-            images: submitted.images,
-            files: submitted.files,
-            nonPersistedImageIds: submitted.nonPersistedImageIds,
-            persistedAttachments: submitted.persistedAttachments,
-            terminalContexts: submitted.terminalContexts,
-            previewAnnotations: submitted.previewAnnotations,
-            reviewComments: submitted.reviewComments,
-            threadContexts: submitted.threadContexts,
-            workstreamContexts: submitted.workstreamContexts,
-            environmentContexts: submitted.environmentContexts,
-            replyTo: submitted.replyTo,
-          }
-        : submitted,
-    },
+  // Replace just the stored content so the current picker and pending items survive.
+  const content = previous ?? draftWithPromptOnly(null, "");
+  const next = current
+    ? {
+        ...current,
+        prompt: content.prompt,
+        images: content.images,
+        files: content.files,
+        nonPersistedImageIds: content.nonPersistedImageIds,
+        persistedAttachments: content.persistedAttachments,
+        terminalContexts: content.terminalContexts,
+        previewAnnotations: content.previewAnnotations,
+        reviewComments: content.reviewComments,
+        threadContexts: content.threadContexts,
+        workstreamContexts: content.workstreamContexts,
+        environmentContexts: content.environmentContexts,
+        replyTo: content.replyTo,
+      }
+    : content;
+  const draftsByThreadKey = { ...state.draftsByThreadKey };
+  if (
+    previous === null &&
+    next.activeProvider === null &&
+    Object.keys(next.modelSelectionByProvider).length === 0 &&
+    !next.modelSelectionExplicit &&
+    next.accountRouting === undefined &&
+    next.runtimeMode === null &&
+    next.interactionMode === null
+  ) {
+    delete draftsByThreadKey[key];
+  } else {
+    draftsByThreadKey[key] = next;
+  }
+  useComposerDraftStore.setState({ draftsByThreadKey });
+}
+
+function undoComposerRestore(
+  target: ComposerThreadTarget,
+  before: ComposerThreadDraftState | null,
+  restored: ComposerThreadDraftState | null,
+): boolean {
+  const store = useComposerDraftStore.getState();
+  const current = store.getComposerDraft(target);
+  if (
+    !current ||
+    !restored ||
+    composerDraftContentChanged(restored, current) ||
+    restored.files.some((file, index) => file.file !== current.files[index]?.file)
+  ) {
+    return false;
+  }
+  if (before === null) {
+    replaceComposerContent(target, null);
+    return true;
+  }
+
+  // Keep upload and image persistence progress that belongs to the next draft.
+  const files = new Map(current.files.map((file) => [file.id, file]));
+  const imageIds = new Set(before.images.map((image) => image.id));
+  const persisted = new Map(before.persistedAttachments.map((image) => [image.id, image]));
+  for (const image of current.persistedAttachments) {
+    if (imageIds.has(image.id) || persisted.has(image.id)) persisted.set(image.id, image);
+  }
+  replaceComposerContent(target, {
+    ...before,
+    files: before.files.map((file) => files.get(file.id) ?? file),
+    nonPersistedImageIds: current.nonPersistedImageIds.filter((id) => imageIds.has(id)),
+    persistedAttachments: [...persisted.values()],
   });
+  return true;
 }
 
 const draftChangedError = () =>
@@ -228,6 +283,8 @@ function locateTranscript(
 } {
   const { step, insertedRange } = readDeliveryRecord(delivery);
   if (step === "waiting") return { kind: "new" };
+  // The previous send cleared its draft. Matching words or offsets can belong to the next draft.
+  if (step === "sending") return { kind: "sending" };
   const expected = delivery.text.trim();
   if (
     insertedRange &&
@@ -238,11 +295,11 @@ function locateTranscript(
     return { kind: "draft", insertedRange };
   }
   if (draft.trimEnd().endsWith(delivery.text.trimEnd())) return { kind: "draft" };
-  return { kind: step === "drafted" ? "taken" : "sending" };
+  return { kind: "taken" };
 }
 
-/** A message with only the transcript, sent with the settings of a draft that keeps its own text. */
-function transcriptAlone(
+/** Composer content for a transcript-only replay or an empty box after confirmation. */
+function draftWithPromptOnly(
   draft: ComposerThreadDraftState | null,
   prompt: string,
 ): ComposerThreadDraftState {
@@ -349,7 +406,7 @@ async function sendTranscript(
   const stored = store.getComposerDraft(target);
   const written = stored?.prompt ?? "";
   const located = locateTranscript(written, delivery);
-  if (located.kind === "taken") {
+  if (located.kind === "taken" || (located.kind === "sending" && removed === "archived")) {
     const [title, description] = interruptedSendText();
     toastManager.add(
       superwhisperTargetToast({
@@ -365,7 +422,7 @@ async function sendTranscript(
   }
   if (typeof target === "string") store.retainDraftThread(target);
   // What the draft holds now is the next message, so the repeated send leaves it alone.
-  const alone = located.kind === "sending" && removed !== "archived";
+  const alone = located.kind === "sending";
   const inDraft = located.kind === "draft";
   const liveCursorKey = superwhisperCursorKeyForComposerTarget(target);
   const originalCursorKey = superwhisperCursorKeyForComposerTarget(originalTarget);
@@ -392,7 +449,7 @@ async function sendTranscript(
     }
   }
   const transcriptDraft = alone
-    ? transcriptAlone(stored, delivery.text)
+    ? draftWithPromptOnly(stored, delivery.text)
     : store.getComposerDraft(target);
   if (!transcriptDraft) return;
   if (removed === "archived") {
@@ -490,20 +547,13 @@ async function sendTranscript(
         );
       }
       const checkoutUrl = checkoutPullRequestUrlToLink(session);
-      let restored: ComposerThreadDraftState | null = null;
       const accept = () => {
         if (accepted) return;
         accepted = true;
         useSuperwhisperStore
           .getState()
           .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
-        const live = resolveTarget(target) ?? ref;
         removeKept?.();
-        if (restored && !composerDraftContentChanged(restored, store.getComposerDraft(live))) {
-          store.clearComposerContent(live);
-          clearComposerCursor(live);
-          clearComposerCursor(originalTarget);
-        }
         const selectionTarget = draftId && store.getDraftSession(draftId) ? draftId : ref;
         if (submitted?.accountRouting) acknowledgeAccountRouting(selectionTarget, submitted);
         else acknowledgeComposerSelection(selectionTarget, submitted);
@@ -558,7 +608,15 @@ async function sendTranscript(
           }
         }
         if (alone || resolveLiveComposerDraftTarget(recoveryTarget) === null) return;
+        const before = store.getComposerDraft(recoveryTarget);
         restoreClearedComposer(recoveryTarget, submitted, snapshot);
+        const restored = store.getComposerDraft(recoveryTarget);
+        removeKept = () => {
+          const live = resolveTarget(recoveryTarget);
+          if (live === null || !undoComposerRestore(live, before, restored)) return;
+          clearComposerCursor(live);
+          clearComposerCursor(originalTarget);
+        };
         recordDeliveryStep(delivery, "drafted", insertedRange ? { insertedRange } : undefined);
         if (insertedRange) {
           recordComposerCursor(recoveryTarget, submitted.prompt, {
@@ -566,7 +624,6 @@ async function sendTranscript(
             end: insertedRange.end,
           });
         }
-        restored = store.getComposerDraft(recoveryTarget);
       };
       if (blocked()) return;
       const result = await sendTurn({
@@ -629,7 +686,7 @@ async function sendTranscript(
   } finally {
     handSend?.stop();
     // Undo only our own append if cancellation arrived during asynchronous preparation.
-    if (!submitted && blocked()) {
+    if (!alone && !submitted && blocked()) {
       const live = resolveTarget(originalTarget);
       if (live !== null && store.getComposerDraft(live)?.prompt === prompt) {
         store.setPrompt(live, existing);
