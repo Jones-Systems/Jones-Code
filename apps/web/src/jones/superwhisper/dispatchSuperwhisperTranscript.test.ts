@@ -35,7 +35,10 @@ import {
   flushComposerDraftStorage,
   useComposerDraftStore,
 } from "../../composerDraftStore";
-import { prepareTurnAttachments } from "../../components/chat/chatViewSend";
+import {
+  draftFanoutSelectionsAtom,
+  prepareTurnAttachments,
+} from "../../components/chat/chatViewSend";
 import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
 import {
   addPreparingComposerImages,
@@ -49,7 +52,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
 import { environmentThreadDetails } from "../../state/threads";
-import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { pendingSends } from "../pendingSends/store";
@@ -182,10 +185,12 @@ function createOptions(params: { environmentId?: string; threadId?: string } = {
   };
 }
 
+const recordingThreadId = ThreadId.make("recording-thread");
+
 function newDraft(environmentId = localId) {
   const project = projectFixture(environmentId);
   const draftId = DraftId.make("recording-draft");
-  const threadId = ThreadId.make("recording-thread");
+  const threadId = recordingThreadId;
   const store = useComposerDraftStore.getState();
   store.setProjectDraftThreadId(scopeProjectRef(environmentId, project.id), draftId, {
     threadId,
@@ -625,6 +630,148 @@ it("honors a cancel click racing the transition to delivering", async () => {
   expect(options.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: delivery.armId });
   expect(store.getComposerDraft(draftId)).toBeNull();
   expect(options.sendTurn).not.toHaveBeenCalled();
+});
+
+describe("Superwhisper draft model selections", () => {
+  const local = scopeThreadRef(localId, recordingThreadId);
+  const remote = scopeThreadRef(remoteId, recordingThreadId);
+  const localPicks = draftFanoutSelectionsAtom(scopedThreadKey(local));
+  const remotePicks = draftFanoutSelectionsAtom(scopedThreadKey(remote));
+  const models = [
+    { instanceId: providerId, model: "gpt-5.4" },
+    { instanceId: providerId, model: "gpt-5.5" },
+  ];
+
+  afterEach(() => {
+    appAtomRegistry.set(localPicks, null);
+    appAtomRegistry.set(remotePicks, null);
+  });
+
+  it.each([
+    { scenario: "two picked models", picks: models, duringPreparation: false },
+    { scenario: "no picks in multiple-model mode", picks: [], duringPreparation: false },
+    { scenario: "picks made during preparation", picks: models, duringPreparation: true },
+  ])(
+    "keeps the transcript in a draft with $scenario",
+    async ({ scenario, picks, duringPreparation }) => {
+      const { store, draftId, target } = newDraft(remoteId);
+      const options = createOptions(local);
+      const delivery = deliveryFixture(target, scenario);
+      store.setPrompt(draftId, "Written draft");
+      if (duringPreparation) {
+        vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+          appAtomRegistry.set(remotePicks, picks);
+          return [];
+        });
+      } else {
+        appAtomRegistry.set(remotePicks, picks);
+      }
+
+      await dispatchSuperwhisperTranscript(delivery, options);
+
+      expect(options.sendTurn).not.toHaveBeenCalled();
+      expect(prepareTurnAttachments).toHaveBeenCalledTimes(duringPreparation ? 1 : 0);
+      expect(store.getComposerDraft(draftId)?.prompt).toBe(`Written draft\n\n${delivery.text}`);
+      expect(appAtomRegistry.get(remotePicks)).toBe(picks);
+      expect(lastToast()).toMatchObject({
+        type: "error",
+        description: "Review the draft and send it.",
+      });
+      expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the transcript when picks arrive at the dispatch boundary", async () => {
+    const { store, draftId, target } = newDraft(remoteId);
+    const options = createOptions(local);
+    const delivery = deliveryFixture(target, "fanout-before-dispatch");
+    const dispatched = vi.fn();
+    options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+      appAtomRegistry.set(remotePicks, models);
+      await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+      dispatched();
+      return AsyncResult.success({ sequence: 1 });
+    });
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledOnce();
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe(delivery.text);
+    expect(store.getDraftSession(draftId)?.promotedTo).toBeNull();
+    expect(appAtomRegistry.get(remotePicks)).toBe(models);
+    expect(lastToast()).toMatchObject({
+      type: "error",
+      description: "Review the draft and send it.",
+    });
+  });
+
+  it("sends to a single-model draft while the visible draft has picks", async () => {
+    const { target } = newDraft(remoteId);
+    const options = createOptions(local);
+    const delivery = deliveryFixture(target, "single-model-destination");
+    appAtomRegistry.set(localPicks, models);
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: remoteId,
+        input: expect.objectContaining({
+          threadId: remote.threadId,
+          message: expect.objectContaining({ text: delivery.text }),
+        }),
+      }),
+    );
+    expect(appAtomRegistry.get(localPicks)).toBe(models);
+  });
+
+  it("sends to an existing thread even with picks left on its key", async () => {
+    const project = projectFixture(localId);
+    vi.mocked(readThreadShell).mockReturnValue(
+      makeThreadFixture({ ...local, id: local.threadId, projectId: project.id }),
+    );
+    const options = createOptions(local);
+    const delivery = deliveryFixture({ ...local, kind: "thread" }, "existing-thread-with-picks");
+    appAtomRegistry.set(localPicks, models);
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          threadId: local.threadId,
+          message: expect.objectContaining({ text: delivery.text }),
+        }),
+      }),
+    );
+    expect(options.sendTurn.mock.calls[0]?.[0].input.bootstrap).toBeUndefined();
+    expect(appAtomRegistry.get(localPicks)).toBe(models);
+  });
+
+  it("replays a send while leaving the next draft and its picks alone", async () => {
+    const nextDraft = "My next draft";
+    const { store, delivery, ref, ...options } = reloadedDuring(
+      "sending",
+      "replay-with-picks",
+      nextDraft,
+    );
+    appAtomRegistry.set(localPicks, models);
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    const messageId = `superwhisper:${delivery.deliveryId}`;
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          commandId: messageId,
+          message: expect.objectContaining({ messageId, text: delivery.text }),
+        }),
+      }),
+    );
+    expect(store.getComposerDraft(ref)?.prompt).toBe(nextDraft);
+    expect(appAtomRegistry.get(localPicks)).toBe(models);
+  });
 });
 
 it("preserves edits made while the draft checkout is pending without sending them", async () => {

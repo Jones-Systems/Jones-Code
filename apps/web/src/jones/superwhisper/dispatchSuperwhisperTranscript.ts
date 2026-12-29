@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage, wasBootstrapThreadDeleted } from "@t3tools/client-runtime/errors";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -23,7 +23,10 @@ import {
   type ComposerThreadDraftState,
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
-import { restoreComposerDraft } from "../../components/chat/chatViewSend";
+import {
+  draftFanoutSelectionsAtom,
+  restoreComposerDraft,
+} from "../../components/chat/chatViewSend";
 import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";
 import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
 import {
@@ -468,6 +471,15 @@ async function sendTranscript(
         : target;
     if (typeof ref === "string") return;
     if (session?.pendingAutoLaunch) throw new Error(m(msg("The draft is already being sent.")));
+    const assertDraftAllowsSuperwhisperSend = () => {
+      if (
+        session !== null &&
+        !alone &&
+        appAtomRegistry.get(draftFanoutSelectionsAtom(scopedThreadKey(ref))) !== null
+      ) {
+        throw new Error(m(msg("Review the draft and send it.")));
+      }
+    };
 
     const owner = JSON.stringify([ref.environmentId, ref.threadId]);
     if (sendingTargets.has(owner)) {
@@ -475,6 +487,7 @@ async function sendTranscript(
     }
     sendingTargets.add(owner);
     try {
+      assertDraftAllowsSuperwhisperSend();
       const { input, snapshot } = await prepareSuperwhisperTurn({ ref, session, target, draft });
       if (blocked()) return;
       if (leftToHandSend()) return;
@@ -569,11 +582,13 @@ async function sendTranscript(
         restored = store.getComposerDraft(recoveryTarget);
       };
       if (blocked()) return;
+      assertDraftAllowsSuperwhisperSend();
       const result = await sendTurn({
         environmentId: ref.environmentId,
         input: { ...input, commandId, createdAt, message: { ...input.message, messageId } },
         beforeDispatch: async () => {
           if (blocked()) throw new Error("Superwhisper delivery ended before dispatch.");
+          assertDraftAllowsSuperwhisperSend();
           const stillCurrent =
             resolveTarget(target) !== null &&
             (!draftId || store.getDraftSession(draftId) === session);
