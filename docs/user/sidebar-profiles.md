@@ -57,6 +57,10 @@ Each profile, including **All**, remembers where you scrolled in this window. Sw
 or swiping to pick up where you left off. Opening a thread takes priority so you can see its row.
 Closing the window clears these scroll positions.
 
+Click the title above a conversation to reveal it in the sidebar. If you have a profile selected,
+the sidebar switches to the thread's profile, or to **All** for an unassigned thread. If you're
+already in **All**, it stays selected.
+
 A dot on a circle means a thread in that profile needs you or has finished. Point to the circle for the
 counts. Search, the command palette, the Dispatcher and attention cards always cover every profile.
 
