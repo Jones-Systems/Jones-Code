@@ -654,10 +654,7 @@ export function JonesLinkedRelationshipsPanel(props: {
                         key={`${scopedThreadKey(scopeThreadRef(agent.remoteChild.environmentId, agent.remoteChild.threadId))}:${agent.id}`}
                         agent={agent}
                         parentRef={ref}
-                        // Its provider instance belongs to the environment it runs in.
-                        provider={providersByEnvironment
-                          .get(agent.remoteChild.environmentId)
-                          ?.find((entry) => entry.instanceId === agent.providerInstanceId)}
+                        providers={providersByEnvironment.get(agent.remoteChild.environmentId)}
                       />
                     );
                     return entry.relations.length === 0 ? (

@@ -246,6 +246,10 @@ visible. Old servers retain the lineage view. Links grant no task control or
 connection access. The section menu offers Link thread and Copy handoff text;
 continuation recipients can accept an offered handoff from the row menu.
 
+Hover or focus a delegated task on another machine to see its model, recorded
+effort, and the available way to open the thread. When the destination is
+unavailable, saved model and effort details can still appear.
+
 For the source-discovered journey, open details on synthetic threads with a
 continuation, launch parent, sibling, fork and delegated task. Expand Linked,
 open its groups, navigate related threads, and use an existing task control.
