@@ -941,6 +941,38 @@ describe("Install status receipt fixture", () => {
     }
   });
 
+  it("shows the app preparation failure in the Laptop row and details after download", async () => {
+    await using world = await setup();
+    const { screen, fixture } = world;
+    await click(screen, "Download on Laptop");
+    const native = fixture.store.get().native!;
+    const plan = native.current!;
+    const message =
+      "Download finished. App preparation failed (an incomplete or unknown Mac stage needs cleanup).";
+    await act(() =>
+      fixture.store.update({
+        native: {
+          ...native,
+          current: {
+            ...plan,
+            revision: plan.revision + 1,
+            laptop: {
+              ...plan.laptop,
+              operations: plan.laptop.operations.map((operation) => ({
+                ...operation,
+                result: { status: "failed", at: operation.requestedAt, message },
+              })),
+            },
+          },
+        },
+      }),
+    );
+    expect(rowText(screen, "Laptop")).toBe(message);
+    await click(screen, "Laptop update details");
+    expect(rowText(screen, "Laptop")).toBe(message);
+    expect(screen.container.textContent).not.toContain("Download didn't finish");
+  });
+
   it("sends Laptop Stop for the displayed plan and download", async () => {
     await using world = await setup();
     const { screen, fixture, calls } = world;
@@ -3166,6 +3198,80 @@ describe("Install status inline confirmation and auto-install", () => {
     expect(screen.container.textContent).toContain("Automatic install paused. Install manually.");
     expect(screen.container.querySelector('[aria-label="Auto-install Laptop"]')).toBeNull();
     expect(calls.some((call) => call.action === "fixture-laptop-install")).toBe(false);
+  });
+
+  it.each([
+    {
+      message: "The staged app is missing.",
+      planOwnsStage: true,
+      advice: "Abandon the staged update in Laptop details.",
+    },
+    {
+      message: "The staged app could not be read.",
+      planOwnsStage: false,
+      advice: "Copy status from Laptop details for troubleshooting.",
+    },
+  ])("shows the native Laptop block and an available next step ($message)", async (scenario) => {
+    await using world = await setup({ laptopOptions: true });
+    const { screen, fixture } = world;
+    await click(screen, "Download on Laptop");
+    await world.stageLaptop();
+    await expect.poll(() => rowStatus(screen, "Laptop")).toBe("Downloaded");
+
+    const desktop = world.desktop();
+    const jones = desktop.jones!;
+    await world.publish({
+      ...desktop,
+      message: scenario.message,
+      jones: {
+        ...jones,
+        phase: "blocked",
+        capability: { ...jones.capability, install: false, reason: "blocked" },
+        message: scenario.message,
+      },
+    });
+    const native = fixture.store.get().native!;
+    const plan = native.current!;
+    const download = plan.laptop.operations.at(-1)!;
+    const genericHold = "Automatic install paused. Review the Laptop and install manually.";
+    await act(() =>
+      fixture.store.update({
+        native: {
+          ...native,
+          view: { ...native.view, deviceRecovery: 1 },
+          current: {
+            ...plan,
+            revision: plan.revision + 1,
+            laptop: {
+              ...plan.laptop,
+              autoInstallHold: genericHold,
+              operations: [
+                {
+                  ...download,
+                  ...(scenario.planOwnsStage ? { createdStagedHandle: jones.stagedHandle! } : {}),
+                },
+              ],
+            },
+          },
+        },
+      }),
+    );
+
+    const detail = `${scenario.message} ${scenario.advice}`;
+    expect(rowStatus(screen, "Laptop")).toBe("Blocked");
+    expect(rowText(screen, "Laptop")).toBe(detail);
+    expect(screen.container.textContent).not.toContain(genericHold);
+    await expect.element(button(screen, "Install on Laptop")).not.toBeInTheDocument();
+    await expect.element(button(screen, "Download on Laptop")).not.toBeInTheDocument();
+
+    await click(screen, "Laptop update details");
+    expect(rowText(screen, "Laptop")).toBe(detail);
+    if (scenario.planOwnsStage) {
+      await expect.element(button(screen, "Abandon staged update")).toBeEnabled();
+    } else {
+      await expect.element(button(screen, "Abandon staged update")).not.toBeInTheDocument();
+      expect(await copyDiagnostic(screen, "labeled")).toContain(scenario.message);
+    }
   });
 
   it("confirms or cancels device installs inline inside the panel without calling external dialogs", async () => {

@@ -20856,6 +20856,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.flatMap(() => (launchedGenerations.size === 0 ? Effect.void : Effect.never)),
           ),
           backgroundTasksEndWithProcess: true,
+          // Jones: the session finalizer fails unless every query it launched stopped.
+          closedProcessesExited: Effect.succeed(true),
           // Finished background work owes Claude a wake. From waking up to its first answer, only the
           // turn it asked for shows that Claude works.
           releaseOnNetworkChange: Effect.gen(function* () {

@@ -24,9 +24,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as Worktree from "../../mcp/WorktreeMcpService.ts";
@@ -55,7 +57,6 @@ const handoffInput = {
   branch: "work/handoff-delegation",
   startFromOrigin: false,
   runSetupScript: true,
-  continuationPrompt: "continue in the worktree",
   clientRequestId: requestId,
 };
 const handoffRequest = JSON.stringify({
@@ -64,7 +65,7 @@ const handoffRequest = JSON.stringify({
   baseRef: null,
   startFromOrigin: false,
   runSetupScript: true,
-  continuationPrompt: handoffInput.continuationPrompt,
+  continuationPrompt: null,
   continuationAttachments: [],
 });
 
@@ -78,6 +79,7 @@ export type UnreadSteer = "never picked up" | "declined";
 const makeProvider = (unreadSteer?: UnreadSteer) => {
   const steerOffered = Deferred.makeUnsafe<void>();
   const steerDeclined = Deferred.makeUnsafe<void>();
+  const prompts = new Map<RunId, string>();
   const active = new Map<ThreadId, (status: TurnEnd) => Effect.Effect<void>>();
   const unused = () => Effect.die("Unexpected fake-provider operation");
   const adapter = Adapter.ProviderAdapter.of({
@@ -191,6 +193,7 @@ const makeProvider = (unreadSteer?: UnreadSteer) => {
         resumeThread: ({ providerThread }) =>
           bind({ ...providerThread, providerSessionId: input.providerSessionId }),
         startTurn: Effect.fn("WorkspaceHandoffDelegation.startTurn")(function* (turn) {
+          prompts.set(turn.runId, turn.message.text);
           active.set(turn.threadId, (status) => end(turn, status));
           yield* Queue.offer(events, {
             type: "provider_turn.updated",
@@ -238,6 +241,7 @@ const makeProvider = (unreadSteer?: UnreadSteer) => {
     }),
   });
   return {
+    prompts,
     layer: Registry.layerFromAdapters([adapter]),
     steerOffered: Deferred.await(steerOffered),
     /** Lets a provider that declines steers answer the one it was offered. */
@@ -252,8 +256,58 @@ const makeProvider = (unreadSteer?: UnreadSteer) => {
 export const isEnded = (status: string) =>
   ["completed", "interrupted", "failed", "cancelled"].includes(status);
 
+/** Keep the queue recovery reader and the policy fixture on the same journal. */
+export const handoffJournal = Effect.fn("WorkspaceHandoffDelegation.handoffJournal")(function* (
+  sql: SqlClient.SqlClient,
+  initial: Conversation.HandoffRecord,
+  restarted = false,
+) {
+  const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+  let record = initial;
+  let failBefore: Conversation.HandoffRecord["phase"] | undefined;
+  const { threadId } = record;
+  if (!restarted)
+    yield* sql`INSERT INTO jones_conversation_handoffs(thread_id, record) VALUES (${threadId}, ${yield* encode(record)})`;
+  const updateHandoff: Conversation.ConversationPolicy["Service"]["updateHandoff"] = (
+    _old,
+    patch,
+  ) =>
+    Effect.suspend(() => {
+      if (failBefore !== undefined && patch.phase === failBefore) {
+        failBefore = undefined;
+        return Effect.fail(
+          new Conversation.ConversationWorkspaceError({ threadId, reason: "storage" }),
+        );
+      }
+      record = { ...record, ...patch, revision: record.revision + 1 };
+      return encode(record).pipe(
+        Effect.flatMap(
+          (value) =>
+            sql`UPDATE jones_conversation_handoffs SET record=${value} WHERE thread_id=${threadId}`,
+        ),
+        Effect.orDie,
+        Effect.as(record),
+      );
+    });
+  return {
+    readHandoff: () =>
+      sql<{
+        record: string;
+      }>`SELECT record FROM jones_conversation_handoffs WHERE thread_id=${threadId}`.pipe(
+        Effect.flatMap((rows) => Conversation.decodeHandoff(rows[0]!.record)),
+        Effect.orDie,
+      ),
+    updateHandoff,
+    failOnceBefore: (phase: Conversation.HandoffRecord["phase"]) => {
+      failBefore = phase;
+    },
+  };
+});
+
 const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function* (
   provider: ReturnType<typeof makeProvider>,
+  restarted = false,
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const sink = yield* EventSink.EventSinkV2;
@@ -309,32 +363,34 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
   };
   const firstRunHasTurn = (p: OrchestrationV2ThreadProjection) =>
     p.runs[0] !== undefined && runWithTurn(p.runs[0].id)(p);
-  yield* orchestrator.dispatch({
-    type: "thread.create",
-    commandId: CommandId.make("create"),
-    threadId: parentId,
-    projectId,
-    title: "Coordinator",
-    modelSelection: selection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    createdBy: "user",
-    creationSource: "web",
-  });
-  yield* orchestrator.dispatch({
-    type: "message.dispatch",
-    commandId: CommandId.make("start"),
-    threadId: parentId,
-    messageId: MessageId.make("initial"),
-    text: "delegate, then attach a worktree",
-    attachments: [],
-    dispatchMode: { type: "start_immediately" },
-    createdBy: "user",
-    creationSource: "web",
-  });
-  const started = yield* waitFor("the caller's turn", firstRunHasTurn);
+  if (!restarted) {
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create"),
+      threadId: parentId,
+      projectId,
+      title: "Coordinator",
+      modelSelection: selection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("start"),
+      threadId: parentId,
+      messageId: MessageId.make("initial"),
+      text: "delegate, then attach a worktree",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+  }
+  const started = yield* waitFor("the caller's turn", restarted ? () => true : firstRunHasTurn);
   const caller = started.runs[0]!;
 
   const delegate = Effect.fn("WorkspaceHandoffDelegation.delegate")(function* (
@@ -405,21 +461,27 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
     };
   });
 
-  let record: Conversation.HandoffRecord = {
-    revision: 1,
-    members: [parentId],
-    threadId: parentId,
-    requestId,
-    request: handoffRequest,
-    commit: "synthetic-commit",
-    baseRef: "main",
-    startedFromOrigin: false,
-    phase: "checkout_created",
-    path: process.cwd(),
-    setup: null,
-    result: null,
-  };
-  // Setup runs after the attach commits and before the follow-up is sent.
+  const journal = yield* handoffJournal(
+    sql,
+    {
+      revision: 1,
+      members: [parentId],
+      threadId: parentId,
+      requestId,
+      request: handoffRequest,
+      commit: "synthetic-commit",
+      baseRef: "main",
+      startedFromOrigin: false,
+      phase: "checkout_created",
+      path: process.cwd(),
+      setup: null,
+      result: null,
+    },
+    restarted,
+  );
+  // The resume is committed at attachment but must not start until setup finishes.
+  let setupCount = 0;
+  let setupFailure: "start" | "write" | undefined;
   let duringSetup: Effect.Effect<void> = Effect.void;
   const worktree = yield* Worktree.make.pipe(
     Effect.provide(
@@ -447,16 +509,37 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
           ownsPath: () => false,
           registerTurnAttachment: () => Effect.void,
           lookup: () => Effect.succeed(null),
-          readHandoff: () => Effect.succeed(record),
-          updateHandoff: (_old, patch) =>
-            Effect.sync(() => (record = { ...record, ...patch, revision: record.revision + 1 })),
+          readHandoff: journal.readHandoff,
+          updateHandoff: journal.updateHandoff,
           markAttached: () => Effect.void,
           dispose: () => Effect.succeed(null),
         }),
         Layer.mock(GitWorkflow.GitWorkflowService)({}),
         Layer.mock(Setup.ProjectSetupScriptRunner)({
           runForThread: () =>
-            Effect.suspend(() => duringSetup).pipe(Effect.as({ status: "no-script" as const })),
+            Effect.gen(function* () {
+              setupCount++;
+              yield* duringSetup;
+              const error = new Setup.ProjectSetupScriptOperationError({
+                threadId: parentId,
+                worktreePath: process.cwd(),
+                operation: "writeCommand",
+                cause: "synthetic failure",
+              });
+              if (setupFailure === "start") return yield* error;
+              if (setupFailure === "write")
+                return {
+                  status: "started" as const,
+                  scriptId: "setup",
+                  scriptName: "Setup",
+                  scriptCommand: "setup",
+                  terminalId: "terminal",
+                  cwd: process.cwd(),
+                  async: false,
+                  writeCompletion: Effect.fail(error),
+                };
+              return { status: "no-script" as const };
+            }),
         }),
         Layer.mock(VcsStatus.VcsStatusBroadcaster)({}),
         NodeServices.layer,
@@ -514,13 +597,44 @@ const makeFixture = Effect.fn("WorkspaceHandoffDelegation.makeFixture")(function
     delegateRemotely,
     attach,
     stop,
+    interrupt: orchestrator
+      .dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("interrupt-caller"),
+        threadId: parentId,
+        runId: caller.id,
+        holdQueue: false,
+      })
+      .pipe(Effect.asVoid, Effect.orDie),
+    failOnceBefore: journal.failOnceBefore,
+    failSetup: (where: "start" | "write") => {
+      setupFailure = where;
+    },
+    queueLater: orchestrator
+      .dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("later"),
+        threadId: parentId,
+        messageId: MessageId.make("later"),
+        text: "later user work",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      })
+      .pipe(Effect.asVoid, Effect.orDie),
+    setupCount: () => setupCount,
+    advanceQueue: orchestrator.resumeQueuedRuns.pipe(Effect.asVoid, Effect.orDie),
     followUpRunning,
     finishFollowUp,
   };
 });
 
 export const followUpRun = (projection: OrchestrationV2ThreadProjection) => {
-  const message = projection.messages.find(({ text }) => text === handoffInput.continuationPrompt);
+  const message = projection.messages.find(
+    ({ notification }) =>
+      notification?.source.kind === "system" && notification.summary === "Resumed thread",
+  );
   return message === undefined
     ? undefined
     : projection.runs.find((run) => run.userMessageId === message.id);
@@ -561,3 +675,43 @@ export const scenario = <E>(
       Effect.scoped,
     );
   });
+
+/** Stop queue promotion in the dying service, then boot fresh services on its persisted rows. */
+export const restartScenario = <E, F>(
+  before: (fixture: Fixture) => Effect.Effect<void, E>,
+  after: (fixture: Fixture) => Effect.Effect<void, F>,
+) =>
+  Effect.gen(function* () {
+    const databaseLayer = Layer.succeed(SqlClient.SqlClient, yield* SqlClient.SqlClient);
+    const run = <Error>(
+      restarted: boolean,
+      test: (fixture: Fixture) => Effect.Effect<void, Error>,
+    ) => {
+      const provider = makeProvider();
+      return makeFixture(provider, restarted).pipe(
+        Effect.flatMap(test),
+        Effect.provide(
+          Harness.layerWithRegistryAndServices(
+            { name: "workspace-handoff-restart" },
+            provider.layer,
+            {
+              databaseLayer,
+              runContinuationWorker: true,
+              recoverOnStartup: restarted,
+              ...(!restarted
+                ? {
+                    wrapProjectionStore: (store) => ({
+                      ...store,
+                      canStartQueuedRun: () => Effect.succeed(false),
+                    }),
+                  }
+                : {}),
+            },
+          ).pipe(Layer.merge(NodeServices.layer)),
+        ),
+        Effect.scoped,
+      );
+    };
+    yield* run(false, before);
+    yield* run(true, after);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory));

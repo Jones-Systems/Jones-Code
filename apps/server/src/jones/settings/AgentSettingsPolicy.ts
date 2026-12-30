@@ -6,7 +6,11 @@ import {
 
 type Access = "read_write" | "read_only" | "excluded";
 
-/** A new upstream setting requires an explicit owner decision before agents can access it. */
+/**
+ * A new Jones setting is `read_write`, so the CLI and agents can change it. Any other access for
+ * one needs M Jones's answer first: see "Settings ship with CLI access" in AGENTS.md. A new
+ * upstream setting requires an explicit owner decision before agents can access it.
+ */
 export const agentSettingsPolicy = {
   addProjectBaseDirectory: "read_write",
   agentFeedback: "read_write",
@@ -94,6 +98,7 @@ export const agentSettingsPolicy = {
   sidebarAutoSettleAfterDays: "read_write",
   sidebarAutoSettleKeepPullRequests: "read_write",
   sidebarAutoSettleOnMerge: "read_write",
+  sidebarButtons: "read_write",
   simlockDeviceHosts: "read_write",
   snoozeLimitedThreads: "read_write",
   snoozePresets: "read_write",

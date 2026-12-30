@@ -102,7 +102,7 @@ function requiresV3Schema(document: PlanDocument): boolean {
   );
 }
 
-const validDocument = (value: unknown): value is PlanDocument =>
+export const isValidInstallPlanDocument = (value: unknown): value is PlanDocument =>
   isDocument(value) &&
   (value.schema === 3 || !requiresV3Schema(value)) &&
   (value.schema === 1 ||
@@ -226,7 +226,7 @@ export async function readInstallPlanDocument(options: {
   if (value === null) return { kind: "absent" };
   if (schemaAbove(value, 3))
     return { kind: "unreadable", message: "A newer desktop owns this plan journal." };
-  return validDocument(value)
+  return isValidInstallPlanDocument(value)
     ? { kind: "document", document: value }
     : { kind: "unreadable", message: "The plan journal is invalid." };
 }
@@ -290,7 +290,7 @@ export function createInstallPlanStore(options: {
               };
             else if (
               (document !== null && dispositions === null) ||
-              (document !== null && !validDocument(document)) ||
+              (document !== null && !isValidInstallPlanDocument(document)) ||
               (dispositions !== null && !isDispositions(dispositions))
             )
               snapshot = {
@@ -326,7 +326,7 @@ export function createInstallPlanStore(options: {
           const limit = next.document.schema === 1 ? PLAN_BYTES : RECOVERY_DOCUMENT_BYTES;
           if (
             (snapshot.document.schema === 3 && next.document.schema !== 3) ||
-            !validDocument(next.document) ||
+            !isValidInstallPlanDocument(next.document) ||
             !isDispositions(next.dispositions) ||
             Buffer.byteLength(JSON.stringify(next.document)) + 1 > limit ||
             Buffer.byteLength(JSON.stringify(next.dispositions)) + 1 > PLAN_BYTES

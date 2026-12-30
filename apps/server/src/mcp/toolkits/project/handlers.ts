@@ -430,6 +430,12 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
 ) {
   const keyedCaller = input.clientRequestId === undefined ? undefined : yield* readCaller();
   const modes = yield* gate.start;
+  if (input.workspaceStrategy?.type === "existing_worktree")
+    yield* ClientLaunch.checkExistingWorktree(
+      input.workspaceStrategy,
+      input.projectId,
+      keyedCaller ?? (yield* readCaller()),
+    );
   const explicitAuto =
     input.accountRouting !== undefined ||
     (input.modelSelection !== undefined && "family" in input.modelSelection);
@@ -887,6 +893,7 @@ const handlers = (
         (input.modelSelection === undefined || "instanceId" in input.modelSelection)
           ? Effect.void
           : Effect.fail(localAccountRoutingRequired()),
+      { allowUnattachedConversation: ClientLaunch.allowUnattachedConversation },
     ),
     (input, environmentId, launched) =>
       Effect.gen(function* () {

@@ -10,6 +10,7 @@
     "apps/mobile-nitro/src/features/newChat/NewChatScreen.tsx": "accepted-shared",
     "apps/web/src/components/ui/shared-tooltip.tsx": "accepted-shared",
     "apps/web/src/components/ui/tooltip.tsx": "accepted-shared",
+    "apps/web/src/components/ui/popover.tsx": "accepted-shared",
     "scripts/jones/boundary/fragments/simulator-apps.json": "jones-owned",
     "apps/mobile/src/features/devices/device-stream.browser.ts": "accepted-shared",
     "apps/mobile/src/features/devices/device-stream.browser.test.ts": "jones-tests-in-upstream",

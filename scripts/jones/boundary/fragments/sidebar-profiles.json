@@ -80,6 +80,10 @@
       "to": "apps/web/src/jones/sidebarProfiles/useSidebarProfileFilter.ts"
     },
     {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/useAllWorkstreamProfiles.ts"
+    },
+    {
       "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
       "to": "apps/web/src/jones/sidebarProfiles/SidebarProfileBar.tsx"
     },

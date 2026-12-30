@@ -1265,6 +1265,13 @@ export interface ProviderAdapterSessionRuntime {
    */
   readonly backgroundTasksEndWithProcess?: true;
   /**
+   * After the session closed without an error: whether every native process it started has provably
+   * exited. Waits for one still running; false once that can never be proven. With
+   * `backgroundTasksEndWithProcess`, true then proves the writer retired. Leave it unset if the
+   * close can ignore a failed stop that this does not check.
+   */
+  readonly closedProcessesExited?: Effect.Effect<boolean>;
+  /**
    * Whether a network change may now end an idle session before its timeout, or unload the idle
    * thread of a shared one. Set it only if that closes the connection to the model, the agent can
    * resume the conversation, and T3 sees the background work and dev servers it started.

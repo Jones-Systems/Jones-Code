@@ -9,7 +9,7 @@ import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3to
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentSession, sessionHasScope } from "~/state/session";
 import { dispatchedCommands, ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
-import { act } from "../../../test/render";
+import { act, fakeTimers } from "../../../test/render";
 import { makeQuestion } from "../questionAnswer/questionAppFixtures";
 import * as enter from "./enterAppFixtures";
 import { useSuperwhisperStore } from "./superwhisperStore";
@@ -21,6 +21,15 @@ const clickedButton = /^A button had focus, so Enter did nothing\./;
 const alreadyRecording = /^This thread already has a recording\. It can take another once/;
 const failing = () => vi.fn<enter.Detect>(async () => Promise.reject(new Error("Unreadable")));
 const stalling = () => vi.fn<enter.Detect>(() => new Promise(() => {}));
+const inComposerWithScreenshot: enter.Go = async (app) => {
+  await enter.addScreenshot(app);
+  await inComposer();
+};
+
+// These notice tests repeat a single press after the double-Enter window has elapsed.
+const spaced = async () => {
+  await act(() => vi.advanceTimersByTimeAsync(601));
+};
 
 function awaitingApproval(): FakeThread {
   const asking = newThread(single(1));
@@ -149,6 +158,7 @@ const advance = (state: "bound" | "stabilizing" | "delivering") =>
 
 it.each([
   ["in the message box", inComposer, "bound"],
+  ["in the message box with a screenshot", inComposerWithScreenshot, "bound"],
   ["in the message box", inComposer, "stabilizing"],
   ["on the messages", onMessages, "delivering"],
 ] as const)(
@@ -160,7 +170,8 @@ it.each([
     await visible(enter.waiting());
     await advance(state);
     await go(app);
-    await enter.expectEnter(app, ["thread"], { notice: alreadyRecording });
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await enter.expectEnter(app, ["thread"], { notice: alreadyRecording, between: spaced });
   },
 );
 
@@ -305,13 +316,37 @@ const twoMulti = () => newThread(multi(1), multi(2));
 it.each([
   ["fails", "resumes the thread", failing, enter.interruptedThread(), enter.atResume],
   ["stalls", "resumes the thread", stalling, enter.interruptedThread(), enter.atResume],
+  ["fails", "sends a screenshot", failing, newThread(), inComposerWithScreenshot],
+  ["stalls", "sends a screenshot", stalling, newThread(), inComposerWithScreenshot],
   ["fails", "sends from the answer box", failing, newThread(multi(1)), typeNoAnswer],
   ["stalls", "sends from the answer box", stalling, newThread(multi(1)), typeNoAnswer],
   ["fails", "presses the Send that Continue became", failing, twoMulti(), toSend],
 ] as const)("a check that %s never %s", async (_name, _effect, check, thread, go) => {
   await using app = await openRecording([thread], check());
-  await go();
-  await enter.expectEnter(app, [], { notice: /^Nothing was sent\./, press: holdEnter });
+  await go(app);
+  if (go === inComposerWithScreenshot && check === failing) {
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await enter.expectEnter(app, [], {
+      notice: /^Nothing was sent\./,
+      press: holdEnter,
+      between: spaced,
+    });
+  } else {
+    await enter.expectEnter(app, [], { notice: /^Nothing was sent\./, press: holdEnter });
+  }
+});
+
+it("double Enter sends a screenshot even if the recording check fails", async () => {
+  await using app = await openRecording([newThread()], failing());
+  await inComposerWithScreenshot(app);
+  using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  await pressEnter();
+  await visible(text("Couldn't check for a Superwhisper recording"));
+  expect(sent()).toEqual([]);
+  await pressEnter();
+  await vi.waitFor(() => expect(sent()).toEqual(["message.dispatch"]));
+  await app.armed();
+  expect(app.bridge.cancel).not.toHaveBeenCalled();
 });
 
 it("while recording, Enter presses a button the arrow keys reached from a clicked one", async () => {

@@ -15,6 +15,7 @@ import {
 } from "../jones/provider/providerSessionClosures.ts";
 import * as StalledRetryEscalation from "../jones/provider/StalledRetryEscalation.ts";
 import * as DutyRelease from "../jones/workspaceRetirement/DutyRelease.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as DecisionSnapshotAccess from "../jones/mcp/decisionSnapshot/access.ts";
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "../jones/cloud/shutdownBudget.ts";
@@ -7442,19 +7443,50 @@ export const layerWithOptions = (
                 yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
                   discard: true,
                 });
-                if (
+                // Jones: without a per-thread retirement, closing the thread's own session is the
+                // proof, but only for an adapter that can confirm its processes exited.
+                const processesExited = entry.runtime.closedProcessesExited;
+                const closesWithSession =
+                  retire === undefined &&
+                  record.sessionWide &&
+                  !entry.supportsMultipleProviderThreads &&
+                  processesExited !== undefined &&
+                  entry.runtime.backgroundTasksEndWithProcess === true;
+                if (closesWithSession) {
+                  // The close alone must not admit the replacement: the exit proof and the
+                  // cleanup below come after it.
+                  retirements.completeByOwner(record);
+                  yield* releaseEntry({
+                    providerSessionId: input.providerSessionId,
+                    onlyIfRuntime: entry.runtime,
+                    reason: "manual_shutdown",
+                    ...(input.detail === undefined ? {} : { detail: input.detail }),
+                    detachedThreadId: input.threadId,
+                  }).pipe(Effect.ignoreCause({ log: true }));
+                  // The release returns before a slow close ends.
+                  if (
+                    !(yield* scopeClosures.closedSuccessfully(entry.scope, { wait: true })) ||
+                    !(yield* processesExited)
+                  )
+                    return yield* Effect.fail(
+                      "The previous provider session did not close cleanly.",
+                    );
+                  producerExited = true;
+                  for (const binding of record.bindings)
+                    receipts.push({ binding, evidence: "producer_exited" });
+                } else if (
                   retire === undefined ||
                   !complete ||
                   record.bindings.length !== providerThreads.length
                 )
-                  return yield* Effect.fail("The captured Codex writer cannot prove retirement.");
-                for (const providerThread of providerThreads) {
+                  return yield* Effect.fail("The captured writer cannot prove retirement.");
+                for (const providerThread of closesWithSession ? [] : providerThreads) {
                   const expected = record.bindings.find(
                     (binding) => binding.providerThreadId === providerThread.id,
                   );
                   if (expected === undefined)
                     return yield* Effect.fail("The source binding was not captured.");
-                  const receipt = yield* retire({
+                  const receipt = yield* retire!({
                     providerThread,
                     allowProducerRetirement: record.sessionWide,
                   });
@@ -8696,7 +8728,15 @@ export const layerWithOptions = (
                 return;
             }
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];
-            if (currentEntry?.supportsMultipleProviderThreads === true) {
+            if (
+              currentEntry !== undefined &&
+              (currentEntry.supportsMultipleProviderThreads ||
+                (input.detail === WorkspaceInterrupt.WORKSPACE_CHANGED_REASON &&
+                  (yield* WorkspaceInterrupt.hasPendingDelegatedNotice(
+                    projectionStore,
+                    input.threadId,
+                  ))))
+            ) {
               const projection = yield* Effect.option(
                 projectionStore.getThreadRecords(input.threadId, [
                   "providerThreads",

@@ -856,29 +856,43 @@ function InstallStatusPlan({
     pendingLaptopAbandonment.status !== "retired";
   const laptopOperation = plan.laptop.operations.at(-1);
   const laptopPhase = view.laptop?.phase ?? "preview";
-  const laptopSummary = laptopStatusSummary(
-    {
-      phase: laptopPhase,
-      ...(view.laptop?.text === undefined ? {} : { text: view.laptop.text }),
-      archived: view.archived,
-      recoveryPending: view.laptop?.hasRecoveryDuty === true,
-      reopenToCheckInstall,
-      ...(gateIssue === undefined ? {} : { gateIssue }),
-      earlierAttemptFailed:
-        laptopOperation !== undefined && laptopOperation.result?.status !== "committed",
-      ...(laptopOperation === undefined ? {} : { lastStep: laptopOperation.step }),
-      ...(view.laptop?.progress === undefined
-        ? {}
-        : {
-            progress: {
-              active: view.laptop.progress.active,
-              restarting: view.laptop.progress.restarting === true,
-            },
-          }),
-      ...(laptopOperation?.result?.code === undefined ? {} : { code: laptopOperation.result.code }),
-    },
-    messages,
-  );
+  const laptopStageBlock = view.laptopStageBlock;
+  const laptopSummary: StatusSummary =
+    laptopStageBlock === undefined
+      ? laptopStatusSummary(
+          {
+            phase: laptopPhase,
+            ...(view.laptop?.text === undefined ? {} : { text: view.laptop.text }),
+            archived: view.archived,
+            recoveryPending: view.laptop?.hasRecoveryDuty === true,
+            reopenToCheckInstall,
+            ...(gateIssue === undefined ? {} : { gateIssue }),
+            earlierAttemptFailed:
+              laptopOperation !== undefined && laptopOperation.result?.status !== "committed",
+            ...(laptopOperation === undefined ? {} : { lastStep: laptopOperation.step }),
+            ...(view.laptop?.progress === undefined
+              ? {}
+              : {
+                  progress: {
+                    active: view.laptop.progress.active,
+                    restarting: view.laptop.progress.restarting === true,
+                  },
+                }),
+            ...(laptopOperation?.result?.code === undefined
+              ? {}
+              : { code: laptopOperation.result.code }),
+          },
+          messages,
+        )
+      : {
+          tone: "destructive",
+          headline: messages(msg("Blocked")),
+          detail: `${laptopStageBlock} ${
+            availableLaptop?.abandon && binding !== undefined
+              ? "Abandon the staged update in Laptop details."
+              : "Copy status from Laptop details for troubleshooting."
+          }`,
+        };
   const memberSummaries = choices.flatMap((choice) =>
     choice.member?.membership === "selected" ? [summaries.get(choice.environmentId)!] : [],
   );
@@ -1240,6 +1254,7 @@ function InstallStatusPlan({
   const automaticReview =
     supportsLaptopOptions &&
     !canEnableLaptop &&
+    laptopStageBlock === undefined &&
     plan.laptop.autoInstall === true &&
     plan.laptop.autoInstallHold === undefined &&
     laptopOperation?.step === "download" &&
@@ -1317,6 +1332,7 @@ function InstallStatusPlan({
       : undefined;
   const laptopControls =
     supportsLaptopOptions &&
+    laptopStageBlock === undefined &&
     (canChangeMigration || automaticReview || plan.laptop.autoInstallHold !== undefined) ? (
       <div
         className={cn(
@@ -1861,7 +1877,9 @@ function InstallStatusPlan({
                 ) : null}
                 <DetailCallout tone={calloutTone(laptopSummary.tone)}>
                   {/* A verified build supersedes an earlier attempt; its message stays in details. */}
-                  {laptopOperation?.result?.message && laptopPhase !== "verified" ? (
+                  {laptopOperation?.result?.message &&
+                  laptopPhase !== "verified" &&
+                  laptopOperation.result.message !== laptopSummary.detail ? (
                     <p>{laptopOperation.result.message}</p>
                   ) : null}
                   {!view.archived && gateIssue !== undefined ? <p>{gateIssue.reason}</p> : null}

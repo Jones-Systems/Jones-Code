@@ -73,7 +73,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
     if (!menuProfile) return;
     const { id, name } = menuProfile;
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Delete the profile “${{ name }}”?\nIts Workstreams and threads stay and appear in All.`,
+      gt`Delete the profile “${{ name }}”?\nIts Workstreams and threads are kept.`,
     );
     if (!confirmed) return;
     const result = await sidebarProfilesController.remove(id);

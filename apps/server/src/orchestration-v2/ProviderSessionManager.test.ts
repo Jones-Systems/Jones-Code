@@ -717,6 +717,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
+    readonly closedProcessesExited?: Effect.Effect<boolean>;
     readonly canResumeAfterRestart?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -860,6 +861,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.backgroundTasksEndWithProcess === false
             ? {}
             : { backgroundTasksEndWithProcess: true as const }),
+          ...(options.closedProcessesExited === undefined
+            ? {}
+            : { closedProcessesExited: options.closedProcessesExited }),
           ...(options.canResumeAfterRestart === undefined
             ? {}
             : { canResumeAfterRestart: options.canResumeAfterRestart }),
@@ -1035,6 +1039,7 @@ function layerTest(input: {
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
+  readonly closedProcessesExited?: Effect.Effect<boolean>;
   readonly canResumeAfterRestart?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
@@ -1154,6 +1159,9 @@ function layerTest(input: {
       ...(input.backgroundTasksEndWithProcess === undefined
         ? {}
         : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
+      ...(input.closedProcessesExited === undefined
+        ? {}
+        : { closedProcessesExited: input.closedProcessesExited }),
       ...(input.canResumeAfterRestart === undefined
         ? {}
         : { canResumeAfterRestart: input.canResumeAfterRestart }),
@@ -15950,6 +15958,167 @@ it.effect.each([
       }
     }).pipe(
       Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, retireThreadForTransfer: proof })),
+    );
+  }),
+);
+
+it.effect.each(["prompt", "slow", "failed"] as const)(
+  "a provider without per-thread retirement is retired by its own %s session close",
+  (close) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const closing = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture(`close-is-retirement-${close}`);
+        const binding = runtimeBinding(
+          fixture.providerThread,
+          fixture.providerThread.runtimeIdentity.runtimeGeneration,
+        )!;
+        const replacement = {
+          ...fixture.input,
+          providerSessionId: ProviderSessionId.make(`close-is-retirement-${close}:replacement`),
+        };
+        const detach = yield* fixture.manager
+          .detach({
+            providerSessionId: fixture.providerSessionId,
+            threadId: fixture.threadId,
+            providerThreadId: fixture.providerThread.id,
+            requireWriterRetirement: true,
+          })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+        if (close === "prompt") {
+          assert.isTrue(Exit.isSuccess(yield* Fiber.join(detach)));
+        } else {
+          yield* Effect.raceFirst(Deferred.await(closing), Fiber.await(detach));
+          assert.isTrue(yield* Deferred.isDone(closing), "the switch closes the old session");
+          yield* TestClock.adjust("11 seconds");
+          assert.isTrue(Exit.isFailure(yield* Fiber.join(detach)));
+          const captured = yield* fixture.manager.captureThreadRetirement!(binding);
+          assert.isNotNull(captured);
+          const receipt = yield* captured!.awaitRetired.pipe(
+            Effect.forkChild({ startImmediately: true }),
+          );
+          const early = yield* fixture.manager
+            .open(replacement)
+            .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust("1 second");
+          assert.equal((yield* Ref.get(state)).openCount, 1, "no second writer before the close");
+          assert.isUndefined(receipt.pollUnsafe());
+          if (close === "failed") {
+            yield* Deferred.die(gate, "Synthetic session close failure.");
+            yield* TestClock.adjust("5 minutes");
+            assert.isUndefined(receipt.pollUnsafe(), "a failed close proves nothing");
+            assert.equal((yield* Ref.get(state)).openCount, 1);
+            yield* Fiber.interrupt(receipt);
+            yield* Fiber.interrupt(early);
+            return;
+          }
+          yield* Fiber.interrupt(early);
+          yield* Deferred.succeed(gate, undefined);
+          assert.equal((yield* Fiber.join(receipt)).evidence, "producer_exited");
+        }
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        yield* fixture.manager.open(replacement);
+        assert.equal((yield* Ref.get(state)).openCount, 2);
+      }).pipe(
+        // Teardown closes the same scope, so a failed assertion must not leave it gated.
+        Effect.ensuring(Deferred.succeed(gate, undefined)),
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            closedProcessesExited: Effect.succeed(true),
+            ...(close === "prompt"
+              ? {}
+              : {
+                  hangSessionScopeClose: true,
+                  scopeCloseReached: closing,
+                  scopeCloseGate: gate,
+                }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each([
+  ["cannot confirm that its processes exited", {}],
+  ["lost the exit of one of its processes", { closedProcessesExited: Effect.succeed(false) }],
+  [
+    "leaves background tasks running after its process",
+    { closedProcessesExited: Effect.succeed(true), backgroundTasksEndWithProcess: false },
+  ],
+] as const)("a session close is no proof for an adapter that %s", ([, claim]) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("close-is-no-proof");
+      const detached = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(detached));
+      const replacement = yield* fixture.manager
+        .open({
+          ...fixture.input,
+          providerSessionId: ProviderSessionId.make("close-is-no-proof:replacement"),
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* Ref.get(state)).openCount, 1, "no second writer");
+      yield* Fiber.interrupt(replacement);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          capabilities: ExclusiveCapabilities,
+          ...claim,
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("a closed session admits its replacement only once its last process exited", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const exited = yield* Deferred.make<boolean>();
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("late-process-exit");
+      const detach = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("1 second");
+      assert.equal((yield* Ref.get(state)).closeCount, 1, "the old session closed cleanly");
+      assert.isUndefined(detach.pollUnsafe(), "its close alone is no proof");
+      yield* Deferred.succeed(exited, true);
+      assert.isTrue(Exit.isSuccess(yield* Fiber.join(detach)));
+      yield* fixture.manager.open({
+        ...fixture.input,
+        providerSessionId: ProviderSessionId.make("late-process-exit:replacement"),
+      });
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          capabilities: ExclusiveCapabilities,
+          closedProcessesExited: Deferred.await(exited),
+        }),
+      ),
     );
   }),
 );

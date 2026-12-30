@@ -118,6 +118,15 @@
       ]
     },
     {
+      "id": "sidebarAllWorkstreams",
+      "title": "All Workstreams by profile",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/jones/sidebarProfiles/WorkstreamProfileDisclosure.tsx",
+        "apps/web/src/jones/sidebarProfiles/useAllWorkstreamProfiles.ts"
+      ]
+    },
+    {
       "id": "sidebarProfileIcons",
       "title": "Sidebar profile icons",
       "defaultThemes": ["dark", "light"],
@@ -125,6 +134,12 @@
         "apps/web/src/jones/sidebarProfiles/**",
         "apps/web/src/components/settings/ProjectIconPickerDialog.tsx"
       ]
+    },
+    {
+      "id": "composerWorkstreamPicker",
+      "title": "Composer Workstream picker",
+      "defaultThemes": ["dark", "light"],
+      "covers": ["apps/web/src/jones/composer/*Workstream*.tsx"]
     }
   ]
 }

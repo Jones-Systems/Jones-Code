@@ -237,6 +237,7 @@ import {
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
 import { ComposerSuperwhisperButton } from "../../jones/superwhisper/ComposerSuperwhisperButton";
+import { readComposerEnterDraft } from "../../jones/superwhisper/composerEnterDraft";
 import {
   recordComposerCursor,
   withoutRecordingComposerCursor,
@@ -4160,16 +4161,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const recordLiveEditorSelectionStable = useStableCallback(recordLiveEditorSelection);
 
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
-  // Jones: what plain Enter needs to know before it attaches a running Superwhisper recording.
+  // Jones: the live draft and composer controls that decide what plain Enter does.
   const readComposerEnterState = useStableCallback((): ComposerEnterState => ({
     ownsEnter: voiceInputActive || composerMenuOpen || isStashMenuOpen,
     awaitsApproval: incomingPendingApproval !== null,
-    hasDraft:
-      composerSendHeld ||
-      promptRef.current.trim().length > 0 ||
-      composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) ||
-      countPreparingComposerImages(attachmentTargetKey) > 0 ||
-      pendingDraftWork.has(attachmentTargetKey),
+    ...readComposerEnterDraft(composerDraftTarget, promptRef.current, composerSendHeld),
   }));
   const superwhisperTarget =
     typeof composerDraftTarget === "string"
@@ -5941,6 +5937,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         formRef={composerFormRef}
         disabled={superwhisperDisabled}
         readComposer={readComposerEnterState}
+        submitItems={submitComposerStable}
       />
     </form>
   );

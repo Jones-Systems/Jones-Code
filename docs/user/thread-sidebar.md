@@ -64,6 +64,10 @@ in a new thread's model picker to add or remove them. A regular click returns to
 single model. Choose a base branch and send. Each selection starts a separate thread
 and worktree while you stay in the new thread composer. This requires a Git project.
 
+### Choose the buttons at the bottom
+
+On web and desktop, open **Settings → General → Sidebar buttons**. For each button, choose **In the bar**, **More menu**, or **Hidden**, and use the arrows to reorder. **Settings** always stays first and **More** always stays last. The choice is saved on the computer the app is connected to, so every app connected to it shows the same buttons. You can also [change it from the CLI](./cli.md#change-settings).
+
 ## Pin and reorder threads
 
 Pin a thread from its menu to keep it above your active work.

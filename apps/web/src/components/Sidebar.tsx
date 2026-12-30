@@ -32,6 +32,7 @@ import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSide
 import { SidebarProfileEmptyState } from "../jones/sidebarProfiles/SidebarProfileBar";
 import { ProfilePanes } from "../jones/sidebarProfiles/ProfilePanes";
 import { useListedSidebarProfile, useSidebarProfiles } from "../jones/sidebarProfiles/state";
+import { useAllWorkstreamProfiles } from "../jones/sidebarProfiles/useAllWorkstreamProfiles";
 import { threadProfileMenu } from "../jones/sidebarProfiles/threadProfileMenu";
 import {
   useProfileDraftIds,
@@ -748,13 +749,14 @@ function useSidebarThreads(input: {
   });
 
   const statusCounts = input.profileId === null ? allCounts : profileFilter.counts;
-  const personalVisibleThreads = usePersonalStatusSelection(
-    unprofiledThreads,
-    profileFilter.visibleWorkstreams,
-    globallyVisibleThreads,
-    statusWakeAt,
-    routeRowThreadKey,
-  );
+  const { threads: personalVisibleThreads, filters: workstreamStatusFilters } =
+    usePersonalStatusSelection(
+      unprofiledThreads,
+      profileFilter.visibleWorkstreams,
+      globallyVisibleThreads,
+      statusWakeAt,
+      routeRowThreadKey,
+    );
   // Jones: Recent replaces groups, pins, folders and the Working shelf with one computed list.
   const recentView = statusFilter === "recent";
   const visibleThreads =
@@ -986,6 +988,8 @@ function useSidebarThreads(input: {
         allSections.snoozeNow,
       ),
     profileMarksKey: profileFilter.marksKey,
+    profileGroupAttentionThreads: classified,
+    workstreamStatusFilters,
     // Menus offer every Workstream, so work can move out of the selected profile.
     visibleWorkstreamState: workstreamSnooze.visibleState,
     statusFilter,
@@ -1335,7 +1339,8 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const activeProfile = useListedSidebarProfile();
-  const { profiles } = useSidebarProfiles();
+  const sidebarProfiles = useSidebarProfiles();
+  const { profiles } = sidebarProfiles;
   const gt = useGT();
   const messages = useMessages();
   const sidebarAppearance = useSidebarAppearanceHost();
@@ -1898,6 +1903,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
     profileMarksKey,
+    profileGroupAttentionThreads,
+    workstreamStatusFilters,
     visibleWorkstreamState,
     settledVisibleCount,
     settledCount,
@@ -1996,6 +2003,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const closeWorkstreamCreate = useStableCallback(() => setWorkstreamCreateOpen(false));
   const workstreamGrouping = groupPersonalThreads(visibleWorkstreamState, activeThreads);
   const workstreamRouteThread = routeRowThreadKey ? parseScopedThreadKey(routeRowThreadKey) : null;
+  const routedWorkstreamId =
+    workstreamRouteThread === null
+      ? undefined
+      : (workstreamController.state.assignmentsByThreadKey.get(
+          personalThreadKey({
+            environmentId: workstreamRouteThread.environmentId,
+            id: workstreamRouteThread.threadId,
+          }),
+        )?.workstreamId ?? undefined);
+  const namedFilters = [...workstreamStatusFilters].filter(
+    ([, filter]) => filter !== null && filter !== "all",
+  );
+  const profileWorkstreamsFor = useAllWorkstreamProfiles({
+    profiles: sidebarProfiles,
+    attentionThreads: profileGroupAttentionThreads,
+    filterKey:
+      statusFilter === "all" && namedFilters.length === 0
+        ? null
+        : JSON.stringify([statusFilter, namedFilters]),
+    routeKey: routeRevealKey,
+    routedWorkstreamId,
+    revealRoutes: workstreamLayout && activeProfile === null,
+  });
+  const listedProfileWorkstreams =
+    workstreamLayout && activeProfile === null
+      ? profileWorkstreamsFor(workstreamGrouping.groups)
+      : undefined;
   const workstreamActiveThreads = usePersonalSidebarActiveThreads(
     visibleWorkstreamState,
     workstreamGrouping,
@@ -2005,6 +2039,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workstreamsEnabled && routeThreadRef
       ? { environmentId: routeThreadRef.environmentId, id: routeThreadRef.threadId }
       : null,
+    listedProfileWorkstreams?.groups,
   );
   const orderedShelfThreads = [
     ...pinnedThreads,
@@ -5662,6 +5697,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                         threads={activeThreads}
                                         snoozedWorkstreams={snoozedWorkstreams}
                                         hiddenWorkstreamIds={hiddenWorkstreamIds}
+                                        profileWorkstreams={
+                                          id === null
+                                            ? selected
+                                              ? listedProfileWorkstreams
+                                              : profileWorkstreamsFor(paneGrouping.groups)
+                                            : undefined
+                                        }
                                         summaryThreads={workstreamSummaryThreads}
                                         rosterThreads={workstreamRosterThreads}
                                         onOpenHistoryThread={(thread) =>

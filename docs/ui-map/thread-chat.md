@@ -323,9 +323,9 @@ draft. One for a deleted thread stays in Superwhisper only. A notice says so in 
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
-While Superwhisper is recording or transcribing, plain Enter with nothing typed
-attaches the recording. One [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx)
-decides where it goes:
+While Superwhisper is recording or transcribing, plain Enter with no written
+instructions attaches the recording, including when the draft has items. One
+[rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx) decides where it goes:
 
 - From the message box, to the thread, even with a question open.
 - From an inline question's empty answer box or the thread page, to the open
@@ -337,21 +337,28 @@ decides where it goes:
   and gets the next recording.
 
 It works at every window width and through popovers opened by hovering. A narrow,
-collapsed composer shows the capture only once it has started. Enter never cancels
-a capture, and a thread takes one at a time.
+collapsed composer shows the capture once it has started. A thread takes one capture at a time.
+When the desktop identifies a recording, Enter's capture is limited to that recording.
+
+In the message box, a draft with only items takes **Enter** once to attach the running recording
+or wait for the next one. This applies to thread and Workstream chips, linked pull requests and
+issues, images, files, mentions, and other attached context. The transcript and draft items go
+out together. Press **Enter** twice within 600 ms in the same unchanged draft to send the items
+alone. The second press cancels a capture started by the first. A capture already in progress
+continues. Holding Enter counts as one press. Typed words, slash commands, and skill invocations
+send with the first press, and the send button and Mod+Enter work as usual.
 
 If Enter cannot attach a running recording, it does nothing else and one
 [notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
 an approval is pending, the thread already has a recording, focus is on a button
 that no key moved it to, a menu or dialog is open, the question is minimized, or
-the message box is not empty. In a mode with AI formatting, the desktop reports that
-the recording has stopped once its raw words are there. For the few seconds until the
-formatted text, Enter on a clicked button attaches the recording, or presses the button
-if another capture has it. If the check fails or takes over a second, the
-notice says so and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
-including **Resume thread**, and shows nothing. Typed text, dictation and controls
-that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts
-as one press. While a thread's recording is recorded or transcribed, which the
+the message box contains text or is already sending. In a mode with AI formatting,
+the desktop reports that the recording has stopped once its raw words are there.
+For the few seconds until the formatted text, Enter on a clicked button attaches
+the recording, or presses the button if another capture has it. If the check fails or takes over a second, the
+notice says so and nothing is resumed or sent. An empty box keeps its usual action when nothing
+is recording, including **Resume thread**. Dictation and controls that Tab or an arrow key moved
+focus to keep Enter throughout. While a thread's recording is recorded or transcribed, which the
 desktop reports as one state, another Enter there shows the notice too. A Mac
 without a Superwhisper recordings folder skips all of this.
 
