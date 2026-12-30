@@ -328,13 +328,17 @@ instructions attaches the recording, including when the draft has items. One
 [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx) decides where it goes:
 
 - From the message box, to the thread, even with a question open.
-- From a question's empty answer box or the page, to the open question. If that
-  question takes no written answer, to the thread.
+- From an inline question's empty answer box or the thread page, to the open
+  question. If it takes no written answer, to the thread.
+- From the notification dock's empty answer box or a mouse-focused option, to
+  that card's open question. This also works in Settings and the popped-out
+  window. If the popup cannot attach the recording, the notice appears on its card.
 - In another thread, that thread lines up behind the one already waiting or recording
   and gets the next recording.
 
 It works at every window width and through popovers opened by hovering. A narrow,
 collapsed composer shows the capture once it has started. A thread takes one capture at a time.
+When the desktop identifies a recording, Enter's capture is limited to that recording.
 
 In the message box, a draft with only items takes **Enter** once to attach the running recording
 or wait for the next one. This applies to thread and Workstream chips, linked pull requests and
@@ -365,7 +369,7 @@ Otherwise every key works on the options as usual.
 Only a key that [moves focus](../../apps/web/src/jones/superwhisper/keyboardFocus.ts)
 makes a button the keyboard's. Copy, Escape, Page Down or a letter after a click
 does not, nor does the app moving focus itself. The same holds for the notification
-dock, which shows other threads' questions, so Enter there never records for them.
+dock in each window.
 The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/enterAttach.cases.tsx)
 and [when it cannot](../../apps/web/src/jones/superwhisper/enterCue.cases.tsx).
 

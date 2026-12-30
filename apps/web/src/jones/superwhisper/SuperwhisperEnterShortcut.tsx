@@ -5,7 +5,7 @@ import {
   type DesktopSuperwhisperBridge,
   type SuperwhisperTarget,
 } from "@t3tools/contracts/jones/superwhisper";
-import { use, useEffect, useEffectEvent, type RefObject } from "react";
+import { use, useEffect, useEffectEvent, useState, type RefObject } from "react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { HiddenThreadContext } from "../../components/chat/backgroundThread";
 import {
@@ -21,7 +21,11 @@ import type { ComposerEnterDraft } from "./composerEnterDraft";
 import { startComposerEnterPair, watchComposerEnterEdits } from "./composerEnterPair";
 import { isFocusFromKeyboard, trackKeyboardFocus } from "./keyboardFocus";
 import { pressQuestionCapture, questionCaptureTargets } from "./pressQuestionCapture";
-import { showSuperwhisperEnterCue, type SuperwhisperEnterBlock } from "./superwhisperEnterCue";
+import {
+  showSuperwhisperEnterCue,
+  superwhisperEnterCueContent,
+  type SuperwhisperEnterBlock,
+} from "./superwhisperEnterCue";
 import {
   getDesktopSuperwhisperBridge,
   resolveSuperwhisperTargetKey,
@@ -38,12 +42,12 @@ type RecordingCheck = {
 /** A slower answer counts as unknown, so Enter never appears stuck. */
 const CHECK_TIMEOUT_MS = 1_000;
 const PANE_SELECTOR = "[data-side-chat-pane]";
-const QUESTION_CARD_SELECTOR = "[data-question-answer-card]";
-const ANSWER_FIELD_SELECTOR = `${QUESTION_CARD_SELECTOR} textarea`;
+const INLINE_QUESTION_SELECTOR = "[data-question-answer-card]";
+const POPUP_QUESTION_SELECTOR = "[data-pending-user-input-card]";
 const COMPOSER_EDITOR_SELECTOR = '[data-testid="composer-editor"]';
 // Shows other threads' questions, so nothing in it stands for the thread being read.
 const DOCK_SELECTOR = '[data-slot="attention-dock"]';
-const ANSWER_OPTION_SELECTOR = `${QUESTION_CARD_SELECTOR} [role="group"] button[aria-pressed]:not([data-question-capture])`;
+const ANSWER_OPTION_SELECTOR = '[role="group"] button[aria-pressed]:not([data-question-capture])';
 const roles = (...names: ReadonlyArray<string>) => names.map((name) => `[role="${name}"]`);
 // Controls that a plain Enter presses.
 const CONTROL_SELECTOR = [
@@ -81,8 +85,8 @@ const ENTER_OWNER_SELECTOR = [
 
 /** Enter presses handed back to the focused element for its ordinary key action. */
 const replayed = new WeakSet<Event>();
-/** The Enter now held down was taken here, so its repeats must not press what has focus. */
-let tookHeldEnter = false;
+/** Windows where the held Enter was taken, so its repeats must not press what has focus. */
+const windowsWithHeldEnter = new WeakSet<Window>();
 
 /** The composer, read at the key press. */
 export interface ComposerEnterState {
@@ -215,9 +219,9 @@ function isHoverPopover(layer: Element): boolean {
   return trigger !== null && !trigger.matches("[data-pressed]");
 }
 
-function isLayerOpen(document: Document): boolean {
+function isLayerOpen(document: Document, allowAppModal: boolean): boolean {
   return [...document.querySelectorAll(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)].some(
-    (layer) => !isHoverPopover(layer),
+    (layer) => !(allowAppModal && layer.hasAttribute("data-app-modal")) && !isHoverPopover(layer),
   );
 }
 
@@ -239,7 +243,7 @@ function replayEnter(target: Element, event: KeyboardEvent, isControl: boolean) 
   }
 }
 
-interface EnterShortcutProps {
+interface ComposerEnterShortcutProps {
   readonly target: SuperwhisperTarget;
   readonly formRef: RefObject<HTMLFormElement | null>;
   /** The composer cannot take a new message. */
@@ -248,8 +252,14 @@ interface EnterShortcutProps {
   readonly submitItems: () => void;
 }
 
-// The desktop check is asynchronous, so the form holds Enter until it knows what the key does.
-// This also works in narrow windows that leave out the waveform button.
+interface QuestionEnterShortcutProps {
+  readonly target: Extract<SuperwhisperTarget, { kind: "thread" }>;
+  readonly questionRef: RefObject<HTMLElement | null>;
+}
+
+type EnterShortcutProps = ComposerEnterShortcutProps | QuestionEnterShortcutProps;
+
+// The composer or popup holds Enter while the asynchronous desktop check decides what the key does.
 export function SuperwhisperEnterShortcut(props: EnterShortcutProps) {
   const supported = useSuperwhisperSupported();
   // Every Mac is supported. Without a recordings folder there is no recorder to check.
@@ -258,56 +268,64 @@ export function SuperwhisperEnterShortcut(props: EnterShortcutProps) {
   return supported && installed && !hidden ? <EnterShortcutListener {...props} /> : null;
 }
 
-function EnterShortcutListener({
-  target,
-  formRef,
-  disabled,
-  readComposer,
-  submitItems,
-}: EnterShortcutProps) {
+function EnterShortcutListener(props: EnterShortcutProps) {
+  const { target } = props;
+  const questionOnly = "questionRef" in props;
+  const scopeRef = questionOnly ? props.questionRef : props.formRef;
+  const questionSelector = questionOnly ? POPUP_QUESTION_SELECTOR : INLINE_QUESTION_SELECTOR;
   const view = useOwnerWindow();
   const router = useRouter();
+  const [cue, setCue] = useState<ReturnType<typeof superwhisperEnterCueContent> | null>(null);
 
   // The one rule for what Enter does here. Null leaves the key to whatever has focus.
   const readEnter = useEffectEvent((place: EnterPlace): EnterAction | null => {
-    const form = formRef.current;
-    if (!form || isCommandPaletteOpen(view)) return null;
+    const scope = scopeRef.current;
+    if (!scope || isCommandPaletteOpen(view)) return null;
     // A button is still on screen when a panel covers the whole chat.
     if (
       place !== "control" &&
-      (form.closest("[inert]") || !form.checkVisibility({ visibilityProperty: true }))
+      (scope.closest("[inert]") || !scope.checkVisibility({ visibilityProperty: true }))
     )
       return null;
-    const composer = readComposer();
+    const composer = questionOnly ? null : props.readComposer();
+    const disabled = !questionOnly && props.disabled;
     // Dictation and the composer's menus never take Enter from a focused button.
-    if (composer.ownsEnter && place !== "option" && place !== "control") return null;
-    if (place === "composer" && (composer.hasTextOrHeldSend || disabled)) return null;
+    if (composer?.ownsEnter && place !== "option" && place !== "control") return null;
+    if (place === "composer" && (composer?.hasTextOrHeldSend || disabled)) return null;
 
-    const layerOpen = isLayerOpen(view.document);
+    // Route modals such as Settings leave the attention dock interactive.
+    const layerOpen = isLayerOpen(view.document, questionOnly);
     const itemDraft =
-      place === "composer" && !composer.awaitsApproval && !layerOpen ? composer.itemDraft : null;
+      composer && place === "composer" && !composer.awaitsApproval && !layerOpen
+        ? composer.itemDraft
+        : null;
     const threadKey = resolveSuperwhisperTargetKey(target);
-    const card = place === "composer" ? null : form.querySelector(QUESTION_CARD_SELECTOR);
+    const card = place === "composer" ? null : scope.querySelector(questionSelector);
     // The card's own button knows the open question, and is absent if that takes no written answer.
     const recorder = card?.querySelector<HTMLButtonElement>("button[data-question-capture]");
     const questionTarget = recorder ? questionCaptureTargets.get(recorder) : undefined;
-    const questionRequest = questionTarget && getSuperwhisperTargetKey(questionTarget);
-    if (place === "answer" && !questionRequest) return null;
+    if (place === "answer" && !questionTarget && !questionOnly) return null;
 
-    const key = questionRequest ?? threadKey;
+    const key = questionTarget ? getSuperwhisperTargetKey(questionTarget) : threadKey;
+    const id = questionTarget ? `${key} ${questionTarget.questionId}` : threadKey;
     const blocked = (block: SuperwhisperEnterBlock): EnterAction => ({
       kind: "blocked",
-      id: `${threadKey} ${block}`,
+      id: `${questionOnly ? id : threadKey} ${block}`,
       block,
       itemDraft,
     });
-    if (place !== "control" && isCaptureActive(key)) {
-      return { kind: "attached", id: key, taken: hasTakenRecording(key), itemDraft };
+    if (place !== "control" && (!questionOnly || questionTarget) && isCaptureActive(key)) {
+      return {
+        kind: "attached",
+        id: questionOnly ? id : key,
+        taken: hasTakenRecording(key),
+        itemDraft,
+      };
     }
     if (isCaptureActive(key) || isThreadCaptureActive(target, threadKey)) {
       return blocked("attached");
     }
-    if (composer.awaitsApproval) return blocked("approval");
+    if (composer?.awaitsApproval) return blocked("approval");
     if (layerOpen) return blocked("layer");
     if (place === "control") return blocked("control");
     if (card?.querySelector('[data-pending-user-input-toggle="collapsed"]')) {
@@ -316,15 +334,15 @@ function EnterShortcutListener({
     if (recorder && !recorder.disabled && questionTarget) {
       return {
         kind: "attach",
-        id: `${key} ${questionTarget.questionId}`,
+        id,
         captureKey: key,
         attach: ({ recordingIdentity }) =>
           pressQuestionCapture(questionTarget, router, recordingIdentity),
         itemDraft,
       };
     }
-    if (disabled) return blocked("unavailable");
-    if (composer.hasTextOrHeldSend) return blocked("draft");
+    if (disabled || questionOnly) return blocked("unavailable");
+    if (composer?.hasTextOrHeldSend) return blocked("draft");
     return {
       kind: "attach",
       id: threadKey,
@@ -333,12 +351,22 @@ function EnterShortcutListener({
       itemDraft,
     };
   });
-  const showCue = useEffectEvent((block: SuperwhisperEnterBlock) =>
-    showSuperwhisperEnterCue(block, target),
-  );
-  const sendItems = useEffectEvent(submitItems);
+  const showCue = useEffectEvent((block: SuperwhisperEnterBlock) => {
+    if (questionOnly) setCue(superwhisperEnterCueContent(block, true));
+    else showSuperwhisperEnterCue(block, target);
+  });
+  const sendItems = useEffectEvent(() => {
+    if (!questionOnly) props.submitItems();
+  });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Enter in the window that shows this composer
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the popup notice's dismissal timer in its window
+  useEffect(() => {
+    if (!cue) return;
+    const timer = view.setTimeout(() => setCue(null), 5_000);
+    return () => view.clearTimeout(timer);
+  }, [cue, view]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Enter in the window that shows this surface
   useEffect(() => {
     trackKeyboardFocus(view);
     const controller = new AbortController();
@@ -387,8 +415,8 @@ function EnterShortcutListener({
     };
 
     const isInThisPane = (target: Element) =>
-      formRef.current !== null &&
-      target.closest(PANE_SELECTOR) === formRef.current.closest(PANE_SELECTOR);
+      scopeRef.current !== null &&
+      target.closest(PANE_SELECTOR) === scopeRef.current.closest(PANE_SELECTOR);
 
     /** With nothing focused, the pane clicked last is the one being read. */
     const isReadingHere = (target: Element) => {
@@ -399,48 +427,60 @@ function EnterShortcutListener({
     };
 
     const heldPlace = (event: KeyboardEvent, target: Element): EnterPlace | null => {
-      if (formRef.current?.contains(target)) {
-        if (target.matches(ANSWER_FIELD_SELECTOR)) {
+      const scope = scopeRef.current;
+      const inside = scope?.contains(target);
+      const card = inside ? target.closest(questionSelector) : null;
+      if (inside) {
+        if (card && target.matches("textarea")) {
           return (target as HTMLTextAreaElement).value.trim() === "" ? "answer" : null;
         }
-        if (target.closest(COMPOSER_EDITOR_SELECTOR) && !target.closest("textarea, input, button"))
+        if (
+          !questionOnly &&
+          target.closest(COMPOSER_EDITOR_SELECTOR) &&
+          !target.closest("textarea, input, button")
+        )
           return "composer";
+      }
+      const option = target.matches(ANSWER_OPTION_SELECTOR);
+      if (questionOnly) {
+        return card && option && !eventPathContainsSelector(event, ENTER_OWNER_SELECTOR)
+          ? "option"
+          : null;
       }
       if (
         !target.matches(CONTROL_SELECTOR) ||
+        (option && target.closest(`${DOCK_SELECTOR} ${POPUP_QUESTION_SELECTOR}`)) ||
         eventPathContainsSelector(event, ENTER_OWNER_SELECTOR) ||
         !isInThisPane(target)
       )
         return null;
-      return formRef.current?.contains(target) && target.matches(ANSWER_OPTION_SELECTOR)
-        ? "option"
-        : "control";
+      return card && option ? "option" : "control";
     };
 
     const onHeldKeyDown = (event: KeyboardEvent) => {
       if (replayed.has(event)) return;
       const { target } = event;
       if (event.key === "Enter") {
-        if (event.repeat && tookHeldEnter) {
+        if (event.repeat && windowsWithHeldEnter.has(view)) {
           event.preventDefault();
           event.stopImmediatePropagation();
           return;
         }
-        tookHeldEnter = false;
+        windowsWithHeldEnter.delete(view);
       }
       if (!isPlainEnter(event) || event.defaultPrevented || !isElementOfAnyWindow(target)) return;
       const detect = getDesktopSuperwhisperBridge()?.detectRecording;
       const place = detect ? heldPlace(event, target) : null;
       const isControl = place === "control" || place === "option";
       // Read once: a key pressed during the check must not lose this press.
-      if (!detect || !place || (isControl && isFocusFromKeyboard())) return;
+      if (!detect || !place || (isControl && isFocusFromKeyboard(view))) return;
       // The message box and the answer field ignore repeats themselves.
       if (event.repeat && !isControl) return;
       const read = () => (heldPlace(event, target) === place ? readEnter(place) : null);
       const action = read();
       // Once its question is being recorded, Enter in an answer still moves on to the next one.
       if (!action || (action.kind === "attached" && place === "answer" && !checking)) return;
-      tookHeldEnter = true;
+      windowsWithHeldEnter.add(view);
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.repeat) return;
@@ -477,6 +517,7 @@ function EnterShortcutListener({
       }
 
       if (checking) return;
+      if (questionOnly) setCue(null);
       if (action.kind !== "attached") {
         const press = () => replayEnter(target, event, isControl);
         const readBeside = () => (target.closest(DOCK_SELECTOR) ? null : readEnter("page"));
@@ -505,12 +546,12 @@ function EnterShortcutListener({
       const read = () => readEnter("page");
       const action = read();
       if (!action || (action.kind === "attached" && !action.taken)) return;
-      tookHeldEnter = true;
+      windowsWithHeldEnter.add(view);
       void settle(detect, action, read);
     };
 
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === "Enter") tookHeldEnter = false;
+      if (event.key === "Enter") windowsWithHeldEnter.delete(view);
     };
 
     const onPointerDown = (event: PointerEvent) => {
@@ -531,15 +572,35 @@ function EnterShortcutListener({
     };
 
     view.addEventListener("keydown", onHeldKeyDown, { capture: true, signal });
-    view.addEventListener("keydown", onPageKeyDown, { signal });
     view.addEventListener("keyup", onKeyUp, { capture: true, signal });
-    view.addEventListener("pointerdown", onPointerDown, { capture: true, signal });
-    view.addEventListener("focusout", onFocusOut, { capture: true, signal });
+    if (!questionOnly) {
+      view.addEventListener("keydown", onPageKeyDown, { signal });
+      view.addEventListener("pointerdown", onPointerDown, { capture: true, signal });
+      view.addEventListener("focusout", onFocusOut, { capture: true, signal });
+    }
     return () => {
       composerPair?.close();
       controller.abort();
     };
-  }, [view, formRef]);
+  }, [view, scopeRef, questionOnly, questionSelector]);
 
-  return null;
+  // A thread-scoped toast would be hidden behind the dock or rendered in its opener.
+  return questionOnly ? (
+    <div
+      role="status"
+      data-slot="superwhisper-enter-cue"
+      className={
+        cue
+          ? "sticky bottom-0 z-10 border-t bg-background px-3 py-2 text-xs text-muted-foreground"
+          : "sr-only"
+      }
+    >
+      {cue && (
+        <>
+          <p className="font-medium text-foreground">{cue.title}</p>
+          <p>{cue.description}</p>
+        </>
+      )}
+    </div>
+  ) : null;
 }
