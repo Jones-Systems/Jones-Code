@@ -301,10 +301,14 @@ export function toPullRequestPreview(
 ): Omit<PullRequestPreview, "projectId" | "repository"> | null {
   const pullRequest = result.repository?.pullRequest;
   if (pullRequest == null) return null;
+  const { mergeCommit, ...preview } = pullRequest;
+  const state = toState(preview);
+  const mergeCommitSha = state === "merged" ? trimmed(mergeCommit?.oid) : null;
   return {
-    ...pullRequest,
-    author: toActor(pullRequest.author),
-    state: toState(pullRequest),
+    ...preview,
+    author: toActor(preview.author),
+    state,
+    ...(mergeCommitSha === null ? {} : { mergeCommitSha }),
   };
 }
 

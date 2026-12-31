@@ -507,6 +507,9 @@ query PullRequestPreview($owner: String!, $name: String!, $number: Int!) {
       state
       isDraft
       createdAt
+      mergeCommit {
+        oid
+      }
       author {
         login
         avatarUrl

@@ -55,6 +55,10 @@ the synthetic lists when finished.
 
 Known shared consumers:
 
+- Hover a merged Jones Code pull request link in chat to see whether its merge
+  commit is in the running version. The `pullRequestVersion` visual scene opens
+  the actual Markdown link and captures each result in light and dark. The
+  card also serves pull request comment and commit links in web and desktop.
 - [ChatComposer](../../apps/web/src/components/chat/ChatComposer.tsx) and
   [MessagesTimeline](../../apps/web/src/components/chat/MessagesTimeline.tsx)
   are composed by ChatView across draft/server and responsive variants.

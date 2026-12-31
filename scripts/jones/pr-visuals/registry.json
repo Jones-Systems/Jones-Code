@@ -7,6 +7,15 @@
   "uiExcludeGlobs": ["**/*.test.*", "**/*.browser.test.*", "**/*.spec.*", "**/*.stories.*"],
   "scenarios": [
     {
+      "id": "pullRequestVersion",
+      "title": "Running version in the chat pull request preview",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/pullRequest/PullRequestLinkPreview.tsx",
+        "apps/web/src/jones/pullRequestReads/PullRequestVersionStatus.tsx"
+      ]
+    },
+    {
       "id": "threadDetailsSideChat",
       "title": "Thread Details & Side Chat",
       "defaultThemes": ["dark", "light"],

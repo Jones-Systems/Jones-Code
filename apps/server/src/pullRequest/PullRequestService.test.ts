@@ -244,6 +244,37 @@ function makeService(input: Parameters<typeof makePullRequestServiceHarness>[0])
   return makePullRequestServiceHarness(input).pipe(Effect.map((harness) => harness.service));
 }
 
+it.effect("reads the merge commit for a Jones Code preview after listing the pull request", () =>
+  Effect.gen(function* () {
+    const repository = "jones-systems/jones-code";
+    const projectId = ProjectId.make("jones-preview");
+    const mergeCommitSha = "a".repeat(40);
+    const change = hostedChangeRequest("Change preview");
+    const merged = { ...change, state: "merged" as const, mergedAt: change.updatedAt };
+    const service = yield* makeService({
+      projects: [
+        project({ id: projectId, title: "Jones Code", workspaceRoot: "/jones", repository }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.succeed({ items: [merged], truncated: false, continues: false }),
+          getChangeRequestPreview: ({ number }) =>
+            Effect.succeed({ ...(number === 1 ? merged : change), number, mergeCommitSha }),
+        }),
+      ],
+    });
+    const listed = yield* service.list({ state: "merged", projectId });
+    assert.strictEqual(listed.entries[0]?.number, 1);
+
+    const reference = { projectId, repository, host: "github.com" };
+    const preview = yield* service.preview({ ...reference, number: 1 });
+    assert.strictEqual(preview.mergeCommitSha, mergeCommitSha);
+    const unmergedPreview = yield* service.preview({ ...reference, number: 2 });
+    assert.notProperty(unmergedPreview, "mergeCommitSha");
+  }),
+);
+
 it.effect(
   "lists and reads pull requests of every repository a multi-repository project tracks",
   () =>
