@@ -397,6 +397,7 @@ export const make = Effect.gen(function* () {
       serverBrowser: true,
       previewPrivateSignIn: true,
       previewExclusivePrivateSignIn: true,
+      previewManagedProfiles: hostPlatform === "darwin",
       previewHandoffV2: true,
       peerLinks: true,
       threadHandoffBlocked: true,

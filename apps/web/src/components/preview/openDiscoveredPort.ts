@@ -6,17 +6,17 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 
 import { resolveDiscoveredServerUrl } from "~/browser/browserTargetResolver";
-import type { BrowserSettingsReadError, OpenPreviewMutation } from "~/browser/openFileInPreview";
+import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
-import { openPreviewSession } from "./openPreviewSession";
+import { openPreviewSession, type OpenPreviewSessionError } from "./openPreviewSession";
 import { previewRuntimeFor } from "~/browser/previewRuntime";
 
 export async function openDiscoveredPort<E>(input: {
   readonly threadRef: ScopedThreadRef;
   readonly port: DiscoveredLocalServer;
   readonly openPreview: OpenPreviewMutation<E>;
-}): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
+}): Promise<AtomCommandResult<void, E | OpenPreviewSessionError>> {
   const openPanel = startPanelOpen();
   const resolvedUrl =
     previewRuntimeFor(input.threadRef.environmentId) === "server"

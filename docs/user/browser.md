@@ -39,6 +39,16 @@ If Chrome is missing, or the computer is not a Mac, new tabs use the built-in br
 - **Element picker & annotations**: Pick elements or annotate regions on the page to attach them directly into the composer as inline context chips.
 - **Screen recordings**: Record browser interactions directly from the tab toolbar. Configure **Browser recording frame rate**, **Show key presses in recordings**, and **Show mouse presses in recordings** in **Settings → Browser**.
 
+## Managed Chrome profiles
+
+In **Settings → Browser**, find **Managed Chrome** for the Mac that will run your tabs. Enter a unique name and select **Create profile**. The server needs an active desktop session on that Mac and Google Chrome installed in Applications.
+
+Close all tabs using the profile before opening setup or archiving it. Select **Open setup window** and use the visible Chrome window on the Mac to sign in. You can also install the official 1Password extension from the Chrome Web Store. This is optional. **Quit Chrome (⌘Q)** on that Mac to resume streaming. Closing the window alone leaves Chrome running. Restarting the server also leaves the profile reserved until setup quits. The detection indicator only tells you whether the extension is installed. Jones Code keeps this profile separate from personal Chrome and never copies its sign-ins.
+
+Choose the profile explicitly from the Browser menu. Managed Chrome always streams from that Mac, even in the desktop app. Up to two idle profiles stay open to preserve temporary sign-ins. They can expire on eviction or server shutdown. You can rename or archive the profile. Archiving closes the idle browser and hides the profile. Its folder stays on the Mac. Jones Code cannot clear a Managed Chrome profile or make it the default. Agents can use one only when explicitly selected or already open in a thread tab. Agents can request the exact managed name or ID. If an ordinary profile shares the name, the name opens the ordinary profile. Use the ID for Managed Chrome. The terminal browser commands list and open ordinary profiles only. Private sign-in blocks agent access to that tab.
+
+If a Managed Chrome tab stays blank, unlock the Mac and answer any Keychain prompt there, then reload the tab.
+
 ## Agent browser access
 
 Agents can open tabs, navigate, click, type, inspect accessibility snapshots, and take screenshots using T3 Code's `preview_*` tools.

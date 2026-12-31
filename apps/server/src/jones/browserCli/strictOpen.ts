@@ -1,3 +1,4 @@
+import { isManagedProfileId } from "@t3tools/contracts/jones/browserProfiles";
 import { AuthOrchestrationReadScope, AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -33,6 +34,9 @@ const unknown: Failure = {
     "The server may have opened the page. Check t3 browser tabs for this thread before retrying.",
 };
 
+const managedChoice = failed(
+  "Choose Managed Chrome from the browser profile menu. The CLI opens ordinary profiles only.",
+);
 const isUrl = Schema.is(EnvironmentPreviewOpenUrl);
 const isThread = Schema.is(ThreadId);
 
@@ -74,9 +78,13 @@ export const strictOpen = Effect.fn("BrowserCli.open")(function* <E, R, E2, R2>(
     .pipe(
       Effect.timeout("30 seconds"),
       Effect.catchTags({ TimeoutError: () => Effect.succeed(unknown) }),
-      Effect.orElseSucceed(() =>
-        failed(
-          "Could not open the page in this thread. Check t3 browser status and t3 browser profiles.",
+      Effect.catch((error) =>
+        Effect.succeed(
+          error === managedChoice
+            ? managedChoice
+            : failed(
+                "Could not open the page in this thread. Check t3 browser status and t3 browser profiles.",
+              ),
         ),
       ),
     );
@@ -139,9 +147,10 @@ export const openInThread = Effect.fn("BrowserCli.openInThread")(function* (
   const { profiles } = yield* withBrowserClient(flags, true, (client) =>
     client.preview.status({ headers: {}, query: {} }),
   );
+  const byId = profiles.find((p) => p.id === requested);
+  if (!byId && isManagedProfileId(requested)) return yield* Effect.fail(managedChoice);
   const names = profiles.filter((p) => p.name.toLowerCase() === requested.toLowerCase());
-  const profile =
-    profiles.find((p) => p.id === requested) ?? (names.length === 1 ? names[0] : undefined);
+  const profile = byId ?? (names.length === 1 ? names[0] : undefined);
   if (!profile) return yield* Effect.fail(failed("Check the profile ID with t3 browser profiles."));
   return yield* withBrowserClient(flags, false, (client) =>
     client.preview.open({ headers: {}, payload: { ...payload, profileId: profile.id } }),

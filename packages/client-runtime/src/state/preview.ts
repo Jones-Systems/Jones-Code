@@ -102,6 +102,32 @@ export function createPreviewEnvironmentAtoms<R, E>(
       label: "environment-data:preview:clear-profile",
       tag: WS_METHODS.previewClearProfile,
     }),
+    listProfiles: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:preview:listProfiles",
+      tag: WS_METHODS.previewListProfiles,
+    }),
+    createProfile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:createProfile",
+      tag: WS_METHODS.previewCreateProfile,
+    }),
+    renameProfile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:renameProfile",
+      tag: WS_METHODS.previewRenameProfile,
+    }),
+    openManagedProfile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:openManagedProfile",
+      tag: WS_METHODS.previewOpenManagedProfile,
+      scheduler: lifecycleScheduler,
+      concurrency: lifecycleConcurrency,
+    }),
+    archiveProfile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:archiveProfile",
+      tag: WS_METHODS.previewArchiveProfile,
+    }),
+    openProfileSetupWindow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:openProfileSetupWindow",
+      tag: WS_METHODS.previewOpenProfileSetupWindow,
+    }),
     reportProfiles: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:report-profiles",
       tag: WS_METHODS.previewReportProfiles,

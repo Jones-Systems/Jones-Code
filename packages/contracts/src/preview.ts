@@ -1,3 +1,4 @@
+import { PreviewProfileError } from "./jones/browserProfiles.ts";
 import { PreviewTabEngineInfo, PreviewTabStoreClass } from "./jones/browserHandoff.ts";
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -442,6 +443,7 @@ export class PreviewClearProfileError extends Schema.TaggedError<PreviewClearPro
 }
 
 export const PreviewError = Schema.Union([
+  PreviewProfileError,
   PreviewSessionLookupError,
   PreviewInvalidUrlError,
   PreviewControlRequiredError,

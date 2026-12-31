@@ -21,10 +21,15 @@ export const layer = Layer.effect(
       Effect.orElseSucceed(() => false),
     );
     return {
-      create: (options) =>
+      create: (options, profile) =>
         new EngineContexts(options, {
+          profile,
           useInstalledChrome: () => Effect.runPromiseWith(context)(useInstalledChrome),
           find: () => findInstalledChrome(platform),
+          onManagedError: (cause) =>
+            Effect.runForkWith(context)(
+              Effect.logWarning("Managed Chrome profile operation failed.", { cause }),
+            ),
           onMissing: () =>
             Effect.runForkWith(context)(
               Effect.logWarning(

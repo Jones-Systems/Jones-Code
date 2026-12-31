@@ -24,6 +24,11 @@ export async function runCliCommand() {
     await runNativeEffectsRecoveryCommand(process.argv.slice(3));
     return;
   }
+  if (command === "__jones-chrome-watchdog") {
+    const { runChromeWatchdog } = await import("./jones/browserEngine/ChromeProcess.ts");
+    runChromeWatchdog(process.argv.slice(3));
+    return;
+  }
   if (command === "__jones-server-compute") {
     // Never fall through, including when bootstrap validation or native loading rejects the command.
     if (process.env.JONES_SERVER_COMPUTE_COMPILE_CACHE === "1") enableCliCompileCache();

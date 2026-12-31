@@ -153,6 +153,7 @@ const OptionalDpopProofHeaders = Schema.Struct({
 });
 
 export const EnvironmentRequestInvalidReason = Schema.Literals([
+  "managed_chrome_requires_profile_chooser",
   "invalid_scope",
   "scope_not_granted",
   "invalid_command",
@@ -1079,7 +1080,11 @@ class EnvironmentPreviewHttpApi extends HttpApiGroup.make("preview").add(
     headers: OptionalBearerHeaders,
     payload: EnvironmentPreviewOpenRequest,
     success: EnvironmentPreviewOpenResult,
-    error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+    error: [
+      EnvironmentScopeRequiredError,
+      EnvironmentInternalError,
+      EnvironmentRequestInvalidError,
+    ],
   }).middleware(EnvironmentAuthenticatedAuth),
 ) {}
 

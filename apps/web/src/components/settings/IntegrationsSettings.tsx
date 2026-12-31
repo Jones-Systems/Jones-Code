@@ -1,3 +1,4 @@
+import { ServerProfilesSettings } from "~/jones/browserEngine/ServerProfilesSettings";
 import { BrowserEngineSettings } from "~/jones/browserEngine/BrowserEngineSettings";
 import { DecisionSnapshotAccessSettings } from "../../jones/settings/DecisionSnapshotAccessSettings";
 import { DeviceHostUpdates } from "../device/DeviceHostUpdates";
@@ -1693,6 +1694,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
 }
 
 export function BrowserSettingsPanel() {
+  const { connectedEnvironments } = useSettingsScope();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const desktopOnly = !isElectron;
@@ -1704,6 +1706,15 @@ export function BrowserSettingsPanel() {
         <AgentBrowserAccessSetting />
       </SettingsSection>
       <BrowserEngineSettings />
+      {connectedEnvironments.map((environment) =>
+        environment.serverConfig?.environment.capabilities.previewManagedProfiles ? (
+          <ServerProfilesSettings
+            key={environment.environmentId}
+            environmentId={environment.environmentId}
+            host={environment.label}
+          />
+        ) : null,
+      )}
       <SettingsSection id="browser" title={gt`Browsing`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserProfilesSetting disabled={desktopOnly} />

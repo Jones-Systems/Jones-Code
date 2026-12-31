@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -80,5 +81,53 @@ it.effect("opens http(s) pages for preview:operate sessions", () =>
     scopes = ["orchestration:read"];
     expect(yield* status({ threadId: "thread-1", url })).toBe(403);
     expect(opened).toHaveLength(1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("returns a safe chooser instruction for managed IDs on the legacy open route", () =>
+  Effect.gen(function* () {
+    const routes = HttpApiBuilder.layer(PreviewTestApi).pipe(
+      Layer.provide(PreviewHttp.layer),
+      Layer.provide(
+        Layer.succeed(ThreadBrowser.ThreadBrowser, {
+          open: () => Effect.fail(new PreviewProfileError({ message: "server detail" })),
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
+          Effect.provideService(effect, EnvironmentAuthenticatedPrincipal, {
+            sessionId: AuthSessionId.make("cli-session"),
+            subject: "cli",
+            method: "bearer-access-token",
+            scopes: new Set<AuthEnvironmentScope>(["preview:operate"]),
+          }),
+        ),
+      ),
+      Layer.provide(HttpPlatform.layer),
+      Layer.provide(Etag.layerWeak),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request("http://localhost/api/preview/open", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            threadId: "thread-1",
+            url: "https://example.test/",
+            profileId: "managed-00000000-0000-4000-a000-000000000001",
+          }),
+        }),
+      ),
+    );
+    expect(response.status).toBe(400);
+    const body = yield* Effect.promise(() => response.json());
+    expect(body).toMatchObject({
+      code: "invalid_request",
+      reason: "managed_chrome_requires_profile_chooser",
+    });
+    expect(JSON.stringify(body)).not.toContain("server detail");
   }).pipe(Effect.scoped),
 );

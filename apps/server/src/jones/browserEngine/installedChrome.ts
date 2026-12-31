@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Launch adapter used by the Promise-based browser pool.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -45,23 +46,27 @@ export const findInstalledChrome = async (
   return null;
 };
 
-const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+const launchManagerName = () =>
+  new Promise<string>((resolve) => {
+    NodeChildProcess.execFile(
+      "/bin/launchctl",
+      ["managername"],
+      { timeout: 1500, maxBuffer: 1024 },
+      (error, stdout) => resolve(error ? "" : stdout.trim()),
+    );
+  });
 
-/**
- * Unlike the headless shell, Chrome with isolated tabs outlives a server that is killed. The
- * watcher asks it to quit then. It holds none of Chrome's pipes, which would stall a normal close.
- */
-export const watchdogScript = (executable: string, serverPid: number) => `#!/bin/sh
-chrome=$$
-(
-  while kill -0 ${serverPid} 2>/dev/null; do
-    kill -0 "$chrome" 2>/dev/null || exit 0
-    sleep 2
-  done
-  kill -TERM "$chrome" 2>/dev/null
-) </dev/null >/dev/null 2>&1 3>&- 4>&- &
-exec ${quote(executable)} "$@"
-`;
+// A background login may have Chrome installed but no desktop for the setup window.
+export const findManagedChrome = async (
+  platform: NodeJS.Platform,
+  managerName = launchManagerName,
+  find = findInstalledChrome,
+) => {
+  if (platform !== "darwin" || (await managerName().catch(() => "")) !== "Aqua") return null;
+  return find(platform, ["/Applications/Google Chrome.app"]);
+};
+
+export { installedWatchdog as watchdogScript } from "./ChromeProcess.ts";
 
 const nativeBrands = new Map<string, ReadonlyArray<Brand>>();
 
@@ -165,11 +170,35 @@ export const installedChromeLaunch = (
   env: { ...options.env, BREAKPAD_DUMP_LOCATION: crashDir } as Record<string, string>,
 });
 
+export const managedChromeLaunch = (
+  options: LaunchOptions,
+  chrome: InstalledChrome,
+  crashDir: string,
+) => {
+  const launch = installedChromeLaunch(options, chrome, crashDir);
+  return {
+    ...launch,
+    headless: false,
+    timeout: 15_000,
+    args: [...launch.args, "--headless=new"],
+    ignoreDefaultArgs: [
+      ...new Set([
+        ...launch.ignoreDefaultArgs,
+        "--enable-automation",
+        "--disable-extensions",
+        "--use-mock-keychain",
+        "--password-store=basic",
+      ]),
+    ],
+  };
+};
+
 export const installedChromeType = (
   find: () => Promise<InstalledChrome>,
   crashDir: string,
   chromium: () => LaunchType = () =>
     (requirePlaywright("playwright-core") as typeof import("playwright-core")).chromium,
+  persistentLaunch = installedChromeLaunch,
 ): LaunchType => {
   const learn = async <A extends Browser | BrowserContext>(version: string, launched: A) => {
     await learnBrands(version, () => launched.newPage()).catch(() => undefined);
@@ -188,7 +217,7 @@ export const installedChromeType = (
       const chrome = await find();
       const context = await chromium().launchPersistentContext(directory, {
         ...options,
-        ...installedChromeLaunch(options, chrome, crashDir),
+        ...persistentLaunch(options, chrome, crashDir),
       });
       return learn(chrome.version, context);
     },

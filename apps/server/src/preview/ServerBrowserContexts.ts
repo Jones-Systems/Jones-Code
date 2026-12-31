@@ -246,6 +246,7 @@ export const pagePainting = async (page: Page) => {
 export class ServerBrowserContexts {
   private readonly options: Options;
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
+  private readonly failedStarts = new Map<string, BrowserContext>();
   private readonly clearing = new Map<string, Promise<void>>();
   private browser: Promise<Browser> | undefined;
   private closing: Promise<void> | undefined;
@@ -360,22 +361,30 @@ export class ServerBrowserContexts {
     if (cached) return cached;
     const cleared = this.clearing.get(key)?.catch(Function.constVoid) ?? Promise.resolve();
     const pending = cleared
-      .then(() => {
+      .then(async () => {
+        const failed = this.failedStarts.get(key);
+        if (failed) await failed.close();
         if (this.closing) throw new Error("The preview browser is closed.");
         return this.createContext(profileId, isolationKey);
       })
       .then(async (context) => {
         context.on("close", () => {
           if (this.contexts.get(key) === pending) this.contexts.delete(key);
+          if (this.failedStarts.get(key) === context) this.failedStarts.delete(key);
           this.options.onContextClose?.(context);
         });
         for (const page of context.pages()) await page.close().catch(Function.constVoid);
-        if (this.closing) {
+        try {
+          if (this.closing) throw new Error("The preview browser is closed.");
+          await context.addInitScript(PASSKEYS_SCRIPT);
+          return context;
+        } catch (cause) {
+          // Never serve a partial context. If close fails, keep its handle
+          // until the close event so a retry, clear or shutdown can close it.
+          this.failedStarts.set(key, context);
           await context.close().catch(Function.constVoid);
-          throw new Error("The preview browser is closed.");
+          throw cause;
         }
-        await context.addInitScript(PASSKEYS_SCRIPT);
-        return context;
       });
     this.contexts.set(key, pending);
     void pending.catch(() => {
@@ -449,6 +458,7 @@ export class ServerBrowserContexts {
         const context = await pending.catch(() => undefined);
         await context?.close();
       }
+      await this.failedStarts.get(key)?.close();
       await this.fs().rm(this.profileDirectory(profileId), { recursive: true, force: true });
     })();
     this.clearing.set(key, clearing);
@@ -470,6 +480,7 @@ export class ServerBrowserContexts {
       ...this.clearing.values(),
       ...[...this.contexts.values()].map(async (pending) => (await pending).close()),
     ]);
+    await Promise.allSettled([...this.failedStarts.values()].map((context) => context.close()));
     const browser = await this.browser?.catch(() => undefined);
     await browser?.close().catch(Function.constVoid);
     this.contexts.clear();

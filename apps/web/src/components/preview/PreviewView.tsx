@@ -80,6 +80,7 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { PreviewAnnotationSpeech } from "./PreviewAnnotationSpeech";
 import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
+import { useBrowserProfiles } from "~/jones/browserEngine/serverProfiles";
 import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
@@ -302,6 +303,11 @@ export function PreviewView({
     setServerAspectRatio(serverLockedAspectRatio);
   }
   const browserDefaults = useBrowserDefaults();
+  const { profiles, refresh } = useBrowserProfiles(
+    threadRef.environmentId,
+    browserDefaults.profiles,
+  );
+  const managed = snapshot?.storeClass === "managed-chrome";
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
   const identity = snapshot ? browserIdentity(snapshot, browserDefaults.profiles, messages) : null;
@@ -526,13 +532,15 @@ export function PreviewView({
   const privateSignIn = usePrivateSignIn(threadRef, snapshot, () =>
     serverSurfaceRef.current?.endPrivateSignIn(),
   );
-  const moveTarget = alternatePreviewRuntime(
-    threadRef.environmentId,
-    primaryEnvironmentId,
-    serverBrowser,
-    desktopLoadsLoopback,
-    snapshot,
-  );
+  const moveTarget = managed
+    ? null
+    : alternatePreviewRuntime(
+        threadRef.environmentId,
+        primaryEnvironmentId,
+        serverBrowser,
+        desktopLoadsLoopback,
+        snapshot,
+      );
   const moveLabel =
     moveTarget === "server"
       ? gt`Open on ${{ host: serverBrowserName }}`
@@ -1094,6 +1102,7 @@ export function PreviewView({
                 (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
               }
               actions={moreMenuActions}
+              managed={managed}
               protectedActionReason={
                 control?.controller === "agent" || controller === "agent"
                   ? gt`Take control before changing the agent's page.`
@@ -1139,7 +1148,8 @@ export function PreviewView({
           canClose={canClose}
           busy={privateSignIn?.busy}
           profileHost={serverBrowser ? serverBrowserName : host}
-          profiles={browserDefaults.profiles.filter((profile) => profile.id !== activeProfileId)}
+          onRefreshProfiles={refresh}
+          profiles={profiles.filter((profile) => profile.id !== activeProfileId)}
           onOpenProfile={(id) => void openCopy(serverBrowser ? "server" : "desktop", id)}
           move={moveTarget ? { label: moveLabel, open: openOnOtherHost } : undefined}
           fit={

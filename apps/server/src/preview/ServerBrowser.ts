@@ -65,6 +65,12 @@ import {
   type PreviewAutomationWaitForInput,
 } from "@t3tools/contracts/previewAutomation";
 import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope";
+import {
+  PreviewProfileError,
+  type ServerBrowserProfile,
+} from "@t3tools/contracts/jones/browserProfiles";
+import * as ProfileCatalog from "../jones/browserProfiles/ProfileCatalog.ts";
+import type { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
@@ -143,6 +149,10 @@ type ServerBrowserContextsLike = Pick<
   ServerBrowserContexts,
   "contextFor" | "scratchPage" | "connectDesktopPage" | "clearProfile" | "close"
 > & {
+  readonly managed?: Pick<
+    ManagedChrome,
+    "setupOpen" | "setup" | "reserve" | "available" | "inUse" | "ownsStream" | "closeIdle"
+  >;
   /** Names the browser that holds a context, for people. */
   readonly engineLabel?: (context: BrowserContext) => string | undefined;
   readonly engineInfo?: (context: BrowserContext) => PreviewTabEngineInfo | undefined;
@@ -159,6 +169,7 @@ type ServerBrowserContextsLike = Pick<
 interface ServerBrowserContextsFactory {
   readonly create: (
     options: ConstructorParameters<typeof ServerBrowserContexts>[0],
+    profile: (id: string) => ServerBrowserProfile | undefined,
   ) => ServerBrowserContextsLike;
   readonly grantPreviewPermissions: typeof grantPreviewPermissions;
   readonly presentAsChrome: typeof presentAsChrome;
@@ -376,7 +387,7 @@ export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effe
 
 export class ServerBrowser extends Context.Service<
   ServerBrowser,
-  {
+  ProfileCatalog.ProfileCatalog["rpc"] & {
     readonly attachViewer: (input: {
       readonly threadId: string;
       readonly tabId: string;
@@ -983,7 +994,33 @@ const make = Effect.gen(function* () {
   let viewerResizeOrder = 0;
 
   const contextsProvider = yield* ServerBrowserContextsProvider;
-  const contexts = contextsProvider.create({
+  const catalog: ProfileCatalog.ProfileCatalog = yield* ProfileCatalog.make(config.stateDir, {
+    available: async () => contexts.managed?.available() ?? false,
+    ownsStream: (id) => contexts.managed?.ownsStream(id) === true,
+    closeIdle: async (id) => contexts.managed?.closeIdle(id),
+    inUse: (id) =>
+      manager
+        .profileInUse(id)
+        .pipe(
+          Effect.map(
+            (open) =>
+              open ||
+              !!contexts.managed?.inUse(id) ||
+              [...tabs.values()].some(
+                (tab) => !tab.desktop && tab.profileId === id && !tab.closing,
+              ),
+          ),
+        ),
+    setupOpen: (id) => contexts.managed?.setupOpen(id) === true,
+    setup: async (profile) => {
+      if (hasPrivateTab(profile.id))
+        throw new PreviewProfileError({ message: "End private sign-in before opening setup." });
+      if (!contexts.managed)
+        throw new PreviewProfileError({ message: "Managed Chrome is unavailable." });
+      return contexts.managed.setup(profile);
+    },
+  });
+  const contextOptions: ConstructorParameters<typeof ServerBrowserContexts>[0] = {
     profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
     idleBrowserMs: 5 * 60_000,
     executable: () => runPromise(previewBrowser.executable),
@@ -1015,7 +1052,8 @@ const make = Effect.gen(function* () {
         if (tab.page.context() === context) dropTab(tab, true);
       }
     },
-  });
+  };
+  const contexts: ServerBrowserContextsLike = contextsProvider.create(contextOptions, catalog.find);
 
   // Playwright cannot reload a crashed page, so a fresh page takes over its tab.
   const reopenCrashedTab = async (tab: ServerTab) => {
@@ -1644,10 +1682,33 @@ const make = Effect.gen(function* () {
     }
   };
 
+  // An opened event can wait behind another launch until after its tab has closed.
+  // Reserve under the archive lock, then release the lock before starting Chrome.
+  const reserveManagedTab = (snapshot: PreviewSessionSnapshot, id: string) =>
+    runPromise(
+      catalog.withTab(
+        id,
+        Effect.gen(function* () {
+          const { threadId, tabId } = snapshot;
+          const { sessions } = yield* manager.list({ threadId: ThreadId.make(threadId) });
+          if (
+            closedPendingTabs.has(tabKey(threadId, tabId)) ||
+            !sessions.some((tab) => tab.tabId === tabId && tab.profileId === id)
+          )
+            return yield* new ServerBrowserTabNotFoundError({ threadId, tabId });
+          return contexts.managed?.reserve(id);
+        }),
+      ),
+    );
+
   const createTab = async (
     snapshot: PreviewSessionSnapshot,
     crashRetry?: ServerTab["crashRetry"],
   ): Promise<ServerTab> => {
+    const release =
+      snapshot.storeClass === "managed-chrome" && snapshot.profileId
+        ? await reserveManagedTab(snapshot, snapshot.profileId)
+        : undefined;
     const opened: Array<() => Promise<void>> = [];
     try {
       return await setUpTab(snapshot, opened, crashRetry);
@@ -1655,6 +1716,8 @@ const make = Effect.gen(function* () {
       // An unpublished tab is in no list, so nothing else would ever close it.
       for (const close of opened.reverse()) await close().catch(Function.constVoid);
       throw cause;
+    } finally {
+      release?.();
     }
   };
 
@@ -1708,6 +1771,10 @@ const make = Effect.gen(function* () {
           label: contexts.engineLabel?.(context) ?? "Built-in browser",
         });
     const storeClass = desktop ? ("desktop" as const) : engine.kind;
+    const managedProfileName = () =>
+      snapshot.storeClass === "managed-chrome" && snapshot.profileId
+        ? catalog.find(snapshot.profileId)?.name
+        : undefined;
     const profileName =
       findBrowserProfile(
         reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES,
@@ -1725,7 +1792,7 @@ const make = Effect.gen(function* () {
           engineLabel: engine.label,
           engine,
           storeClass,
-          profileName,
+          profileName: managedProfileName() ?? profileName,
         })
         .pipe(Effect.ignore),
     );
@@ -1752,7 +1819,9 @@ const make = Effect.gen(function* () {
       droppedInputs: 0,
       engine,
       storeClass,
-      profileName,
+      get profileName() {
+        return managedProfileName() ?? profileName;
+      },
       automationViewport:
         fixedViewportSize(snapshot.viewport ?? FILL_PREVIEW_VIEWPORT) ?? UNATTACHED_FILL_VIEWPORT,
       threadId: ThreadId.make(snapshot.threadId),
@@ -1781,7 +1850,9 @@ const make = Effect.gen(function* () {
       isolatedContext,
       releaseContext,
       desktop: desktop === null ? null : { close: desktop.close },
-      desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
+      desktopMissed:
+        adopted?.desktopMissed ??
+        (desktopChannel.available && desktop === null && snapshot.storeClass !== "managed-chrome"),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId ?? snapshot.openerTabId,
       downloads: [],
@@ -2571,6 +2642,7 @@ const make = Effect.gen(function* () {
 
   const unavailable = Schema.is(
     Schema.Union([
+      PreviewProfileError,
       PreviewBrowser.PreviewBrowserInstallError,
       PreviewBrowser.PreviewBrowserInstallingError,
       PreviewBrowser.PreviewBrowserUnsupportedError,
@@ -2681,15 +2753,23 @@ const make = Effect.gen(function* () {
       }),
       () =>
         manager
-          .open({
-            ...input,
-            beforePublish: (snapshot) => {
-              pendingTabs.delete(key);
-              key = tabKey(snapshot.threadId, snapshot.tabId);
-              pendingTabs.set(key, reservation);
-              input.beforePublish?.(snapshot);
+          .open(
+            {
+              ...input,
+              beforePublish: (snapshot) => {
+                pendingTabs.delete(key);
+                key = tabKey(snapshot.threadId, snapshot.tabId);
+                pendingTabs.set(key, reservation);
+                input.beforePublish?.(snapshot);
+              },
             },
-          })
+            undefined,
+            (input.automationOwner || input.openerTabId) &&
+              input.profileId &&
+              catalog.find(input.profileId)
+              ? "managed"
+              : undefined,
+          )
           .pipe(
             Effect.flatMap((snapshot) =>
               Effect.tryPromise({
@@ -2780,7 +2860,9 @@ const make = Effect.gen(function* () {
         : ("unclaimed" as const);
 
   const resolveReportedProfiles = (input: PreviewReportProfilesInput) => {
-    const profiles = resolveBrowserProfiles(input.profiles);
+    const profiles = resolveBrowserProfiles(
+      input.profiles.filter((profile) => !catalog.find(profile.id)),
+    );
     return {
       profiles,
       defaultProfileId:
@@ -2908,14 +2990,30 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const resolveOpenProfile = (requested: string | undefined): string | undefined => {
+  const agentProfileStatus = () => {
+    const ordinary = profileStatus();
+    return {
+      ...ordinary,
+      profiles: [...ordinary.profiles, ...catalog.active().map(({ id, name }) => ({ id, name }))],
+    };
+  };
+
+  const resolveOpenProfile = (
+    requested: string | undefined,
+    source: "agent" | "cli",
+  ): string | undefined => {
     if (requested === undefined) return reportedProfiles?.defaultProfileId;
     const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
     const wanted = requested.toLowerCase();
     const match =
       findBrowserProfile(profiles, requested) ??
+      (source === "agent" ? catalog.find(requested) : undefined) ??
       profiles.find((profile) => profile.name.toLowerCase() === wanted);
     if (match) return match.id;
+    if (source === "agent") {
+      const matches = catalog.active().filter((profile) => profile.name === requested);
+      if (matches.length === 1) return matches[0]!.id;
+    }
     throw new ServerBrowserPage.ServerBrowserOperationError({
       tag: "PreviewAutomationUnknownProfileError",
       message: `No browser profile is named "${requested}". Use one of: ${profiles
@@ -3021,7 +3119,7 @@ const make = Effect.gen(function* () {
         url: null,
         title: null,
         loading: false,
-        ...profileStatus(),
+        ...agentProfileStatus(),
         tabs: threadId ? listThreadTabs(threadId, agentSessionId) : [],
       };
     }
@@ -3116,7 +3214,7 @@ const make = Effect.gen(function* () {
       viewportSetting: tab.setting,
       ...(viewport ? { viewport } : {}),
       tabs: threadTabs(visible),
-      ...profileStatus(),
+      ...agentProfileStatus(),
       downloads: [
         ...tab.downloads.flatMap(({ private: isPrivate, ...download }) =>
           isPrivate ? [] : [{ ...download, state: "complete" as const }],
@@ -3764,7 +3862,7 @@ const make = Effect.gen(function* () {
         const open = input as PreviewAutomationOpenInput;
         const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
         const reuse = open.reuseExistingTab ?? true;
-        const profileId = resolveOpenProfile(open.profileId);
+        const profileId = resolveOpenProfile(open.profileId, "agent");
         // A deliberate pick must survive ownership and profile checks or fail on that exact tab.
         const matches =
           reuse && !targeted
@@ -3772,7 +3870,9 @@ const make = Effect.gen(function* () {
                 (tab) =>
                   tab.threadId === request.threadId &&
                   tab.control.agentId === request.agentSessionId &&
-                  (open.profileId === undefined || tab.profileId === profileId) &&
+                  (open.profileId === undefined
+                    ? tab.storeClass !== "managed-chrome"
+                    : tab.profileId === profileId) &&
                   tab.control.isOpen,
               )
             : [];
@@ -4408,6 +4508,8 @@ const make = Effect.gen(function* () {
             await applyRendering(tab, event.snapshot);
             if (!tab.control.isOpen) return;
             const request = event.request;
+            if (request?.clear && tab.storeClass === "managed-chrome")
+              throw new PreviewControlRequiredError({ tabId: tab.tabId });
             if (request?.clear === "cookies") await tab.cdp.send("Network.clearBrowserCookies");
             if (request?.clear === "cache") await tab.cdp.send("Network.clearBrowserCache");
             if (request?.hardReload) {
@@ -5515,6 +5617,8 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
   yield* manager.registerRuntime({
+    managedProfileName: (id) => catalog.find(id)?.name,
+    withManagedProfile: catalog.withTab,
     privateOwner: privacy.owner,
     privateEpoch: privacy.epoch,
     inheritPrivacy: (snapshot) => {
@@ -5534,8 +5638,13 @@ const make = Effect.gen(function* () {
           ),
     reload,
     open: Effect.fn("ServerBrowser.openForThread")(function* ({ threadId, url, profileId }) {
+      if (profileId && catalog.find(profileId))
+        return yield* new PreviewProfileError({
+          message:
+            "Choose Managed Chrome from the browser profile menu. The CLI opens ordinary profiles only.",
+        });
       const resolved = yield* Effect.try({
-        try: () => resolveOpenProfile(profileId) ?? DEFAULT_BROWSER_PROFILE_ID,
+        try: () => resolveOpenProfile(profileId, "cli") ?? DEFAULT_BROWSER_PROFILE_ID,
         catch: launchFailure,
       });
       const tab = yield* openTab({
@@ -5562,7 +5671,10 @@ const make = Effect.gen(function* () {
       defaultProfileId: DEFAULT_BROWSER_PROFILE_ID,
       ...profileStatus(),
       tabs: [...tabs.values()]
-        .filter((tab) => tab.control.isOpen && tab.threadId === threadId)
+        .filter(
+          (tab) =>
+            tab.control.isOpen && tab.threadId === threadId && tab.storeClass !== "managed-chrome",
+        )
         .map((tab) => {
           const privateSignIn = privacy.isPrivate(tabKey(tab.threadId, tab.tabId));
           return {
@@ -5624,6 +5736,8 @@ const make = Effect.gen(function* () {
   const clearProfile = (profileId: string) =>
     Effect.tryPromise({
       try: async () => {
+        if (catalog.find(profileId))
+          throw new Error("Managed Chrome data can only be cleared in its setup window.");
         if (hasPrivateTab(profileId))
           throw new Error("End private sign-in before clearing this profile.");
         await contexts.clearProfile(profileId);
@@ -5667,6 +5781,12 @@ const make = Effect.gen(function* () {
 
   return ServerBrowser.of({
     attachViewer,
+    ...catalog.rpc,
+    renameProfile: Effect.fn("ServerBrowser.renameProfile")((input) =>
+      catalog.rpc
+        .renameProfile(input)
+        .pipe(Effect.tap(() => manager.announceProfile(input.profileId))),
+    ),
     setPrivateSignIn,
     clearProfile,
     profileReporter,

@@ -1,3 +1,4 @@
+import { isPreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import { useMessages, msg } from "gt-react";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -149,7 +150,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       const error = squashAtomCommandFailure(result);
-      if (isBrowserSettingsReadError(error)) {
+      if (isBrowserSettingsReadError(error) || isPreviewProfileError(error)) {
         toastManager.add(
           stackedThreadToast({
             type: "error",

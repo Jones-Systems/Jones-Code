@@ -94,6 +94,43 @@ it("warns about other viewers until the server confirms exclusive sign-in", () =
   expect(warning()).toBe("");
 });
 
+it("updates the open tab menu when a session event renames the same profile", () => {
+  const root = createRoot(document.createElement("div"));
+  const renderTab = (profileName: string) => {
+    act(() =>
+      root.render(
+        <BrowserTabMenu
+          environmentId={EnvironmentId.make("env")}
+          tab={{
+            threadId: "thread",
+            tabId: "tab",
+            profileId: "managed-00000000-0000-4000-a000-000000000001",
+            storeClass: "managed-chrome",
+            profileName,
+            runtime: "server",
+            navStatus: { _tag: "Idle" },
+            canGoBack: false,
+            canGoForward: false,
+            updatedAt: "2026-07-13T00:00:00.000Z",
+          }}
+          streaming
+          control={null}
+          onTakeControl={() => {}}
+        />,
+      ),
+    );
+    return show.mock.calls
+      .at(-1)![0]
+      .actions.find((action: { id: string }) => action.id === "identity")?.title;
+  };
+  try {
+    expect(renderTab("Work")).toBe("Work");
+    expect(renderTab("Home")).toBe("Home");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it("offers private sign-in actions only to the owner or a permitted claimant", () => {
   const end = vi.fn(),
     claim = vi.fn();

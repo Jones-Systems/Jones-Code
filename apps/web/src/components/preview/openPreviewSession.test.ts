@@ -1,3 +1,8 @@
+import * as commands from "@t3tools/client-runtime/state/runtime";
+import { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentServerConfigsAtom } from "~/state/server";
+import { previewEnvironment } from "~/state/preview";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -65,6 +70,81 @@ afterEach(() => {
 });
 
 describe("openPreviewSession", () => {
+  it("refreshes the chooser when setup opened after a managed profile was listed", async () => {
+    const { environmentId } = threadRef;
+    const configs = new Map([
+      [environmentId, { environment: { capabilities: { previewManagedProfiles: true } } }],
+    ]);
+    const get = appAtomRegistry.get.bind(appAtomRegistry);
+    vi.spyOn(appAtomRegistry, "get").mockImplementation(((atom: Parameters<typeof get>[0]) =>
+      atom === environmentServerConfigsAtom ? configs : get(atom)) as typeof get);
+    const refresh = vi.spyOn(appAtomRegistry, "refresh").mockImplementation(() => {});
+    const busy = new PreviewProfileError({ message: "Quit Chrome before opening this profile." });
+    const send = vi
+      .spyOn(commands, "runAtomCommand")
+      .mockResolvedValue(AsyncResult.failure(Cause.fail(busy)));
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    const openPreview = vi.fn();
+    const result = await openPreviewSession({
+      threadRef,
+      runtime: "desktop",
+      profileId,
+      openPreview,
+    });
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      appAtomRegistry,
+      previewEnvironment.openManagedProfile,
+      { environmentId, input: expect.objectContaining({ profileId, runtime: "server" }) },
+      { reportFailure: false },
+    );
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") expect(Cause.squash(result.cause)).toBe(busy);
+    expect(refresh).toHaveBeenCalledWith(
+      previewEnvironment.listProfiles({ environmentId, input: {} }),
+    );
+    expect(readThreadPreviewState(threadRef).sessions).toEqual({});
+  });
+
+  it("opens a stored ordinary profile even when its ID looks like a managed UUID", async () => {
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserDefaultProfileId: profileId,
+      browserProfiles: [{ id: profileId, name: "Legacy", kind: "persistent" }],
+    });
+    const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+    await openPreviewSession({ threadRef, openPreview });
+    await openPreviewSession({ threadRef, openPreview, profileId });
+    expect(openPreview).toHaveBeenCalledTimes(2);
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ profileId }) }),
+    );
+  });
+
+  it("never sends a saved Managed Chrome choice to a previous server's desktop or legacy open", async () => {
+    const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    const result = await openPreviewSession({ threadRef, profileId, openPreview });
+    expect(result._tag).toBe("Failure");
+    expect(openPreview).not.toHaveBeenCalled();
+    await openPreviewSession({ threadRef, profileId: "work", openPreview });
+    expect(openPreview).toHaveBeenCalledOnce();
+  });
+
+  it("duplicates a known ordinary tab from another client despite its managed-looking ID", async () => {
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    const source = { ...snapshot, runtime: "server", storeClass: "built-in", profileId } as const;
+    const openPreview = vi.fn(async () => AsyncResult.success({ ...source, tabId: "duplicate" }));
+    const result = await addBrowserSurface({ threadRef, openPreview, duplicateFrom: source });
+    expect(result._tag).toBe("Success");
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ runtime: "server", profileId }),
+      }),
+    );
+  });
+
   it("duplicates a browser beside its source using its URL, profile, viewport and runtime", async () => {
     const source: PreviewSessionSnapshot = {
       ...snapshot,

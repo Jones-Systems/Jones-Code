@@ -18,6 +18,7 @@ import {
 import { BrowserProfileMenuItems, type ProfileMenuProps } from "./BrowserProfileMenuItems";
 
 export interface BrowserIdentityProps extends ProfileMenuProps {
+  readonly onRefreshProfiles?: (() => void) | undefined;
   readonly profileHost?: string;
   readonly machine: EnvironmentMachineKind;
   readonly profile: string;
@@ -32,7 +33,11 @@ export function BrowserIdentityMenu(props: BrowserIdentityProps) {
   const gt = useGT();
   const title = [host, engine, profile].join(" · ");
   return (
-    <Menu>
+    <Menu
+      onOpenChange={(open) => {
+        if (open) props.onRefreshProfiles?.();
+      }}
+    >
       <MenuTrigger
         aria-label={title}
         render={<Button type="button" size="xs" variant="ghost" />}
