@@ -2,6 +2,7 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  type DragStartEvent,
   PointerSensor,
   useSensor,
   useSensors,
@@ -21,6 +22,8 @@ import { personalStatusFilterColors } from "../workstreams/PersonalSidebarGroupH
 import type { ProfileMark, ProfileMarks } from "./filter";
 import { showProfileFailure } from "./notices";
 import { profileCircleStyle, profileColors, profileInitial } from "./presentation";
+import { ProfileDragGhost } from "./ProfileDragGhost";
+import { startProfileDrag } from "./profileDrag";
 import { ProfileGlyph } from "./ProfileGlyph";
 import { ProfileSwitchMotion } from "./ProfileSwitchMotion";
 import {
@@ -48,6 +51,10 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   } | null>(null);
   const [menu, setMenu] = useState<{ readonly id: string; readonly anchor: Element } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const endDrag = useRef<ReturnType<typeof startProfileDrag> | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Releases the window pointer listeners if the sidebar closes during a drag.
+  useEffect(() => () => void endDrag.current?.(false), []);
   if (!supported || (profiles.length === 0 && !canEdit)) return null;
 
   const marks = JSON.parse(marksKey) as ProfileMarks;
@@ -61,7 +68,18 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
     if (!result.ok)
       showProfileFailure(gt`${{ name: menuProfile.name }} was not moved`, result.reason);
   };
+  const finishDrag = (drop: boolean) => {
+    const carried = endDrag.current?.(drop) ?? false;
+    endDrag.current = null;
+    return carried;
+  };
+  const lift = ({ active }: DragStartEvent) => {
+    finishDrag(false);
+    if (rowRef.current) endDrag.current = startProfileDrag(String(active.id), rowRef.current);
+  };
   const drop = async ({ active, over }: DragEndEvent) => {
+    // Released off the row, the circle opened in a pop-out pane or went nowhere.
+    if (finishDrag(true)) return;
     if (!canEdit || !over || active.id === over.id) return;
     const profile = profiles.find((item) => item.id === active.id);
     const index = profiles.findIndex((item) => item.id === over.id);
@@ -82,7 +100,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   };
 
   return (
-    <div className="flex items-center gap-1.5 px-2 pt-1" data-sidebar-profile-bar>
+    <div ref={rowRef} className="flex items-center gap-1.5 px-2 pt-1" data-sidebar-profile-bar>
       <div
         role="group"
         aria-label={gt`Sidebar profiles`}
@@ -102,6 +120,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
           sensors={sensors}
           collisionDetection={closestCenter}
           modifiers={DRAG_MODIFIERS}
+          onDragStart={lift}
+          onDragCancel={() => void finishDrag(false)}
           onDragEnd={(event) => void drop(event)}
         >
           <SortableContext
@@ -112,7 +132,6 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
               <SortableProfile
                 key={profile.id}
                 id={profile.id}
-                disabled={!canEdit || profiles.length < 2}
               >
                 <ProfileCircle
                   label={profile.name}
@@ -193,6 +212,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
           />
         </Suspense>
       ) : null}
+      <ProfileDragGhost profiles={profiles} colors={colors} />
       <ProfileSwitchMotion
         name={active?.name ?? gt`All`}
         color={active ? colors.get(active.id)! : null}
@@ -203,17 +223,12 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
 
 function SortableProfile({
   id,
-  disabled,
   children,
 }: {
   readonly id: string;
-  readonly disabled: boolean;
   readonly children: ReactNode;
 }) {
-  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id,
-    disabled,
-  });
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
   return (
     <div
       ref={setNodeRef}

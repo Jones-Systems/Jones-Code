@@ -66,6 +66,17 @@ to use them there. Saving an icon requires a connected, writable environment tha
 Renaming or recoloring a profile on an older environment keeps its saved icon. The mobile app does
 not show profiles.
 
+## Open a profile beside your chat
+
+In Focus Mode, drag a profile's circle onto a gutter to open a panel for that
+profile. The panel lists the profile's loose threads and Workstreams next to a live chat. Selecting a
+thread there changes only the panel. Your main chat and the sidebar's selected profile stay put.
+
+- Drop a profile on an open panel to replace what it shows, or use the profile button at the top.
+- Drag the circle within its row to reorder profiles. Releasing it anywhere else changes nothing.
+- A thread opens in one place at a time. If the main chat or the other gutter shows it, pick another
+  thread in the panel.
+
 ## Manage profiles from the CLI or an agent
 
 Use `t3 profile` on a running server. Add `--json` for scripts. Each command targets one

@@ -125,8 +125,8 @@ checks the label and click without sending a turn.
 
 ### Thread controls in Focus Mode gutters
 
-Open a thread from its pop-out menu or the command palette, or drag a thread
-or Workstream into a gutter. In a live pane, click the title to reveal the
+Open a thread from its pop-out menu or the command palette, or drag a thread,
+Workstream or sidebar profile circle into a gutter. In a live pane, click the title to reveal the
 thread in the sidebar, double-click to rename it, or use the chevron for
 thread actions. The project button starts a thread in that project. Details,
 the terminal drawer and the right panel belong to the displayed thread.

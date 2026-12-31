@@ -6,13 +6,17 @@ import {
   closePopoutSlot,
   EMPTY_POPOUT_SLOTS,
   isSameThread,
+  openProfileInSlot,
   openThreadInSlot,
   openWorkstreamInSlot,
   popoutSlotThreadRef,
   popoutSlotWorkstreamId,
+  profileSlot,
   resolvePopoutSlotPresence,
   sanitizePopoutSlots,
+  selectProfileThread,
   selectWorkstreamThread,
+  setProfileSidebarOpen,
   setWorkstreamSidebarOpen,
   slotHoldingThread,
   slotHoldingWorkstream,
@@ -429,5 +433,50 @@ describe("resolvePopoutSlotPresence", () => {
   it("is always live for a Workstream, even while the main chat shows the thread it picked", () => {
     expect(resolvePopoutSlotPresence(workstreamSlot("ws-1", a), a)).toBe("live");
     expect(resolvePopoutSlotPresence(workstreamSlot("ws-1"), null)).toBe("live");
+  });
+});
+
+describe("profile slots", () => {
+  it("trades places with the other gutter and keeps what each remembered", () => {
+    const work = { ...profileSlot("work", a), sidebarOpen: false };
+    const slots: PopoutSlots = { left: work, right: workstreamSlot("ws", b) };
+    expect(openProfileInSlot(slots, "right", "work")).toEqual({
+      left: workstreamSlot("ws", b),
+      right: work,
+    });
+    expect(openProfileInSlot(slots, "left", "work")).toBe(slots);
+  });
+
+  it("does not mistake a Workstream for the profile with the same ID", () => {
+    const slots = openWorkstreamInSlot(EMPTY_POPOUT_SLOTS, "left", "same");
+    expect(selectProfileThread(slots, "left", "same", a)).toBe(slots);
+    expect(setProfileSidebarOpen(slots, "left", "same", false)).toBe(slots);
+    expect(openProfileInSlot(slots, "right", "same")).toEqual({
+      left: workstreamSlot("same"),
+      right: profileSlot("same"),
+    });
+  });
+
+  it("remembers the picked thread and sidebar only while the slot holds that profile", () => {
+    const slots = openProfileInSlot(EMPTY_POPOUT_SLOTS, "left", "work");
+    const picked = selectProfileThread(slots, "left", "work", a);
+    expect(picked.left).toEqual(profileSlot("work", a));
+    expect(selectProfileThread(picked, "left", "home", b)).toBe(picked);
+    expect(setProfileSidebarOpen(picked, "left", "work", false).left).toEqual({
+      ...profileSlot("work", a),
+      sidebarOpen: false,
+    });
+  });
+
+  it("reads a saved profile back, and drops one with no usable ID or a duplicate", () => {
+    const saved = { ...profileSlot("work", a), sidebarOpen: true };
+    expect(sanitizePopoutSlots({ left: saved, right: saved })).toEqual({ left: saved, right: null });
+    expect(sanitizePopoutSlots({ left: { kind: "profile", profileId: "" }, right: null })).toEqual(
+      EMPTY_POPOUT_SLOTS,
+    );
+  });
+
+  it("is always live, even while the main chat shows the thread it picked", () => {
+    expect(resolvePopoutSlotPresence(profileSlot("work", a), a)).toBe("live");
   });
 });

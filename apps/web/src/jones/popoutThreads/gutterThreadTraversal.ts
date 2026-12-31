@@ -10,25 +10,25 @@ import { popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
 type Direction = NonNullable<ReturnType<typeof threadTraversalDirectionFromCommand>>;
 
-/** What a mounted Workstream gutter lists and shows, which the slot store alone does not know. */
-interface WorkstreamGutterThreads {
+/** What a mounted Workstream or profile gutter lists and shows, which the slot store alone does not know. */
+interface WorkspaceGutterThreads {
   readonly shown: ScopedThreadRef | null;
   readonly listed: readonly ScopedThreadRef[];
 }
 
-const workstreamGutters = new Map<PopoutSlotName, () => WorkstreamGutterThreads>();
+const workspaceGutters = new Map<PopoutSlotName, () => WorkspaceGutterThreads>();
 
-/** Lets the next and previous thread shortcuts step through this Workstream gutter's own rows. */
-export function useWorkstreamGutterTraversal(
+/** Lets the next and previous thread shortcuts step through this gutter's own rows. */
+export function useWorkspaceGutterTraversal(
   slot: PopoutSlotName,
-  threads: WorkstreamGutterThreads,
+  threads: WorkspaceGutterThreads,
 ) {
   const read = useStableCallback(() => threads);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish the mounted gutter's rows to the window shortcut handler; retire only this registration.
   useEffect(() => {
-    workstreamGutters.set(slot, read);
+    workspaceGutters.set(slot, read);
     return () => {
-      if (workstreamGutters.get(slot) === read) workstreamGutters.delete(slot);
+      if (workspaceGutters.get(slot) === read) workspaceGutters.delete(slot);
     };
   }, [slot, read]);
 }
@@ -43,7 +43,7 @@ function threadShownIn(slot: PopoutSlotName): ScopedThreadRef | null {
   if (document.querySelector(`[data-jones-popout-slot="${slot}"]`) === null) return null;
   return (
     popoutSlotThreadRef(usePopoutSlotStore.getState()[slot]) ??
-    workstreamGutters.get(slot)?.().shown ??
+    workspaceGutters.get(slot)?.().shown ??
     null
   );
 }
@@ -75,7 +75,7 @@ function adjacentGutterThread(input: {
 
 /**
  * Steps the gutter under the mouse to its next or previous thread, and reports whether there was
- * one to step. A Workstream gutter walks its own rows and a thread gutter walks the sidebar's. At
+ * one to step. A Workstream or profile gutter walks its own rows and a thread gutter walks the sidebar's. At
  * the end of a list nothing moves: the main chat never answers for a gutter.
  */
 export function tryStepHoveredGutterThread(
@@ -88,15 +88,16 @@ export function tryStepHoveredGutterThread(
   const store = usePopoutSlotStore.getState();
   const entry = store[slot];
   if (entry === null) return false;
-  const workstream = entry.kind === "workstream" ? workstreamGutters.get(slot)?.() : undefined;
   const target = adjacentGutterThread({
-    listed: entry.kind === "workstream" ? (workstream?.listed ?? []) : sidebarThreads(),
+    listed: entry.kind === "thread" ? sidebarThreads() : (workspaceGutters.get(slot)?.().listed ?? []),
     current: threadShownIn(slot),
     taken: [mainThreadRef, threadShownIn(slot === "left" ? "right" : "left")],
     direction,
   });
   if (target === null) return true;
-  if (entry.kind === "workstream") store.selectWorkstreamThread(slot, entry.workstreamId, target);
+  if (entry.kind === "profile") store.selectProfileThread(slot, entry.profileId, target);
+  else if (entry.kind === "workstream")
+    store.selectWorkstreamThread(slot, entry.workstreamId, target);
   else store.openThreadInSlot(slot, target);
   return true;
 }
