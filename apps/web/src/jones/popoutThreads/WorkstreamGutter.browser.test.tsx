@@ -1184,16 +1184,42 @@ it("never mounts one thread's chat in a Workstream gutter and its profile's gutt
   expect(duplicates).toEqual([]);
 });
 
-it("keeps the order when a profile is released just below the row under another circle", async () => {
+it("still reorders when the pointer strays a little below the row, but not far above it", async () => {
   using _environment = installFakeEnvironment([main, ...members, elsewhere]);
   using profiles = await installProfiles();
   await using _gutter = await renderGutter({ slots: { left: null, right: null } });
   await expect.element(circle("Home")).toBeVisible();
-  const home = circle("Home").element();
-  const row = home.closest("[data-sidebar-profile-bar]")!.getBoundingClientRect();
-  const drag = await dragCircle("Work", { x: centerOf(home).x, y: row.bottom + 8 });
-  await drag.release();
+  const home = centerOf(circle("Home").element());
+  const row = circle("Home")
+    .element()
+    .closest("[data-sidebar-profile-bar]")!
+    .getBoundingClientRect();
+
+  const far = await dragCircle("Work", { x: home.x, y: row.top - 60 });
+  await far.release();
+  expect(profiles.server.snapshot().profiles.every((profile) => profile.rev === 1)).toBe(true);
+  await expect.poll(() => document.querySelector("[data-sidebar-profile-dragging]")).toBeNull();
+
+  const near = await dragCircle("Work", { x: home.x, y: row.bottom + 8 });
+  expect(document.querySelector("[data-profile-drag-ghost]")).toBeNull();
+  await near.release();
+  await expect.poll(() => profiles.server.names()).toEqual(["Home", "Work"]);
   expect(usePopoutSlotStore.getState()).toMatchObject({ left: null, right: null });
+});
+
+it("opens a profile dropped just inside the gutter beside its row", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using profiles = await installProfiles();
+  await using _gutter = await renderGutter({ slots: { left: null, right: null } });
+  await expect.element(circle("Work")).toBeVisible();
+
+  const drag = await dragCircle("Work", {
+    x: gutterZone().getBoundingClientRect().right - 6,
+    y: centerOf(circle("Work").element()).y,
+  });
+  await drag.release();
+
+  expect(usePopoutSlotStore.getState().left).toEqual(profileSlot("work"));
   expect(profiles.server.snapshot().profiles.every((profile) => profile.rev === 1)).toBe(true);
 });
 

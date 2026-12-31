@@ -73,7 +73,8 @@ profile. The panel lists the profile's loose threads and Workstreams next to a l
 thread there changes only the panel. Your main chat and the sidebar's selected profile stay put.
 
 - Drop a profile on an open panel to replace what it shows, or use the profile button at the top.
-- Drag the circle within its row to reorder profiles. Releasing it anywhere else changes nothing.
+- Drag the circle along its row to reorder profiles. Releasing it away from the row and the gutters
+  changes nothing.
 - A thread opens in one place at a time. If the main chat or the other gutter shows it, pick another
   thread in the panel.
 

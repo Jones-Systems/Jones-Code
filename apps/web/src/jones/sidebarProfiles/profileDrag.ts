@@ -4,8 +4,10 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 
 const paneTargetAttribute = "data-profile-pane-drop";
 const paneOverAttribute = "data-profile-pane-over";
-/** Only a drag outside the row shows the floating pill and outlines gutters. */
+/** Only a circle carried off its row shows the floating pill and outlines gutters. */
 const dragMarkerAttribute = "data-profile-drag";
+/** How far, in CSS pixels, the pointer may stray from the thin row and still be reordering it. */
+const ROW_MARGIN = 40;
 
 const paneDrops = new WeakMap<HTMLElement, (profileId: string) => void>();
 
@@ -55,9 +57,16 @@ export function startProfileDrag(profileId: string, row: HTMLElement): (drop: bo
   const follow = (event: PointerEvent) => {
     const point = { x: event.clientX, y: event.clientY };
     const { left, right, top, bottom } = row.getBoundingClientRect();
-    carried = point.x < left || point.x >= right || point.y < top || point.y >= bottom;
+    // A gutter can start within the margin, so being over a pane always counts as leaving the row.
+    const target = findPaneTarget(point);
+    carried =
+      target !== null ||
+      point.x < left - ROW_MARGIN ||
+      point.x > right + ROW_MARGIN ||
+      point.y < top - ROW_MARGIN ||
+      point.y > bottom + ROW_MARGIN;
     document.documentElement.toggleAttribute(dragMarkerAttribute, carried);
-    setOver(carried ? findPaneTarget(point) : null);
+    setOver(target);
     appAtomRegistry.set(profileDragGhostAtom, carried ? { ...point, profileId } : null);
   };
   // Captured on the window, so a release updates the point before dnd-kit ends the drag.
