@@ -2422,7 +2422,7 @@
     {
       "id": "pull-request-running-version",
       "tests": [
-        "apps/web/src/jones/pullRequestReads/PullRequestVersionStatus.browser.test.tsx",
+        "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx",
         "apps/server/src/pullRequest/PullRequestService.test.ts",
         "packages/source-control-github/src/server/GitHubPullRequestApi.test.ts"
       ],
