@@ -731,12 +731,6 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
   cleanup.defer(async () => {
     await runAtomCommand(appAtomRegistry, environmentCatalog.remove, other);
   });
-  await using app = await openApp(`/draft/${draftId}`);
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    loadBalancingEnabled: true,
-  });
   const connectionId = "bearer:other";
   await runAtomCommand(
     appAtomRegistry,
@@ -753,6 +747,13 @@ it("a waiting send follows Auto balance to another machine, but not a project sw
       credential: new BearerConnectionCredential({ token: "token" }),
     }),
   );
+  await using app = await openApp(`/draft/${draftId}`, () => {
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      loadBalancingEnabled: true,
+    });
+  });
   const draft = () => useComposerDraftStore.getState().getDraftSession(draftId);
   await vi.waitFor(() => expect(draft()?.loadBalancedEnvironmentId).toBe(ENVIRONMENT_ID));
   const editor = page.getByTestId("composer-editor");
