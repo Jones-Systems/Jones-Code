@@ -7,6 +7,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -18,6 +19,7 @@ import "~/index.css";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "~/components/Sidebar.logic";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
 import { getRouter } from "~/router";
 import {
   answerRpc,
@@ -39,6 +41,7 @@ import {
   fakeWorkstreams,
 } from "../sidebarProfiles/fakeProfiles.test-support";
 import { readActiveSidebarProfile, selectSidebarProfile } from "../sidebarProfiles/state";
+import { personalThreadExpandedKey } from "../workstreams/personalThreadWindow";
 
 const observed = vi.hoisted(() => ({ rows: vi.fn(), advanceOwners: 0 }));
 vi.mock(import("~/components/sidebar/SidebarThreadRow"), async (original) => {
@@ -1351,6 +1354,47 @@ describe("sidebar profiles", () => {
       slot.hidden = true;
     await open("List 0", "scroll-0");
     expect(viewport().scrollTop).toBe(0);
+  });
+
+  it("stays at the same place when the thread at the top edge moves while its profile is parked", async () => {
+    const loose = Array.from({ length: 30 }, (_, i) => named(`busy-${i}`, `Busy ${i}`));
+    const threads = [OPEN, ...loose];
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles: PROFILES,
+      threads: Object.fromEntries(loose.map((thread) => [thread.id, "work"])),
+    });
+    await using _app = await openApp({ server, threads, workstreams: [] });
+    writeLocalStorageValue(personalThreadExpandedKey(null), true, false, Schema.Boolean);
+    const pane = () => sidebar()!.querySelector<HTMLElement>('[data-profile-pane="work"]')!;
+    const viewport = () =>
+      pane().querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    const rows = () => [...pane().querySelectorAll<HTMLElement>("[data-thread-item]")];
+    const offset = (row: HTMLElement) =>
+      row.getBoundingClientRect().top - viewport().getBoundingClientRect().top;
+    const rowOf = (key: string) => rows().find((row) => row.dataset.threadItem === key)!;
+    await userEvent.click(circle("Work"));
+    await vi.waitFor(() => {
+      expect(activePane()).toBe(pane());
+      expect(rows()).toHaveLength(loose.length);
+    });
+
+    viewport().scrollTop = offset(rows()[15]!) + 4;
+    const top = viewport().scrollTop;
+    expect(top).toBeGreaterThan(200);
+    const [edge, next] = [rows()[15]!, rows()[16]!].map((row) => row.dataset.threadItem!);
+    const before = offset(rowOf(next!));
+    await userEvent.click(circle("All"));
+    await vi.waitFor(() => expect(activePane()?.dataset.profilePane).toBe(""));
+
+    const moved = threads.findIndex((thread) => edge!.endsWith(`:${thread.id}`));
+    threads[moved] = { ...threads[moved]!, pinnedAt: PINNED_AT };
+    await refreshFakeShell();
+    await vi.waitFor(() => expect(rows()[0]!.dataset.threadItem).toBe(edge));
+
+    await userEvent.click(circle("Work"));
+    await vi.waitFor(() => expect(activePane()).toBe(pane()));
+    expect(Math.abs(offset(rowOf(next!)) - before)).toBeLessThan(2);
+    expect(Math.abs(viewport().scrollTop - top)).toBeLessThan(2);
   });
 
   it("switches one profile per swipe over the sidebar, wraps, and leaves history to the thread", async () => {
