@@ -248,7 +248,6 @@
         "apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts",
         "apps/web/src/jones/popoutThreads/threadPaneDrop.test.ts",
         "apps/web/src/jones/popoutThreads/workstreamGutterModel.test.ts",
-        "apps/web/src/jones/popoutThreads/profileGutterModel.test.ts",
         "apps/web/src/jones/popoutThreads/popoutSlotStore.browser.test.ts",
         "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx",
