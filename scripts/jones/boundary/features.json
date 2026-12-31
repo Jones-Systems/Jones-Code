@@ -2137,6 +2137,7 @@
         "apps/server/src/environment/DirectEndpoints.test.ts",
         "apps/server/src/environment/RemoteOpenTargets.test.ts",
         "packages/client-runtime/src/jones/connection/betterRouteRecovery.test.ts",
+        "packages/client-runtime/src/jones/connection/liveSupervisorAcquisition.test.ts",
         "packages/client-runtime/src/connection/routes.test.ts",
         "packages/client-runtime/stories/jones/ConnectionCatalog.story.ts",
         "packages/client-runtime/stories/ShellSync.story.ts",

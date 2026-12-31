@@ -515,6 +515,15 @@ export const make = Effect.gen(function* () {
   const acquireSupervisor = Effect.fn("EnvironmentRegistry.acquireSupervisor", {
     attributes: routineSpan,
   })(function* (environmentId: EnvironmentId) {
+    // Reading an already-live supervisor must not wait behind metadata persistence writes
+    // (such as `followServerLabel` or `setPinned`) that hold the lease lock across IndexedDB I/O.
+    const currentEntry = (yield* SubscriptionRef.get(entries)).get(environmentId);
+    if (currentEntry !== undefined) {
+      const existing = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+      if (existing !== undefined && Equal.equals(existing.entry, currentEntry)) {
+        return existing.supervisor;
+      }
+    }
     return yield* withLeaseLock(
       environmentId,
       Effect.gen(function* () {
