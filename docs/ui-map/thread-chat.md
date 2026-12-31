@@ -125,8 +125,8 @@ checks the label and click without sending a turn.
 
 ### Thread controls in Focus Mode gutters
 
-Open a thread from its pop-out menu or the command palette, or drag a thread
-or Workstream into a gutter. In a live pane, click the title to reveal the
+Open a thread from its pop-out menu or the command palette, or drag a thread,
+Workstream or sidebar profile circle into a gutter. In a live pane, click the title to reveal the
 thread in the sidebar, double-click to rename it, or use the chevron for
 thread actions. The project button starts a thread in that project. Details,
 the terminal drawer and the right panel belong to the displayed thread.
@@ -245,6 +245,10 @@ navigation; offline destinations are disabled and incomplete coverage remains
 visible. Old servers retain the lineage view. Links grant no task control or
 connection access. The section menu offers Link thread and Copy handoff text;
 continuation recipients can accept an offered handoff from the row menu.
+
+Hover or focus a delegated task on another machine to see its model, recorded
+effort, and the available way to open the thread. When the destination is
+unavailable, saved model and effort details can still appear.
 
 For the source-discovered journey, open details on synthetic threads with a
 continuation, launch parent, sibling, fork and delegated task. Expand Linked,

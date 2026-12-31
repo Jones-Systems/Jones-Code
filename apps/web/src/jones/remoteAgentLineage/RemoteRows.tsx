@@ -11,7 +11,9 @@ import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { useNavigate } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import { BotIcon, CornerLeftUpIcon } from "lucide-react";
+import { ThreadHoverCardPopup } from "../../components/ThreadHoverCard";
 import { AgentElapsed } from "../../components/chat/AgentElapsed";
+import { SubagentTooltipContent } from "../../components/chat/SubagentTooltipContent";
 import { ThreadDetailsControl } from "../../components/chat/ThreadDetailsControl";
 import {
   ThreadRelationshipIcon,
@@ -38,7 +40,7 @@ export function RemoteSubagentRow(props: {
     readonly remoteChild: OrchestrationV2RemoteTaskChild;
   };
   readonly parentRef: ScopedThreadRef;
-  readonly provider: ServerProvider | undefined;
+  readonly providers?: ReadonlyArray<ServerProvider> | undefined;
 }) {
   const navigate = useNavigate();
   const trigger = useSideThreadTrigger();
@@ -49,6 +51,9 @@ export function RemoteSubagentRow(props: {
   const connected = destination?.connection.phase === "connected";
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
   const child = useQuietThreadShell(childRef);
+  const modelSelection = child?.modelSelection ?? props.agent.modelSelection;
+  const providerInstanceId = modelSelection?.instanceId ?? props.agent.providerInstanceId;
+  const provider = props.providers?.find((entry) => entry.instanceId === providerInstanceId);
   const titles = useEnvironmentQuery(
     connected && child === null
       ? orchestrationEnvironment.threadTitles({
@@ -122,11 +127,8 @@ export function RemoteSubagentRow(props: {
           }
         >
           <ThreadRelationshipIcon
-            driver={
-              props.provider?.driver ??
-              (props.agent.driver === "remote" ? undefined : props.agent.driver)
-            }
-            provider={props.provider}
+            driver={provider?.driver}
+            provider={provider}
             fallbackIcon={BotIcon}
             status={status}
           />
@@ -150,10 +152,21 @@ export function RemoteSubagentRow(props: {
             </span>
           </span>
         </TooltipTrigger>
-        <TooltipPopup side="left">
-          <span className="block font-medium">{title}</span>
-          <span className="block text-muted-foreground">{hint}</span>
-        </TooltipPopup>
+        <ThreadHoverCardPopup side="left">
+          <SubagentTooltipContent
+            title={title}
+            wrapTitle
+            model={modelSelection?.model ?? props.agent.model}
+            modelSelection={modelSelection}
+            providerInstanceId={providerInstanceId}
+            origin={props.agent.origin}
+            provider={provider}
+            providers={props.providers}
+            status={status}
+            elapsed={showElapsed ? <AgentElapsed agent={timing} /> : undefined}
+            hint={hint}
+          />
+        </ThreadHoverCardPopup>
       </Tooltip>
     </li>
   );

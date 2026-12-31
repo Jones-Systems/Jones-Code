@@ -4,14 +4,16 @@
  * with `data-thread-context-over`; a composer nested in the same pane is marked separately and
  * keeps its own highlight, so the two read as different drops. A pop-out surface also takes a
  * dragged Workstream: that drag marks it with `data-workstream-pane-over` and the label names the
- * Workstream drop.
+ * Workstream drop. A dragged sidebar profile works the same way through
+ * `data-profile-pane-over`.
  */
 [data-jones-pane-drop] {
   position: relative;
 }
 
 [data-jones-pane-drop][data-thread-context-over]::after,
-[data-jones-pane-drop][data-workstream-pane-over]::after {
+[data-jones-pane-drop][data-workstream-pane-over]::after,
+[data-jones-pane-drop][data-profile-pane-over]::after {
   content: attr(data-jones-drop-label);
   position: absolute;
   inset: 0;
@@ -37,9 +39,14 @@
   content: attr(data-jones-workstream-drop-label);
 }
 
+[data-jones-pane-drop][data-profile-pane-over]::after {
+  content: attr(data-jones-profile-drop-label);
+}
+
 /* While a thread is being dragged, the gutters that would take it say so before the pointer arrives. */
 html[data-thread-context-drag] [data-jones-pane-drop="gutter"]:not([data-thread-context-over]),
-html[data-workstream-drag] [data-jones-pane-drop="gutter"]:not([data-workstream-pane-over]) {
+html[data-workstream-drag] [data-jones-pane-drop="gutter"]:not([data-workstream-pane-over]),
+html[data-profile-drag] [data-jones-pane-drop="gutter"]:not([data-profile-pane-over]) {
   outline: 1px dashed color-mix(in oklab, var(--primary) 55%, transparent);
   outline-offset: -6px;
 }
@@ -50,6 +57,7 @@ html[data-workstream-drag] [data-jones-pane-drop="gutter"]:not([data-workstream-
  * editor then lands on no drop at all, rather than on the transcript behind it.
  */
 html[data-thread-context-drag] [data-chat-composer-overlay],
-html[data-workstream-drag] [data-chat-composer-overlay] {
+html[data-workstream-drag] [data-chat-composer-overlay],
+html[data-profile-drag] [data-chat-composer-overlay] {
   pointer-events: auto;
 }

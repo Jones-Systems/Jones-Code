@@ -83,36 +83,56 @@ export function filterGutterThreadsByStatus(
 }
 
 /**
- * Reads one Workstream out of the thread roster for its gutter. Colors come from every open
+ * Reads Workstreams out of the thread roster for a gutter, sharing the grouping between them. Colors come from every open
  * Workstream before snoozing, so a Workstream looks the same here as in the sidebar; the pill counts
  * are the sidebar's (unsettled, awake threads) and are not narrowed by the filter that narrows the
  * rows.
  */
-export function buildWorkstreamGutterRoster(input: {
+export function workstreamGutterRosters(input: {
   readonly state: PersonalWorkstreamsState;
-  readonly workstreamId: string;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly filter: PersonalStatusFilter;
   readonly nowMs: number;
-}): WorkstreamGutterRoster {
-  const { state, workstreamId, threads, filter, nowMs } = input;
+}): (workstreamId: string) => WorkstreamGutterRoster {
+  const { state, threads, filter, nowMs } = input;
   const open = openPersonalWorkstreams(state);
-  const workstream = open.find((entry) => entry.id === workstreamId) ?? null;
-  const unsettled = personalSidebarUnsettledThreads(threads);
-  const group = groupPersonalThreads(state, unsettled).groups.find(
-    (entry) => entry.workstream.id === workstreamId,
-  );
-  const groupThreads = group?.threads ?? [];
-  const awake = personalSidebarSummaryThreads(groupThreads, new Date(nowMs).toISOString());
+  const colors = personalWorkstreamAutomaticColors(open);
+  const totals = personalSidebarRosterTotals(state, threads);
+  const { groups } = groupPersonalThreads(state, personalSidebarUnsettledThreads(threads));
+  const groupById = new Map(groups.map((group) => [group.workstream.id, group]));
+  return (workstreamId) => {
+    const group = groupById.get(workstreamId);
+    return {
+      workstream: group?.workstream ?? null,
+      automaticColor: colors.get(workstreamId),
+      rosterTotal: totals.get(workstreamId) ?? 0,
+      ...gutterThreadRows(group?.threads ?? [], filter, nowMs),
+    };
+  };
+}
+
+/** What a gutter lists and counts for one group of unsettled threads. */
+export function gutterThreadRows(
+  threads: readonly EnvironmentThreadShell[],
+  filter: PersonalStatusFilter,
+  nowMs: number,
+): Pick<WorkstreamGutterRoster, "summary" | "members" | "eligible" | "memberKeys"> {
+  const awake = personalSidebarSummaryThreads(threads, new Date(nowMs).toISOString());
   return {
-    workstream,
-    automaticColor: personalWorkstreamAutomaticColors(open).get(workstreamId),
     summary: summarizePersonalThreads(awake, nowMs),
-    rosterTotal: personalSidebarRosterTotals(state, threads).get(workstreamId) ?? 0,
     members: orderPersonalWorkstreamThreads(filterGutterThreadsByStatus(awake, filter, nowMs)),
     eligible: orderPersonalWorkstreamThreads(awake),
-    memberKeys: new Set(groupThreads.map(personalThreadKey)),
+    memberKeys: new Set(threads.map(personalThreadKey)),
   };
+}
+
+export function buildWorkstreamGutterRoster({
+  workstreamId,
+  ...input
+}: Parameters<typeof workstreamGutterRosters>[0] & {
+  readonly workstreamId: string;
+}): WorkstreamGutterRoster {
+  return workstreamGutterRosters(input)(workstreamId);
 }
 
 /**
