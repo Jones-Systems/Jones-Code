@@ -21,7 +21,9 @@ import { vi } from "vite-plus/test";
 import * as SqliteClient from "../../nodeSqliteClient.ts";
 import { withReadPriority } from "../sqliteReadPriority.ts";
 import {
+  checkpointTraffic,
   eventLoopTurn,
+  holdMessage,
   isMessage,
   observeWorker,
   receipt,
@@ -668,19 +670,47 @@ it.effect("restarts the WAL near the checkpoint threshold however often pooled r
 );
 
 it.effect("copies the tail a reader held back once the WAL is past the threshold", () =>
-  withServer(({ sql, watchFrames }) =>
+  withServer(({ sql, watchFrames, checkpointWorker, reply }) =>
     Effect.gen(function* () {
       const frames = yield* watchFrames;
       yield* sql`INSERT INTO entries VALUES (zeroblob(${3.5 * MiB}))`;
       const pinned = frames().log;
       assert.isBelow(pinned, 1_000);
       const release = yield* pinOwn(sql);
+      const partial = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          holdMessage(
+            checkpointWorker,
+            (message) =>
+              message.type === "checkpoint" &&
+              message.attempted === true &&
+              message.checkpointed === pinned,
+          ),
+        ),
+        (hold) => Effect.sync(hold.release),
+      );
       yield* sql`INSERT INTO entries VALUES (zeroblob(${MiB}))`;
+      yield* partial.ready;
       const { log } = frames();
       assert.isAtLeast(log, 1_000);
-      yield* until(() => frames().checkpointed === pinned);
+      assert.equal(frames().checkpointed, pinned);
+      // SQLite has copied the first part. The parent still regards the check as in flight.
       yield* release;
-      yield* until(() => frames().checkpointed === log);
+      const traffic = yield* Effect.acquireRelease(
+        Effect.sync(() => checkpointTraffic(checkpointWorker)),
+        (held) => Effect.sync(held.release),
+      );
+      partial.release();
+      assert.include(traffic.next(), { type: "check", force: true });
+      const copied = yield* Effect.forkChild(
+        reply({ type: "checkpoint", log, checkpointed: log }),
+        {
+          startImmediately: true,
+        },
+      );
+      traffic.release();
+      yield* Fiber.join(copied);
+      assert.deepEqual(frames(), { log, checkpointed: log });
       yield* insert(sql);
       assert.isBelow(frames().log, 100, "the next write restarts the log");
     }),
