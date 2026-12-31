@@ -85,6 +85,7 @@ describe("remote admission HTTP owner boundary", () => {
     ["agent", "bearer-access-token", 403],
     ["cli-issued-session", "bearer-access-token", 403],
     ["one-time-token", "bearer-access-token", 403],
+    ["one-time-token", "dpop-access-token", 403],
     ["administrative-bootstrap", "bearer-access-token", 403],
     ["reusable-dev-token-child", "bearer-access-token", 403],
     ["desktop-bootstrap-impostor", "bearer-access-token", 403],

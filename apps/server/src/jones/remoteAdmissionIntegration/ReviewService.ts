@@ -25,7 +25,11 @@ import {
 import { ReviewHistoryUnavailable } from "../remoteAdmission/ReviewProjection.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
-import { canReadRemoteScreening, isRemoteAdmissionOwner } from "./owner.ts";
+import {
+  canReviewRemoteRequests,
+  canReadRemoteScreening,
+  isRemoteAdmissionOwner,
+} from "./owner.ts";
 import { makeRecoveryStore, ReceiverRecoveryEvidence, RecoveryConflict } from "./RecoveryStore.ts";
 
 const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewItem);
@@ -82,6 +86,8 @@ export function makeReviewService(
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const owner = (principal: EnvironmentSessionPrincipalShape) =>
     isRemoteAdmissionOwner(principal) ? Effect.void : Effect.fail(forbidden);
+  const reviewer = (principal: EnvironmentSessionPrincipalShape) =>
+    canReviewRemoteRequests(principal) ? Effect.void : Effect.fail(forbidden);
   const item = Effect.fn("AdmissionReview.item")(function* (id: string) {
     const record = yield* admissions.get(id);
     if (!record) return yield* Effect.fail(unavailable);
@@ -333,7 +339,7 @@ export function makeReviewService(
     principal: EnvironmentSessionPrincipalShape,
     linkedEnabled = true,
   ) {
-    yield* owner(principal);
+    yield* query.view === "access" ? owner(principal) : reviewer(principal);
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const now = yield* nowIso;
@@ -414,7 +420,7 @@ export function makeReviewService(
     input: DTO.RemoteAdmissionChangesQuery,
     p: EnvironmentSessionPrincipalShape,
   ) {
-    yield* owner(p);
+    yield* reviewer(p);
     const encode = (revision: number) =>
       NodeBuffer.Buffer.from(encodeChangesCursorJson({ scope: p.sessionId, revision })).toString(
         "base64url",
@@ -507,18 +513,21 @@ export function makeReviewService(
           recoveredResult: true,
           managedAccess: true,
         },
-        principal: { canDecide: isRemoteAdmissionOwner(principal) },
+        principal: {
+          canDecide: isRemoteAdmissionOwner(principal),
+          canDecideOnce: canReviewRemoteRequests(principal),
+        },
         ...(screeningEnabled === null ? {} : { screeningEnabled }),
       };
     }),
     page: (q: DTO.RemoteAdmissionReviewQuery, p: EnvironmentSessionPrincipalShape) =>
       mapFailure(settings.withSettingsSnapshot(() => page(q, p, linksAllowed))),
     item: (id: string, p: EnvironmentSessionPrincipalShape) =>
-      mapFailure(owner(p).pipe(Effect.andThen(sql.withTransaction(item(id)))), id),
+      mapFailure(reviewer(p).pipe(Effect.andThen(sql.withTransaction(item(id)))), id),
     decide: (input: DTO.RemoteAdmissionReviewDecision, p: EnvironmentSessionPrincipalShape) =>
       mapFailure(
         Effect.gen(function* () {
-          yield* owner(p);
+          yield* "grant" in input ? owner(p) : reviewer(p);
           const record = yield* intake.decide(input, p);
           const grants =
             yield* sql<Grant>`SELECT * FROM jones_remote_admission_grants WHERE admission_id=${record.id}`;

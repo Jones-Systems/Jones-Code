@@ -1,3 +1,4 @@
+import { RemoteRequestsSection } from "../../../jones/remoteAdmission/Requests";
 import { CommonActions, type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import {
   type AccessClientRow,
@@ -86,6 +87,7 @@ export function SettingsAccessRouteScreen({
       }
       menus={[menu]}
     >
+      <RemoteRequestsSection environments={environments} />
       {online.length === 0 ? (
         <Text className="px-2 text-base text-foreground-muted">
           {environments.length === 1 && offline !== null

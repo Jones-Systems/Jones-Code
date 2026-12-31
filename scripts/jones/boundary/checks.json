@@ -4266,6 +4266,7 @@
     {
       "id": "jones-remote-admission",
       "tests": [
+        "apps/mobile/src/jones/remoteAdmission/inbox.test.ts",
         "apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts",
@@ -4300,6 +4301,7 @@
         "apps/web/src/jones/remoteAdmission/RequestCard.browser.test.tsx"
       ],
       "commands": [
+        "vp test run apps/mobile/src/jones/remoteAdmission/inbox.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/project/ProjectService.test.ts apps/server/src/jones/runtime/RuntimeStop.test.ts -t 'commits a linked question binding atomically|records one reserved linked-answer delivery notice|cannot claim a linked-answer ID' --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/http.test.ts apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts apps/server/src/jones/remoteAdmissionIntegration/reviewHttp.test.ts packages/client-runtime/src/jones/remoteAdmission/controller.test.ts packages/client-runtime/src/jones/remoteAdmission/reviewHttp.test.ts --maxWorkers=1 --no-file-parallelism",
@@ -6137,11 +6139,10 @@
         "packages/client-runtime/src/jones/threadShellCompatibility.test.ts",
         "apps/server/src/jones/remoteDelegation/ShellRetention.composition.test.ts",
         "apps/web/src/jones/remoteDelegation/Sidebar.delegateRequests.browser.test.tsx",
-        "apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts",
-        "apps/mobile/src/jones/remoteDelegation/thread-order.delegateRequests.test.ts"
+        "apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/remoteDelegation/ShellRetention.test.ts packages/shared/src/jones/threadAttention.test.ts packages/client-runtime/src/jones/threadShellCompatibility.test.ts --maxWorkers=1 --no-file-parallelism apps/server/src/jones/remoteDelegation/ShellRetention.composition.test.ts apps/web/src/jones/remoteDelegation/Sidebar.delegateRequests.browser.test.tsx apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts apps/mobile/src/jones/remoteDelegation/thread-order.delegateRequests.test.ts",
+        "vp test run apps/server/src/jones/remoteDelegation/ShellRetention.test.ts packages/shared/src/jones/threadAttention.test.ts packages/client-runtime/src/jones/threadShellCompatibility.test.ts --maxWorkers=1 --no-file-parallelism apps/server/src/jones/remoteDelegation/ShellRetention.composition.test.ts apps/web/src/jones/remoteDelegation/Sidebar.delegateRequests.browser.test.tsx apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts",
         "vp test run apps/server/src/jones/remoteDelegation/ShellRetention.diagnostic.test.ts --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]

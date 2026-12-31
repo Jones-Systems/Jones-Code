@@ -53,7 +53,7 @@ import {
 } from "../remoteDelegation/LaunchFences.ts";
 import { classifyLaunchEvidence, recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
 import { classifyNonLaunchDispatch, reconcileDispatchOutcome } from "./DispatchOutcome.ts";
-import { isRemoteAdmissionOwner } from "./owner.ts";
+import { canReviewRemoteRequests, isRemoteAdmissionOwner } from "./owner.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import { resolveRemoteEvaluationModel } from "../../textGeneration/jones/remoteEvaluationModel.ts";
 import { readBoundLinkedRequestContext } from "../peerTransport/LinkedRequestContext.ts";
@@ -1118,7 +1118,7 @@ const make = Effect.gen(function* () {
       return yield* snapshot();
     }, Effect.mapError(intakeError)),
     decide: Effect.fn("RemoteAdmissionIntake.decide")(function* (input, owner) {
-      if (!isRemoteAdmissionOwner(owner))
+      if (!canReviewRemoteRequests(owner) || ("grant" in input && !isRemoteAdmissionOwner(owner)))
         return yield* new RemoteAdmission.RemoteAdmissionForbidden({});
       const committed = yield* withSettings(
         () =>

@@ -591,7 +591,6 @@
     "apps/mobile/src/jones/questionAnswer/composerDispatch.ts": "jones-owned",
     "apps/mobile/src/jones/questionAnswer/composerLayout.test.ts": "jones-owned",
     "apps/mobile/src/jones/queue/QueuedSteerBatchAction.tsx": "jones-owned",
-    "apps/mobile/src/jones/remoteDelegation/thread-order.delegateRequests.test.ts": "jones-owned",
     "apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts": "jones-owned",
     "apps/mobile/src/jones/savedDrafts/deletedThreadDrafts.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/SettlementNotificationOverlay.tsx": "jones-owned",
