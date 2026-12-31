@@ -90,6 +90,7 @@ export interface VisualsCaptureInput {
   readonly dpr: number;
   /** Capture this element of the app document instead of the viewport. */
   readonly selector?: string;
+  readonly keepPointer?: boolean;
   readonly maxAttempts?: number;
 }
 
@@ -119,6 +120,8 @@ export interface CaptureOptions {
   readonly title: string;
   /** Capture this element instead of the whole viewport. */
   readonly selector?: string;
+  /** Leave the pointer on its target for surfaces that only stay open on hover. */
+  readonly keepPointer?: boolean;
 }
 
 export interface AnchoredCaptureOptions extends CaptureOptions {
@@ -322,6 +325,7 @@ export function createSceneContext(init: {
       viewport,
       dpr: VISUAL_DEVICE_SCALE_FACTOR,
       ...(options.selector === undefined ? {} : { selector: options.selector }),
+      keepPointer: options.keepPointer ?? false,
     });
     const record: CapturedFrameRecord = { ...common, ...result };
     frames.push(record);
@@ -429,8 +433,7 @@ export function createSceneContext(init: {
         fail(`frame ${key}: ${describeProbe(options.target)} is missing on the head side.`);
       }
       return captureFrame(key, {
-        title: options.title,
-        ...(options.selector === undefined ? {} : { selector: options.selector }),
+        ...options,
         status: present === null ? "anchored" : "captured",
         anchorLabel: present === null ? options.absentOnBaseReason : null,
       });
@@ -453,8 +456,7 @@ export function createSceneContext(init: {
       }
       await options.actAndCapture();
       return captureFrame(key, {
-        title: options.title,
-        ...(options.selector === undefined ? {} : { selector: options.selector }),
+        ...options,
         status: "captured",
         anchorLabel: null,
       });

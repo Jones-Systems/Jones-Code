@@ -103,6 +103,7 @@ export const pullRequestVersion: VisualScene = {
         target: page.getByText(item.label, { exact: true }),
         absentOnBaseReason: "The hover card does not show running-version status.",
         selector: '[data-slot="preview-card-popup"]',
+        keepPointer: true,
       });
       await link.unhover();
     }
