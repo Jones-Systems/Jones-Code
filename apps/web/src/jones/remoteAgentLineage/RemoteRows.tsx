@@ -163,7 +163,11 @@ export function RemoteSubagentRow(props: {
             provider={provider}
             providers={props.providers}
             status={status}
-            elapsed={showElapsed ? <AgentElapsed agent={timing} /> : undefined}
+            elapsed={
+              showElapsed ? (
+                <AgentElapsed environmentId={viaEnvironmentId} agent={timing} />
+              ) : undefined
+            }
             hint={hint}
           />
         </ThreadHoverCardPopup>
