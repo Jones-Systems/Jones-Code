@@ -28,8 +28,10 @@ vi.mock("../../connection/environmentOwnedData.ts", () => ({
 vi.mock("../../platform/native.ts", () => ({
   randomUUID: () => "id",
   t3Platform: () => ({
-    readCacheFile: async (path: string) => disk.files.get(path),
-    writeCacheFile: async (path: string, contents: string) => {
+    readCacheFile: async () => undefined,
+    keepCacheFiles: async () => {},
+    readDocumentFile: async (path: string) => disk.files.get(path),
+    writeDocumentFile: async (path: string, contents: string) => {
       disk.files.set(path, contents);
     },
     removeCacheFiles: async (path: string) => {

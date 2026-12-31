@@ -156,6 +156,8 @@ const restartOnFeatureFlagChange = Effect.fn("desktop.restartOnFeatureFlagChange
         );
         if (yield* Ref.get(state.quitting)) return;
         startedWith = flags;
+        // A backend that refused an owned home stays stopped while the user answers the prompt.
+        if (!(yield* backend.snapshot).desiredRunning) return;
         yield* logBootstrapInfo("restarting backend for changed T3CODE_FEATURE_FLAGS");
         yield* backend.stop();
         if (!(yield* Ref.get(state.quitting))) yield* backend.start;
@@ -469,12 +471,15 @@ const scopedProgram = Effect.scoped(
     yield* Effect.annotateLogsScoped({ scope: "desktop", runId });
     yield* Effect.annotateCurrentSpan({ scope: "desktop", runId });
 
+    const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
+    const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
 
     yield* Effect.addFinalizer(() =>
       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
       prepareAndStopAllPoolInstances().pipe(
+        Effect.andThen(serverExposure.disableRetiredTailscaleServe),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(shutdown.markComplete),
         Effect.withSpan("desktop.app.shutdown"),
@@ -482,6 +487,8 @@ const scopedProgram = Effect.scoped(
     );
 
     yield* startup;
+    // Until here a signal interrupts startup, which could not observe a shutdown request.
+    yield* lifecycle.takeOverSignals;
     yield* shutdown.awaitRequest;
   }),
 );

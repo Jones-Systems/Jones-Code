@@ -225,6 +225,41 @@ const recorded = Effect.fnUntraced(function* (
 });
 
 describe("automatic queue hold recorded provenance", () => {
+  it("an edit releases only the current rewind's holds and never undoes a later Stop", () => {
+    const f = fixture();
+    const first = CommandId.make("first-rewind");
+    const next = CommandId.make("replacement-rewind");
+    const events = [
+      ...f.events.slice(0, 5),
+      update(6, f.held, "run.updated", first),
+      update(7, f.held, "run.updated", next),
+    ];
+    const receipts = [
+      ...f.receipts,
+      { command_id: first, command_type: "checkpoint.rollback", result_sequence: 60 },
+      { command_id: next, command_type: "checkpoint.rollback", result_sequence: 70 },
+    ];
+    const released = (requestId: CommandId) => [
+      ...classifyAutomaticQueueHolds({
+        events,
+        receipts,
+        candidates: [f.held],
+        recovery: { type: "rewindEdit", requestId },
+      }),
+    ];
+    expect(released(first)).toEqual([]);
+    expect(released(next)).toEqual([f.held.id]);
+    receipts.push({
+      command_id: CommandId.make("stop"),
+      command_type: "thread.stop",
+      result_sequence: 80,
+    });
+    expect(released(next)).toEqual([]);
+    receipts.pop();
+    events[5] = update(6, f.held);
+    expect(released(next)).toEqual([]);
+  });
+
   effectIt.effect.each([
     { toolCalls: 0, stopped: false, released: ["queued"] },
     { toolCalls: 4096, stopped: false, released: ["queued"] },
@@ -327,6 +362,47 @@ describe("automatic queue hold recorded provenance", () => {
       event.sequence === 30 ? update(3, f.held, "run.created", CommandId.make("queue")) : event,
     );
     expect(eligible(f, events)).toEqual([]);
+  });
+  it("releases only the reserved result queued behind a limit, and never past Stop", () => {
+    const f = fixture();
+    const commandId = CommandId.make("deliver");
+    const events = [
+      ...f.events.slice(0, 2),
+      item(4, { failure: { class: "usage_limit", message: "Limited" } }),
+      update(5, f.failed),
+      update(5.5, {
+        ...f.failed,
+        delegatedCompletion: {
+          disposition: "open",
+          nextGeneration: 2,
+          delivery: {
+            generation: 1,
+            messageId: f.held.userMessageId,
+            taskIds: [NodeId.make("task")],
+          },
+        },
+      }),
+      update(6, f.held, "run.created", commandId),
+      ...f.events.slice(6),
+    ];
+    const receipts = [
+      { command_id: commandId, command_type: "message.dispatch", result_sequence: 60 },
+    ];
+    expect(eligible(f, events, receipts)).toEqual([f.held.id]);
+    expect(
+      eligible(
+        f,
+        events.filter((event) => event.sequence !== 55),
+        receipts,
+      ),
+    ).toEqual([]);
+    expect(eligible(f, events, [])).toEqual([]);
+    expect(
+      eligible(f, events, [
+        ...receipts,
+        { command_id: CommandId.make("stop"), command_type: "thread.stop", result_sequence: 65 },
+      ]),
+    ).toEqual([]);
   });
   it("a commandless hold and nearby failure without the matching root error prove nothing", () => {
     const f = fixture();

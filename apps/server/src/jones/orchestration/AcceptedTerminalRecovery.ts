@@ -199,6 +199,37 @@ export function makeTerminalNormalizer() {
   });
 }
 
+// Stop can settle the run before a completion reaches storage. Preserve only the
+// exact turn's completion, so a concurrent history check cannot mark it dropped.
+// A restart that changed the active attempt still fails the transactional guard.
+export function stoppedCompletion(
+  terminal: Terminal,
+  input: CurrentWrite,
+): CurrentWrite | undefined {
+  if (terminal.status !== "completed" || input.expectedStatus !== "running") return;
+  const completion = input.events.find(
+    (event) =>
+      event.type === "provider-turn.updated" &&
+      event.threadId === input.threadId &&
+      event.runId === input.runId &&
+      event.payload.runAttemptId === input.activeAttemptId &&
+      event.payload.id === terminal.providerTurnId &&
+      event.payload.providerThreadId === terminal.providerThreadId &&
+      event.payload.status === "completed" &&
+      event.payload.promptDropped !== true,
+  );
+  if (completion === undefined) return;
+  return {
+    threadId: input.threadId,
+    runId: input.runId,
+    activeAttemptId: input.activeAttemptId,
+    ...(input.runtimeEvidence === undefined ? {} : { runtimeEvidence: input.runtimeEvidence }),
+    expectedProviderThreadId: terminal.providerThreadId,
+    expectedStatus: "interrupted",
+    events: [completion],
+  };
+}
+
 // One instance per consumer/ingestor. Weak keys retain the original control-ack object
 // only as long as its owner retains it; successful publication never runs twice.
 export const makeTerminalPublisher = Effect.gen(function* () {

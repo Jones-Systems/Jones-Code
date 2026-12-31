@@ -60,8 +60,10 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
-  /** Outbox effect types expected to fail for good on their only attempt (default: none). */
-  readonly expectedFailedEffects?: ReadonlyArray<string>;
+  /** One entry per terminal failure. A bare type expects exactly one attempt. */
+  readonly expectedFailedEffects?: ReadonlyArray<
+    string | { readonly type: string; readonly attempts: number }
+  >;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -130,7 +132,10 @@ const run = Effect.fn("Story.run")(function* (
           settings: {
             ...settings,
             providerInstances: Object.fromEntries(
-              adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
+              adapters.map(({ instanceId, driver }, index) => [
+                instanceId,
+                { driver, enabled: providers[index]?.[1].enabled ?? true },
+              ]),
             ),
           },
         },
@@ -447,7 +452,10 @@ const run = Effect.fn("Story.run")(function* (
         return yield* settle;
       }
       case "FailWrites": {
-        if (step.failing) {
+        if (step.failing === "refused") {
+          yield* sql`CREATE TRIGGER story_fail_writes BEFORE INSERT ON orchestration_events
+            BEGIN SELECT RAISE(ABORT, 'refused'); END`.pipe(Effect.orDie);
+        } else if (step.failing) {
           // The page cap is clamped to the current size, so the trigger's blob cannot fit.
           yield* sql`CREATE TABLE story_disk (bytes BLOB)`.pipe(Effect.orDie);
           yield* sql`CREATE TRIGGER story_fail_writes BEFORE INSERT ON orchestration_events
@@ -456,7 +464,7 @@ const run = Effect.fn("Story.run")(function* (
         } else {
           yield* sql`PRAGMA max_page_count = 1073741823`.pipe(Effect.orDie);
           yield* sql`DROP TRIGGER story_fail_writes`.pipe(Effect.orDie);
-          yield* sql`DROP TABLE story_disk`.pipe(Effect.orDie);
+          yield* sql`DROP TABLE IF EXISTS story_disk`.pipe(Effect.orDie);
         }
         return;
       }
@@ -525,17 +533,26 @@ const run = Effect.fn("Story.run")(function* (
         );
       }
     } else {
-      const actualFailed = failed.map((row) =>
-        row.status === "failed" && row.attempt_count === 1
-          ? row.effect_type
-          : `${row.effect_type} (${row.status}, attempts=${row.attempt_count})`,
+      const expected = expectedFailedEffects.map((entry) =>
+        typeof entry === "string" ? { type: entry, attempts: 1 } : entry,
       );
       if (
-        actualFailed.length !== expectedFailedEffects.length ||
-        actualFailed.some((type, index) => type !== expectedFailedEffects[index])
+        failed.length !== expected.length ||
+        failed.some(
+          (row, index) =>
+            row.status !== "failed" ||
+            row.effect_type !== expected[index]?.type ||
+            row.attempt_count !== expected[index]?.attempts,
+        )
       ) {
+        const expectedFailed = expected.map(
+          ({ type, attempts }) => `${type} (failed, attempts=${attempts})`,
+        );
+        const actualFailed = failed.map(
+          (row) => `${row.effect_type} (${row.status}, attempts=${row.attempt_count})`,
+        );
         problems.push(
-          `expected failed outbox effects [${expectedFailedEffects.join(", ")}], got [${actualFailed.join(", ")}]`,
+          `expected failed outbox effects [${expectedFailed.join(", ")}], got [${actualFailed.join(", ")}]`,
         );
       }
     }

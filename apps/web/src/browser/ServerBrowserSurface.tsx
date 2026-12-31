@@ -3,6 +3,7 @@ import {
   createPreviewStreamClient,
   previewStreamControlLabel,
   previewStreamModifiers,
+  previewStreamShortcutEditsInput,
   type PreviewStreamClient,
   type PreviewStreamControl,
   type PreviewStreamDownload,
@@ -48,6 +49,8 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
+import { observePixelRatio, readPixelRatio } from "~/lib/pixelRatio";
+import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 
 export interface ServerBrowserHandle {
   readonly takeControl: () => boolean;
@@ -595,7 +598,8 @@ export function ServerBrowserSurface(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the canvas container's size, sends resizes to the stream and updates the frame cap
   useEffect(() => {
     const element = canvasRef.current?.parentElement;
-    if (!element) return;
+    const view = element?.ownerDocument.defaultView;
+    if (!element || !view) return;
     if (followSize && sizeRef.current && controlRef.current?.controller === "you") {
       clientRef.current?.send({ type: "resize", ...sizeRef.current });
     }
@@ -605,7 +609,7 @@ export function ServerBrowserSurface(props: {
       capTimer = null;
       const size = sizeRef.current;
       if (!size) return;
-      const ratio = window.devicePixelRatio || 1;
+      const ratio = readPixelRatio(view);
       const width = Math.max(1, Math.round(size.width * ratio));
       const height = Math.max(1, Math.round(size.height * ratio));
       const current = capRef.current;
@@ -642,8 +646,13 @@ export function ServerBrowserSurface(props: {
       if (timer !== null) return;
       timer = setTimeout(measure, sizeRef.current === null ? 0 : RESIZE_THROTTLE_MS);
     });
+    const stopObservingRatio = observePixelRatio(view, () => {
+      if (capTimer !== null) clearTimeout(capTimer);
+      updateCap();
+    });
     return () => {
       stopObserving();
+      stopObservingRatio();
       if (timer !== null) clearTimeout(timer);
       if (capTimer !== null) clearTimeout(capTimer);
     };
@@ -1155,11 +1164,15 @@ export function ServerBrowserSurface(props: {
       !shortcut &&
       (text !== undefined || event.key === "Backspace" || event.key === "Delete");
     // The key copies or cuts in the page, so stop the browser's own copy or cut repeating it.
-    if (
+    const copiesOrCuts =
       event.ctrlKey !== event.metaKey &&
       !event.altKey &&
       !event.shiftKey &&
-      ["c", "x"].includes(event.key.toLowerCase())
+      ["c", "x"].includes(event.key.toLowerCase());
+    // The app skips its own shortcuts for a cancelled key, so leave a bound one alone.
+    if (
+      copiesOrCuts ||
+      (previewStreamShortcutEditsInput(event) && !hasCommandForKeyDown(event.nativeEvent))
     ) {
       event.preventDefault();
     }
@@ -1415,6 +1428,7 @@ export function ServerBrowserSurface(props: {
                     onClick={() =>
                       send({
                         type: "dialog",
+                        dialogId: control.dialog?.dialogId,
                         accept: false,
                         authChallengeId: control.dialog?.authChallengeId,
                       })
@@ -1427,6 +1441,7 @@ export function ServerBrowserSurface(props: {
                     onClick={() =>
                       send({
                         type: "dialog",
+                        dialogId: control.dialog?.dialogId,
                         accept: true,
                         ...(control.dialog?.type === "prompt" ? { promptText } : {}),
                         ...(control.dialog?.type === "auth"

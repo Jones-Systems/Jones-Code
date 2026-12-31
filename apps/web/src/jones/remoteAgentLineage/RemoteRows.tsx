@@ -143,7 +143,7 @@ export function RemoteSubagentRow(props: {
             <span className="shrink-0 tabular-nums">
               {machine ? " · " : ""}
               {showElapsed ? (
-                <AgentElapsed agent={timing} compact />
+                <AgentElapsed environmentId={viaEnvironmentId} agent={timing} compact />
               ) : (
                 threadRelationshipStatusLabel(status)
               )}

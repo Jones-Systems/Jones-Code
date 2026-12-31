@@ -2,6 +2,7 @@ import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTermi
 import {
   makeTerminalNormalizer,
   makeTerminalPublisher,
+  stoppedCompletion,
   retryAdmissionUnavailable,
 } from "../jones/orchestration/AcceptedTerminalRecovery.ts";
 import {
@@ -55,7 +56,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
+import { isDelegatedResultItem, isLaunchNoticeItem } from "./NotificationMailbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
@@ -240,6 +241,8 @@ export interface ProviderEventIngestInput {
   readonly nodeId?: NodeId;
   readonly rawEventId?: RawEventId;
   readonly event: ProviderAdapter.ProviderAdapterEvent;
+  /** When the event arrived, for a write that a storage outage may hold until later. */
+  readonly observedAt?: DateTime.Utc;
   readonly analyticsContext?: ProviderTurnAnalyticsContext;
 }
 
@@ -442,6 +445,20 @@ export const layer: Layer.Layer<
       input: ProviderEventIngestInput,
     ) {
       const { event } = input;
+      const endedTurn =
+        event.type === "turn.terminal"
+          ? { threadId: input.threadId, id: event.providerTurnId, status: event.status }
+          : event.type === "provider_turn.updated" && isEndedProviderTurn(event.providerTurn.status)
+            ? {
+                threadId: event.threadId ?? input.threadId,
+                id: event.providerTurn.id,
+                status: event.providerTurn.status,
+              }
+            : undefined;
+      if (endedTurn !== undefined) {
+        const stored = yield* storedProviderTurn(endedTurn.threadId, endedTurn.id);
+        return stored?.status === "interrupted" && endedTurn.status !== "interrupted";
+      }
       const snapshot =
         event.type === "subagent.updated"
           ? event.subagent
@@ -502,7 +519,7 @@ export const layer: Layer.Layer<
           payload: {
             ...stored,
             status: terminal.status,
-            completedAt: stored.completedAt ?? (yield* DateTime.now),
+            completedAt: stored.completedAt ?? input.observedAt ?? (yield* DateTime.now),
             ...(promptDropped ? { promptDropped: true } : {}),
           },
         }),
@@ -966,14 +983,19 @@ export const layer: Layer.Layer<
                 threadId: input.event.threadId,
                 itemId: idAllocator.derive.userTurnItem({ messageId: input.event.messageId }),
               });
+              // A delegated result the provider dropped unread is still owed when the run ends.
+              const status =
+                input.event.status === "cancelled" && item !== null && isDelegatedResultItem(item)
+                  ? "pending"
+                  : input.event.status;
               // A steered delegated completion or notification is shown as a notification item.
               if (
                 (item?.type !== "user_message" && item?.type !== "notification") ||
                 item.runId !== input.event.runId ||
-                item.status === input.event.status ||
+                item.status === status ||
                 (item.status !== "pending" && item.status !== "completed") ||
                 // A launch notice the provider dropped unread stays pending so it is requeued.
-                (input.event.status === "cancelled" && isLaunchNoticeItem(item))
+                (status === "cancelled" && isLaunchNoticeItem(item))
               ) {
                 return [];
               }
@@ -984,8 +1006,8 @@ export const layer: Layer.Layer<
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status,
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,
@@ -1299,6 +1321,16 @@ export const layer: Layer.Layer<
               })
             : eventSink.writeIfRunCurrent(terminalWrite).pipe(retryLockTimeout)
         ).pipe(Effect.mapError(mapWriteError));
+        if (!result.committed && input.event.type === "turn.terminal") {
+          const stopped = stoppedCompletion(input.event, terminalWrite);
+          if (stopped !== undefined) {
+            const late = yield* publishTerminal(input.event, "stopped-completion", {
+              type: "current",
+              input: stopped,
+            }).pipe(Effect.mapError(mapWriteError));
+            if (late.committed) return late.storedEvents;
+          }
+        }
         ordinaryRejected = !result.committed;
         return result.storedEvents;
       });

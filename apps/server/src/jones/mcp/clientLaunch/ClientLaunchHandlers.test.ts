@@ -1,3 +1,5 @@
+import * as LaunchNotices from "../../../mcp/LaunchNotices.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Conversation from "../../conversationWorkspace/ConversationPolicy.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -127,6 +129,7 @@ function harness(
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
   const dependencies = Layer.mergeAll(
+    Layer.mock(LaunchNotices.LaunchNotices)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
     database,
     NodeCrypto.layer,
@@ -678,7 +681,15 @@ const launchingAgent = Effect.fn("test.launchingAgent")(function* (
   });
   const services = yield* Layer.build(
     Layer.mergeAll(
-      observed,
+      LaunchNotices.layer.pipe(
+        Layer.provideMerge(observed),
+        Layer.provide(peers),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(baseScope.environmentId),
+          }),
+        ),
+      ),
       ...(unattached
         ? [
             Layer.mock(Conversation.ConversationPolicy)({

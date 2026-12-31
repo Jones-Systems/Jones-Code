@@ -28,6 +28,19 @@ export function readDraftFiles(key: string): Files {
   return appAtomRegistry.get(draftFilesAtom)[key]?.attachments ?? [];
 }
 
+/** Files held by a send are still saved until the send settles. */
+export const sendingFiles = new Map<string, Files>();
+
+export function savedThreadFiles(key: string) {
+  const live = appAtomRegistry.get(draftFilesAtom)[key];
+  const sending = sendingFiles.get(key);
+  if (!sending) return live;
+  return {
+    environmentId: live?.environmentId ?? EnvironmentId.make(key.slice(0, key.indexOf(":"))),
+    attachments: mergeSavedDraftAttachments(sending, live?.attachments ?? []),
+  };
+}
+
 /** Whether the draft still has these files, so it neither moved with its thread nor lost one. */
 export function holdsDraftFiles(key: string, files: Files): boolean {
   const held = new Set(readDraftFiles(key).map((file) => file.id));
@@ -50,11 +63,17 @@ export function restoreDraftFiles(saved: ReadonlyMap<string, Files>): void {
 
 /** Takes the files out of the drafts `isGone` names, and returns them. */
 export function dropDraftFiles(isGone: (key: string) => boolean): Files {
+  const sending: Array<Files[number]> = [];
+  for (const [key, files] of sendingFiles) {
+    if (!isGone(key)) continue;
+    sending.push(...files);
+    sendingFiles.delete(key);
+  }
   const drafts = Object.entries(appAtomRegistry.get(draftFilesAtom));
   const gone = drafts.filter(([key]) => isGone(key));
   if (gone.length > 0) {
     const kept = drafts.filter(([key]) => !isGone(key));
     appAtomRegistry.set(draftFilesAtom, Object.fromEntries(kept));
   }
-  return gone.flatMap(([, { attachments }]) => attachments);
+  return sending.concat(gone.flatMap(([, { attachments }]) => attachments));
 }

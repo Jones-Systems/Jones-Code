@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
+import { resolveDesktopHome } from "../../../apps/desktop/src/app/DesktopHome.ts";
 
 /**
  * Stages a verified Mac desktop artifact for the native helper's manual-install
@@ -443,6 +444,13 @@ the Desktop main process and its backend. --run-id downloads
 desktop-mac-arm64-RUN_ID-* with gh.
 `;
 
+export function defaultInstallManifest(t3Home: string | undefined, homeDirectory: string): string {
+  return NodePath.resolve(
+    resolveDesktopHome(t3Home, homeDirectory, NodePath.join),
+    "runtime/jones-active-install.json",
+  );
+}
+
 export async function main(argv: readonly string[]): Promise<void> {
   const { values } = NodeUtil.parseArgs({
     args: [...argv],
@@ -480,13 +488,10 @@ export async function main(argv: readonly string[]): Promise<void> {
     fail("--expect-source must be a 40-character commit.");
 
   const home = NodeOS.homedir();
-  const manifest = NodePath.resolve(
-    values.manifest ??
-      NodePath.join(
-        process.env.T3CODE_HOME ?? NodePath.join(home, ".t3"),
-        "runtime/jones-active-install.json",
-      ),
-  );
+  const manifest =
+    values.manifest === undefined
+      ? defaultInstallManifest(process.env.T3CODE_HOME, home)
+      : NodePath.resolve(values.manifest);
   const repo = NodePath.resolve(
     values.repo ?? NodePath.join(import.meta.dirname, "..", "..", ".."),
   );

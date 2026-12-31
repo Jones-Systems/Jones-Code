@@ -258,6 +258,17 @@ export const CurrentBindingPublication = Context.Reference<
   | undefined
 >("jones/provider/CurrentBindingPublication", { defaultValue: () => undefined });
 
+// A same-thread restart commits the new session ID before it interrupts the old writer.
+// Only the interrupt for that exact turn may observe the projected replacement.
+export const CurrentRestartInterrupt = Context.Reference<
+  | {
+      readonly binding: ProviderRuntimeBinding;
+      readonly providerTurnId: ProviderTurnId;
+      readonly replacementProviderSessionId: ProviderRuntimeBinding["providerSessionId"];
+    }
+  | undefined
+>("jones/provider/CurrentRestartInterrupt", { defaultValue: () => undefined });
+
 // Scoped to the turn-start owner's explicit fresh load after native handoff recovery.
 export const CurrentHandoffReplacement = Context.Reference<
   | {

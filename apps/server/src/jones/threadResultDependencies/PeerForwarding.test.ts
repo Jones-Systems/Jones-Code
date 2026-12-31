@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Projection from "../../orchestration-v2/ProjectionStore.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import { layerCallingEnvironment } from "../peerTransport/CallingEnvironment.testkit.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -248,6 +249,7 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
           }),
       }),
     ),
+    Layer.provide(layerCallingEnvironment),
     Layer.provide(NodeCrypto.layer),
     Layer.provideMerge(Fixture.layer),
   );

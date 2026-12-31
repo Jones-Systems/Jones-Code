@@ -749,6 +749,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsAcpRegistrySupport.AcpRegistryCatalog)({}),
     Layer.mock(WsAcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({}),
     Layer.mock(WsProviderAuthService.ProviderAuthService)({}),
+    WsServerSelfUpdate.layerRefusedUpdates,
     Layer.mock(WsServerSelfUpdate.ServerSelfUpdate)({}),
     Layer.mock(WsServerLifecycleEvents.ServerLifecycleEvents)({}),
     Layer.mock(WsServerSettings.ServerSettingsService)({}),
@@ -1784,6 +1785,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsAcpRegistrySupport.AcpRegistryCatalog)({}),
           Layer.mock(WsAcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({}),
           Layer.mock(WsProviderAuthService.ProviderAuthService)({}),
+          WsServerSelfUpdate.layerRefusedUpdates,
           Layer.mock(WsServerSelfUpdate.ServerSelfUpdate)({}),
           Layer.mock(WsServerLifecycleEvents.ServerLifecycleEvents)({}),
           Layer.mock(WsServerSettings.ServerSettingsService)({

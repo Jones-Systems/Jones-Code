@@ -1174,6 +1174,7 @@ describe("ssh tunnel scripts", () => {
         const first = yield* Fiber.join(firstReconnect);
         const second = yield* Fiber.join(secondReconnect);
 
+        assert.equal(stops, 0);
         assert.equal(launchesBeforeShutdown, 1);
         assert.equal(launches, 2);
         assert.equal(tunnels, 2);
@@ -1901,7 +1902,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
       JSON.stringify({ version: 1, pid: process.pid, port, origin }),
     );
   }
-  console.log(port);
+  console.log(String(port));
 });
 `;
   const target = { alias: "devbox", hostname: "devbox", username: null, port: null } as const;

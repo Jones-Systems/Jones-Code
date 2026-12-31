@@ -150,6 +150,11 @@ describe("parseClaudeLimitNotice", () => {
     const command = limitRecoveryCommand(
       {
         id: ThreadId.make("thread-fable-limit"),
+        lineage: {
+          parentThreadId: null,
+          rootThreadId: ThreadId.make("thread-fable-limit"),
+          relationshipToParent: null,
+        },
         providerInstanceId: ProviderInstanceId.make("claudeAgent"),
         status: "failed",
         lastErrorClass: "usage_limit",

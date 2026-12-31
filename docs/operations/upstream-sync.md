@@ -106,7 +106,7 @@ does not perform repository deletion or authorize runtime changes.
 
 ## Workflow policy
 
-The Jones-Code workflow allowlist is `artifact-cli-linux.yml`, `artifact-cli-mac.yml`, `artifact-desktop-mac.yml`, `ci.yml`, `jones-desktop-signing.yml`, `jones-mobile-testflight.yml`, `jones-native-workflows.yml`, `jones-packaged-picker.yml`, `jones-pr-cache-capacity.yml`, `jones-pr-visuals.yml`, `jones-thread-monitor-native.yml`, `jones-update-qualification.yml`, `native-enrollment-candidate.yml`, and `server-parallel-qualification.yml`, using GitHub-hosted Ubuntu and macOS runners. CI runs
+The Jones-Code workflow allowlist is `artifact-cli-linux.yml`, `artifact-cli-mac.yml`, `artifact-desktop-mac.yml`, `ci.yml`, `jones-desktop-signing.yml`, `jones-mobile-testflight.yml`, `jones-native-workflows.yml`, `jones-nightly-oracle.yml`, `jones-node-modules-image.yml`, `jones-packaged-picker.yml`, `jones-pr-cache-capacity.yml`, `jones-pr-visuals.yml`, `jones-squashfs-canary.yml`, `jones-thread-monitor-native.yml`, `jones-update-qualification.yml`, `native-enrollment-candidate.yml`, and `server-parallel-qualification.yml`, using GitHub-hosted Ubuntu and macOS runners. CI runs
 on pull requests, main pushes and manual dispatch. `Check` is the required
 aggregate; selected Linux jobs may skip only
 on explicit successful classification, with full main, unknown-change and
@@ -162,6 +162,7 @@ to deferred until its trigger, runner, permissions and secrets are reviewed.
 | `ci.yml`                            | PR, push to `main`                               | Active                 | Checks, tests, and builds on GitHub-hosted runners.                  |
 | `cursor-hygiene-webhook.yml`        | Removed upstream                                 | Retired                | Absent at the pinned upstream baseline; keep the tombstone.          |
 | `deploy-relay.yml`                  | Push, manual                                     | Deferred               | Deploys a service using upstream credentials.                        |
+| `deploy-status.yml`                 | Path-filtered push to `main`, manual             | Deferred               | Deploys to Cloudflare from Blacksmith using upstream credentials.    |
 | `desktop-macos-preview-publish.yml` | Workflow completion, privileged PR event         | Deferred               | Publishes preview artifacts with secrets.                            |
 | `desktop-macos-preview.yml`         | PR                                               | Deferred               | Preview build requires a separate hosted-runner design.              |
 | `issue-labels.yml`                  | Push, manual, issue                              | Not applicable         | Upstream issue taxonomy.                                             |
@@ -186,11 +187,16 @@ to deferred until its trigger, runner, permissions and secrets are reviewed.
 | `mobile-eas-preview-fork.yml`       | pull_request_target                              | Deferred               | Privileged EAS fork-preview publishing and credentials.              |
 | `mobile-fingerprint-label.yml`      | workflow_run                                     | Deferred               | Privileged native fingerprint labeling requires separate review.     |
 | `windows-tests.yml`                 | Manual                                           | Retired                | Jones Code does not support Windows.                                 |
-| `sign-audio-cpp.yml`                | Manual                                           | Retired                | Signs Windows builds with upstream credentials; no Windows support.  |
+| `sign-audio-cpp.yml`                | Manual                                           | Retired                | Azure signing and GitHub attestations on a Windows runner.           |
 | `mobile-dev-client.yml`             | Push, PR, manual                                 | Deferred               | Blacksmith runners and upstream native-client write credentials.     |
 | `issue-vouch.yml`                   | Issues, main push, manual                        | Deferred               | Upstream contributor automation; no Jones activation.                |
 | `pr-limits.yml`                     | Privileged PR event, schedule, manual            | Deferred               | Upstream contribution limits; requires separate review.              |
-| `mobile-nitro-cd.yml`               | Push to `main`, manual                           | Deferred               | TestFlight upload with upstream secrets; Blacksmith runners.         |
+| `mobile-nitro-cd.yml`               | Path-filtered push to `main`, manual             | Deferred               | TestFlight upload with upstream secrets on Blacksmith.               |
+
+The status deployment runs only on `pingdotgg/t3code` at `main`. Pushes
+are limited to `infra/status/**` and the workflow file. Its
+`status-production` job uses `blacksmith-8vcpu-ubuntu-2404`,
+`contents: read`, and the `CLOUDFLARE_API_TOKEN` secret.
 
 The removed `setup-apt-mirrors` action configured a Blacksmith-specific apt mirror. CI now uses the hosted Ubuntu image's apt sources. Core `ci.yml` checks do not publish desktop or CLI releases, deploy the relay, run Windows tests, or run the mobile fingerprint check. The three artifact workflows build downloadable trial files without publishing a Release. Restore a deferred workflow only in a separate reviewed PR, replace its runner and credentials with Jones-Code-owned capabilities, and verify its first run. Do not re-enable upstream schedules or privileged events as a side effect of merging upstream.
 
@@ -255,3 +261,11 @@ historical fork migration, verify its
 migration identity, schema compatibility and any bridge needed before adopting
 the separate Jones migration history. Source integration does not authorize
 migration of a running installation.
+
+Keep the [remote update deadline guard](../../apps/server/src/cloud/servicePreflight.ts)
+aligned with upstream migrations that can exceed the older launcher's
+30-minute deadline on large databases. Migration
+[188](../../apps/server/src/persistence/Migrations/188_RefreshMultilineInlineCodeSearchText.ts)
+scans projected messages and rewrites search text and CJK bigrams for affected
+rows. The [guard cutoff](../../apps/server/src/persistence/Migrations.ts) covers
+that migration when an older launcher cannot confirm it will wait.

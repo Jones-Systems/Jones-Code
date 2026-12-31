@@ -95,6 +95,12 @@ describe("useFileContextMenu", () => {
       "reveal-in-folder",
       "open-with",
     ]);
+    expect(
+      menu.buildItems(BASE_TARGET).find((item) => item.id === "open-with")?.children,
+    ).toContainEqual({
+      id: "editor:cursor",
+      label: "Cursor",
+    });
     await menu.activate("open", BASE_TARGET);
     await menu.activate("editor:cursor", { ...BASE_TARGET, filePath: "report.txt:12" });
     expect(state.openInEditor.mock.calls).toEqual([

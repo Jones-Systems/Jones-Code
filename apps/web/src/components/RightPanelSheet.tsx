@@ -2,7 +2,11 @@ import { T } from "gt-react";
 import { type ReactNode } from "react";
 
 import { useCoveredPanelSheet } from "../jones/focusMode/useCoveredPanelSheet";
+import { useOwnerWindow } from "~/lib/ownerWindow";
+
+import { isCodeSearchEscape } from "./files/fileEditorDismissal";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "./ui/sheet";
+import { useCloseMobileSidebarOnOpen } from "./ui/sidebar";
 
 export function RightPanelSheet(props: {
   animationDurationMs: number;
@@ -11,6 +15,9 @@ export function RightPanelSheet(props: {
   onClose: () => void;
 }) {
   const { covered, popupRef } = useCoveredPanelSheet();
+  // A thread pop-out's panel leaves the main window's sidebar alone.
+  const inMainWindow = useOwnerWindow() === window;
+  useCloseMobileSidebarOnOpen(props.open && inMainWindow);
   return (
     <Sheet
       open={props.open}
@@ -20,7 +27,10 @@ export function RightPanelSheet(props: {
         if (open) return;
         if (covered) return eventDetails.cancel();
         // Base UI's dismiss handler fires on held Esc repeats after a nested popup closes.
-        if (eventDetails.reason === "escape-key" && eventDetails.event.repeat) {
+        if (
+          eventDetails.reason === "escape-key" &&
+          (eventDetails.event.repeat || isCodeSearchEscape(eventDetails.event))
+        ) {
           return eventDetails.cancel();
         }
         props.onClose();

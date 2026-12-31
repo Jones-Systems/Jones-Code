@@ -18861,7 +18861,7 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
     ),
   );
 
-  it.effect.each(["session", "instance"] as const)(
+  it.effect.each(["session", "instance", "generation"] as const)(
     "rejects a stale Stop binding before goal or interrupt effects (%s)",
     (mode) =>
       Effect.gen(function* () {
@@ -18904,7 +18904,14 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
           ...harness.providerThread,
           ...(mode === "session"
             ? { providerSessionId: ProviderSessionId.make("other-session") }
-            : { providerInstanceId: ProviderInstanceId.make("other-instance") }),
+            : mode === "generation"
+              ? {
+                  runtimeIdentity: {
+                    ...harness.providerThread.runtimeIdentity!,
+                    runtimeGeneration: "retired-generation",
+                  },
+                }
+              : { providerInstanceId: ProviderInstanceId.make("other-instance") }),
         };
         const error = yield* harness.runtime
           .interruptTurn({ providerThread, providerTurnId })

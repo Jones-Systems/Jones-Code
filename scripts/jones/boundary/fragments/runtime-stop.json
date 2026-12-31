@@ -85,10 +85,6 @@
       "to": "apps/server/src/jones/runtime/RuntimeStop.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/runtimeStop.ts"
-    },
-    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/runtimeStop.ts"
     },
@@ -119,6 +115,10 @@
     {
       "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
       "to": "apps/server/src/jones/provider/CapturedRuntimeStop.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.test.ts",
+      "to": "apps/server/src/jones/orchestration/QueuedActionBasis.ts"
     }
   ]
 }

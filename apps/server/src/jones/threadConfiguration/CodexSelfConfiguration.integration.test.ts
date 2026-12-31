@@ -46,6 +46,7 @@ import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Catalog from "../../provider/ProviderRegistry.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as Peer from "../../peer/PeerForwarding.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
@@ -348,6 +349,7 @@ it.live.each(["save_only", "confirmed", "unsupported", "unconfirmed"] as const)(
           Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
           Layer.provide(Layer.mock(Scheduled.ScheduledTaskService)({})),
           Layer.provide(Layer.mock(Peer.PeerForwarding)({})),
+          Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
         );
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
