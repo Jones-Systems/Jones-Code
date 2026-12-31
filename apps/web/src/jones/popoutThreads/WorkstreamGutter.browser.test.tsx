@@ -1203,7 +1203,18 @@ it("still reorders when the pointer strays a little below the row, but not far a
   const near = await dragCircle("Work", { x: home.x, y: row.bottom + 8 });
   expect(document.querySelector("[data-profile-drag-ghost]")).toBeNull();
   await near.release();
-  await expect.poll(() => profiles.server.names()).toEqual(["Home", "Work"]);
+  // The fake server keeps its Map in insertion order. A reorder changes the saved keys.
+  await expect
+    .poll(() =>
+      profiles.server
+        .snapshot()
+        .profiles.toSorted((a, b) =>
+          a.orderKey < b.orderKey ? -1 : a.orderKey > b.orderKey ? 1 : 0,
+        )
+        .map((profile) => profile.name),
+    )
+    .toEqual(["Home", "Work"]);
+  await expect.poll(() => centerOf(circle("Home").element()).x).toBeLessThan(home.x);
   expect(usePopoutSlotStore.getState()).toMatchObject({ left: null, right: null });
 });
 
