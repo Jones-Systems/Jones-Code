@@ -19,10 +19,7 @@ interface WorkspaceGutterThreads {
 const workspaceGutters = new Map<PopoutSlotName, () => WorkspaceGutterThreads>();
 
 /** Lets the next and previous thread shortcuts step through this gutter's own rows. */
-export function useWorkspaceGutterTraversal(
-  slot: PopoutSlotName,
-  threads: WorkspaceGutterThreads,
-) {
+export function useWorkspaceGutterTraversal(slot: PopoutSlotName, threads: WorkspaceGutterThreads) {
   const read = useStableCallback(() => threads);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish the mounted gutter's rows to the window shortcut handler; retire only this registration.
   useEffect(() => {
@@ -89,7 +86,8 @@ export function tryStepHoveredGutterThread(
   const entry = store[slot];
   if (entry === null) return false;
   const target = adjacentGutterThread({
-    listed: entry.kind === "thread" ? sidebarThreads() : (workspaceGutters.get(slot)?.().listed ?? []),
+    listed:
+      entry.kind === "thread" ? sidebarThreads() : (workspaceGutters.get(slot)?.().listed ?? []),
     current: threadShownIn(slot),
     taken: [mainThreadRef, threadShownIn(slot === "left" ? "right" : "left")],
     direction,

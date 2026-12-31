@@ -160,7 +160,7 @@ export function ProfileGutterSidebar({
         </div>
         {roster.unassigned.length > 0 ? (
           <section aria-label={gt`Unassigned`} className="py-1">
-            <h3 className="px-3 py-1.5 text-xs font-medium text-sidebar-muted-foreground">
+            <h3 className="px-2.5 py-1.5 text-xs font-medium text-sidebar-muted-foreground">
               {gt`Unassigned`}
             </h3>
             <GutterThreadList

@@ -63,7 +63,10 @@ import { setWorkstreamGutterFilter } from "./workstreamGutterFilter";
 // A chat that only says which thread it is, so the pane's wiring is what the tests read. The main
 // one also reports the right panel, as the real chat does, so Focus Mode can hand it the gutter.
 type ChatModule = typeof import("../../components/ChatView");
-const chatFixture = vi.hoisted(() => ({ ChatView: null as ChatModule["default"] | null }));
+const chatFixture = vi.hoisted(() => ({
+  ChatView: null as ChatModule["default"] | null,
+  onMount: undefined as ((node: HTMLElement | null) => void) | undefined,
+}));
 vi.mock("../../components/ChatView", async () => {
   const [{ useRef, useState }, { useReportFocusRightPanel }] = await Promise.all([
     import("react"),
@@ -79,6 +82,7 @@ vi.mock("../../components/ChatView", async () => {
     return (
       <section
         className="flex min-h-0 min-w-0 flex-1 flex-col"
+        ref={chatFixture.onMount}
         data-testid="chat"
         data-thread-id={props.threadId}
         data-embedded={String(!main)}
@@ -1086,9 +1090,7 @@ async function dragCircle(name: string, to: { x: number; y: number }) {
     });
   await fire("pointerdown", from.x, from.y);
   await fire("pointermove", from.x + 10, from.y);
-  await expect
-    .poll(() => document.querySelector("[data-sidebar-profile-dragging]"))
-    .not.toBeNull();
+  await expect.poll(() => document.querySelector("[data-sidebar-profile-dragging]")).not.toBeNull();
   await fire("pointermove", to.x, to.y);
   return { release: () => fire("pointerup", to.x, to.y) };
 }
@@ -1100,7 +1102,9 @@ it("opens a profile dragged from its circle in a gutter of its own", async () =>
   await using _gutter = await renderGutter({ slots: { left: null, right: null } });
   await expect.element(circle("Work")).toBeVisible();
 
+  const start = centerOf(circle("Work").element());
   const drag = await dragCircle("Work", centerOf(gutterZone()));
+  expect(centerOf(circle("Work").element())).toEqual(start);
   expect(gutterZone().hasAttribute("data-profile-pane-over")).toBe(true);
   expect(document.querySelector("[data-profile-drag-ghost]")?.textContent).toBe("Work");
   await drag.release();
@@ -1141,7 +1145,24 @@ it("neither opens nor reorders a profile released where no pane takes it", async
   expect(profiles.server.snapshot().profiles.every((profile) => profile.rev === 1)).toBe(true);
 });
 
-it("never mounts one thread's chat in a Workstream gutter and its profile's gutter", async () => {
+it("never mounts one thread's chat in a Workstream gutter and its profile's gutter", async ({
+  onTestFinished,
+}) => {
+  // A second chat can mount and disappear before the next paint. Check every commit.
+  const duplicates: string[] = [];
+  chatFixture.onMount = (node) => {
+    const id = node?.dataset.threadId;
+    if (
+      id &&
+      paneChat("left")?.dataset.threadId === id &&
+      paneChat("right")?.dataset.threadId === id
+    ) {
+      duplicates.push(id);
+    }
+  };
+  onTestFinished(() => {
+    chatFixture.onMount = undefined;
+  });
   using _environment = installFakeEnvironment([main, ...members, elsewhere]);
   using _profiles = await installProfiles();
   await using _gutter = await renderGutter({
@@ -1156,4 +1177,44 @@ it("never mounts one thread's chat in a Workstream gutter and its profile's gutt
   // The left gutter moving on frees the thread for the right one.
   await clickRow("gamma");
   await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("beta");
+
+  await clickRow("beta");
+  await expect.poll(() => paneChat("left")?.dataset.threadId).toBe("beta");
+  await expect.poll(() => paneChat("right")).toBeNull();
+  expect(duplicates).toEqual([]);
+});
+
+it("keeps the order when a profile is released just below the row under another circle", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using profiles = await installProfiles();
+  await using _gutter = await renderGutter({ slots: { left: null, right: null } });
+  await expect.element(circle("Home")).toBeVisible();
+  const home = circle("Home").element();
+  const row = home.closest("[data-sidebar-profile-bar]")!.getBoundingClientRect();
+  const drag = await dragCircle("Work", { x: centerOf(home).x, y: row.bottom + 8 });
+  await drag.release();
+  expect(usePopoutSlotStore.getState()).toMatchObject({ left: null, right: null });
+  expect(profiles.server.snapshot().profiles.every((profile) => profile.rev === 1)).toBe(true);
+});
+
+it("ignores a profile dropped on a pop-out composer but opens it on the header", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  using profiles = await installProfiles();
+  await using _gutter = await renderGutter({ realHeader: true });
+  const composer = () => pane()?.querySelector('[data-chat-composer-form="true"]');
+  await expect.poll(composer).toBeTruthy();
+
+  const cancel = await dragCircle("Home", centerOf(composer()!));
+  expect(document.querySelector("[data-profile-pane-over]")).toBeNull();
+  await cancel.release();
+  expect(usePopoutSlotStore.getState().left).toEqual(workstreamSlot(WORKSTREAM));
+
+  const swap = await dragCircle("Home", centerOf(header()!));
+  expect(header()?.hasAttribute("data-profile-pane-over")).toBe(true);
+  await swap.release();
+  expect(usePopoutSlotStore.getState().left).toEqual(profileSlot("home"));
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("elsewhere");
+  expect(readActiveSidebarProfile()).toBeNull();
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
+  expect(profiles.server.snapshot().profiles.every((profile) => profile.rev === 1)).toBe(true);
 });

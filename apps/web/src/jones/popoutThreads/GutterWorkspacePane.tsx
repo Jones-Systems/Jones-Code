@@ -33,7 +33,7 @@ import {
   type ProfilePopoutSlot,
   type WorkstreamPopoutSlot,
 } from "./popoutSlots";
-import { useShownInLeftWorkspace } from "./shownGutterThread";
+import { useWorkspaceChatParked } from "./shownGutterThread";
 import { usePopoutPaneDrop, type PopoutPaneDrop } from "./useThreadPaneDrop";
 import { resolveGutterThread, type WorkstreamGutterRoster } from "./workstreamGutterModel";
 
@@ -109,13 +109,17 @@ export function GutterWorkspacePane(props: {
   // One thread has one composer, one draft and one read watermark: it stays out of this pane
   // while a desktop pop-out window, the main chat, or a mounted pop-out of the other gutter shows it.
   const poppedOutInWindow = useThreadPopout(activeThreadRef) !== undefined;
-  const inLeftWorkspace = useShownInLeftWorkspace(slot, activeThreadRef);
+  const parkedForWorkspace = useWorkspaceChatParked(
+    slot,
+    activeThreadRef,
+    otherGutterMounted && otherEntry !== null && otherEntry.kind !== "thread",
+  );
   const inMain = isSameThread(activeThreadRef, mainThreadRef);
   const parked =
     activeThreadRef !== null &&
     (poppedOutInWindow ||
       inMain ||
-      inLeftWorkspace ||
+      parkedForWorkspace ||
       (otherGutterMounted && isSameThread(activeThreadRef, popoutSlotThreadRef(otherEntry))));
   const controller = usePopoutThreadController(slot, activeThreadRef);
   const live = controller.live && !parked;

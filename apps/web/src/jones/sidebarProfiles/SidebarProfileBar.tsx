@@ -129,10 +129,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
             strategy={horizontalListSortingStrategy}
           >
             {profiles.map((profile) => (
-              <SortableProfile
-                key={profile.id}
-                id={profile.id}
-              >
+              <SortableProfile key={profile.id} id={profile.id}>
                 <ProfileCircle
                   label={profile.name}
                   color={colors.get(profile.id)!}
@@ -221,13 +218,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   );
 }
 
-function SortableProfile({
-  id,
-  children,
-}: {
-  readonly id: string;
-  readonly children: ReactNode;
-}) {
+function SortableProfile({ id, children }: { readonly id: string; readonly children: ReactNode }) {
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
   return (
     <div
@@ -235,7 +226,7 @@ function SortableProfile({
       {...listeners}
       data-sidebar-profile-dragging={isDragging ? "" : undefined}
       className={cn(
-        "flex shrink-0 motion-reduce:transition-none!",
+        "flex shrink-0 motion-reduce:transition-none! in-[[data-profile-drag]]:transform-none! in-[[data-profile-drag]]:transition-none!",
         isDragging && "relative z-10 cursor-grabbing",
       )}
       style={{ transform: CSS.Translate.toString(transform), transition }}

@@ -470,7 +470,10 @@ describe("profile slots", () => {
 
   it("reads a saved profile back, and drops one with no usable ID or a duplicate", () => {
     const saved = { ...profileSlot("work", a), sidebarOpen: true };
-    expect(sanitizePopoutSlots({ left: saved, right: saved })).toEqual({ left: saved, right: null });
+    expect(sanitizePopoutSlots({ left: saved, right: saved })).toEqual({
+      left: saved,
+      right: null,
+    });
     expect(sanitizePopoutSlots({ left: { kind: "profile", profileId: "" }, right: null })).toEqual(
       EMPTY_POPOUT_SLOTS,
     );

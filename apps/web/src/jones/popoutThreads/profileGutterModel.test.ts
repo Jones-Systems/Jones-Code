@@ -87,11 +87,12 @@ const profiles: SidebarProfilesState = {
   canEdit: true,
   canEditIcons: true,
   profiles: [fakeProfile("work", "Work", "a"), fakeProfile("home", "Home", "b")],
-  profileIdByWorkstreamId: new Map(
-    ["billing", "empty", "closed", "notes", "snoozed"]
-      .map((id) => [`ws-${id}`, "work"] as const)
-      .concat([["ws-garden", "home"]]),
-  ),
+  profileIdByWorkstreamId: new Map([
+    ...["billing", "empty", "closed", "notes", "snoozed"].map(
+      (id) => [`ws-${id}`, "work"] as const,
+    ),
+    ["ws-garden", "home"],
+  ]),
   profileIdByThreadKey: new Map(
     // A thread's Workstream decides its profile, whatever its own membership says.
     [loose, settled, garden].map((entry) => [personalThreadKey(entry), "work"]),
