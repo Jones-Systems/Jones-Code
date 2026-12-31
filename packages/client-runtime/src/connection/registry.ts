@@ -353,7 +353,8 @@ export const make = Effect.gen(function* () {
     initialLastConnectedRoutes,
   );
   interface LeaseLock {
-    readonly semaphore: Semaphore.Semaphore;
+    readonly mutationSemaphore: Semaphore.Semaphore;
+    readonly leaseSemaphore: Semaphore.Semaphore;
     readonly users: number;
   }
 
@@ -361,9 +362,9 @@ export const make = Effect.gen(function* () {
   const leaseLocksGuard = yield* Semaphore.make(1);
   const started = yield* Ref.make(false);
 
-  const withLeaseLock = <A, E, R>(
+  const acquireEnvironmentLock = <A, E, R>(
     environmentId: EnvironmentId,
-    effect: Effect.Effect<A, E, R>,
+    use: (lock: LeaseLock) => Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E, R> =>
     Effect.acquireUseRelease(
       leaseLocksGuard.withPermits(1)(
@@ -371,26 +372,25 @@ export const make = Effect.gen(function* () {
           const current = yield* Ref.get(leaseLocks);
           const existing = current.get(environmentId);
           if (existing !== undefined) {
-            yield* Ref.set(
-              leaseLocks,
-              new Map(current).set(environmentId, {
-                semaphore: existing.semaphore,
-                users: existing.users + 1,
-              }),
-            );
-            return existing.semaphore;
+            const next = { ...existing, users: existing.users + 1 };
+            yield* Ref.set(leaseLocks, new Map(current).set(environmentId, next));
+            return next;
           }
-          const semaphore = yield* Semaphore.make(1);
-          yield* Ref.set(leaseLocks, new Map(current).set(environmentId, { semaphore, users: 1 }));
-          return semaphore;
+          const created: LeaseLock = {
+            mutationSemaphore: yield* Semaphore.make(1),
+            leaseSemaphore: yield* Semaphore.make(1),
+            users: 1,
+          };
+          yield* Ref.set(leaseLocks, new Map(current).set(environmentId, created));
+          return created;
         }),
       ),
-      (semaphore) => semaphore.withPermits(1)(effect),
-      (semaphore) =>
+      use,
+      (lock) =>
         leaseLocksGuard.withPermits(1)(
           Ref.update(leaseLocks, (current) => {
             const existing = current.get(environmentId);
-            if (existing === undefined || existing.semaphore !== semaphore) {
+            if (existing === undefined || existing.leaseSemaphore !== lock.leaseSemaphore) {
               return current;
             }
             const next = new Map(current);
@@ -398,13 +398,33 @@ export const make = Effect.gen(function* () {
               next.delete(environmentId);
             } else {
               next.set(environmentId, {
-                semaphore,
+                ...existing,
                 users: existing.users - 1,
               });
             }
             return next;
           }),
         ),
+    );
+
+  // Lock ordering is strictly `mutationSemaphore` -> `leaseSemaphore`.
+  // Structural catalog mutations hold both; `acquireSupervisor` holds only `leaseSemaphore`;
+  // non-destructive label persistence (`followServerLabel`) holds `mutationSemaphore` across
+  // storage I/O and takes `leaseSemaphore` only for the in-memory swap.
+  const withLeaseLock = <A, E, R>(
+    environmentId: EnvironmentId,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    acquireEnvironmentLock(environmentId, (lock) =>
+      lock.mutationSemaphore.withPermits(1)(lock.leaseSemaphore.withPermits(1)(effect)),
+    ).pipe(Effect.withSpan("EnvironmentRegistry.withLeaseLock", { attributes: routineSpan }));
+
+  const withSupervisorLeaseLock = <A, E, R>(
+    environmentId: EnvironmentId,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    acquireEnvironmentLock(environmentId, (lock) =>
+      lock.leaseSemaphore.withPermits(1)(effect),
     ).pipe(Effect.withSpan("EnvironmentRegistry.withLeaseLock", { attributes: routineSpan }));
 
   const getEntry = Effect.fn("EnvironmentRegistry.getEntry", { attributes: routineSpan })(
@@ -515,16 +535,7 @@ export const make = Effect.gen(function* () {
   const acquireSupervisor = Effect.fn("EnvironmentRegistry.acquireSupervisor", {
     attributes: routineSpan,
   })(function* (environmentId: EnvironmentId) {
-    // Reading an already-live supervisor must not wait behind metadata persistence writes
-    // (such as `followServerLabel` or `setPinned`) that hold the lease lock across IndexedDB I/O.
-    const currentEntry = (yield* SubscriptionRef.get(entries)).get(environmentId);
-    if (currentEntry !== undefined) {
-      const existing = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
-      if (existing !== undefined && Equal.equals(existing.entry, currentEntry)) {
-        return existing.supervisor;
-      }
-    }
-    return yield* withLeaseLock(
+    return yield* withSupervisorLeaseLock(
       environmentId,
       Effect.gen(function* () {
         const entry = yield* getEntry(environmentId);
@@ -1296,29 +1307,35 @@ export const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     reported: string,
   ) {
-    return yield* withLeaseLock(
-      environmentId,
-      Effect.gen(function* () {
-        const entry = (yield* SubscriptionRef.get(entries)).get(environmentId);
-        if (entry === undefined) return Option.none<ConnectionCatalogEntry>();
-        const routes = routesWithLabel(connectionRoutes(entry), reported);
-        if (routes === null) return Option.none<ConnectionCatalogEntry>();
-        const next = entryWithRoutes(entry, routes);
-        if (!(yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
-          yield* registrations.setRoutes(environmentId, persistedRoutes(next));
-        }
-        // The live service keeps running: only the labels changed.
-        const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
-        if (lease !== undefined) {
-          yield* SubscriptionRef.update(serviceScopes, (current) =>
-            new Map(current).set(environmentId, { ...lease, entry: next }),
+    return yield* acquireEnvironmentLock(environmentId, (lock) =>
+      lock.mutationSemaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const entry = (yield* SubscriptionRef.get(entries)).get(environmentId);
+          if (entry === undefined) return Option.none<ConnectionCatalogEntry>();
+          const routes = routesWithLabel(connectionRoutes(entry), reported);
+          if (routes === null) return Option.none<ConnectionCatalogEntry>();
+          const next = entryWithRoutes(entry, routes);
+          if (!(yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
+            yield* registrations.setRoutes(environmentId, persistedRoutes(next));
+          }
+          // The live service keeps running: only the labels changed, so hold `leaseSemaphore`
+          // only across the in-memory swap instead of blocking RPCs behind storage I/O.
+          yield* lock.leaseSemaphore.withPermits(1)(
+            Effect.gen(function* () {
+              const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+              if (lease !== undefined) {
+                yield* SubscriptionRef.update(serviceScopes, (current) =>
+                  new Map(current).set(environmentId, { ...lease, entry: next }),
+                );
+              }
+              yield* SubscriptionRef.update(entries, (current) =>
+                new Map(current).set(environmentId, next),
+              );
+            }),
           );
-        }
-        yield* SubscriptionRef.update(entries, (current) =>
-          new Map(current).set(environmentId, next),
-        );
-        return Option.some(next);
-      }).pipe(Effect.uninterruptible),
+          return Option.some(next);
+        }).pipe(Effect.uninterruptible),
+      ),
     );
   });
 
