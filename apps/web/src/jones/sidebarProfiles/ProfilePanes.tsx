@@ -231,6 +231,8 @@ function createDeck() {
       if (old && !old.host.hasAttribute("data-profile-search"))
         remember(old.id, viewportOf(old.host));
       if (adjacent === next && settling.length === 0) {
+        // The shell can reorder the incoming list after it first follows the swipe.
+        if (!searching) restore(next.id, viewportOf(next.host));
         settle(true);
       } else {
         clear();
