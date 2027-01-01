@@ -22,6 +22,10 @@
       "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
     },
     {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopDebt.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
       "to": "apps/server/src/jones/remoteDelegation/LaunchFences.ts"
     },

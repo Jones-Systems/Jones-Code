@@ -45,12 +45,20 @@ export const isTerminalStatus = (status: string): boolean =>
 
 const BACKOFF_BASE = Duration.seconds(2);
 const BACKOFF_CAP = Duration.minutes(5);
+const SETTLED_BACKOFF_CAP = Duration.minutes(15);
 
 /** Retry delays double from two seconds to five minutes, starting at attempt one. */
 export const backoffDelayMillis = (failures: number, jitter: number): number =>
   Math.min(
     Duration.toMillis(BACKOFF_CAP),
     Duration.toMillis(BACKOFF_BASE) * 2 ** (failures - 1) * jitter,
+  );
+
+/** The same doubling up to fifteen minutes, for a cause that waiting does not change. */
+export const settledBackoffDelayMillis = (failures: number): number =>
+  Math.min(
+    Duration.toMillis(SETTLED_BACKOFF_CAP),
+    Duration.toMillis(BACKOFF_BASE) * 2 ** (failures - 1),
   );
 
 const MAX_PROJECT_PAGES = 100;

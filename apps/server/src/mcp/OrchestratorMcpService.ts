@@ -126,6 +126,7 @@ import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "../jones/remoteDelegation/Launc
 import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
 import { delegatedPeerOrigin } from "../jones/remoteDelegation/LaunchFences.ts";
 import { DELEGATED_TASK_STOP_VERSION } from "../jones/remoteDelegation/StopIngress.ts";
+import { owesRemoteStop } from "../jones/remoteDelegation/StopDebt.ts";
 import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "../jones/remoteDelegation/LaunchCancellation.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as LinkedThreads from "../jones/linkedThreads/LinkedThreads.ts";
@@ -3341,6 +3342,10 @@ const make = Effect.gen(function* () {
     const waitReason = awaitingAdmission
       ? yield* remoteDelegation.unboundWaitReason(task)
       : observedWaitReason(observation);
+    const unconfirmedStop =
+      source === "task_status" && terminal && owesRemoteStop(task)
+        ? yield* remoteDelegation.unconfirmedStop(task)
+        : undefined;
     const hasPendingQuestion = observedQuestionCount(observation?.blockingQuestions) > 0;
     const { liveness, lastEvidenceAt } = deriveRemoteTaskLiveness({
       task,
@@ -3404,6 +3409,7 @@ const make = Effect.gen(function* () {
       // Admission holds and observed remote questions keep their separate identities.
       hasPendingQuestion,
       ...(waitReason === undefined ? {} : { waitReason }),
+      ...(unconfirmedStop === undefined ? {} : { unconfirmedStop }),
       pendingApproval: null,
       waitTimedOut,
       ...(next === "" ? {} : { next }),
