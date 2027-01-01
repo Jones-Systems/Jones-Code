@@ -12,6 +12,13 @@ export const RemoteTaskSendProof = Schema.Struct({
 });
 export type RemoteTaskSendProof = typeof RemoteTaskSendProof.Type;
 
+/**
+ * Why a linked task's Stop is not confirmed yet. An open string: peers on other versions send
+ * codes this one may not know, and older ones send none.
+ */
+export const DelegatedTaskStopUnconfirmed = Schema.Struct({ reason: Schema.String });
+export type DelegatedTaskStopUnconfirmed = typeof DelegatedTaskStopUnconfirmed.Type;
+
 const RemoteQuestionRequest = Schema.Struct({ requestId: RuntimeRequestId, runId: RunId });
 const RemoteQuestionRequests = Schema.Array(RemoteQuestionRequest).check(Schema.isMaxLength(64));
 

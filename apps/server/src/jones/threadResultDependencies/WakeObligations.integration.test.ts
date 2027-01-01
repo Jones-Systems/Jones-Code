@@ -13,6 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Handoff from "../../orchestration-v2/ContextHandoffService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -27,6 +28,8 @@ import { DependencyWakeCommit } from "./DependencyCommit.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 import { notification } from "./Wake.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import { makeDatabaseFile, makeSqlFault } from "../testing/SqlFaults.testkit.ts";
 import * as Fixture from "../startRefusal/integration.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -39,6 +42,12 @@ const layer = Fixture.runtime.pipe(
   Layer.provideMerge(
     Handoff.layer.pipe(Layer.provide([layerIdAllocatorWithRandom, layerMcpServerConfig])),
   ),
+);
+const peerReactor = Reactor.layer.pipe(
+  Layer.provideMerge(Watch.layer),
+  Layer.provide(NodeCrypto.layer),
+  Layer.provide(Layer.mock(Forwarding.PeerForwarding)({})),
+  Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
 );
 const prepare = Effect.gen(function* () {
   const f = yield* Fixture.seed;
@@ -286,15 +295,80 @@ it.effect(
         });
         assert.equal((yield* f.store.get("peer"))?.wakeHold, "held");
         assert.equal((yield* f.store.get("peer"))?.generation, 2);
-      }).pipe(
-        Effect.provide(
-          Reactor.layer.pipe(
-            Layer.provideMerge(Watch.layer),
-            Layer.provide(NodeCrypto.layer),
-            Layer.provide(Layer.mock(Forwarding.PeerForwarding)({})),
-            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-          ),
-        ),
-      );
+      }).pipe(Effect.provide(peerReactor));
     }).pipe(Effect.provide(layer)),
+);
+
+/** Waits until the peer answer has been sent to the waiting thread again. */
+const delivered = Effect.fnUntraced(function* (
+  f: Pick<Effect.Success<typeof prepare>, "threadId" | "store">,
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  yield* sink.stream({ threadId: f.threadId }).pipe(
+    Stream.mapEffect(() => f.store.get("peer")),
+    Stream.filter((dependency) => dependency?.state === "delivered"),
+    Stream.take(1),
+    Stream.runDrain,
+    Effect.timeout("12 seconds"),
+  );
+  const dependency = (yield* f.store.get("peer"))!;
+  assert.equal(dependency.wakeHold, "consumed");
+  assert.equal(dependency.generation, 1);
+});
+
+it.live("an unreadable gate keeps a refused peer wake armed and then delivers it once", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const fault = yield* makeSqlFault(Fixture.isGateRead);
+    const { control, layer } = yield* Fixture.makeControl;
+    yield* Effect.gen(function* () {
+      const f = yield* prepare;
+      yield* f.startRun(f.run.id).pipe(Effect.result);
+      assert.equal((yield* f.store.get("peer"))?.wakeHold, "held");
+      control.held = false;
+      yield* (yield* Reactor.DependencyReactor).start();
+      fault.state.remaining = 1;
+      yield* f.witness("only");
+      yield* delivered(f);
+      assert.equal(fault.state.remaining, 0);
+    }).pipe(
+      Effect.provide(
+        peerReactor.pipe(
+          Layer.provideMerge(Fixture.runtimeWithGates(database(), layer)),
+          Layer.provideMerge(Changes.layer),
+          Layer.provide(fault.layer),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a peer wake armed just before a crash is delivered by the next server", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const { control, layer } = yield* Fixture.makeControl;
+    const threadId = yield* Effect.gen(function* () {
+      // No reactor runs here, so the accepted start commits and nothing consumes it.
+      const f = yield* prepare;
+      yield* f.startRun(f.run.id).pipe(Effect.result);
+      assert.equal((yield* f.store.get("peer"))?.wakeHold, "held");
+      yield* f.witness("before-crash");
+      assert.equal((yield* f.store.get("peer"))?.wakeHold, "armed");
+      return f.threadId;
+    }).pipe(Effect.provide(Fixture.runtimeCrashingBeforeRelease(database(), layer)));
+    control.held = false;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeDependencyStore(sql, makeJonesTablePresence(sql));
+      yield* (yield* Reactor.DependencyReactor).start();
+      yield* delivered({ threadId, store });
+    }).pipe(
+      Effect.provide(
+        peerReactor.pipe(
+          Layer.provideMerge(Fixture.runtimeWithGates(database(), layer)),
+          Layer.provideMerge(Changes.layer),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

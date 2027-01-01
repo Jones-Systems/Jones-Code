@@ -68,6 +68,8 @@ import {
   ChecklistCheckbox,
   ChecklistNotes,
   ChecklistStatusBadge,
+  SubtaskActions,
+  useChecklistSubtasks,
   statusTone,
   useChecklistStatusLabels,
   type ThreadChecklistCallbacks,
@@ -168,6 +170,9 @@ function itemEditPatch({ draft, baseline }: ItemEdit): ItemEditPatch {
 }
 
 interface SortableChecklistItemRowProps {
+  readonly tree: ReturnType<typeof useChecklistSubtasks>;
+  readonly filtered: boolean;
+  readonly addSubtask?: ((text: string) => Promise<boolean>) | undefined;
   readonly item: ThreadChecklistItem;
   readonly canEdit: boolean;
   readonly canDrag: boolean;
@@ -189,6 +194,9 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
   const gt = useGT();
   const { item, canEdit, canDrag, edit } = props;
   const editing = edit !== null;
+  const parent = item.parentId ? props.tree.byId.get(item.parentId) : undefined;
+  const children = props.tree.children.get(item.id) ?? [];
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
     disabled: !canDrag || editing,
@@ -235,6 +243,7 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
       data-checklist-item-id={item.id}
       className={cn(
         "group relative rounded-lg border border-transparent px-2 py-1.5 transition-colors",
+        parent && "ms-5 border-s-border/60",
         !editing && "hover:border-border/60 hover:bg-muted/35",
         editing && "border-border bg-muted/40 p-2.5",
         isDragging && "z-20 border-border bg-card shadow-sm opacity-90",
@@ -265,17 +274,19 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
             onChange={(status) => props.onChangeDraft({ ...edit.draft, status })}
           />
           <div className="grid grid-cols-1 gap-1.5">
-            <Input
-              aria-label={gt`Section`}
-              placeholder={gt`Section (optional)`}
-              list="jones-checklist-section-suggestions"
-              value={edit.draft.section ?? ""}
-              maxLength={THREAD_CHECKLIST_MAX_SECTION_LENGTH}
-              onChange={(event) =>
-                props.onChangeDraft({ ...edit.draft, section: event.target.value })
-              }
-              size="sm"
-            />
+            {item.parentId == null ? (
+              <Input
+                aria-label={gt`Section`}
+                placeholder={gt`Section (optional)`}
+                list="jones-checklist-section-suggestions"
+                value={edit.draft.section ?? ""}
+                maxLength={THREAD_CHECKLIST_MAX_SECTION_LENGTH}
+                onChange={(event) =>
+                  props.onChangeDraft({ ...edit.draft, section: event.target.value })
+                }
+                size="sm"
+              />
+            ) : null}
             <Textarea
               aria-label={gt`Status note`}
               placeholder={gt`Status note (e.g., waiting on CI, blocked by PR #42)`}
@@ -367,6 +378,14 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
               if (canEdit) props.onStartEdit();
             }}
           >
+            {parent ? (
+              <span
+                className={cn(
+                  "text-2xs text-muted-foreground wrap-anywhere",
+                  !props.filtered && "sr-only",
+                )}
+              >{gt`Subtask of ${parent.text}`}</span>
+            ) : null}
             <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className={cn(
@@ -376,7 +395,13 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
               >
                 {item.text}
               </span>
-              {props.byStatus ? (
+              <SubtaskActions
+                item={item}
+                {...props.tree.controls(item)}
+                filtered={props.filtered}
+                onAdd={props.addSubtask}
+              />
+              {props.byStatus && !parent ? (
                 item.section ? (
                   <span className="max-w-full truncate text-3xs text-muted-foreground">
                     {item.section}
@@ -425,7 +450,7 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
                 variant="ghost-muted"
                 size="icon-xs"
                 aria-label={gt`Remove item`}
-                onClick={props.onRemove}
+                onClick={() => (children.length ? setConfirmRemoval(true) : props.onRemove())}
               >
                 <Trash2Icon className="size-3" />
               </Button>
@@ -433,6 +458,32 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
           ) : null}
         </div>
       )}
+      {confirmRemoval && children.length && canEdit ? (
+        <div
+          role="group"
+          aria-label={gt`Confirm removal`}
+          className="mt-1 flex flex-wrap items-center gap-1 rounded-md bg-muted/60 p-2 text-xs"
+        >
+          <span className="flex-1 basis-full">
+            {children.length === 1
+              ? gt`Remove this item and 1 subtask?`
+              : gt`Remove this item and ${{ count: children.length }} subtasks?`}
+          </span>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => setConfirmRemoval(false)}
+          >{gt`Cancel`}</Button>
+          <Button
+            size="xs"
+            variant="destructive"
+            onClick={() => {
+              setConfirmRemoval(false);
+              props.onRemove();
+            }}
+          >{gt`Remove`}</Button>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -484,6 +535,7 @@ export function ThreadChecklistPanelView(props: {
     checklist,
     callbacks.onUpdateItem,
   );
+  const tree = useChecklistSubtasks(items, checklistKey);
   const editedItem =
     edit?.checklistId === targetChecklistId
       ? items.find((item) => item.id === edit.itemId && item.createdAt === edit.createdAt)
@@ -553,7 +605,18 @@ export function ThreadChecklistPanelView(props: {
   if (effectiveFilter !== filter) setFilter(effectiveFilter);
 
   const sections = distinctChecklistSections(items);
-  const filteredItems = filterThreadChecklistItems(items, effectiveFilter);
+  const filtered = effectiveFilter !== "all";
+  const filteredItems = filtered
+    ? filterThreadChecklistItems(items, effectiveFilter)
+    : items.filter((item) => item.parentId == null);
+  const rows = (members: readonly ThreadChecklistItem[]) =>
+    filtered ? members : tree.expand(members);
+  // A bulk cleanup must not remove unfinished descendants.
+  const removable = rawItems.filter(
+    (item) =>
+      item.status === "done" &&
+      !rawItems.some((child) => child.parentId === item.id && child.status !== "done"),
+  );
   const groups = byStatus
     ? groupChecklistByStatus(filteredItems).map(({ key, status, items: members }) => ({
         key,
@@ -564,7 +627,7 @@ export function ThreadChecklistPanelView(props: {
       }))
     : groupThreadChecklistItems(filteredItems).map((group) => ({ ...group, status: null }));
   const visibleSortableIds = groups.flatMap((group) =>
-    collapsedSections.has(group.key) ? [] : group.items.map((item) => item.id),
+    collapsedSections.has(group.key) ? [] : rows(group.items).map((item) => item.id),
   );
   const canDrag =
     state.canEdit && !byStatus && effectiveFilter === "all" && visibleSortableIds.length > 1;
@@ -680,6 +743,7 @@ export function ThreadChecklistPanelView(props: {
         .onAddItem({
           checklistId,
           id: entry.id,
+          ...(entry.parentId ? { parentId: entry.parentId } : {}),
           text: entry.text,
           status: entry.status,
           ...(entry.section !== null ? { section: entry.section } : {}),
@@ -695,7 +759,12 @@ export function ThreadChecklistPanelView(props: {
   const handleRemoveItem = async (item: ThreadChecklistItem) => {
     if (!state.canEdit) return;
     const checklistId = targetChecklistId;
-    const ok = await callbacks.onRemoveItem({ checklistId, itemId: item.id });
+    const children = rawItems.filter((child) => child.parentId === item.id);
+    const ok = await callbacks.onRemoveItem({
+      checklistId,
+      itemId: item.id,
+      ...(state.subtasksSupported ? { expectedSubtaskIds: children.map((child) => child.id) } : {}),
+    });
     if (!ok) return;
     setEdit((current) =>
       current?.checklistId === checklistId &&
@@ -710,7 +779,7 @@ export function ThreadChecklistPanelView(props: {
       actionProps: {
         children: gt`Undo`,
         onClick: () => {
-          void restoreRemovedItems(checklistId, [item]);
+          void restoreRemovedItems(checklistId, [item, ...children]);
         },
       },
     });
@@ -752,10 +821,14 @@ export function ThreadChecklistPanelView(props: {
   const handleClearCompleted = async () => {
     if (!state.canEdit) return;
     const checklistId = targetChecklistId;
-    const doneItems = rawItems.filter((item) => item.status === "done");
+    const doneItems = removable.toSorted((a, b) => Number(!!b.parentId) - Number(!!a.parentId));
     const removed: Array<ThreadChecklistItem> = [];
     for (const item of doneItems) {
-      const ok = await callbacks.onRemoveItem({ checklistId, itemId: item.id });
+      const ok = await callbacks.onRemoveItem({
+        checklistId,
+        itemId: item.id,
+        ...(state.subtasksSupported ? { expectedSubtaskIds: [] } : {}),
+      });
       if (!ok) break;
       removed.push(item);
     }
@@ -914,9 +987,9 @@ export function ThreadChecklistPanelView(props: {
                       {gt`New checklist`}
                     </MenuItem>
                   ) : null}
-                  {done > 0 ? (
+                  {removable.length > 0 ? (
                     <MenuItem onClick={() => void handleClearCompleted()}>
-                      {gt`Remove completed (${{ done }})`}
+                      {gt`Remove completed (${{ done: removable.length }})`}
                     </MenuItem>
                   ) : null}
                   <MenuSeparator />
@@ -1028,7 +1101,11 @@ export function ThreadChecklistPanelView(props: {
         {/* Inline clear confirmation */}
         {confirmClear ? (
           <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-xs">
-            <span className="min-w-0 truncate text-foreground">{gt`Delete "${title}"?`}</span>
+            <span className="min-w-0 wrap-anywhere text-foreground">
+              {tree.children.size
+                ? gt`Delete "${title}" including ${{ count: items.filter((item) => item.parentId).length }} subtasks?`
+                : gt`Delete "${title}"?`}
+            </span>
             <div className="flex shrink-0 items-center gap-1">
               <Button variant="ghost" size="xs" onClick={() => setConfirmClear(false)}>
                 {gt`Cancel`}
@@ -1145,11 +1222,18 @@ export function ThreadChecklistPanelView(props: {
                 <div className="flex flex-col gap-3">
                   {groups.map((group) => {
                     const collapsed = collapsedSections.has(group.key);
+                    const sectionItems = filtered
+                      ? group.items
+                      : group.items.flatMap((root) => [
+                          root,
+                          ...(tree.children.get(root.id) ?? []),
+                        ]);
                     const showHeader = byStatus || group.section !== null || groups.length > 1;
                     const hiddenDone =
                       group.status === "done" &&
                       effectiveFilter === "all" &&
                       !showCompleted &&
+                      !group.items.some((item) => tree.children.has(item.id)) &&
                       editedItem?.status !== "done"
                         ? Math.max(0, group.items.length - COMPLETED_PREVIEW)
                         : 0;
@@ -1186,7 +1270,7 @@ export function ThreadChecklistPanelView(props: {
                               <span className="ml-1 font-normal normal-case tabular-nums opacity-75">
                                 {group.status
                                   ? group.items.length
-                                  : `${group.doneCount}/${group.items.length}`}
+                                  : `${sectionItems.filter((entry) => entry.status === "done").length}/${sectionItems.length}`}
                               </span>
                             </button>
                             {state.canEdit && group.section !== null ? (
@@ -1208,10 +1292,26 @@ export function ThreadChecklistPanelView(props: {
                         ) : null}
                         {!collapsed ? (
                           <ul className="flex flex-col gap-0.5">
-                            {visible.map((item) => (
+                            {rows(visible).map((item) => (
                               <SortableChecklistItemRow
                                 key={`${checklistKey}:${item.id}:${item.createdAt}`}
                                 item={item}
+                                tree={tree}
+                                filtered={filtered}
+                                addSubtask={
+                                  state.canEdit && state.subtasksSupported && !item.parentId
+                                    ? async (text) => {
+                                        const ok = await callbacks.onAddItem({
+                                          checklistId: targetChecklistId,
+                                          text,
+                                          status: "open",
+                                          parentId: item.id,
+                                        });
+                                        if (ok && filtered) changeFilter("all");
+                                        return ok;
+                                      }
+                                    : undefined
+                                }
                                 canEdit={state.canEdit}
                                 canDrag={canDrag}
                                 byStatus={byStatus}

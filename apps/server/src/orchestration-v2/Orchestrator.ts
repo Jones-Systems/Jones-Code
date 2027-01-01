@@ -348,8 +348,12 @@ import type { HoldReservation } from "../jones/startRefusal/model.ts";
 import * as NativeStage from "../jones/nativeCreation/NativeCreationStageDispatch.ts";
 import * as NativeRepository from "../jones/nativeCreation/NativeCreationRepository.ts";
 import * as NativeAuthority from "../jones/nativeCreation/NativeCreationAuthority.ts";
+import { isTransientLocalStorageFailure } from "../jones/orchestration/AcceptedTerminalRecovery.ts";
+import * as SubscriberSupervision from "../jones/orchestration/SubscriberSupervision.ts";
+import * as ArmedRelease from "../jones/startRefusal/ArmedRelease.ts";
 import * as StartRefusal from "../jones/startRefusal/Store.ts";
 import * as StartRefusalProbe from "../jones/startRefusal/Probe.ts";
+import { makeUnclaimedRestartProof } from "../jones/provider/InterruptedPrompt.ts";
 import { makeUnsentStartProof } from "../jones/provider/UnsentStartProof.ts";
 import {
   isCurrentReplayOwner,
@@ -4226,6 +4230,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
   );
   const handoffSetup = WorkspaceInterrupt.makeSetupGate(advanceHandoffQueue);
+  // Jones: nothing else starts a queue once its last run-end reaction has failed. A retry can run
+  // long after that, so it reads Stop, holds and active runs again and releases no hold.
+  const queueAdvances = yield* SubscriberSupervision.makeKeyedRetry<string>(
+    "Failed to start the next queued V2 run on retry",
+  );
+  const retryQueuedStart = (
+    threadId: ThreadId,
+    options: StartQueuedOptions | undefined,
+  ): Effect.Effect<void> =>
+    queueAdvances.schedule(
+      threadId,
+      Effect.suspend(() =>
+        threadDispatch.withLock(
+          threadId,
+          startNextQueuedRun(
+            threadId,
+            options && (options.userStarted ? { userStarted: true } : { latestRunEnded: true }),
+          ),
+        ),
+      ),
+    );
   const attemptNextQueuedRun = Effect.fn("Orchestrator.attemptNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -5481,7 +5506,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }).pipe(Effect.as(false))
                 : isQueueAdvanceDeferred(cause)
                   ? Effect.fail(cause)
-                  : failQueuedRunStart(threadId, cause, selected.runId),
+                  : // The message was never tried, so a busy database leaves it waiting.
+                    options?.queuedRunId === undefined && isTransientLocalStorageFailure(cause)
+                    ? Effect.logWarning("Queued V2 run waits for the database", {
+                        threadId,
+                        cause,
+                      }).pipe(Effect.andThen(retryQueuedStart(threadId, options)), Effect.as(false))
+                    : failQueuedRunStart(threadId, cause, selected.runId),
         ),
       ),
   );
@@ -5922,6 +5953,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.orElseSucceed(() => undefined),
   );
 
+  const provesUnclaimedRestart = makeUnclaimedRestartProof({
+    outbox: effectOutbox,
+    receipts: commandReceipts,
+    sink: eventSink,
+  });
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -6120,7 +6157,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // No outbox history is normal for older projections. Only a successful lookup
       // can put that input back on hold. A retained claim still requires journal proof.
-      const legacyUnread = read === false && attempts.length === 0;
+      const legacyUnread =
+        attempts.length === 0 &&
+        (read === false ||
+          // Jones: recovery reopens the prompt of a steering restart no worker ever claimed.
+          (recovering &&
+            item.status === "pending" &&
+            run.status === "cancelled" &&
+            (yield* provesUnclaimedRestart(run, message))));
       const provedUnsent = proof !== undefined || legacyUnread;
       if (item.status !== "pending" && !provedUnsent) continue;
       const stopped = yield* hasRunStop(threadId, run.id);
@@ -6501,7 +6545,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.logWarning("Failed to resume queued V2 run after recovery", {
             threadId,
             cause,
-          }).pipe(Effect.as(false)),
+          }).pipe(Effect.andThen(retryQueuedStart(threadId, undefined)), Effect.as(false)),
         ),
       );
       if (resumedThread) {
@@ -28757,6 +28801,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
   const activated = (yield* ServerActivation) ?? Effect.void;
+  // Jones: repeats what a failed run-end reaction still owes, except releasing holds.
+  const retryRunEnd = (threadId: ThreadId, run: OrchestrationV2Run) =>
+    threadDispatch.withLock(
+      threadId,
+      Effect.gen(function* () {
+        yield* consumeSelfSettlement(threadId);
+        const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+          latestStartedRunOnly: true,
+        });
+        // A newer run that ended since has its own reaction.
+        if (latestStartedRun(runs)?.id === run.id) {
+          if (run.status === "failed") yield* codexFailover.afterFailedRun(threadId, run.id);
+          // Steers join the queue; one the user has since stopped keeps them unread for recovery.
+          if ((yield* projectionStore.getHeldQueuedRuns(threadId)).length === 0)
+            yield* restoreLiveSteers(threadId, run.id);
+        }
+        yield* startNextQueuedRun(threadId, { latestRunEnded: true });
+      }),
+    );
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
       if (stored.event.type !== "run.updated") return;
@@ -28888,7 +28951,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )
           .pipe(
             Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
+              Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }).pipe(
+                Effect.andThen(
+                  queueAdvances.schedule(`run-end:${threadId}`, retryRunEnd(threadId, run)),
+                ),
+              ),
             ),
           );
         // Outside this thread's lock: the notice takes the sender's.
@@ -29068,8 +29135,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // Projections already contain historical terminals; replaying them delays startup queue promotion with database size.
   const terminalEventsAfterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
+  // Jones: one failed read must not end a reaction until the next restart.
+  const subscriptions = SubscriberSupervision.supervise(eventSink);
   // Completed native tools establish observed foreground quiescence, not a provider pause.
-  yield* eventSink
+  yield* subscriptions
     .stream({ afterSequence: terminalEventsAfterSequence, eventType: "node.updated" })
     .pipe(
       Stream.filter(
@@ -29080,42 +29149,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           stored.event.payload.nativeItemRef?.nativeId != null &&
           !String(stored.commandId).startsWith("command:runtime-reconcile:"),
       ),
-      Stream.runForEach(handleQueuedToolBoundary),
+      Stream.runForEach((stored) =>
+        threadReactions.run(stored.event.threadId, handleQueuedToolBoundary(stored)),
+      ),
       Effect.forkScoped,
     );
   if (Option.isSome(startRefusals) && Option.isSome(startRefusalProbe)) {
-    const refusals = startRefusals.value;
-    const probe = startRefusalProbe.value;
-    yield* eventSink
+    const armedRelease = yield* ArmedRelease.make({
+      refusals: startRefusals.value,
+      probe: startRefusalProbe.value,
+      withLock: threadDispatch.withLock,
+      offer: offerDelegatedCompletionDelivery,
+    });
+    yield* subscriptions
       .stream({ afterSequence: terminalEventsAfterSequence, eventType: "provider-turn.updated" })
       .pipe(
         Stream.filter((stored) => acceptedStartWitness(stored) !== undefined),
         Stream.runForEach((stored) =>
-          threadDispatch
-            .withLock(
-              stored.event.threadId,
-              Effect.gen(function* () {
-                for (const hold of yield* refusals.armedBy(stored)) {
-                  const open = yield* probe.open(hold.threadId);
-                  if (yield* refusals.finishArming(hold, open))
-                    yield* offerDelegatedCompletionDelivery(hold.threadId, hold.parentRunId);
-                }
-              }),
-            )
-            .pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Refused delivery remains held", {
-                  threadId: stored.event.threadId,
-                  cause,
-                }),
-              ),
-            ),
+          threadReactions.run(stored.event.threadId, armedRelease.onAcceptedStart(stored)),
         ),
         Effect.forkScoped,
       );
+    yield* activated.pipe(Effect.andThen(armedRelease.recover()), Effect.forkScoped);
   }
   // Filter run updates before buffering so blocked queue promotion does not retain unrelated tool bodies.
-  yield* eventSink
+  yield* subscriptions
     .stream({ afterSequence: terminalEventsAfterSequence, eventType: "run.updated" })
     .pipe(
       Stream.filter((stored) => {
@@ -29166,7 +29224,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     });
 
-  yield* eventSink
+  yield* subscriptions
     .stream({ afterSequence: terminalEventsAfterSequence, eventType: "provider-turn.updated" })
     .pipe(
       Stream.tap(releaseHeldWakesOnUpdate),
@@ -29273,23 +29331,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return previous !== undefined && [...previous].some((taskId) => !holding.has(taskId));
   };
   yield* Stream.merge(
-    eventSink.stream({
+    subscriptions.stream({
       afterSequence: terminalEventsAfterSequence,
       eventType: "provider-thread.updated",
     }),
     Stream.merge(
-      eventSink.stream({
+      subscriptions.stream({
         afterSequence: terminalEventsAfterSequence,
         eventType: "subagent.updated",
       }),
-      eventSink.stream({
+      subscriptions.stream({
         afterSequence: terminalEventsAfterSequence,
         eventType: "turn-item.updated",
       }),
     ),
   ).pipe(
     Stream.merge(
-      eventSink.stream({
+      subscriptions.stream({
         afterSequence: terminalEventsAfterSequence,
         eventType: "runtime-request.updated",
       }),
@@ -29320,7 +29378,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.forkScoped,
   );
   // Jones: settling a delegated child abandons the work its task still awaits.
-  yield* eventSink
+  yield* subscriptions
     .stream({ afterSequence: terminalEventsAfterSequence, eventType: "thread.settled" })
     .pipe(
       Stream.filter(

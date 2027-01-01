@@ -184,6 +184,14 @@ const readers: ReadonlyArray<Reader> = [
       "provider/UnsentStartProof.test.ts (receipt mismatch, promotion and unavailable unreleased birth)",
   },
   {
+    file: "provider/InterruptedPrompt.ts",
+    classification: "tolerate",
+    after:
+      "A steering restart is proved unclaimed only by its command's retained attempt birth, message event and final event matching the receipt. If any is missing, the prompt stays in the thread as not confirmed and is never queued again.",
+    proof:
+      "provider/UnsentStartRecovery.integration.test.ts (unclaimed steering restart after pruning, and with each witness missing)",
+  },
+  {
     file: "provider/PreparedStartBirth.ts",
     classification: "tolerate",
     after:

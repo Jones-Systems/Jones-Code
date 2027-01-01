@@ -429,7 +429,7 @@ it.effect("an accepted start releases a held wake after its first read fails", (
       Layer.mock(Watch.RequestWatch)({ observe: () => Effect.never }),
       Layer.mock(Forwarding.PeerForwarding)({ call: () => Effect.never }),
       Layer.mock(PeerLinks.PeerLinks)({}),
-      Layer.succeed(Probe.Probe, { open: () => Effect.succeed(true) }),
+      Layer.succeed(Probe.Probe, { check: () => Effect.succeed("open") }),
       NodeCrypto.layer,
     );
     yield* Effect.gen(function* () {

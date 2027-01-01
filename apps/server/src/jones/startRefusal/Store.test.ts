@@ -426,7 +426,7 @@ describe("read-only start admission probe", () => {
             ),
           ),
         );
-        assert.equal(result, gate === "clear");
+        assert.equal(result, gate === "clear" ? "open" : "closed");
         assert.deepEqual(yield* f.orchestrator.getThreadProjection(f.threadId), before);
       }).pipe(Effect.provide(Fixture.runtime)),
   );

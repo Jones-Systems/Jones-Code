@@ -30,6 +30,7 @@ import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import { makeComponentLogger } from "../../app/DesktopObservability.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import {
@@ -59,12 +60,16 @@ import {
 import { recordingTimeline } from "./recordingTimeline.ts";
 import {
   findRetry,
+  isCopyOfFinished,
   isImportedRecording,
   LONG_RECORDING_MS,
+  sleptBetween,
   type RetryCandidate,
   type RetrySource,
+  type Sleep,
 } from "./retranscription.ts";
 import {
+  findCurrentRecordingsDir,
   readSuperwhisperAppFolderDirectory,
   readSuperwhisperModeHintsWithStats,
   resolveSuperwhisperRoot,
@@ -144,6 +149,8 @@ interface Binding {
   readonly boundAudioMs: number;
   audioMs: number | null;
   hasObservedRecordingFiles: boolean;
+  /** By the wall clock. No import can have begun after it. */
+  firstAudioAtMs: number | null;
   lastProgressAtMs: number;
   lastMetaSha256: string | null;
   lastWavFingerprint: string;
@@ -194,13 +201,33 @@ interface RetryWait {
   idleSinceMs: number | null;
   retry: Binding | null;
 }
+type UsedRecording = Pick<Binding, "id" | "stats"> & { readonly lastMetaSha256: string | null };
+/** Why a capture ended, for the log. */
+type Ending =
+  | "delivered"
+  | "delivered_first_transcript"
+  | "cancelled"
+  | "expired_no_recording"
+  | "expired_no_audio"
+  | "expired_stalled"
+  | "held_ambiguous_import"
+  | "held_no_audio"
+  | "held_recording_lost"
+  | "held_taken"
+  | "held_unverified"
+  | "root_unavailable"
+  | "setup_timed_out"
+  | "app_quit";
 interface Arm {
   status: SuperwhisperArmStatus;
-  readonly root: RecordingRoot;
+  /** Where it looks. This can change until it has a recording. */
+  root: RecordingRoot;
+  /** Whether that folder could not be listed the last time. */
+  rootLost: boolean;
   /** An Enter capture for a specific recording must end if it loses that recording. */
   readonly exactRecording: boolean;
-  readonly modeHints: ReadonlyMap<string, boolean>;
-  readonly modeHintsVersion: number;
+  modeHints: ReadonlyMap<string, boolean>;
+  modeHintsVersion: number;
   /** When the start timeout began. Null while another capture keeps Superwhisper busy. */
   startClockMs: number | null;
   /** Its last recording failed at once, so the owner starts another right away or not at all. */
@@ -209,27 +236,40 @@ interface Arm {
    * Folders that were there when it was armed, or that belong to nobody. It takes only recordings
    * made since, or one whose WAV or files no longer match the fingerprint here.
    */
-  readonly passed: Map<string, string | null>;
+  passed: Map<string, string | null>;
   /** Folders that were there when it was armed. Any other was made since, or moved in. */
-  readonly knownIds: ReadonlySet<string>;
+  knownIds: ReadonlySet<string>;
   /** When it was armed, or earlier if the wall clock was set back since. */
   armedAtMs: number;
   readonly armedAwakeMs: number;
   /** The recording it is for if the empty folder that was the newest one turns out an import. */
   beforeImport: { readonly importId: string; readonly id: string } | null;
   /** The paused recording it waits for, unless a new one starts first. */
-  readonly paused: RecordingFolder | null;
+  paused: RecordingFolder | null;
   binding: Binding | null;
   retryWait: RetryWait | null;
+  /** What its pending delivery came from. It only counts as used once the app confirms it. */
+  handedOver: ReadonlyArray<UsedRecording>;
   /** What to tell the owner once its transcript is sent. */
   notice: string | null;
 }
+
+const { logInfo, logWarning } = makeComponentLogger("desktop-superwhisper");
 
 const ROOT_UNAVAILABLE = "The Superwhisper recordings folder became unavailable.";
 const DETECTED_RECORDING_UNVERIFIED =
   "The Superwhisper recording detected by Enter disappeared, changed, or could not be verified.";
 const DETECTED_RECORDING_TAKEN =
   "The Superwhisper recording detected by Enter was already taken by another capture.";
+const SETUP_TIMED_OUT = "Superwhisper setup timed out. Check the recordings folder and try again.";
+const UNCLEAR_AFTER_SLEEP =
+  "The computer slept while this recording arrived, so it could belong to another thread and was not sent. Its words are in Superwhisper's History.";
+const SETUP_ENDINGS: Readonly<Record<string, Ending>> = {
+  [DETECTED_RECORDING_UNVERIFIED]: "held_unverified",
+  [DETECTED_RECORDING_TAKEN]: "held_taken",
+  [SETUP_TIMED_OUT]: "setup_timed_out",
+  [UNCLEAR_AFTER_SLEEP]: "held_ambiguous_import",
+};
 const FOLDER_CLOCK_SKEW_MS = 300_000;
 const RACY_STAT_MARGIN_MS = 2_000;
 const MAX_FINISHED_FOLDER_CACHE_ENTRIES = 256;
@@ -238,6 +278,13 @@ const MAX_DETECTED_RECORDINGS = 64;
 const EMPTY_MODE_HINTS: ModeHintsSnapshot = { hints: new Map(), version: 0 };
 // Scans run four times a second, so a longer gap means the computer slept or the app was stopped.
 const MAX_SCAN_GAP_MS = 5_000;
+// An import is only mistaken for a live recording after a sleep of most of its length, and Jarvis's
+// are longer than 270 s. Shorter gaps can be this app stalling while the owner speaks.
+const MIN_SLEEP_MS = 60_000;
+const MAX_SLEEPS = 32;
+// How often a waiting capture checks that Superwhisper still records where it looks.
+const FOLLOW_ROOT_MS = 5_000;
+const FOLLOW_LOST_ROOT_MS = 1_000;
 const READ_ATTEMPTS = 3;
 // The empty folder that Superwhisper can leave behind comes 1 to 5 s before the real one. One that is
 // empty for longer was a recording, cancelled before its first files.
@@ -636,7 +683,7 @@ async function observeBoundFolder(
   return observed;
 }
 
-function newBinding(folder: RecordingFolder, now: number): Binding {
+function newBinding(folder: RecordingFolder, now: number, wallNow: number): Binding {
   const { id, stats, files } = folder;
   return {
     id,
@@ -646,6 +693,7 @@ function newBinding(folder: RecordingFolder, now: number): Binding {
     boundAudioMs: files.audioMs ?? 0,
     audioMs: files.audioMs,
     hasObservedRecordingFiles: false,
+    firstAudioAtMs: files.wavStats === null ? null : wallNow,
     lastProgressAtMs: now,
     lastMetaSha256: null,
     lastWavFingerprint: wavFingerprint(null),
@@ -706,6 +754,11 @@ function waitingForRecording(arm: Arm): boolean {
   return !arm.binding?.hasObservedRecordingFiles;
 }
 
+/** Whether it can still look elsewhere, because no recording is its own yet. */
+function canFollowRoot(arm: Arm): boolean {
+  return canScan(arm) && arm.binding === null && !arm.exactRecording;
+}
+
 function sameRoot(left: Arm["root"], right: Arm["root"]): boolean {
   return sameFile(left.stats, right.stats);
 }
@@ -757,6 +810,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
     let timer: ReturnType<typeof setInterval> | undefined;
     let awakeMs = 0;
     let lastReadMs = nowMonotonicMs();
+    let lastFollowMs = 0;
+    const sleeps: Sleep[] = [];
+    /** Null while nothing is captured, because then nothing is observed either. */
+    let lastObservedMs: number | null = null;
 
     /** Time spent watching recordings. Every limit counts this, so sleep never uses one up. */
     const nowAwakeMs = () => {
@@ -766,6 +823,37 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       return awakeMs;
     };
 
+    const nowWallMs = () => Date.parse(nowWallIso());
+
+    /** Runs apart from the scans, which can wait for a slow disk while the computer is awake. */
+    const noteSleep = () => {
+      if (lastObservedMs === null) return;
+      const now = nowWallMs();
+      // Set back, the clock repeats times that were noted as slept.
+      if (now < lastObservedMs - MAX_SCAN_GAP_MS) sleeps.length = 0;
+      else if (now - lastObservedMs >= MIN_SLEEP_MS) {
+        sleeps.push({ fromMs: lastObservedMs, toMs: now });
+        if (sleeps.length > MAX_SLEEPS) sleeps.shift();
+      }
+      lastObservedMs = now;
+    };
+
+    /**
+     * Whether a recording only looks live because the computer slept after its folder was made. An
+     * app that was stopped looks the same, so this alone does not prove an import.
+     */
+    function isUnclearAfterSleep(
+      folder: RecordingFolder,
+      liveMs = 0,
+      firstAudioAtMs: number | null = null,
+    ): boolean {
+      const { stats, files } = folder;
+      if (files.wavStats === null) return false;
+      const untilMs = Math.min(files.wavStats.mtimeMs, firstAudioAtMs ?? Infinity);
+      const sleptMs = sleptBetween(sleeps, stats.birthtimeMs, untilMs);
+      return sleptMs > 0 && isImportedRecording(folder, liveMs, sleptMs);
+    }
+
     const requestScan = () => {
       Queue.offerUnsafe(scanRequests, undefined);
     };
@@ -773,6 +861,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
 
     const syncWatchers = () => {
       const desired = new Set([...activeArms.values()].filter(canScan).map((arm) => arm.root.dir));
+      lastObservedMs = desired.size === 0 ? null : (lastObservedMs ?? nowWallMs());
       for (const [dir, watcher] of watchers) {
         if (desired.has(dir)) continue;
         watcher?.close();
@@ -789,7 +878,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       }
       if (desired.size > 0 && timer === undefined && pollIntervalMs > 0) {
         // oxlint-disable-next-line effecttsgo/global-timers -- The native watcher fallback must not keep Electron alive.
-        timer = setInterval(requestScan, pollIntervalMs);
+        timer = setInterval(() => {
+          noteSleep();
+          requestScan();
+        }, pollIntervalMs);
         timer.unref();
       } else if (desired.size === 0 && timer !== undefined) {
         clearInterval(timer);
@@ -808,18 +900,49 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
 
     function recordConsumedBinding(
       arm: Arm,
-      binding: Pick<Binding, "id" | "stats"> & { readonly lastMetaSha256?: string | null },
+      { id, stats, lastMetaSha256 }: UsedRecording,
       outcome: "delivered" | "cancelled" | "held" | "expired",
     ) {
       consumedLedger.record({
         rootDir: arm.root.dir,
-        folderId: binding.id,
-        folderKey: folderKey(binding.stats),
-        metaSha256: binding.lastMetaSha256 ?? null,
+        folderId: id,
+        folderKey: folderKey(stats),
+        metaSha256: lastMetaSha256,
         consumedAt: nowWallIso(),
         outcome,
         targetKey: getSuperwhisperTargetKey(arm.status.target),
       });
+    }
+
+    const used = ({ id, stats, files }: RecordingFolder): UsedRecording => {
+      return { id, stats, lastMetaSha256: files.metaSha256 };
+    };
+
+    const saveConsumed = Effect.promise(() => consumedLedger.flush()).pipe(
+      Effect.flatMap((code) =>
+        code === null ? Effect.void : logWarning("could not save the used recordings", { code }),
+      ),
+    );
+
+    /** Says why a capture ended, without its words, its title or its folder. */
+    const logEnding = (
+      { armId, target, state }: SuperwhisperArmStatus,
+      ending: Ending,
+      sinceAwakeMs: number,
+    ) =>
+      logInfo("recording capture ended", {
+        ending,
+        stage: state,
+        armId,
+        targetKind: target.kind,
+        awakeMs: Math.round(nowAwakeMs() - sinceAwakeMs),
+      });
+
+    /** Whether its words wait for the app to confirm them. */
+    function isHandedOver(key: string): boolean {
+      return [...activeArms.values()].some(({ handedOver }) =>
+        handedOver.some(({ stats }) => folderKey(stats) === key),
+      );
     }
 
     /**
@@ -834,7 +957,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       target?: SuperwhisperTarget,
     ) {
       const key = folderKey(stats);
-      if (consumedLedger.isSent(dir, id, key)) return true;
+      if (isHandedOver(key) || consumedLedger.isSent(dir, id, key)) return true;
       if (target && consumedLedger.isExpiredForOther(dir, id, key, target)) return true;
       const hasWords = files.kind === "ready" && files.metadata.rawResult !== null;
       return hasWords && consumedLedger.isConsumed(dir, id, key);
@@ -875,12 +998,14 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       return nowAwakeMs() - arm.startClockMs >= limitMs;
     }
 
-    const finish = Effect.fn("desktop.superwhisper.finish")(function (
+    const finish = Effect.fn("desktop.superwhisper.finish")(function* (
       arm: Arm,
       state: "held" | "expired" | "cancelled" | "delivered",
+      ending: Ending,
       reason: string | null = null,
     ) {
-      const { armId, boundFolderId, deliveryId } = arm.status;
+      const before = arm.status;
+      const { armId, boundFolderId, deliveryId } = before;
       activeArms.delete(armId);
       pendingDeliveries.delete(armId);
       if (arm.binding !== null) {
@@ -891,13 +1016,18 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           recordConsumedBinding(arm, arm.binding, state);
           if (arm.retryWait?.retry) recordConsumedBinding(arm, arm.retryWait.retry, state);
         }
-        if (deliveryId === null) excludeFolderFromWaitingArms(arm, arm.binding.id);
+        excludeFolderFromWaitingArms(arm, arm.binding.id);
         claimedFolders.delete(folderKey(arm.binding.stats));
+      }
+      for (const recording of arm.handedOver) {
+        recordConsumedBinding(arm, recording, state === "cancelled" ? state : "delivered");
       }
       if (deliveryId !== null) deliveredKeys.delete(`${armId}:${boundFolderId}:${deliveryId}`);
       arm.status = { ...arm.status, state, reason };
       syncWatchers();
-      return dispatch({ type: "arm-ended", arm: arm.status });
+      yield* dispatch({ type: "arm-ended", arm: arm.status });
+      yield* logEnding(before, ending, arm.armedAwakeMs);
+      yield* saveConsumed;
     });
 
     /** Tells the owner something while `arm` waits. */
@@ -939,14 +1069,28 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       // Empty for this long, its folder is that of a recording paused before its first files.
       const isPaused =
         awaited && Date.parse(nowWallIso()) - awaited.stats.birthtimeMs > EMPTY_FOLDER_MS;
-      if (isPaused) recordConsumedBinding(arm, awaited, "expired");
+      if (isPaused) {
+        recordConsumedBinding(arm, "files" in awaited ? used(awaited) : awaited, "expired");
+      }
       yield* dropAwaited(arm);
-      yield* finish(arm, "expired", "No Superwhisper recording started before the arm timed out.");
+      yield* arm.rootLost
+        ? finish(arm, "expired", "root_unavailable", ROOT_UNAVAILABLE)
+        : finish(
+            arm,
+            "expired",
+            "expired_no_recording",
+            "No Superwhisper recording started before the arm timed out.",
+          );
       if (isPaused) yield* tellBelongsElsewhere(arm);
     });
 
     const expireCancelled = (arm: Arm) =>
-      finish(arm, "expired", "The Superwhisper recording was cancelled before it had any audio.");
+      finish(
+        arm,
+        "expired",
+        "expired_no_audio",
+        "The Superwhisper recording was cancelled before it had any audio.",
+      );
 
     const deliver = Effect.fnUntraced(function* (
       arm: Arm,
@@ -961,9 +1105,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       const key = `${armId}:${boundFolderId}:${deliveryId}`;
       if (deliveredKeys.has(key)) return;
       const delivery: SuperwhisperDeliveryPayload = { armId, deliveryId, target, ...payload };
-      // Neither transcription of a retried recording can be sent again.
-      if (arm.retryWait?.retry) recordConsumedBinding(arm, arm.retryWait.retry, "delivered");
-      recordConsumedBinding(arm, binding, "delivered");
+      // Neither transcription of a retried recording can be sent again. The last one is its own.
+      arm.handedOver = arm.retryWait?.retry ? [arm.retryWait.retry, binding] : [binding];
       arm.retryWait = null;
       deliveredKeys.add(key);
       pendingDeliveries.set(armId, delivery);
@@ -1331,6 +1474,26 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       return folders;
     });
 
+    /** Whether it has the size of a finished recording, so that it is an import of that one. */
+    const isKnownCopy = Effect.fnUntraced(function* (
+      {
+        root,
+        modeHints,
+        modeHintsVersion: version,
+      }: Pick<Arm, "root" | "modeHints" | "modeHintsVersion">,
+      { id, stats, files }: RecordingFolder,
+    ) {
+      const ids = (yield* Effect.promise(() => listFolders(root))) ?? [];
+      const folders = yield* readRecentFolders(
+        root,
+        ids,
+        { modeProfile: "auto", modeHints },
+        version,
+      );
+      const audioBytes = files.wavStats?.size ?? null;
+      return isCopyOfFinished({ id, createdAtMs: stats.birthtimeMs, audioBytes }, folders);
+    });
+
     /** Holds a long recording's finished transcript until its second transcription replaces it. */
     const scanRetry = Effect.fnUntraced(function* (arm: Arm, binding: Binding, wait: RetryWait) {
       const now = nowAwakeMs();
@@ -1347,20 +1510,27 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         { modeProfile: "auto", modeHints: arm.modeHints },
         arm.modeHintsVersion,
       );
-      const match = findRetry(wait.source, folders);
+      const jarvis = yield* autoRetranscribe;
+      if (jarvis !== "off") wait.lastExpectedAtMs = now;
+      // Without Jarvis, an import of the same size is somebody else's.
+      const match = wait.lastExpectedAtMs === null ? null : findRetry(wait.source, folders);
       if (match === "ambiguous") {
         arm.notice = UNCLEAR_FULL_TRANSCRIPT;
         return yield* sendFirst;
       }
       if (match !== null) wait.lastExpectedAtMs = now;
-      if (match !== null && match.id !== wait.retry?.id) wait.retry = newBinding(match.folder, now);
+      if (match !== null && match.id !== wait.retry?.id) {
+        wait.retry = newBinding(match.folder, now, nowWallMs());
+      }
 
       const { retry } = wait;
       if (retry === null) {
-        const jarvis = yield* autoRetranscribe;
-        if (jarvis !== "off") wait.lastExpectedAtMs = now;
-        else if (now - (wait.lastExpectedAtMs ?? wait.sinceMs) >= retryOffConfirmMs)
+        if (
+          jarvis === "off" &&
+          now - (wait.lastExpectedAtMs ?? wait.sinceMs) >= retryOffConfirmMs
+        ) {
           return yield* sendFirst;
+        }
         const wallNow = Date.parse(nowWallIso());
         if (jarvis === "busy" || folders.some((folder) => wallNow < folder.delaysImportUntilMs)) {
           wait.idleSinceMs = null;
@@ -1428,7 +1598,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       reason: string | null = null,
     ) {
       if (arm.exactRecording) {
-        return yield* finish(arm, "held", reason ?? DETECTED_RECORDING_UNVERIFIED);
+        return yield* finish(
+          arm,
+          "held",
+          "held_unverified",
+          reason ?? DETECTED_RECORDING_UNVERIFIED,
+        );
       }
       claimedFolders.delete(folderKey(binding.stats));
       arm.binding = null;
@@ -1466,7 +1641,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         arm.passed.set(arm.binding.id, null);
         excludeFolderFromWaitingArms(arm, arm.binding.id);
       }
-      arm.binding = newBinding(folder, now);
+      arm.binding = newBinding(folder, now, nowWallMs());
       trackProgress(arm.binding, folder.files, now);
       claimedFolders.set(folderKey(folder.stats), arm.binding);
       // Superwhisper can abandon an empty folder before writing to a different one.
@@ -1501,6 +1676,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         return yield* finish(
           arm,
           "held",
+          "held_recording_lost",
           "The bound Superwhisper recording folder disappeared or changed.",
         );
       }
@@ -1512,6 +1688,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         if (isImportedRecording(observed.folder, liveMs)) {
           return yield* releaseBinding(arm, binding);
         }
+        if (isUnclearAfterSleep(observed.folder, liveMs, binding.firstAudioAtMs)) {
+          return yield* (yield* isKnownCopy(arm, observed.folder))
+            ? releaseBinding(arm, binding)
+            : finish(arm, "held", "held_ambiguous_import", UNCLEAR_AFTER_SLEEP);
+        }
+        if (files.wavStats !== null) binding.firstAudioAtMs ??= nowWallMs();
         // A copy only gets its old times back once each file is complete.
         if (predatesArm(arm, observed.folder)) {
           passMovedFolder(arm, observed.folder);
@@ -1523,6 +1705,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           return yield* finish(
             arm,
             "held",
+            "held_recording_lost",
             "The bound Superwhisper recording folder disappeared or changed.",
           );
         }
@@ -1553,6 +1736,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                   return yield* finish(
                     arm,
                     "held",
+                    "held_no_audio",
                     "The Superwhisper recording failed before it had any audio.",
                   );
                 }
@@ -1604,7 +1788,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         !wasFinished &&
         now - binding.lastProgressAtMs >= quietLimitMs(binding.audioMs)
       ) {
-        yield* finish(arm, "expired", "The bound Superwhisper recording stopped making progress.");
+        yield* finish(
+          arm,
+          "expired",
+          "expired_stalled",
+          "The bound Superwhisper recording stopped making progress.",
+        );
         return yield* tellBelongsElsewhere(arm);
       }
       if (arm.status.state !== "bound") arm.status = { ...arm.status, state: "bound" };
@@ -1650,6 +1839,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           foldersByRoot.set(key, yield* Effect.promise(() => listFolders(arm.root)));
         }
         const ids = foldersByRoot.get(key);
+        arm.rootLost = !ids;
         if (!ids) {
           noteWaiting();
           continue;
@@ -1679,7 +1869,16 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
             searchAgain ||= passImport(arm, id);
             continue;
           }
-          if (consumedLedger.isSent(arm.root.dir, id, candidateKey)) {
+          // A new folder that an ended capture had is that one's recording, renamed.
+          const wasUsed = arm.knownIds.has(id)
+            ? consumedLedger.isSent(arm.root.dir, id, candidateKey)
+            : consumedLedger.isConsumed(arm.root.dir, id, candidateKey);
+          if (wasUsed || isHandedOver(candidateKey)) {
+            arm.passed.set(id, null);
+            continue;
+          }
+          if (isUnclearAfterSleep(folder) && (yield* isKnownCopy(arm, folder))) {
+            searchAgain ||= passImport(arm, id);
             arm.passed.set(id, null);
             continue;
           }
@@ -1742,14 +1941,73 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
             yield* expireCancelled(arm);
             continue;
           }
+          if (isUnclearAfterSleep(folder)) {
+            recordConsumedBinding(arm, used(folder), "held");
+            excludeFolderFromWaitingArms(arm, folder.id);
+            yield* finish(arm, "held", "held_ambiguous_import", UNCLEAR_AFTER_SLEEP);
+            continue;
+          }
           bind(arm, folder, nowAwakeMs());
           yield* dispatch({ type: "arm-updated", arm: arm.status });
         }
         noteWaiting();
       }
     }).pipe(Effect.withSpan("desktop.superwhisper.scan"));
-    const scanNow = mutex.withPermit(scan);
 
+    /** Makes captures that still wait look in `root`, where Superwhisper records now. */
+    const moveWaitingArms = Effect.fnUntraced(function* (root: RecordingRoot) {
+      for (const arm of activeArms.values()) {
+        const isSame = sameRoot(arm.root, root);
+        if (!canFollowRoot(arm) || (isSame && arm.root.dir === root.dir)) continue;
+        const ids = yield* Effect.promise(() => listFolders(root));
+        if (ids === null) return;
+        const { hints, version } = yield* Effect.promise(() => getModeHints(root.dir));
+        arm.root = root;
+        arm.rootLost = false;
+        arm.modeHints = hints;
+        arm.modeHintsVersion = version;
+        // A folder that was only moved still has everything this knows.
+        if (isSame) continue;
+        // What was written before it was armed is passed over as if it had been moved in. Going by
+        // their names too skips old recordings that were copied here with new dates.
+        const old = ids.filter((id) => isArchivedFolder(id, arm.armedAtMs));
+        arm.passed = new Map(old.map((id) => [id, null]));
+        arm.knownIds = new Set();
+        arm.beforeImport = null;
+        arm.paused = null;
+      }
+      syncWatchers();
+    });
+
+    /** Reads the setting without the mutex, because that can take seconds. */
+    const followRoot = Effect.gen(function* () {
+      const waiting = [...activeArms.values()].filter(canFollowRoot);
+      if (waiting.length === 0) return;
+      const now = nowAwakeMs();
+      const isLost = waiting.some(({ rootLost }) => rootLost);
+      if (now - lastFollowMs < (isLost ? FOLLOW_LOST_ROOT_MS : FOLLOW_ROOT_MS)) return;
+      lastFollowMs = now;
+      const overrideDir = (yield* settings.get).superwhisperRecordingsDir ?? null;
+      const dir = yield* Effect.promise(() =>
+        findCurrentRecordingsDir({ platform, homeDir, overrideDir, readAppFolderDirectory }),
+      );
+      if (dir === null) return;
+      const found = yield* Effect.promise(() => readPathStats(dir));
+      if (found.kind !== "ready" || !found.stats.isDirectory()) return;
+      yield* mutex.withPermit(moveWaitingArms({ dir, stats: found.stats }));
+    });
+    const scanNow = Effect.sync(noteSleep).pipe(
+      Effect.andThen(followRoot),
+      Effect.andThen(mutex.withPermit(scan)),
+    );
+
+    const logQuit = Effect.suspend(() =>
+      Effect.forEach(
+        [...activeArms.values()],
+        (arm) => logEnding(arm.status, "app_quit", arm.armedAwakeMs),
+        { discard: true },
+      ),
+    );
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         activeArms.clear();
@@ -1760,7 +2018,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         modeHintsCache.clear();
         detectedRecordings.clear();
         syncWatchers();
-      }).pipe(Effect.andThen(Effect.promise(() => consumedLedger.flush()))),
+      }).pipe((clear) => logQuit.pipe(Effect.andThen(clear), Effect.andThen(saveConsumed))),
     );
     yield* Effect.forever(Queue.take(scanRequests).pipe(Effect.andThen(scanNow))).pipe(
       Effect.forkScoped,
@@ -1840,7 +2098,9 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         if (observed.kind !== "ready") return DETECTED_RECORDING_UNVERIFIED;
         const { folder } = observed;
         const recent = buildRecentFolder(folder, options);
-        if (recent === null || recent.imported) return DETECTED_RECORDING_UNVERIFIED;
+        if (recent === null || recent.imported || isUnclearAfterSleep(folder)) {
+          return DETECTED_RECORDING_UNVERIFIED;
+        }
         if (isUsedUp(root, folder, status.target) || isTaken(root, folder)) {
           return DETECTED_RECORDING_TAKEN;
         }
@@ -1858,15 +2118,21 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       }
 
       const armedAtMs = Date.parse(status.armedAt);
-      const folders = (yield* readArmBaselineFolders(root, ids, options, modeHintsVersion))
-        .filter(({ imported }) => !imported)
-        .map((folder) => {
-          // Finished while this arm was being set up, so it was still running when it was pressed.
-          const finishedAfterMs = Math.floor(folder.finishedAtMs ?? 0) - armedAtMs;
-          return finishedAfterMs > 0 && finishedAfterMs <= armStartTimeoutMs
-            ? { ...folder, phase: "unfinished" as const }
-            : folder;
-        });
+      const baseline: RecentFolder[] = [];
+      for (const recent of yield* readArmBaselineFolders(root, ids, options, modeHintsVersion)) {
+        const { imported, folder } = recent;
+        if (imported) continue;
+        const search = { root, modeHints, modeHintsVersion };
+        if (isUnclearAfterSleep(folder) && (yield* isKnownCopy(search, folder))) continue;
+        baseline.push(recent);
+      }
+      const folders = baseline.map((folder) => {
+        // Finished while this arm was being set up, so it was still running when it was pressed.
+        const finishedAfterMs = Math.floor(folder.finishedAtMs ?? 0) - armedAtMs;
+        return finishedAfterMs > 0 && finishedAfterMs <= armStartTimeoutMs
+          ? { ...folder, phase: "unfinished" as const }
+          : folder;
+      });
       if ((yield* Effect.promise(() => readDirectory(root))) !== "ready") return ROOT_UNAVAILABLE;
 
       const passed = new Map<string, string | null>(ids.map((id) => [id, null]));
@@ -1887,6 +2153,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           // Paused, or from before a sleep: it is only known to be live once its files change.
           passed.set(id, filesFingerprint(folder.files));
           paused = folder;
+        } else if (isUnclearAfterSleep(folder)) {
+          return UNCLEAR_AFTER_SLEEP;
         } else {
           liveFolder = folder;
         }
@@ -2041,10 +2309,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           ),
           Effect.timeoutOrElse({
             duration: armStartTimeoutMs,
-            orElse: () =>
-              Effect.succeed(
-                "Superwhisper setup timed out. Check the recordings folder and try again.",
-              ),
+            orElse: () => Effect.succeed(SETUP_TIMED_OUT),
           }),
           Effect.ensuring(
             Effect.sync(() => {
@@ -2062,6 +2327,11 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                   reason: typeof prepared === "string" ? prepared : ROOT_UNAVAILABLE,
                 };
           yield* dispatch({ type: "arm-ended", arm: ended });
+          const ending =
+            ended.state === "cancelled"
+              ? "cancelled"
+              : (SETUP_ENDINGS[ended.reason ?? ""] ?? "root_unavailable");
+          yield* logEnding(status, ending, pressedAtMs);
           return ended;
         }
 
@@ -2079,6 +2349,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         const arm: Arm = {
           status,
           root,
+          rootLost: false,
           exactRecording: recordingIdentity !== undefined,
           modeHints,
           modeHintsVersion,
@@ -2092,8 +2363,10 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           paused,
           binding: null,
           retryWait: null,
+          handedOver: [],
           notice: null,
         };
+        lastFollowMs = pressedAtMs;
         const canBind =
           liveFolder !== undefined && (arm.exactRecording || !isTaken(root, liveFolder));
         activeArms.set(status.armId, arm);
@@ -2117,9 +2390,9 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         yield* dropAwaited(arm);
         // Without a folder of its own it waited for the paused one, which is cancelled with it.
         if (arm.binding === null && arm.paused) {
-          recordConsumedBinding(arm, arm.paused, "cancelled");
+          recordConsumedBinding(arm, used(arm.paused), "cancelled");
         }
-        yield* finish(arm, "cancelled");
+        yield* finish(arm, "cancelled", "cancelled");
         return { cancelled: true, arm: arm.status };
       },
       (effect) => mutex.withPermit(effect),
@@ -2155,8 +2428,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
           }
           // Clients show the reason of an arm that expired, but not of one that was delivered.
           yield* arm.notice === null
-            ? finish(arm, "delivered")
-            : finish(arm, "expired", arm.notice);
+            ? finish(arm, "delivered", "delivered")
+            : finish(arm, "expired", "delivered_first_transcript", arm.notice);
           return { acknowledged: true };
         },
         (effect) => mutex.withPermit(effect),

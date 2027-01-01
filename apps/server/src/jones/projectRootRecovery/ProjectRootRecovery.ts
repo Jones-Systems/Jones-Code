@@ -275,7 +275,7 @@ export function noticeEvent(input: {
   readonly providerThreadId: ProviderThreadId | null;
   readonly turnItems: ReadonlyArray<Pick<OrchestrationV2TurnItem, "runId" | "ordinal">>;
   readonly now: DateTime.Utc;
-  readonly notice: Notice;
+  readonly notice: Omit<Notice, "signal"> & { readonly signal: string };
 }): Omit<Extract<OrchestrationV2DomainEvent, { type: "turn-item.updated" }>, "id"> {
   const { run, now, notice } = input;
   const ordinal =
