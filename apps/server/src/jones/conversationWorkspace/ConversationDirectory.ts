@@ -125,9 +125,11 @@ export async function createConversationDirectory(
   const stat = await NodeFSP.lstat(directory, { bigint: true });
   return { path: directory, device: String(stat.dev), inode: String(stat.ino) };
 }
+export const identityChanged = "Conversation directory identity changed";
+
 export async function inspectConversationDirectory(
   identity: DirectoryIdentity,
-): Promise<"empty" | "conversation_dir_nonempty" | "absent"> {
+): Promise<"empty" | "conversation_dir_nonempty" | "absent" | "replaced"> {
   const stat = await NodeFSP.lstat(identity.path, { bigint: true }).catch((cause: unknown) => {
     if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return null;
     throw cause;
@@ -149,7 +151,7 @@ export async function inspectConversationDirectory(
     stat.dev !== parentStat.dev ||
     String(stat.ino) !== identity.inode
   )
-    throw new Error("Conversation directory identity changed");
+    return "replaced";
   const entries = await NodeFSP.opendir(identity.path);
   try {
     return (await entries.read()) === null ? "empty" : "conversation_dir_nonempty";
@@ -161,6 +163,7 @@ export async function disposeConversationDirectory(
   identity: DirectoryIdentity,
 ): Promise<"disposed" | "conversation_dir_nonempty"> {
   const state = await inspectConversationDirectory(identity);
+  if (state === "replaced") throw new Error(identityChanged);
   if (state === "conversation_dir_nonempty") return state;
   if (state === "empty") {
     try {
@@ -180,7 +183,9 @@ export async function disposeConversationDirectory(
 export async function resumeConversationDirectory(
   identity: DirectoryIdentity,
 ): Promise<DirectoryIdentity> {
-  if ((await inspectConversationDirectory(identity)) !== "absent") return identity;
+  const state = await inspectConversationDirectory(identity);
+  if (state === "replaced") throw new Error(identityChanged);
+  if (state !== "absent") return identity;
   const parent = NodePath.dirname(identity.path);
   if ((await NodeFSP.realpath(parent)) !== parent)
     throw new Error("Conversation directory parent changed");

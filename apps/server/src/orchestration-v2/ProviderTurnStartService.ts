@@ -38,6 +38,7 @@ import * as CodexAuto from "../jones/accountRouting/codexPrePromptFailover.ts";
 import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import { prepareConversationTurn } from "../jones/conversationWorkspace/prepareConversationTurn.ts";
 import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderSwitchService from "./ProviderSwitchService.ts";
@@ -3184,6 +3185,59 @@ export const layer: Layer.Layer<
         handoffs = handoffs.map((handoff) =>
           handoff.id === authoredHandoff.id ? authoredHandoff : handoff,
         );
+      if (
+        Option.isSome(conversations) &&
+        projection.thread.lineage.parentThreadId !== null &&
+        run.workspacePreparation === undefined &&
+        projection.thread.worktreePath === null
+      ) {
+        yield* conversations.value.inherit(
+          projection.thread.id,
+          projection.thread.lineage.parentThreadId,
+        );
+      }
+      // Jones: a private folder that cannot host this turn is replaced before its session retires.
+      const conversationFolder =
+        !preparedCheckoutRequired &&
+        Option.isSome(conversations) &&
+        projection.thread.worktreePath === null
+          ? yield* prepareConversationTurn({
+              conversations: conversations.value,
+              projections: projectionStore,
+              sessions: providerSessions,
+              projection,
+              providerSessionId: providerThread.providerSessionId,
+            }).pipe(guardClaim, Effect.result)
+          : undefined;
+      if (conversationFolder?._tag === "Failure") {
+        if (input.willRetry === true) return yield* conversationFolder.failure;
+        yield* settleStartFailure({
+          signal: "conversation-workspace-failure",
+          title: "Couldn't open conversation workspace",
+          error: conversationFolder.failure,
+        });
+        return;
+      }
+      const folderNotice = conversationFolder?.success.notice ?? null;
+      if (folderNotice !== null) {
+        const event = ProjectRootRecovery.noticeEvent({
+          run,
+          itemId: idAllocator.derive.runSignalTurnItem({ runId, signal: folderNotice.signal }),
+          nodeId: rootNode.id,
+          providerThreadId: providerThread.id,
+          turnItems: projection.turnItems,
+          now: yield* DateTime.now,
+          notice: folderNotice,
+        });
+        const id = yield* idAllocator.allocate.event({ threadId: input.threadId });
+        yield* eventSink.writeIfRunCurrent({
+          threadId: input.threadId,
+          runId,
+          activeAttemptId: attempt.id,
+          expectedStatus: "starting",
+          events: [{ id, ...event }],
+        });
+      }
       const preparation = yield* prepareExecutionSession(
         run,
         providerThread,
@@ -3195,7 +3249,7 @@ export const layer: Layer.Layer<
             ),
           ),
         ),
-        recoverySourcePath,
+        recoverySourcePath ?? conversationFolder?.success.previousPath ?? undefined,
       ).pipe(
         Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, providerSessions),
         Effect.provideService(EventSink.EventSinkV2, eventSink),
@@ -3265,17 +3319,6 @@ export const layer: Layer.Layer<
       });
       const { isCurrentAttemptInStatus } = runControls;
 
-      if (
-        Option.isSome(conversations) &&
-        projection.thread.lineage.parentThreadId !== null &&
-        run.workspacePreparation === undefined &&
-        projection.thread.worktreePath === null
-      ) {
-        yield* conversations.value.inherit(
-          projection.thread.id,
-          projection.thread.lineage.parentThreadId,
-        );
-      }
       if (
         !preparedCheckoutRequired &&
         Option.isSome(conversations) &&
