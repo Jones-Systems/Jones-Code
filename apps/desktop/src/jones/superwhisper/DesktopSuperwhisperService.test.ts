@@ -19,6 +19,8 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as References from "effect/References";
 import type * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -230,6 +232,25 @@ function assertDetected(check: SuperwhisperRecordingCheck, state: { readonly sto
   const { recordingIdentity, ...status } = check;
   assert.isString(recordingIdentity);
   assert.deepEqual(status, found(state));
+}
+
+/** Collects every log line with its annotations. */
+function logCollector() {
+  const lines: Array<Record<string, unknown>> = [];
+  const logger = Logger.make(({ message, fiber }) => {
+    lines.push({
+      message: Array.isArray(message) ? message.join(" ") : message,
+      ...fiber.getRef(References.CurrentLogAnnotations),
+    });
+  });
+  return {
+    lines,
+    endings: () =>
+      lines.flatMap(({ message, ending }) =>
+        message === "recording capture ended" ? [ending] : [],
+      ),
+    layer: Logger.layer([logger]),
+  };
 }
 
 const armStates = (service: Service) =>
@@ -1649,6 +1670,244 @@ describe("DesktopSuperwhisperService", () => {
       assert.deepEqual(deliveries(), [[target, "fresh after corrupt"]]);
     },
   );
+
+  check(
+    "leaves a recording unused when the app quits before its words are confirmed",
+    function* () {
+      const { homeDir } = yield* fixture();
+      const stateFilePath = NodePath.join(homeDir, "consumed.json");
+      const shared = { homeDir, stateFilePath };
+      const firstRun = Effect.gen(function* () {
+        const { service, writeFolder, settle, deliveries } = yield* fixture(shared);
+        yield* service.arm({ target: thread("first"), modeProfile: "raw" });
+        yield* writeFolder("handed-over", { rawResult: "spoken once" });
+        yield* settle;
+        assert.lengthOf(deliveries(), 1);
+        // While the app still runs, nobody else gets it, and it is not handed over twice.
+        yield* service.arm({ target: thread("other"), modeProfile: "formatted" });
+        yield* settle;
+        assert.lengthOf(deliveries(), 1);
+        assert.isFalse(yield* detects(service));
+      });
+      yield* Effect.scoped(firstRun);
+      const ledger = yield* Effect.promise(() =>
+        NodeFSP.readFile(stateFilePath, "utf8").catch(() => ""),
+      );
+      assert.notInclude(ledger, "handed-over");
+
+      const { service, replaceMeta, settle, deliveries, acknowledge } = yield* fixture(shared);
+      const { target } = yield* service.arm({ target: thread("first"), modeProfile: "formatted" });
+      yield* replaceMeta("handed-over", { rawResult: "spoken once", llmResult: "Spoken once." });
+      yield* settle;
+      assert.deepEqual(deliveries(), [[target, "Spoken once."]]);
+      assert.deepEqual(yield* acknowledge, ["delivered", null]);
+      const saved = yield* Effect.promise(() => NodeFSP.readFile(stateFilePath, "utf8"));
+      assert.include(JSON.parse(saved).lastAutoSent, {
+        folderId: "handed-over",
+        outcome: "delivered",
+      });
+    },
+  );
+
+  check(
+    "gives nobody a recording that was cancelled before its words were confirmed",
+    function* () {
+      const { homeDir } = yield* fixture();
+      const stateFilePath = NodePath.join(homeDir, "consumed.json");
+      const { service, writeFolder, replaceMeta, settle, deliveries } = yield* fixture({
+        homeDir,
+        stateFilePath,
+      });
+      const { armId } = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
+      yield* writeFolder("cancelled", { rawResult: "not wanted" });
+      yield* settle;
+      yield* service.arm({ target: thread("second"), modeProfile: "formatted" });
+      assert.isTrue((yield* service.cancel({ armId })).cancelled);
+      yield* service.arm({ target: thread("third"), modeProfile: "formatted" });
+      yield* replaceMeta("cancelled", { rawResult: "not wanted", llmResult: "Not wanted." });
+      yield* settle;
+      assert.lengthOf(deliveries(), 1);
+      const ledger = yield* Effect.promise(() => NodeFSP.readFile(stateFilePath, "utf8"));
+      assert.include(JSON.parse(ledger).entries.at(-1), {
+        folderId: "cancelled",
+        outcome: "cancelled",
+      });
+    },
+  );
+
+  check("gives a waiting thread nothing when another's recording is renamed", function* () {
+    const { service, dir, writeFolder, replaceMeta, settle, tick, deliveries } = yield* fixture();
+    yield* service.arm({ target: thread("first") });
+    const { target } = yield* service.arm({ target: thread("second") });
+    yield* writeFolder("first");
+    yield* tick();
+    assert.deepEqual(yield* armStates(service), [
+      ["bound", "first"],
+      ["armed", null],
+    ]);
+    yield* Effect.promise(() =>
+      NodeFSP.rename(NodePath.join(dir, "first"), NodePath.join(dir, "renamed")),
+    );
+    yield* replaceMeta("renamed", { rawResult: "first words", modeName: "Voice" });
+    yield* settle;
+    assert.deepEqual(deliveries(), []);
+    yield* writeFolder("second", { rawResult: "second words", modeName: "Voice" });
+    yield* settle;
+    assert.deepEqual(deliveries(), [[target, "second words"]]);
+  });
+
+  it.effect.each(["still there", "gone", "moved with its recordings"] as const)(
+    "follows Superwhisper to a new folder during a wait when the old one is %s",
+    (old) =>
+      run(function* () {
+        let parent: string | null = null;
+        const { service, homeDir, dir, writeFolder, tick, settle, deliveries } = yield* fixture({
+          readAppFolderDirectory: async () => parent,
+        });
+        yield* writeFolder("history", { rawResult: "old words", modeName: "Voice" });
+        const { target } = yield* service.arm({ target: thread("waiting") });
+        yield* tick();
+
+        const moved = NodePath.join(homeDir, "Moved", "superwhisper", "recordings");
+        yield* Effect.promise(async () => {
+          if (old === "moved with its recordings") {
+            await NodeFSP.mkdir(NodePath.dirname(moved), { recursive: true });
+            await NodeFSP.rename(dir, moved);
+            return;
+          }
+          const history = NodePath.join(moved, "earlier");
+          await NodeFSP.mkdir(history, { recursive: true });
+          for (const [file, data] of [
+            ["output.wav", "wave"],
+            ["meta.json", '{"rawResult":"older words","modeName":"Voice"}'],
+          ] as const) {
+            await NodeFSP.writeFile(NodePath.join(history, file), data);
+            await NodeFSP.utimes(NodePath.join(history, file), 1_000, 1_000);
+          }
+          if (old === "gone") await NodeFSP.rm(dir, { recursive: true });
+        });
+        parent = NodePath.join(homeDir, "Moved");
+        yield* tick(5_000);
+        yield* tick(5_000);
+        yield* Effect.promise(async () => {
+          const folder = NodePath.join(moved, "fresh");
+          await NodeFSP.mkdir(folder);
+          await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
+          await NodeFSP.writeFile(
+            NodePath.join(folder, "meta.json"),
+            '{"rawResult":"new words","modeName":"Voice"}',
+          );
+        });
+        yield* settle;
+        assert.deepEqual(deliveries(), [[target, "new words"]]);
+      }),
+  );
+
+  check("keeps waiting in its folder while Superwhisper's setting cannot be read", function* () {
+    const { homeDir } = yield* fixture();
+    let isReadable = true;
+    const { service, settle, tick, deliveries } = yield* fixture({
+      homeDir,
+      readAppFolderDirectory: async () => {
+        if (!isReadable) throw new Error("Timed out");
+        return NodePath.join(homeDir, "Chosen");
+      },
+    });
+    const chosen = NodePath.join(homeDir, "Chosen", "superwhisper", "recordings");
+    yield* Effect.promise(() => NodeFSP.mkdir(chosen, { recursive: true }));
+    const { target } = yield* service.arm({ target: thread("waiting") });
+    isReadable = false;
+    yield* tick(10_000);
+    yield* Effect.promise(async () => {
+      await NodeFSP.mkdir(NodePath.join(chosen, "mine"));
+      await NodeFSP.writeFile(NodePath.join(chosen, "mine", "output.wav"), "wave");
+      await NodeFSP.writeFile(
+        NodePath.join(chosen, "mine", "meta.json"),
+        '{"rawResult":"my words","modeName":"Voice"}',
+      );
+    });
+    yield* settle;
+    assert.deepEqual(deliveries(), [[target, "my words"]]);
+  });
+
+  check("never takes an import of the same size for Jarvis's while Jarvis is off", function* () {
+    const { service, speak, importAudio, tick, settle, deliveries } = yield* fixture({
+      autoRetranscribe: Effect.succeed("off"),
+    });
+    const { target } = yield* service.arm({ target: thread("a") });
+    yield* speak("one", 300, "my words");
+    yield* settle;
+    yield* importAudio("unrelated", 300, "someone else's words");
+    yield* settle;
+    yield* tick(2_000);
+    assert.deepEqual(deliveries(), [[target, "my words"]]);
+  });
+
+  it.effect.each([
+    { ending: "delivered" },
+    { ending: "cancelled" },
+    { ending: "expired_no_recording" },
+    { ending: "root_unavailable" },
+    { ending: "expired_stalled" },
+    { ending: "held_recording_lost" },
+    { ending: "app_quit" },
+  ] as const)("logs $ending once, without any words", ({ ending }) =>
+    Effect.gen(function* () {
+      const { lines, endings, layer } = logCollector();
+      const play = Effect.gen(function* () {
+        const { service, dir, writeFolder, tick, settle, acknowledge } = yield* fixture();
+        const { armId } = yield* service.arm({
+          target: { ...thread("secret thread"), label: "secret label" } as SuperwhisperTarget,
+        });
+        if (ending === "delivered") {
+          yield* writeFolder("recording", {
+            rawResult: "secret words",
+            llmResult: "secret text",
+            modeName: "secret mode",
+          });
+          yield* settle;
+          yield* acknowledge;
+        } else if (ending === "cancelled") {
+          yield* service.cancel({ armId });
+        } else if (ending === "root_unavailable") {
+          yield* Effect.promise(() => NodeFSP.rm(dir, { recursive: true }));
+          yield* tick(120_000);
+        } else if (ending === "expired_no_recording") {
+          yield* tick(120_000);
+        } else if (ending !== "app_quit") {
+          yield* writeFolder("recording");
+          yield* tick();
+          if (ending === "expired_stalled") yield* tick(120_000);
+          else
+            yield* Effect.promise(() =>
+              NodeFSP.rm(NodePath.join(dir, "recording"), { recursive: true }),
+            );
+          yield* tick();
+        }
+      });
+      yield* Effect.scoped(play).pipe(Effect.provide(layer));
+      assert.deepEqual(endings(), [ending]);
+      assert.notInclude(JSON.stringify(lines), "secret");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  check("logs when the used recordings cannot be saved", function* () {
+    const { homeDir } = yield* fixture();
+    const blocked = NodePath.join(homeDir, "blocked");
+    yield* Effect.promise(() => NodeFSP.writeFile(blocked, ""));
+    const { lines, layer } = logCollector();
+    yield* Effect.gen(function* () {
+      const { service, writeFolder, settle, acknowledge } = yield* fixture({
+        homeDir,
+        stateFilePath: NodePath.join(blocked, "consumed.json"),
+      });
+      yield* service.arm({ target: thread("a") });
+      yield* writeFolder("recording", { rawResult: "words", modeName: "Voice" });
+      yield* settle;
+      assert.deepEqual(yield* acknowledge, ["delivered", null]);
+    }).pipe(Effect.provide(layer));
+    assert.isTrue(lines.some(({ message }) => message === "could not save the used recordings"));
+  });
 
   check(
     "detects a recording from its empty folder until an abandoned one goes stale",
