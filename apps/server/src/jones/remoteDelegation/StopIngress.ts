@@ -18,6 +18,7 @@ import { attributedTaskSend, readTaskSendReceipt } from "./SendProof.ts";
 import { enabledForTaskPeer } from "./LaunchCancellation.ts";
 import { delegatedPeerOrigin } from "./LaunchFences.ts";
 import { makeDelegatedLaunchEvidence } from "./LaunchEvidence.ts";
+import { type StopReason, unconfirmedStop } from "./StopDebt.ts";
 import {
   makeTaskStopStore,
   ScopedTaskStop,
@@ -55,11 +56,8 @@ export const StopDelegatedTaskTool = Tool.make("t3_delegated_task_stop", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, enabledForTaskPeer);
 
-const unavailable = () =>
-  new OrchestratorMcpFailure({
-    code: "orchestration_error",
-    message: "Stop for this task's original run is still unconfirmed.",
-  });
+const unconfirmed = (reason: StopReason) =>
+  unconfirmedStop("Stop for this task's original run is still unconfirmed.", reason);
 
 export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(function* (
   input: Tool.Parameters<typeof StopDelegatedTaskTool>,
@@ -78,7 +76,9 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
     yield* EventSinkV2,
     yield* ProjectionStoreV2,
   );
-  const verify: Extract<TaskStopScope, { kind: "linked" }>["verify"] = Effect.fnUntraced(
+  // The writer reports any refusal as a dispatch error, so its cause is kept here.
+  let refusal: StopReason = "stop_not_recorded";
+  const verifyRun: Extract<TaskStopScope, { kind: "linked" }>["verify"] = Effect.fnUntraced(
     function* (projection) {
       if (projection.thread.linkOrigin?.sessionId !== origin.sessionId) return false;
       if (followUp === undefined) {
@@ -111,20 +111,36 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
     // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new TaskStopProofError({})),
   );
+  const verify: typeof verifyRun = (projection) =>
+    verifyRun(projection).pipe(
+      Effect.tap((proof) =>
+        Effect.sync(() => {
+          refusal =
+            proof !== false
+              ? "stop_not_recorded"
+              : followUp === undefined
+                ? "birth_verification_failed"
+                : "missing_send_proof";
+        }),
+      ),
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          refusal = "read_unavailable";
+        }),
+      ),
+    );
   const threads = yield* ThreadManagementService;
   const commandId = CommandId.make(`command:linked-task-stop:${evidenceDigest([origin, input])}`);
-  yield* threads
-    .dispatch({ type: "thread.stop", commandId, threadId })
-    .pipe(
-      Effect.provideService(ScopedTaskStop, { kind: "linked", originalRunId, verify }),
-      Effect.mapError(unavailable),
-    );
+  yield* threads.dispatch({ type: "thread.stop", commandId, threadId }).pipe(
+    Effect.provideService(ScopedTaskStop, { kind: "linked", originalRunId, verify }),
+    Effect.mapError(() => unconfirmed(refusal)),
+  );
   // A replay can confirm the same execution once all receiver-owned controls settle.
   // Terminal failures and process-loss cancellation leave the original debt open.
-  const confirmed = yield* makeTaskStopStore(sql)
-    .confirmed(threadId, commandId)
-    .pipe(Effect.mapError(unavailable));
-  if (!confirmed) return yield* unavailable();
+  const proof = yield* makeTaskStopStore(sql)
+    .proof(threadId, commandId)
+    .pipe(Effect.mapError(() => unconfirmed("read_unavailable")));
+  if (proof !== "confirmed") return yield* unconfirmed(proof);
   return { state: "accepted", threadId, originalRunId, taskId, generation } as const;
 });
 

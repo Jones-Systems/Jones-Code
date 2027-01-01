@@ -89,6 +89,7 @@
     "./jones/providerConversationReselection": "./src/jones/providerConversationReselection.ts",
     "./jones/providerRuntimeIdentity": "./src/jones/providerRuntimeIdentity.ts",
     "./jones/pullRequestCheckObservation": "./src/jones/pullRequestCheckObservation.ts",
+    "./jones/queuedRunHold": "./src/jones/queuedRunHold.ts",
     "./jones/queuedSteerBatch": "./src/jones/queuedSteerBatch.ts",
     "./jones/remoteAdmission": "./src/jones/remoteAdmission.ts",
     "./jones/remoteAdmissionHttp": "./src/jones/remoteAdmissionHttp.ts",

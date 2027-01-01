@@ -11,6 +11,7 @@ import {
   AutoRoutingFamily,
   type AutoRoutingFamily as RoutingFamily,
 } from "@t3tools/contracts/jones/accountRouting";
+import type { QueuedRunHold } from "@t3tools/contracts/jones/queuedRunHold";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OrchestratorMcpFailure,
@@ -48,6 +49,7 @@ import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 import * as ServerConfig from "../config.ts";
+import { needsRelease, ThreadMessageHeldError } from "../jones/cli/heldMessage.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
@@ -168,6 +170,7 @@ const ThreadCliError = Schema.Union([
   ThreadUsageError,
   ThreadProjectNotFoundError,
   ThreadNeedsInputError,
+  ThreadMessageHeldError,
   ThreadRunEndedError,
 ]);
 const isThreadCliError = Schema.is(ThreadCliError);
@@ -794,7 +797,8 @@ type WaitOutcome =
       readonly status: OrchestratorMcpThreadStatus;
       readonly output?: Schema.Json;
     }
-  | { readonly type: "needs_input" };
+  | { readonly type: "needs_input" }
+  | { readonly type: "held"; readonly hold: QueuedRunHold };
 
 /**
  * Whether the thread has nothing left to do: no active run and no delegated
@@ -886,6 +890,13 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
         const recheck = yield* waitSlice(1);
         return recheck.timedOut ? ({ type: "needs_input" } satisfies WaitOutcome) : ended(recheck);
       }
+      if (needsRelease(waited.queueHold, thread.activeRunId !== null)) {
+        // A release or the run's end since the slice would make this report stale.
+        const recheck = yield* waitSlice(1);
+        if (!recheck.timedOut) return ended(recheck);
+        if (recheck.queueHold !== undefined)
+          return { type: "held", hold: recheck.queueHold } satisfies WaitOutcome;
+      }
     }
   });
   const outcome = yield* ownRun;
@@ -952,13 +963,14 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
 ) {
   const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
   const runId = outcome.type === "ended" ? (outcome.runId ?? input.runId) : input.runId;
-  const status = outcome.type === "ended" ? outcome.status : "waiting";
+  const status =
+    outcome.type === "ended" ? outcome.status : outcome.type === "held" ? "held" : "waiting";
   const reply =
     status === "completed"
       ? yield* runResultText(tools, input.threadId, runId, "assistant_message")
       : null;
   const error =
-    status === "completed" || status === "waiting"
+    status === "completed" || status === "waiting" || status === "held"
       ? null
       : yield* runResultText(tools, input.threadId, runId, "error");
   if (input.json) {
@@ -969,6 +981,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
       status,
       reply,
       error,
+      ...(outcome.type === "held" ? { hold: outcome.hold } : {}),
       ...(output === undefined ? {} : { output }),
     });
   } else if (reply !== null) {
@@ -976,6 +989,9 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
   }
   if (outcome.type === "needs_input") {
     return yield* new ThreadNeedsInputError({ threadId: input.threadId });
+  }
+  if (outcome.type === "held") {
+    return yield* new ThreadMessageHeldError({ threadId: input.threadId, hold: outcome.hold });
   }
   if (status !== "completed") {
     return yield* new ThreadRunEndedError({

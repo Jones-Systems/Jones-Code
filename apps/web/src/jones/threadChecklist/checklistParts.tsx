@@ -1,17 +1,29 @@
 import {
   applyOptimisticThreadChecklistStatuses,
+  indexChecklistSubtasks,
   nextToggledChecklistStatus,
 } from "@t3tools/client-runtime/jones/thread-checklist";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type {
-  ThreadChecklist,
-  ThreadChecklistItem,
-  ThreadChecklistItemStatus,
+import {
+  THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH,
+  type ThreadChecklist,
+  type ThreadChecklistItem,
+  type ThreadChecklistItemStatus,
 } from "@t3tools/contracts/jones/threadChecklist";
 import { useGT } from "gt-react";
-import { AlertCircleIcon, CheckIcon, ClockIcon, UserRoundIcon } from "lucide-react";
-import { type Ref, useState } from "react";
+import {
+  AlertCircleIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  PlusIcon,
+  ClockIcon,
+  UserRoundIcon,
+} from "lucide-react";
+import { type Ref, useRef, useState } from "react";
 
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { toastManager } from "../../components/ui/toast";
 import { cn } from "../../lib/utils";
 import { useThreadChecklistActions } from "./atoms";
@@ -21,6 +33,7 @@ export interface ThreadChecklistCallbacks {
   readonly onAddItem: (input: {
     readonly checklistId: string | null;
     readonly id?: string;
+    readonly parentId?: string;
     readonly text: string;
     readonly status: ThreadChecklistItemStatus;
     readonly section?: string;
@@ -38,6 +51,7 @@ export interface ThreadChecklistCallbacks {
     readonly details?: string | null;
   }) => Promise<boolean>;
   readonly onRemoveItem: (input: {
+    readonly expectedSubtaskIds?: readonly string[];
     readonly checklistId: string | null;
     readonly itemId: string;
   }) => Promise<boolean>;
@@ -270,10 +284,10 @@ export function useThreadChecklistCallbacks(
       });
       return !failed(result, gt`Could not update checklist item`);
     },
-    onRemoveItem: async ({ checklistId, itemId }) => {
+    onRemoveItem: async ({ checklistId, ...input }) => {
       const result = await actions.removeItem({
         environmentId,
-        input: { threadId, ...target(checklistId), itemId },
+        input: { threadId, ...target(checklistId), ...input },
       });
       return !failed(result, gt`Could not remove checklist item`);
     },
@@ -308,4 +322,123 @@ export function useThreadChecklistCallbacks(
       return result._tag === "Success" ? result.value.checklistId : null;
     },
   };
+}
+
+/** Only roots are grouped in the full view. A status filter matches individual rows. */
+export function useChecklistSubtasks(items: readonly ThreadChecklistItem[], checklistId: string) {
+  const { children, byId } = indexChecklistSubtasks(items);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const key = (id: string) => JSON.stringify([checklistId, id]);
+  const isCollapsed = (id: string) => collapsed.has(key(id));
+  const expand = (roots: readonly ThreadChecklistItem[]) =>
+    roots.flatMap((root) =>
+      isCollapsed(root.id) ? [root] : [root, ...(children.get(root.id) ?? [])],
+    );
+  const controls = (item: ThreadChecklistItem) => ({
+    subtasks: children.get(item.id) ?? [],
+    collapsed: isCollapsed(item.id),
+    setCollapsed: (value: boolean) =>
+      setCollapsed((previous) => {
+        const next = new Set(previous);
+        if (value) next.add(key(item.id));
+        else next.delete(key(item.id));
+        return next;
+      }),
+  });
+  return { children, byId, expand, controls };
+}
+
+export function SubtaskActions(props: {
+  readonly item: ThreadChecklistItem;
+  readonly subtasks: readonly ThreadChecklistItem[];
+  readonly collapsed: boolean;
+  readonly setCollapsed: (value: boolean) => void;
+  readonly onAdd?: ((text: string) => Promise<boolean>) | undefined;
+  readonly filtered?: boolean;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setDraft(null);
+    requestAnimationFrame(() => trigger.current?.focus());
+  };
+  const { item, subtasks, onAdd } = props;
+  const done = subtasks.filter((child) => child.status === "done").length;
+  if (item.parentId != null || (!subtasks.length && !onAdd)) return null;
+  return (
+    <div
+      className="flex max-w-full flex-wrap items-center gap-1"
+      onDoubleClick={(event) => event.stopPropagation()}
+    >
+      {subtasks.length > 0 && !props.filtered ? (
+        <button
+          type="button"
+          aria-expanded={!props.collapsed}
+          aria-label={gt`Subtasks for ${item.text}, ${{ done }} of ${{ total: subtasks.length }} done`}
+          className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground"
+          onClick={() => props.setCollapsed(!props.collapsed)}
+        >
+          <ChevronDownIcon aria-hidden className={cn("size-3", props.collapsed && "-rotate-90")} />
+          {done}/{subtasks.length}
+        </button>
+      ) : null}
+      {onAdd ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                ref={trigger}
+                type="button"
+                aria-label={gt`Add subtask to ${item.text}`}
+                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                aria-expanded={draft !== null}
+                onClick={() => (draft === null ? setDraft("") : close())}
+                disabled={saving}
+              />
+            }
+          >
+            <PlusIcon aria-hidden className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>{gt`Add subtask`}</TooltipPopup>
+        </Tooltip>
+      ) : null}
+      {draft !== null && onAdd ? (
+        <form
+          className="flex w-full min-w-0 items-center gap-1"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !saving) {
+              event.preventDefault();
+              close();
+            }
+          }}
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (!draft.trim() || saving) return;
+            setSaving(true);
+            const ok = await onAdd(draft.trim()).catch(() => false);
+            setSaving(false);
+            if (ok) {
+              props.setCollapsed(false);
+              close();
+            }
+          }}
+        >
+          <Input
+            autoFocus
+            size="sm"
+            className="min-w-0 flex-1"
+            value={draft}
+            disabled={saving}
+            aria-label={gt`Subtask for ${item.text}`}
+            placeholder={gt`Add subtask…`}
+            maxLength={THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <Button type="submit" size="xs" disabled={!draft.trim() || saving}>{gt`Add`}</Button>
+        </form>
+      ) : null}
+    </div>
+  );
 }
