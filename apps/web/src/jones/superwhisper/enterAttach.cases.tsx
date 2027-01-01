@@ -14,7 +14,7 @@ import { useComposerDraftStore } from "~/composerDraftStore";
 import { usePendingUserInputAnswers } from "~/questionAttachments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { dispatchedCommands, ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
-import { act, fakeTimers } from "../../../test/render";
+import { act, fakeTimers, stubGlobal } from "../../../test/render";
 import { makeQuestion } from "../questionAnswer/questionAppFixtures";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
 import * as enter from "./enterAppFixtures";
@@ -68,6 +68,131 @@ it.each<[string, FakeThread, enter.Go, string, typeof holdEnter?]>([
   await enter.expectEnter(app, [arms], press && { press });
   // A narrow, collapsed composer has no idle button, but it shows the capture.
   if (arms === "thread") await visible(enter.waiting());
+});
+
+it.each(["over a thread and side chat", "on the Settings page"])(
+  "Enter in the dock's empty answer box %s records only for the dock's open question",
+  async (where) => {
+    const main = newThread(single(1));
+    const side = { ...newThread(), sideChatOf: main.id, olderSettled: true as const };
+    const waiting = newThread(single(7), single(8));
+    const detect = enter.recording();
+    const settings = where === "on the Settings page";
+    await using app = await openRecording([main, side, waiting], detect, {
+      initialPath: settings ? "/settings/general" : undefined,
+    });
+    if (settings) {
+      await expect.element(enter.composer()).not.toBeInTheDocument();
+    } else {
+      const mainRef = scopeThreadRef(ENVIRONMENT_ID, main.id);
+      await act(() => useRightPanelStore.getState().openThread(mainRef, side.id));
+      await visible(enter.messages(side));
+    }
+    await enter.showQuestionDock(app, waiting);
+    await pick(["Option 7B"], "Option 8A");
+    const field = await enter.dockAnswer();
+    await click(field);
+    expect(document.activeElement).toBe(field);
+    const before = enter.state();
+
+    await holdEnter();
+    await app.armed(enter.questionTarget(waiting, "q-8"));
+    await enter.settle();
+    expect(enter.state()).toEqual(before);
+    expect(detect).toHaveBeenCalledOnce();
+    expect(app.bridge.cancel).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["empty answer box", "mouse-focused option", "failed check"])(
+  "Enter in the popped-out question handles a %s in that window",
+  async (scenario) => {
+    const waiting = newThread(single(7), single(8));
+    const detect = enter.recording();
+    await using app = await openRecording([newThread(single(1)), waiting], detect);
+    using _panelBridge = stubGlobal("jonesAttentionPopout", { onClosed: () => () => {} });
+    using _desktop = stubGlobal("desktopBridge", {
+      ...window.desktopBridge,
+      allowThreadPopout: vi.fn(async () => {}),
+      revealThreadPopout: vi.fn(async () => {}),
+    });
+    using open = vi.spyOn(window, "open");
+    await enter.showQuestionDock(app, waiting, true);
+    const child = await vi.waitFor(() => {
+      const view: Window | null | undefined = open.mock.results[0]?.value;
+      expect(view).toBeTruthy();
+      return view!;
+    });
+    const field = await enter.dockAnswer(child.document);
+    const view = field.ownerDocument.defaultView!;
+    if (scenario === "mouse-focused option") {
+      const option = child.document.querySelector<HTMLButtonElement>(
+        '[data-pending-user-input-card] [role="group"] button[aria-pressed]',
+      )!;
+      await act(() => {
+        option.dispatchEvent(new view.PointerEvent("pointerdown", { bubbles: true }));
+        option.focus();
+        option.click();
+      });
+      await vi.waitFor(() =>
+        expect(child.document.activeElement?.textContent).toContain("Option 8A"),
+      );
+    } else {
+      await act(() => field.focus());
+      expect(child.document.activeElement).toBe(field);
+    }
+    const press = () =>
+      act(() => {
+        const focused = child.document.activeElement!;
+        focused.dispatchEvent(
+          new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+        focused.dispatchEvent(new view.KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+      });
+
+    if (scenario === "failed check") detect.mockRejectedValueOnce(new Error("Unreadable"));
+    await press();
+    if (scenario === "failed check") {
+      await vi.waitFor(() => {
+        const notice = field
+          .closest('[data-slot="attention-input-body"]')
+          ?.querySelector('[data-slot="superwhisper-enter-cue"]');
+        expect(notice?.textContent ?? "").toContain("Couldn't check for a Superwhisper recording");
+        expect(notice?.getAttribute("role")).toBe("status");
+        expect(notice?.checkVisibility()).toBe(true);
+      });
+      await app.armed();
+    } else {
+      await app.armed(
+        enter.questionTarget(waiting, scenario === "mouse-focused option" ? "q-8" : "q-7"),
+      );
+    }
+    expect(enter.state()).toMatchObject({ sent: [], notices: 0 });
+    expect(detect).toHaveBeenCalledOnce();
+  },
+);
+
+it("Enter in the dock arms its open question for the recording the desktop saw", async () => {
+  const recordingIdentity = "detected-dock-recording";
+  const detect = vi.fn<enter.Detect>().mockResolvedValue({ available: true, recordingIdentity });
+  const waiting = newThread(single(7), single(8));
+  await using app = await openRecording([newThread(single(1)), waiting], detect);
+  await enter.showQuestionDock(app, waiting);
+  await pick(["Option 7B"], "Option 8A");
+  await click(await enter.dockAnswer());
+
+  const target = enter.questionTarget(waiting, "q-8");
+  const before = enter.state();
+  await holdEnter();
+  await app.armed(target);
+  await enter.settle();
+  expect(enter.state()).toEqual(before);
+  expect(detect).toHaveBeenCalledOnce();
+  expect(app.bridge.arm).toHaveBeenCalledExactlyOnceWith({
+    target,
+    modeProfile: "auto",
+    recordingIdentity,
+  });
 });
 
 it.each([

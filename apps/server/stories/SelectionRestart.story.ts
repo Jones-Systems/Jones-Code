@@ -438,4 +438,57 @@ describe("Regressions: Selection Restart & Workspace Handoff", () => {
       );
     },
   );
+
+  it.effect(
+    "[#66454] recovering a stopped turn keeps a late report that its prompt was dropped",
+    () => {
+      const thread = Thread.ref("stopped-restart-dropped");
+      const restart = Story.tag("restart", Provider.interruptTurn);
+      const reported = Story.projection(thread, ({ providerTurns }) => {
+        assert.isTrue(providerTurns[0]?.promptDropped);
+      });
+      const calls: string[] = [];
+      return Story.make({
+        name: "stopped-restart-dropped",
+        providers: {
+          codex: {
+            observeTurnCall: (_, call) => {
+              calls.push("message" in call ? call.message.text : "interrupt");
+            },
+          },
+        },
+      })(
+        Story.runningTurn(thread, "first"),
+        Story.when(Thread.restart(thread, "second")),
+        Story.call(restart, { threadId: thread }),
+        Story.when(Thread.stop(thread)),
+        Story.call(Provider.interruptTurn, { threadId: thread, requestRuntimeRestart: true }),
+        Story.succeed(Provider.interruptTurn),
+        Story.advance("3 seconds"),
+        Story.runs(thread, ["interrupted"]),
+        Story.when(Thread.send(thread, "third")),
+        // Jones waits for evidence from the unresolved restart interrupt before accepting new work.
+        Story.runs(thread, ["interrupted", "failed"]),
+        Story.projection(thread, ({ turnItems }) => {
+          assert.deepEqual(calls, ["first", "interrupt", "interrupt"]);
+          assert.isTrue(
+            turnItems.some(
+              (item) => item.type === "error" && item.title === "Provider restart is held",
+            ),
+          );
+        }),
+        Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
+        reported,
+        Story.when(Thread.send(thread, "third")),
+        Story.turnStarts(thread, /third/),
+        reported,
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["interrupted", "failed", "completed"]),
+        Story.projection(thread, () => {
+          assert.lengthOf(calls, 4);
+          assert.match(calls[3]!, /third$/);
+        }),
+      );
+    },
+  );
 });

@@ -163,6 +163,26 @@ it("counts a prompted mid-turn or chained continuation as delivering the note", 
     );
   }
 
+  // Cut after its agent acted on the note: only the work this run itself lost is still owed.
+  const command = [{ kind: "shell" as const, id: "command", label: "sleep 900" }];
+  const cutAgain = {
+    ...unstarted,
+    restartCancelledBackgroundWork: command,
+    restartNoteRead: true as const,
+  };
+  const cutTurns = [cutTurn, { ...turnFor(cutAgain), status: "cancelled" as const }];
+  assert.deepEqual(restartContinuationNote(cutAgain, [cut, cutAgain], cutTurns, []).work, command);
+  assert.deepEqual(
+    pendingRestartCancelledBackgroundWork({
+      runs: [cut, cutAgain, later],
+      providerTurns: cutTurns,
+      compactionMessageIds: () => new Set(),
+      run: later,
+      attempts: [],
+    }),
+    command,
+  );
+
   const steered = { ...unstarted, activeAttemptId: RunAttemptId.make("attempt:replacement") };
   const attempts = [{ id: unstarted.activeAttemptId!, runId: steered.id }];
   const turns = [
@@ -404,12 +424,18 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
   ];
 
   // Prompt never accepted -> 5s, 30s, then stop.
-  assert.isTrue(delegatedDeliveryFailedBeforePrompt(attempt1, []));
+  assert.isFalse(delegatedDeliveryFailedBeforePrompt(attempt1, []));
+  const dropped = (...runs: OrchestrationV2Run[]) =>
+    runs.map((run) => ({
+      runAttemptId: run.activeAttemptId,
+      promptDropped: true as const,
+    }));
+  assert.isTrue(delegatedDeliveryFailedBeforePrompt(attempt1, dropped(attempt1)));
   assert.deepEqual(
     delegatedDeliveryStartRetry(attempt1, parent.id, [taskA], {
       runs: [parent, attempt1],
       messages,
-      providerTurns: [],
+      providerTurns: dropped(attempt1),
       turnItems: [errorItem(attempt1.id, "provider_error")],
     }),
     { retryTaskIds: new Set([taskA]), delayMs: 5_000 },
@@ -418,7 +444,7 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
     delegatedDeliveryStartRetry(attempt2, parent.id, [taskA], {
       runs: [parent, attempt1, attempt2],
       messages,
-      providerTurns: [{ runAttemptId: attempt2.activeAttemptId, promptDropped: true }],
+      providerTurns: dropped(attempt1, attempt2),
       turnItems: [errorItem(attempt2.id, "provider_error")],
     }),
     { retryTaskIds: new Set([taskA]), delayMs: 30_000 },
@@ -427,7 +453,7 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
     delegatedDeliveryStartRetry(attempt3, parent.id, [taskA], {
       runs: [parent, attempt1, attempt2, attempt3],
       messages,
-      providerTurns: [],
+      providerTurns: dropped(attempt1, attempt2, attempt3),
       turnItems: [errorItem(attempt3.id, "provider_error")],
     }),
   );
@@ -474,7 +500,7 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
       delegatedDeliveryStartRetry(attempt1, parent.id, [taskA], {
         runs: [parent, attempt1],
         messages,
-        providerTurns: [],
+        providerTurns: dropped(attempt1),
         turnItems: [errorItem(attempt1.id, failureClass)],
       }),
     );
@@ -490,7 +516,7 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
         deliveryMessage(3, 2, [taskA]),
         deliveryMessage(4, 3, [taskA, taskB]),
       ],
-      providerTurns: [],
+      providerTurns: dropped(attempt1, attempt2, sharedBatchAttempt),
       turnItems: [errorItem(sharedBatchAttempt.id, "provider_error")],
     }),
     { retryTaskIds: new Set([taskB]), delayMs: 5_000 },
@@ -503,7 +529,7 @@ it("computes per-task bounded backoff for delegated completion wakes that fail b
     delegatedDeliveryStartRetry(mixedAttempt2, parent.id, [taskB, taskC], {
       runs: [parent, mixedAttempt1, mixedAttempt2],
       messages: [deliveryMessage(5, 4, [taskC]), deliveryMessage(6, 5, [taskB, taskC])],
-      providerTurns: [],
+      providerTurns: dropped(mixedAttempt1, mixedAttempt2),
       turnItems: [errorItem(mixedAttempt2.id, "provider_error")],
     }),
     { retryTaskIds: new Set([taskB, taskC]), delayMs: 30_000 },

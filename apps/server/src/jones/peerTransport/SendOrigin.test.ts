@@ -1,3 +1,4 @@
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -176,6 +177,10 @@ const fixture = Effect.gen(function* () {
     })),
     Layer.provide(
       Layer.mergeAll(
+        Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(scope.environmentId),
+          getDescriptor: Effect.die("Send receipt lookups do not list linked environments."),
+        }),
         liveThreadsLayer,
         layerWorkspace,
         Layer.succeed(Links.PeerLinks, {

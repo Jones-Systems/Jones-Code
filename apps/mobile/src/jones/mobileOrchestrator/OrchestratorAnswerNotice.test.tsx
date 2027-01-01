@@ -109,7 +109,7 @@ function Host({ children }: { children?: ReactNode }) {
 vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: () => {} }) },
   Keyboard: { dismiss: vi.fn() },
-  Platform: { OS: "ios" },
+  Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM ?? "ios" },
   Modal: ({
     children,
     presentationStyle,
@@ -964,7 +964,10 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(container.querySelector('[data-role="header"]')?.textContent).toBe("Research thread");
     await click("Reply");
     expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(mocks.reply).not.toHaveBeenCalled();
+    // iOS waits for sheet dismissal. Android delivers the reply immediately.
+    expect(mocks.reply).toHaveBeenCalledTimes(
+      process.env.T3_MOBILE_TEST_PLATFORM === "android" ? 1 : 0,
+    );
     await act(async () => mocks.dismissSheet?.());
     expect(mocks.reply).toHaveBeenCalledExactlyOnceWith({
       ...dispatcher,

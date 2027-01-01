@@ -133,11 +133,13 @@ describe("Connect caller composition", () => {
             origin: null,
             protocol: "quic",
             connectedOrConfiguredAt: Effect.succeed(0),
+            tunnelChanged: Effect.succeed(false),
           },
           endpoint: null,
           // The undefined case omits local evidence, as callers without it do.
           ...(local === undefined ? {} : { local }),
           edgeReachable: true,
+          edgeErrors: [],
           exitNode: null,
           connectorStalled: false,
         },
@@ -170,6 +172,7 @@ describe("Connect caller composition", () => {
                     origin: null,
                     protocol: "quic",
                     connectedOrConfiguredAt: Effect.succeed(0),
+                    tunnelChanged: Effect.succeed(false),
                   }),
                   readinessChanged: Stream.never,
                   restartConnector: () =>

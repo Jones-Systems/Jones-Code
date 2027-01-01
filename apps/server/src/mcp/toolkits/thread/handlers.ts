@@ -7,11 +7,13 @@ import { selectionWithBooleanOptionValues } from "../../../jones/mcp/booleanOpti
 import {
   LinkedQuestionAnswerCommand,
   questionAnswerCommandId,
+  startedAnswer,
 } from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import {
   type CommandId,
+  MessageId,
   type RuntimeRequestId,
   type RunId,
   ThreadId,
@@ -42,6 +44,7 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -416,63 +419,96 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       );
     }),
   ),
-  t3_pending_request: McpToolAccess.either(
-    (input) => input.action !== "respond",
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        if (input.action === "list") {
-          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
-            runtimeRequestStatuses: ["pending"],
-          });
-          return {
-            requestIds: projection.runtimeRequests
-              .filter((request) => request.kind === "user_input" && request.status === "pending")
-              .map((request) => request.id),
-          };
-        }
-        const requestId = yield* required(input.requestId, "requestId");
-        const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: item.questions };
-      }),
+  t3_pending_request: McpToolAccess.afterForwarding(
+    McpToolAccess.either(
+      (input) => input.action !== "respond",
+      McpToolAccess.reads((input) =>
+        Effect.gen(function* () {
+          if (input.action === "list") {
+            const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
+              runtimeRequestStatuses: ["pending"],
+            });
+            return {
+              requestIds: projection.runtimeRequests
+                .filter((request) => request.kind === "user_input" && request.status === "pending")
+                .map((request) => request.id),
+            };
+          }
+          const requestId = yield* required(input.requestId, "requestId");
+          const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
+          return { requestId, questions: item.questions };
+        }),
+      ),
+      writesThread((input) =>
+        Effect.gen(function* () {
+          const requestId = yield* required(input.requestId, "requestId");
+          if (isRetirementQuestion(requestId))
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: "Only the owner can answer a checkout retirement question in the app.",
+            });
+          const answers = yield* required(input.answers, "answers");
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const answeredBy = McpInvocationContext.callerThread(
+            yield* McpInvocationContext.McpInvocationContext,
+          );
+          const { threads, projection, caller, item } = yield* readQuestion(
+            {
+              threadId: input.threadId,
+              requestId,
+            },
+            true,
+          );
+          const binding = yield* LinkedQuestionAnswerCommand;
+          const questionIds = new Set(item.questions.map((question) => question.id));
+          const result = yield* threads
+            .dispatch({
+              type: "runtime-request.respond",
+              threadId: projection.thread.id,
+              commandId:
+                binding === undefined ? yield* newCommandId() : questionAnswerCommandId(binding),
+              requestId,
+              answers: normalizeAnswerKeys(answers, questionIds),
+              createdBy: "agent",
+              creationSource: "mcp",
+              ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+              ...(answeredBy === undefined ? {} : { answeredBy }),
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          const { sequence, storedEvents } = result;
+          if (scope.client?.linked !== true) return { sequence };
+          const started = startedAnswer(storedEvents);
+          return started === undefined ? { sequence } : { sequence, started };
+        }),
+      ),
     ),
-    writesThread((input) =>
+    // The answer started its run on the other machine. Only this side can record it as a task.
+    ({ threadId, requestId }, environmentId, answered) =>
       Effect.gen(function* () {
-        const requestId = yield* required(input.requestId, "requestId");
-        if (isRetirementQuestion(requestId))
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Only the owner can answer a checkout retirement question in the app.",
-          });
-        const answers = yield* required(input.answers, "answers");
-        const answeredBy = McpInvocationContext.callerThread(
-          yield* McpInvocationContext.McpInvocationContext,
-        );
-        const { threads, projection, caller, item } = yield* readQuestion(
+        if (
+          !("started" in answered) ||
+          answered.started === undefined ||
+          threadId === undefined ||
+          requestId === undefined
+        )
+          return answered;
+        const { runId, status, message } = answered.started;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const remote = yield* RemoteDelegation.RemoteDelegation;
+        const { taskId } = yield* remote.followUp(
+          scope,
+          environmentId,
+          { message, answeredRequestId: requestId },
           {
-            threadId: input.threadId,
-            requestId,
+            threadId,
+            messageId: MessageId.make(`async-answer:${requestId}`),
+            runId,
+            status,
+            delivery: status === "queued" ? "queued" : "started",
           },
-          true,
         );
-        const binding = yield* LinkedQuestionAnswerCommand;
-        const questionIds = new Set(item.questions.map((question) => question.id));
-        const result = yield* threads
-          .dispatch({
-            type: "runtime-request.respond",
-            threadId: projection.thread.id,
-            commandId:
-              binding === undefined ? yield* newCommandId() : questionAnswerCommandId(binding),
-            requestId,
-            answers: normalizeAnswerKeys(answers, questionIds),
-            createdBy: "agent",
-            creationSource: "mcp",
-            ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-            ...(answeredBy === undefined ? {} : { answeredBy }),
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
+        return { sequence: answered.sequence, ...(taskId === undefined ? {} : { taskId }) };
       }),
-    ),
   ),
   t3_submit_output: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
@@ -502,20 +538,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const { threads, projection: queued } = yield* readThread(input.threadId, ["runs"], {
-          runStatuses: ["queued"],
+          runStatuses: input.action === "list" ? ["queued", "running"] : ["queued"],
         });
         const messages = yield* threads
           .getMessagesById(
             queued.thread.id,
-            queued.runs.map((run) => run.userMessageId),
+            queued.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
           )
           .pipe(Effect.mapError(unavailable));
         const projection = { runs: queued.runs, messages: [...messages.values()] };
         if (input.action === "list") {
+          const active = queued.runs.find((run) => run.status === "running");
           const runs = queuedRunsInDeliveryOrder(projection);
           const cursor = input.cursor ?? 0;
           const end = cursor + (input.limit ?? 20);
           return {
+            ...(active?.activeAttemptId
+              ? { targetRunId: active.id, restartForSkillAttemptId: active.activeAttemptId }
+              : {}),
             items: runs.slice(cursor, end).flatMap((run) => {
               const entry = queueEntry(projection, run.id, 1000);
               return entry === undefined ? [] : [entry];
@@ -559,7 +599,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   : dispatchFailure(error),
               ),
             );
-            const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+            const result = yield* threads
+              .dispatch({ ...command, keepContextLinks: true })
+              .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence };
           }
           case "reorder": {
@@ -572,34 +614,62 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             }));
           }
           case "promote_to_steer": {
-            const targetRunId = yield* required(input.targetRunId, "targetRunId");
-            const { queuedRunIds } = input;
-            if (queuedRunIds === undefined)
-              return yield* dispatch(input.threadId, (common) => ({
-                ...common,
-                type: "queued-message.promote-to-steer",
-                queuedRunId: runId,
-                targetRunId,
-              }));
-            if (queuedRunIds[0] !== runId)
+            if (input.queuedRunIds !== undefined) {
+              if (input.restartForSkillAttemptId !== undefined)
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Only a single queued skill can interrupt a running turn.",
+                });
+              const targetRunId = yield* required(input.targetRunId, "targetRunId");
+              const queuedRunIds = input.queuedRunIds;
+              if (queuedRunIds[0] !== runId)
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "queuedRunId must identify the first batch member.",
+                });
+              const { threads, projection } = yield* readThread(input.threadId);
+              if (threads.promoteQueuedBatch === undefined)
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Queued batch steering is unavailable.",
+                });
+              return yield* threads
+                .promoteQueuedBatch({
+                  commandId: yield* newCommandId(),
+                  threadId: projection.thread.id,
+                  targetRunId,
+                  queuedRunIds,
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+            }
+            const { restartForSkillAttemptId } = input;
+            const targetRunId =
+              restartForSkillAttemptId === undefined
+                ? input.targetRunId
+                : yield* required(input.targetRunId, "targetRunId");
+            if (targetRunId === undefined) {
+              const { threads, projection } = yield* readThread(input.threadId);
+              const steered = yield* threads
+                .steerQueuedRun({
+                  threadId: projection.thread.id,
+                  commandId: yield* newCommandId(),
+                  queuedRunId: runId,
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+              if (steered) return { delivery: "steered" as const };
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
-                message: "queuedRunId must identify the first batch member.",
+                message:
+                  "The thread has no running turn that can take this message now, so it stays queued.",
               });
-            const { threads, projection } = yield* readThread(input.threadId);
-            if (threads.promoteQueuedBatch === undefined)
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "Queued batch steering is unavailable.",
-              });
-            return yield* threads
-              .promoteQueuedBatch({
-                commandId: yield* newCommandId(),
-                threadId: projection.thread.id,
-                targetRunId,
-                queuedRunIds,
-              })
-              .pipe(Effect.mapError(dispatchFailure));
+            }
+            return yield* dispatch(input.threadId, (common) => ({
+              ...common,
+              type: "queued-message.promote-to-steer",
+              queuedRunId: runId,
+              targetRunId,
+              ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
+            }));
           }
           default:
             return yield* dispatch(input.threadId, (common) => ({

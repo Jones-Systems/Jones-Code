@@ -272,6 +272,8 @@ describe("Jones MCP provider compatibility", () => {
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             recoveredQuestionPending: () => Effect.succeed(false),
+            delegatedWaitState: (_, { subagents }) =>
+              Effect.succeed({ limitedRunIds: new Set<RunId>(), subagents }),
             getCommandReceipt: () => Effect.succeedNone,
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadRecords: (threadId) =>
@@ -393,6 +395,8 @@ describe("Jones MCP provider compatibility", () => {
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             recoveredQuestionPending: () => Effect.succeed(false),
+            delegatedWaitState: (_, { subagents }) =>
+              Effect.succeed({ limitedRunIds: new Set<RunId>(), subagents }),
             getCommandReceipt: () => Effect.succeedNone,
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadRecords: (threadId) =>
@@ -514,6 +518,8 @@ describe("Jones MCP provider compatibility", () => {
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           recoveredQuestionPending: () => Effect.succeed(false),
+          delegatedWaitState: (_, { subagents }) =>
+            Effect.succeed({ limitedRunIds: new Set<RunId>(), subagents }),
           getCommandReceipt: () => Effect.succeedNone,
           assertProviderInstanceEnabled: () => Effect.void,
           isProviderInstanceEnabledForProject: () => Effect.succeed(true),
@@ -669,6 +675,8 @@ describe("Jones MCP provider compatibility", () => {
         ServerSettings.layerTest(),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           recoveredQuestionPending: () => Effect.succeed(false),
+          delegatedWaitState: (_, { subagents }) =>
+            Effect.succeed({ limitedRunIds: new Set<RunId>(), subagents }),
           getCommandReceipt: (commandId) =>
             accepted
               ? Effect.map(DateTime.now, (acceptedAt) =>
@@ -989,13 +997,15 @@ it.effect(
             getProjectThreadRecords: () => Effect.succeed(projection),
             getRunCount: () => Effect.succeed(projection.runs.length),
             listActiveThreadPage: () => Effect.succeed({ threads: [shell], total: 1 }),
-            getShellSnapshot: (options) =>
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads: options?.threadIds?.includes(shell.id) ? [shell] : [],
-                archivedThreads: [],
-              }),
+            readShellSnapshot: (options) =>
+              Effect.succeed(
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 0,
+                  threads: options?.threadIds?.includes(shell.id) ? [shell] : [],
+                  archivedThreads: [],
+                }),
+              ),
             ...(blocked === undefined
               ? {}
               : {
@@ -1361,13 +1371,15 @@ it.effect(
                   threads: shells.map((shell) => ({ id: shell.id })),
                   total: shells.length,
                 } as never),
-              getShellSnapshot: () =>
-                Effect.succeed({
-                  schemaVersion: 1,
-                  snapshotSequence: 1,
-                  threads: shells,
-                  archivedThreads: [],
-                }),
+              readShellSnapshot: () =>
+                Effect.succeed(
+                  Effect.succeed({
+                    schemaVersion: 1,
+                    snapshotSequence: 1,
+                    threads: shells,
+                    archivedThreads: [],
+                  }),
+                ),
               observeThreadActivity: (threadId, options) =>
                 Effect.gen(function* () {
                   preloadedIds.push(options?.preloadedShell?.id);

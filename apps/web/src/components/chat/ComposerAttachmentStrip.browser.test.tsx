@@ -1,13 +1,17 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
-import { cdp } from "vite-plus/test/browser";
+import { cdp, page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
 import { render } from "../../../test/render";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
 import { DraftId } from "../../composerDraftStore";
-import { ComposerAttachmentFileList, ComposerAttachmentMediaRow } from "./ComposerAttachmentStrip";
+import {
+  ComposerAttachmentFileList,
+  ComposerAttachmentMediaRow,
+  ComposerFilePreviewDialog,
+} from "./ComposerAttachmentStrip";
 
 it("lays a right-to-left attached file name out right to left", async () => {
   const name = "تقرير المبيعات للربع الأول من السنة المالية الحالية.pdf";
@@ -34,6 +38,27 @@ it("lays a right-to-left attached file name out right to left", async () => {
     />,
   );
   await expect.element(screen.getByText(name, { exact: true })).toHaveAttribute("dir", "rtl");
+});
+
+it("shows a local draft attachment in the preview dialog", async () => {
+  const contents = "A local draft attachment.";
+  const file = new File([contents], "notes.md", { type: "text/markdown" });
+  await using _screen = await render(
+    <ComposerFilePreviewDialog
+      file={{
+        type: "file",
+        id: "draft-notes",
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        file,
+      }}
+      onRemove={() => {}}
+      onPreviewFileIdChange={() => {}}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: file.name });
+  await expect.element(dialog.getByText(contents, { exact: true })).toBeVisible();
 });
 
 it("opens a picture tapped in the middle on touch screens instead of removing it", async () => {

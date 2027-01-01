@@ -10,6 +10,34 @@ import {
   type ClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
 
+/** The saved profile directory stays the same across sign-ins. A late query must
+ * still match the member and workspace shown when its process opened. */
+export const captureClaudeUsageLogin = Effect.fnUntraced(function* (input: {
+  readonly launchHash: string | undefined;
+  readonly currentHash: Effect.Effect<string | undefined>;
+  readonly savedLoginKey: string;
+  readonly auth: Effect.Effect<ServerProvider["auth"]>;
+}) {
+  const launch = input.launchHash === undefined ? yield* input.auth : undefined;
+  return (key?: string | null) =>
+    Effect.gen(function* () {
+      if (key === undefined) {
+        if (input.launchHash !== (yield* input.currentHash)) return false;
+      } else if (input.launchHash !== undefined) {
+        return key === `token:${input.launchHash}`;
+      } else if (key !== null && key !== input.savedLoginKey) return false;
+      if (launch === undefined) return true;
+      const current = yield* input.auth;
+      return (
+        launch.status === current.status &&
+        launch.type === current.type &&
+        launch.email?.toLowerCase() === current.email?.toLowerCase() &&
+        launch.profileId === current.profileId &&
+        launch.workspaceId === current.workspaceId
+      );
+    });
+});
+
 type ResetCredits = NonNullable<ServerProviderUsageLimits["resetCredits"]>;
 
 export type ClaudeProbeAccount = {

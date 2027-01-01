@@ -505,6 +505,8 @@ it.effect(
         [218, "UnofferedClaudePrompts"],
         [219, "BulletproofTimers"],
         [221, "SidebarProfileIcons"],
+        [222, "AnswerRecovery"],
+        [223, "RefusedStarts"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

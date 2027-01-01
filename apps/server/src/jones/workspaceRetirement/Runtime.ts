@@ -66,6 +66,8 @@ const io = <A>(target: string, action: () => Promise<A>) =>
     catch: (cause) => new RetirementError({ target, reason: "observation_failed", cause }),
   });
 export interface RuntimeRequest {
+  /** A live thread may resume on a different branch or a detached commit. */
+  resumeBranch?: string | null;
   worktree: string;
   projectRoot: string;
   threadId: string | null;
@@ -636,7 +638,16 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
             remove: nativeWorktreeRemoval(gitDriver.value, {
               projectRoot: request.projectRoot,
               worktree: request.worktree,
-            }).pipe(mapError),
+            }).pipe(
+              (remove) =>
+                request.resumeBranch === undefined
+                  ? remove
+                  : gitDriver.value.removeKeepingHead(
+                      { path: request.worktree, branch: request.resumeBranch },
+                      remove,
+                    ),
+              mapError,
+            ),
           }
         : {}),
       ...(preserve ? { preserve } : {}),

@@ -65,6 +65,7 @@ import {
   resolveProjectSettings,
 } from "@t3tools/shared/projectSettings";
 import {
+  formatGeneratedBranchName,
   mergeGitStatusParts,
   resolveAutoFeatureBranchName,
   sanitizeBranchFragment,
@@ -461,10 +462,8 @@ interface BranchHeadContext {
 }
 
 export function pullRequestRepositoryKey(value: string): string | null {
-  const repositoryUrl = sourceControlDefinitions.parseChangeRequestUrl(value)?.link.repositoryUrl;
-  return repositoryUrl === undefined
-    ? null
-    : sourceControlDefinitions.repositoryKeyFromRemote(repositoryUrl);
+  const link = sourceControlDefinitions.parseChangeRequestUrl(value)?.link;
+  return link === undefined ? null : `${link.host}/${link.repository}`;
 }
 
 /** Null when the host did not name the repository the head lives in. */
@@ -478,6 +477,10 @@ function isPullRequestWorktreeLocalBranchName(branch: string): boolean {
 }
 
 const isCommitSha = (value: string) => /^[0-9a-f]{7,64}$/i.test(value);
+
+// Cleaning first also turns look-alikes such as the full-width slash into a plain one.
+const featureBranchNameFromSubject = (subject: string) =>
+  sanitizeFeatureBranchName(formatGeneratedBranchName(subject).replaceAll("/", "-"));
 
 function resolvePullRequestWorktreeLocalBranchName(
   pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
@@ -840,7 +843,7 @@ function headBranchProbe(
 }
 
 function appendUnique(values: string[], next: string | null | undefined): void {
-  const trimmed = next?.trim() ?? "";
+  const trimmed = trimAsciiWhitespace(next ?? "");
   if (trimmed.length === 0 || values.includes(trimmed)) {
     return;
   }
@@ -873,7 +876,10 @@ function toStatusPr(pr: PullRequestInfo): {
 }
 
 function normalizePullRequestReference(reference: string): string {
-  const trimmed = reference.trim();
+  const url = reference.trim();
+  // Git forbids ":" in branch names, so only a URL can match and lose its Unicode padding.
+  if (/^https?:\/\//i.test(url)) return url;
+  const trimmed = trimAsciiWhitespace(reference);
   const hashNumber = /^#(\d+)$/.exec(trimmed);
   return hashNumber?.[1] ?? trimmed;
 }
@@ -1276,13 +1282,13 @@ export const make = Effect.gen(function* () {
           ? yield* readRepositoryInstructions(cwd, "CLAUDE.md")
           : "";
         const examples = [
-          ...(subjects.length > 0
-            ? [["Recent commit subjects from this repository:", ...subjects].join("\n")]
-            : []),
           ...(agentInstructions ? [`Local AGENTS.md:\n${agentInstructions}`] : []),
           // CLAUDE.md is often a symlink or copy of AGENTS.md; skip the duplicate.
           ...(claudeInstructions && claudeInstructions !== agentInstructions
             ? [`Local CLAUDE.md:\n${claudeInstructions}`]
+            : []),
+          ...(subjects.length > 0
+            ? [["Recent commit subjects from this repository:", ...subjects].join("\n")]
             : []),
         ].join("\n\n");
         if (!examples) {
@@ -1651,13 +1657,13 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(nonRepositoryStatusDetails)),
       );
-    const hostingProvider = details.hasOriginRemote
-      ? yield* resolveHostingProviderForLocalStatus(cwd, details.branch)
-      : null;
+    const hosting = details.hasOriginRemote
+      ? yield* resolveHostingForLocalStatus(cwd, details.branch)
+      : {};
 
     return {
       isRepo: details.isRepo,
-      ...(hostingProvider ? { sourceControlProvider: hostingProvider } : {}),
+      ...hosting,
       hasPrimaryRemote: details.hasOriginRemote,
       isDefaultRef: details.isDefaultBranch,
       refName: details.branch,
@@ -1851,7 +1857,7 @@ export const make = Effect.gen(function* () {
           const latest = yield* findLatestPrForHeadContext(cwd, headContext, details.defaultBranch);
           if (latest !== null) yield* noteLookupState(latest);
           return { latest, headContext };
-        }),
+        }).pipe(Effect.provideService(SourceControlProvider.BranchLookup, {})),
       );
     },
     {
@@ -2175,7 +2181,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => null));
     return handle?.context?.provider ?? provider;
   });
-  const resolveHostingProviderForLocalStatus = (cwd: string, branch: string | null) =>
+  const resolveHostingForLocalStatus = (cwd: string, branch: string | null) =>
     Effect.suspend(() => {
       const reads: SharedPrLookupGitReads = {
         open: true,
@@ -2194,7 +2200,7 @@ export const make = Effect.gen(function* () {
           .execute({
             operation: "GitManager.readHostingConfig",
             cwd,
-            args: ["config", "-z", "--get-regexp", "^(branch\\..*\\.remote|remote\\..*\\.url)$"],
+            args: ["config", "-z", "--get-regexp", "^(branch\\..*\\.remote|remote\\..+\\..+)$"],
             allowNonZeroExit: true,
           })
           .pipe(Effect.orElseSucceed(() => null));
@@ -2211,8 +2217,21 @@ export const make = Effect.gen(function* () {
           const urls = entries.filter(([key]) => key === urlKey).map(([, value]) => value ?? "");
           reads.remoteUrls.set(name, { readAtMs, value: yield* fetchUrlFrom(cwd, urls) });
         }
+        const remotes = new Set<string>();
+        for (const [key] of entries) {
+          if (key?.startsWith("remote."))
+            remotes.add(key.slice("remote.".length, key.lastIndexOf(".")));
+        }
+        return remotes.size === 1 && remotes.has("origin");
       });
-      return Effect.andThen(preload, resolveHostingProvider(cwd, branch)).pipe(
+      return Effect.gen(function* () {
+        const hasOnlyOriginRemote = yield* preload;
+        const provider = yield* resolveHostingProvider(cwd, branch);
+        return {
+          ...(provider ? { sourceControlProvider: provider } : {}),
+          ...(hasOnlyOriginRemote ? { hasOnlyOriginRemote } : {}),
+        };
+      }).pipe(
         Effect.provideService(prLookupGitReads, reads),
         Effect.ensuring(
           Effect.sync(() => {
@@ -2722,7 +2741,12 @@ export const make = Effect.gen(function* () {
     );
   const withBackgroundPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
-      background ? branchPrLookups.withPermit(read) : read,
+      // Remotes can change while this waits, so the read must not take over earlier ones.
+      background
+        ? branchPrLookups.withPermit(
+            Effect.provideService(read, SourceControlProvider.BranchLookup, null),
+          )
+        : read,
     );
   const findLatestPrForHeadContext = Effect.fn("findLatestPrForHeadContext")(function* (
     cwd: string,
@@ -2947,18 +2971,17 @@ export const make = Effect.gen(function* () {
     const remoteName = yield* gitCore
       .resolvePrimaryRemoteName(cwd)
       .pipe(Effect.orElseSucceed(() => null));
-    if (!remoteName) return baseBranch;
-
-    return yield* gitCore
-      .resolveRemoteTrackingCommit({
-        cwd,
-        refName: baseBranch,
-        fallbackRemoteName: remoteName,
-      })
-      .pipe(
-        Effect.map((resolved) => resolved.commitSha),
-        Effect.orElseSucceed(() => baseBranch),
-      );
+    if (remoteName) {
+      const remote = yield* gitCore
+        .resolveRemoteTrackingCommit({ cwd, refName: baseBranch, fallbackRemoteName: remoteName })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (remote) return remote.commitSha;
+    }
+    // Without a tracking ref, Git resolves a short name to a tag before a local branch.
+    return yield* gitCore.resolveCommit({ cwd, revision: `refs/heads/${baseBranch}` }).pipe(
+      Effect.map((resolved) => resolved.commitSha),
+      Effect.orElseSucceed(() => baseBranch),
+    );
   });
 
   const resolveCommitAndBranchSuggestion = Effect.fn("resolveCommitAndBranchSuggestion")(
@@ -2983,7 +3006,7 @@ export const make = Effect.gen(function* () {
           subject: customCommit.subject,
           body: customCommit.body,
           ...(input.includeBranch
-            ? { branch: sanitizeFeatureBranchName(customCommit.subject) }
+            ? { branch: featureBranchNameFromSubject(customCommit.subject) }
             : {}),
           commitMessage: formatCommitMessage(customCommit.subject, customCommit.body),
         };
@@ -3929,7 +3952,7 @@ export const make = Effect.gen(function* () {
     const epoch = prLookupEpoch(cwd);
     const memoized = getMemoized?.();
     const readState =
-      fresh || memoized === undefined
+      memoized === undefined
         ? read
         : Effect.flatMap(Clock.currentTimeMillis, (now) =>
             prLookupEpoch(cwd) === epoch &&
@@ -3945,8 +3968,22 @@ export const make = Effect.gen(function* () {
   >();
   const forgetPrLookupGitState = (cwd: string) =>
     normalizeStatusCacheKey(cwd).pipe(Effect.map(prLookupGitState.forget));
+  // A provider call can outlast an external edit to Git's config. Only reuse the handoff before it.
+  const canReuseMemo = (
+    shared: SharedPrLookupGitReads | null,
+    cwd: string,
+  ): shared is SharedPrLookupGitReads =>
+    isActivePrLookupGitReads(shared, cwd) && !shared.queriedProvider;
   const readPrLookupConfig = (cwd: string, key: string, fresh = false) =>
-    rememberPrLookupGitState(cwd, "config\u0000" + key, fresh, gitCore.readConfigValue(cwd, key));
+    Effect.flatMap(prLookupGitReads, (shared) =>
+      rememberPrLookupGitState(
+        cwd,
+        "config\u0000" + key,
+        fresh,
+        gitCore.readConfigValue(cwd, key),
+        () => (canReuseMemo(shared, cwd) ? shared.configValues.get(key) : undefined),
+      ),
+    );
   const resolvePrLookupRepositoryIdentity = Effect.fn("resolvePrLookupRepositoryIdentity")(
     function* (
       cwd: string,
@@ -3954,21 +3991,8 @@ export const make = Effect.gen(function* () {
       remoteNameOverride: string | undefined,
       fresh: boolean,
     ) {
-      // Reads after a provider call must re-read git to catch external remote changes.
-      const canReuseMemo = (
-        shared: SharedPrLookupGitReads | null,
-      ): shared is SharedPrLookupGitReads =>
-        isActivePrLookupGitReads(shared, cwd) && !shared.queriedProvider;
       const readConfig = (key: string) =>
-        Effect.flatMap(prLookupGitReads, (shared) =>
-          rememberPrLookupGitState(
-            cwd,
-            `config\u0000${key}`,
-            fresh,
-            gitCore.readConfigValue(cwd, key),
-            () => (canReuseMemo(shared) ? shared.configValues.get(key) : undefined),
-          ),
-        ).pipe(Effect.orElseSucceed(() => null));
+        readPrLookupConfig(cwd, key, fresh).pipe(Effect.orElseSucceed(() => null));
       const readRemoteUrlKey = (remoteName: string | null) =>
         remoteName === null
           ? Effect.succeed(null)
@@ -3978,7 +4002,7 @@ export const make = Effect.gen(function* () {
                 `remoteUrl\u0000${remoteName}`,
                 fresh,
                 readRemoteUrl(cwd, remoteName),
-                () => (canReuseMemo(shared) ? shared.remoteUrls.get(remoteName) : undefined),
+                () => (canReuseMemo(shared, cwd) ? shared.remoteUrls.get(remoteName) : undefined),
               ),
             ).pipe(
               Effect.orElseSucceed(() => null),
@@ -5000,7 +5024,7 @@ export const make = Effect.gen(function* () {
       });
     }
 
-    const preferredBranch = suggestion.branch ?? sanitizeFeatureBranchName(suggestion.subject);
+    const preferredBranch = suggestion.branch ?? featureBranchNameFromSubject(suggestion.subject);
     const existingBranchNames = yield* gitCore.listLocalBranchNames(cwd);
     const resolvedBranch = resolveAutoFeatureBranchName(
       startPoint === null && branch !== null

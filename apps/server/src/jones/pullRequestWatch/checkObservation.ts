@@ -104,6 +104,7 @@ export function evaluateObservedChecks(input: {
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly observation: PullRequestCheckObservation;
   readonly failedChecks: ReadonlyArray<string>;
+  readonly failedAttemptIds?: ReadonlyArray<string | null> | undefined;
   readonly passed: boolean;
   readonly passedChecks: ReadonlyArray<string>;
   readonly owedChecks: ReadonlyArray<string>;
@@ -123,18 +124,36 @@ export function evaluateObservedChecks(input: {
     checks,
     state.complete ? [] : [...input.failedChecks, ...input.passedChecks],
   );
-  const previousFailures = new Set(input.failedChecks.map(previousKey));
+  const previousFailures = new Map(
+    input.failedChecks.map((key, index) => [
+      previousKey(key),
+      input.failedAttemptIds?.[index] ?? null,
+    ]),
+  );
   const previousPasses = new Set(input.passedChecks.map(previousKey));
   const failures = checks.filter(failedCheck);
-  const newlyFailed = failures.filter((check) => !previousFailures.has(watchKey(check)));
+  const newlyFailed = failures.filter((check) => {
+    const previous = previousFailures.get(watchKey(check));
+    return (
+      previous === undefined ||
+      (previous !== null && check.attemptId !== undefined && check.attemptId !== previous)
+    );
+  });
   // Only an observed result can contradict a prior one during a partial read.
   const visible = new Set(checks.map(watchKey));
   const unfinished = new Set(
     checks.filter((check) => unresolvedCheck(check) || failedCheck(check)).map(watchKey),
   );
-  const failedChecks = state.complete
-    ? failures.map(watchKey)
-    : [...previousFailures].filter((key) => !visible.has(key)).concat(failures.map(watchKey));
+  // Partial reads retain both the identity and attempt of every absent failure.
+  const retained = state.complete
+    ? []
+    : [...previousFailures.keys()].filter((key) => !visible.has(key));
+  const failedChecks = [...retained, ...failures.map(watchKey)];
+  const attempts = [
+    ...retained.map((key) => previousFailures.get(key) ?? null),
+    ...failures.map((check) => check.attemptId ?? previousFailures.get(watchKey(check)) ?? null),
+  ];
+  const failedAttemptIds = attempts.some((id) => id !== null) ? attempts : undefined;
   // A failed advisory cannot consume the completion wake owed when it recovers.
   const passedChecks = [...visible].filter((key) => !unfinished.has(key));
   const grew = passedChecks.some((key) => !previousPasses.has(key));
@@ -175,7 +194,7 @@ export function evaluateObservedChecks(input: {
     // A failure seen while other checks still run, or a failed check that ran again, owes one
     // wake once every check has finished: the first failure wake came before the full result.
     // A partial read drops only the failures it saw change, and no later read shows that again.
-    const rerun = [...previousFailures].some((key) => !failedChecks.includes(key));
+    const rerun = [...previousFailures.keys()].some((key) => !failedChecks.includes(key));
     if (!quiet) {
       if (input.owedChecks.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
     } else if (input.owedChecks.length > 0 || rerun) {
@@ -195,6 +214,7 @@ export function evaluateObservedChecks(input: {
     newlyFailed,
     pass,
     failedChecks,
+    failedAttemptIds,
     passed: ready ? true : settled || pending ? false : input.passed,
     // What passed beside a hold stays known, so a fallback read does not announce it as new.
     passedChecks:

@@ -575,6 +575,57 @@ describe("DesktopSuperwhisperService", () => {
     assert.deepEqual(deliveries(), [[target, "first words"]]);
   });
 
+  it.effect.each([
+    { capture: "exact", shiftMs: -0.000244140625 },
+    { capture: "exact", shiftMs: 0.000244140625 },
+    { capture: "next", shiftMs: -0.000244140625 },
+    { capture: "next", shiftMs: 0.000244140625 },
+  ] as const)(
+    "keeps an $capture capture when macOS rewrites folder birth times by $shiftMs ms",
+    ({ capture, shiftMs }) =>
+      run(function* () {
+        const { service, dir, startFolder, writeFolder, replaceMeta, settle, deliveries } =
+          yield* fixture();
+        const readStats = MetaParser.readPathStats;
+        let rewrittenMs = 0;
+        using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
+          const result = await readStats(path);
+          if (result.kind === "ready" && (path === dir || path === NodePath.join(dir, "live"))) {
+            result.stats.birthtimeMs = Math.floor(result.stats.birthtimeMs) + 0.25 + rewrittenMs;
+          }
+          return result;
+        });
+        const target = thread("speaking");
+        const later = thread("waiting");
+        yield* startFolder("live");
+        const { recordingIdentity } = yield* service.detectRecording;
+        assert.isString(recordingIdentity);
+        const arm = yield* service.arm(
+          capture === "exact" ? { target, recordingIdentity } : { target },
+        );
+        assert.include(arm, { state: "bound", boundFolderId: "live" });
+        yield* service.arm({ target: later });
+
+        // First while the folder is empty, and again once it has files.
+        rewrittenMs = shiftMs;
+        yield* settle;
+        assert.deepEqual((yield* armStates(service))[0], ["bound", "live"]);
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(NodePath.join(dir, "live", "output.wav"), "wave"),
+        );
+        yield* settle;
+        rewrittenMs = 0;
+        yield* replaceMeta("live", { rawResult: "my words", modeName: "Voice" });
+        yield* settle;
+        yield* writeFolder("next", { rawResult: "next words", modeName: "Voice" });
+        yield* settle;
+        assert.deepEqual(deliveries(), [
+          [target, "my words"],
+          [later, "next words"],
+        ]);
+      }),
+  );
+
   check("does not switch an exact arm from an empty folder to a later recording", function* () {
     const { service, dir, startFolder, writeFolder, settle, deliveries, ended } = yield* fixture();
     const target = thread("enter");

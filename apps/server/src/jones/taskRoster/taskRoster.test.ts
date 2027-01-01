@@ -140,6 +140,8 @@ const makeServiceLayer = (
           recoveredQuestionPending: () => Effect.succeed(false),
           readRemoteTaskObservation: () => Effect.undefined,
           delegatedTaskResultPending: () => Effect.succeed(false),
+          delegatedWaitState: (_thread, { subagents }) =>
+            Effect.succeed({ subagents, limitedRunIds: new Set<RunId>() }),
           ...management,
         }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),

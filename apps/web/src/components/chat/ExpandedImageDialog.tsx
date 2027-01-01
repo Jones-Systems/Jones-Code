@@ -2,7 +2,6 @@ import { memo, useRef, useState, type ReactNode, type KeyboardEvent } from "reac
 import { flushSync } from "react-dom";
 import { useGT } from "gt-react";
 import {
-  ChevronLeftIcon,
   ChevronRightIcon,
   ImageIcon,
   MessageSquarePlusIcon,
@@ -55,10 +54,12 @@ function AttachPreviewFileButton(props: {
   readonly source: MediaActionSource;
   readonly disabled: boolean;
   readonly onAttach: AttachPreviewFile;
+  readonly itemKey: number;
 }) {
   const gt = useGT();
   const { readAttachmentFile, canReadMedia } = useMediaActions(props.source);
-  const [attaching, setAttaching] = useState(false);
+  const [attachingKeys, setAttachingKeys] = useState<ReadonlySet<number>>(() => new Set());
+  const attaching = attachingKeys.has(props.itemKey);
   const disabled = props.disabled || !canReadMedia || attaching;
   const label = gt`Add to chat`;
   return (
@@ -70,8 +71,14 @@ function AttachPreviewFileButton(props: {
           aria-disabled={disabled}
           onClick={() => {
             if (disabled) return;
-            setAttaching(true);
-            void props.onAttach(readAttachmentFile).finally(() => setAttaching(false));
+            setAttachingKeys((current) => new Set(current).add(props.itemKey));
+            void props.onAttach(readAttachmentFile).finally(() => {
+              setAttachingKeys((current) => {
+                const next = new Set(current);
+                next.delete(props.itemKey);
+                return next;
+              });
+            });
           }}
           size="icon"
           variant="media-action"
@@ -280,7 +287,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         // While drawing, Escape cancels the drawing and nothing else closes the preview.
         if (editing) {
           eventDetails.cancel();
-          if (eventDetails.reason === "escape-key") cancelEdit();
+          if (eventDetails.reason === "escape-key") {
+            // Base UI skips preventDefault on a cancelled close. Chromium would also fire the preview's CloseWatcher.
+            eventDetails.event.preventDefault();
+            cancelEdit();
+          }
           return;
         }
         close();
@@ -335,7 +346,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             disabled={editing && editStatus.dirty}
             onClick={() => navigateImage(-1)}
           >
-            <ChevronLeftIcon className="size-5" />
+            <ChevronRightIcon className="size-5 rotate-180" />
           </Button>
         )}
         <MediaActions source={actionsSource} showTooltip={false}>
@@ -383,6 +394,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               {onAttachFile ? (
                 <AttachPreviewFileButton
                   source={actionsSource}
+                  itemKey={index}
                   disabled={
                     (item.src === null && actionsSource.asset === undefined) ||
                     (!isVideo && failedImageSrc === item.src)

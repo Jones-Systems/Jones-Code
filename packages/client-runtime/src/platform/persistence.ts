@@ -59,6 +59,7 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
 export class ConnectionTargetStore extends Context.Service<
   ConnectionTargetStore,
   {
+    /** As stored now, with what other tabs saved. */
     readonly list: Effect.Effect<ReadonlyArray<ConnectionTarget>, ConnectionPersistenceError>;
     readonly listDisabled: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     /** Historical diagnostics only; absent on older adapters. */
@@ -68,6 +69,8 @@ export class ConnectionTargetStore extends Context.Service<
     >;
     /** Environments removed on this device and not registered again since. */
     readonly listRemoved: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
+    /** Environments dropped with `connectOnly` and not registered again since. */
+    readonly listUnlisted: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly listPinned: Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly listLastConnectedRoutes: Effect.Effect<
       ReadonlyMap<EnvironmentId, string>,
@@ -97,9 +100,13 @@ export class ConnectionRegistrationStore extends Context.Service<
     readonly reorderEnvironments?: (
       orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
     ) => Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
+    /**
+     * `connectOnly` drops just the T3 Connect routes. It is decided on the stored routes, so one
+     * that another tab saved stays. Without any left it is recorded in `listUnlisted` instead.
+     */
     readonly remove: (
       environmentId: EnvironmentId,
-      options?: { readonly preservePin?: boolean },
+      options?: { readonly preservePin?: boolean; readonly connectOnly?: boolean },
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly setEnabled: (
       environmentId: EnvironmentId,
@@ -111,6 +118,7 @@ export class ConnectionRegistrationStore extends Context.Service<
       routeBinding: string,
       kind: StoredConnectionCompatibilityHint["kind"] | null,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
+    /** Empties `listRemoved` and `listUnlisted`. */
     readonly forgetRemoved: Effect.Effect<void, ConnectionPersistenceError>;
     readonly setPinned: (
       environmentId: EnvironmentId,
@@ -147,7 +155,7 @@ export class EnvironmentCacheStore extends Context.Service<
       snapshot: OrchestrationV2ThreadDetailSnapshot,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     /**
-     * Saves a copy fetched for a thread this client holds no state for. It writes only while
+     * Saves a copy fetched for a thread nobody is reading. It writes only while
      * `wanted()` holds and the stored copy is absent, has a lower sequence, or has another
      * `eventLogId`, all checked at the write, and never removes a copy. Returns whether it wrote.
      */

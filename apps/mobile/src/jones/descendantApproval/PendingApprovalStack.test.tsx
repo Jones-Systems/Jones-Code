@@ -17,7 +17,7 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: v
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: ({ children, className, style }: NativeProps) => (
-    <div className={className} style={style}>
+    <div className={className} style={Array.isArray(style) ? Object.assign({}, ...style) : style}>
       {children}
     </div>
   ),
@@ -34,12 +34,22 @@ vi.mock("react-native-reanimated", async () => {
   return {
     default: {
       View: ({ children, className, style }: NativeProps) => (
-        <div className={className} style={style}>
+        <div
+          className={className}
+          style={Array.isArray(style) ? Object.assign({}, ...style) : style}
+        >
           {children}
         </div>
       ),
       ScrollView: ({ children, style, accessibilityLabel }: NativeProps) => (
-        <div role="region" aria-label={accessibilityLabel} style={{ ...style, overflowY: "auto" }}>
+        <div
+          role="region"
+          aria-label={accessibilityLabel}
+          style={{
+            ...(Array.isArray(style) ? Object.assign({}, ...style) : style),
+            overflowY: "auto",
+          }}
+        >
           {children}
         </div>
       ),
@@ -95,7 +105,7 @@ vi.mock("../../features/threads/QuestionAttachments", () => ({
     onChangeText: (value: string) => void;
   }) => <input value={value} onChange={(event) => onChangeText(event.target.value)} />,
 }));
-vi.mock("../../state/entities", () => ({
+vi.mock("../../features/threads/useLiveThreadLinkLabels", () => ({
   useLiveThreadLinkLabels: (markdown: string) => markdown,
 }));
 vi.mock("../../native/SelectableMarkdownText", () => ({
