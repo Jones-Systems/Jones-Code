@@ -153,6 +153,7 @@ import { readParentTaskRoster } from "../jones/taskRoster/readRoster.ts";
 import * as SelfSettlementCaller from "../jones/mcp/SelfSettlementCaller.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SendIngress from "../jones/remoteDelegation/SendIngress.ts";
+import { readQueuedRunHold } from "../jones/orchestration/QueuedRunHoldReport.ts";
 import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
 import { unavailable } from "./threadAccess.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -6340,6 +6341,9 @@ const make = Effect.gen(function* () {
                 : { questions: result.blockingQuestions },
             )
           : undefined;
+      const queueHold = yield* readQueuedRunHold(sql, result.run).pipe(
+        Effect.mapError(unavailable),
+      );
       return {
         ...(remoteObservation === undefined ? {} : { remoteObservation }),
         ...(result.observationChanged === undefined
@@ -6352,6 +6356,7 @@ const make = Effect.gen(function* () {
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
         timedOut: result.timedOut,
+        ...(queueHold === undefined ? {} : { queueHold }),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
           ? {}

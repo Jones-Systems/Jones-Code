@@ -224,6 +224,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   installRetention: Schema.optionalKey(Schema.Boolean),
   /** Serves `server.getInstallCopies`; hide the saved-copies row where it is absent. */
   installCopies: Schema.optionalKey(Schema.Boolean),
+  /** `server.getHostStartAdmission` takes a `runId` and answers with the hold on that run. */
+  runStartHold: Schema.optionalKey(Schema.Boolean),
   storageCleanupRun: Schema.optionalKey(Schema.Boolean),
   /** Honors the deleteOldToolCalls setting. */
   deleteOldToolCalls: Schema.optionalKey(Schema.Boolean),

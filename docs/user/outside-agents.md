@@ -57,7 +57,8 @@ t3 thread list
 - Use `--family` with `codex`, `claudeAgent`, or `antigravity` and pass `--model <slug>` to choose an account automatically. You can combine this with `--worktree <base-branch>`. The older `--account-routing auto --provider <id> --model <slug>` form uses the provider ID as a family hint.
 - Use `t3 routing status codex` to read the policy revision and `t3 routing preview codex . <slug>` to see the account the policy would choose for that project and model. The `burn`, `phases`, `exclude`, `off`, and `rearm` commands require the current `--expected-revision` from status.
   Baseline Auto prioritizes eligible accounts whose weekly quota resets within 24 hours, starting with the earliest reset. For Claude, only weekly windows resetting within 24 hours can use their reserve. The five-hour session and other weekly limits still apply.
-- `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+- `--wait` prints the reply and exits `1` on failure/stop or `2` when a person has to act: the thread is waiting for user input, or its queue is held and the message has not started. Add `--json` for structured output including the thread ID. A held message reports `"status":"held"` with `hold.reason` and `hold.heldAt`.
+- A message sent from the CLI counts as automated, because an agent's shell can run the same command. If it stays held, the server cancels it after 24 hours by default. Choose **Resume** in the thread before then, or send from the app, where your messages never expire.
 - `configure` changes the next turn's model. Wait for idle before switching providers.
 - `send` answers a pending question. Use `--fresh` for a new session after answering. Literal `/clear` here sends text.
 - Use `t3 thread unsettle` or send a message to reopen.
