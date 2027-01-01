@@ -4170,7 +4170,18 @@ it.live("a desktop tab's first snapshot lists what its page logged and requested
             : route.fulfill({ status: 404 }),
         ),
       );
-      const [port] = (yield* fs.readFileString(`${profile}/DevToolsActivePort`)).split("\n");
+      // Chromium can write this file after the launch resolves.
+      const portFile = yield* Effect.promise(() =>
+        vi.waitFor(
+          async () => {
+            const contents = await NodeFSP.readFile(`${profile}/DevToolsActivePort`, "utf8");
+            expect(contents).toMatch(/^\d+\n/);
+            return contents;
+          },
+          { timeout: 5_000 },
+        ),
+      );
+      const [port] = portFile.split("\n");
       // The desktop loads the page itself, before the server connects to it.
       realDesktopPage = async () => {
         await desktop.pages()[0]!.goto(url, { waitUntil: "networkidle" });
