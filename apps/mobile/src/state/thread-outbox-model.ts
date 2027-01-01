@@ -112,6 +112,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
+  threadProjectId: Schema.optional(ProjectId),
   issuance: Schema.optional(QueuedThreadIssuance),
   sourceDraftKey: Schema.optional(Schema.String),
   createdAt: IsoDateTime,
@@ -163,6 +164,8 @@ export interface QueuedThreadMessage {
   /** Starts a new provider session (`/clear`). */
   readonly freshContext?: boolean;
   readonly creation?: QueuedThreadCreation;
+  /** Jones: an existing thread's project, for the draft its message becomes if it is deleted. */
+  readonly threadProjectId?: ProjectIdType;
   readonly issuance?: QueuedThreadIssuance;
   /** The new-task draft this was sent from, so a relaunch can drop a copy the kill left on disk. */
   readonly sourceDraftKey?: string;
@@ -301,10 +304,11 @@ export function groupQueuedThreadMessages(
   }
   for (const queue of Object.values(grouped)) {
     queue.sort((left, right) => {
-      if (left.enqueueOrder !== undefined || right.enqueueOrder !== undefined) {
-        return (left.enqueueOrder ?? 0) - (right.enqueueOrder ?? 0);
-      }
-      return left.createdAt.localeCompare(right.createdAt);
+      // Messages without a position were saved by an older version, before the others.
+      return (
+        (left.enqueueOrder ?? 0) - (right.enqueueOrder ?? 0) ||
+        left.createdAt.localeCompare(right.createdAt)
+      );
     });
   }
   return grouped;

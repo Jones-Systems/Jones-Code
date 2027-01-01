@@ -5705,6 +5705,17 @@
         "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
       ],
       "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
+    },
+    {
+      "id": "mobile-outbox-durability",
+      "tests": [
+        "apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+        "apps/mobile/src/state/use-composer-drafts.test.ts"
+      ],
+      "scope": "The Expo app saves a sent message to its outbox before the saved draft lets go of the text, keeps queued messages in the order they were sent whatever the clock does, and turns an unsent message into a listed draft when its thread was deleted elsewhere. Nitro storage is separate and unchanged."
     }
   ]
 }
