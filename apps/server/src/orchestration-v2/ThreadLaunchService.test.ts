@@ -768,11 +768,12 @@ it.live.each(["branch", "membership", "during setup", "unchanged"] as const)(
             runId: failed.runs[0]!.id,
             commandId: CommandId.make("retry"),
           });
-          yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+          const prepared = yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
             Stream.filter(
               ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
             ),
             Stream.runHead,
+            Effect.map(Option.getOrThrow),
           );
           assert.lengthOf(
             fixture.setupCalls,
@@ -787,9 +788,11 @@ it.live.each(["branch", "membership", "during setup", "unchanged"] as const)(
           const starts = (yield* outbox.listByThreadId(threadId)).filter(
             (effect) => effect.request.type === "provider-turn.start",
           );
+          if (change === "unchanged")
+            assert.match(prepared.commandId ?? "", /^retry:prepare:[0-9a-f-]+:release$/);
           assert.deepEqual(
             starts.map((effect) => effect.commandId),
-            change === "unchanged" ? ["retry:release"] : [],
+            change === "unchanged" ? [prepared.commandId] : [],
           );
         }).pipe(Effect.provide(fixture.layer));
       }),

@@ -1396,9 +1396,22 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         }),
         ...reviewed(steered),
         ...switchToClaude(steered, "/git/hello WORLD", { steer: "Also check the new files" }),
-        ...turn(steered, claude, {
-          text: /Ship the cache fix first\.[\s\S]*\/git\/hello WORLD\s+Also check the new files$/,
+        // Jones keeps startup steers editable until the turn is live. Only the command
+        // starts bare, and the next ordinary prompt still gets the deferred history.
+        Story.call(claude.startTurn, {
+          threadId: steered,
+          text: "/git/hello WORLD",
+          attachments: [],
         }),
+        Story.succeed(claude.startTurn),
+        Story.emit(Provider.turnRunning(steered)),
+        Story.call(claude.steerTurn, { threadId: steered, text: "Also check the new files" }),
+        Story.succeed(claude.steerTurn),
+        Story.emit(Provider.turnCompleted(steered)),
+        Story.when(Thread.send(steered, "What changed?")),
+        ...turn(steered, claude, { text: /Ship the cache fix first\.[\s\S]*What changed\?$/ }),
+        Story.when(Thread.send(steered, "Thanks")),
+        ...turn(steered, claude, { text: "Thanks" }),
 
         ...droppedRecording(dropped),
         Story.when(Thread.send(dropped, "continue")),
