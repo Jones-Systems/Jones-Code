@@ -1274,7 +1274,10 @@ export const layerWithOptions = (
           ),
           prepareBindingPublication,
           bind: (value) =>
-            prepareBindingPublication(value).pipe(Effect.flatMap((handle) => handle.complete)),
+            prepareBindingPublication(value).pipe(
+              Effect.flatMap((handle) => handle.complete),
+              Effect.tap(StartAdmission.captureClaudeBinding),
+            ),
           abandon: Effect.fn("ProviderSessionManager.abandon")(function* (generation) {
             const retired = yield* forgetGeneration(generation);
             yield* clearRetiredGeneration(generation, retired?.bindings);

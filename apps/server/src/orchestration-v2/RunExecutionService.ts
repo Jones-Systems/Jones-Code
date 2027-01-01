@@ -1,5 +1,9 @@
 import { refusedStart } from "../jones/provider/RefusedStarts.ts";
-import { refusedClaudePrompt, unofferedClaudePrompt } from "../jones/provider/StartAdmission.ts";
+import {
+  CurrentStartThread,
+  refusedClaudePrompt,
+  unofferedClaudePrompt,
+} from "../jones/provider/StartAdmission.ts";
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
 import {
   isRecoverableTerminal,
@@ -3705,6 +3709,7 @@ export const layer: Layer.Layer<
           shouldStart,
           Effect.andThen(input.checkContinuity?.() ?? Effect.void, startTurn),
         ).pipe(
+          Effect.provideService(CurrentStartThread, latestProviderThread),
           guardClaim,
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
