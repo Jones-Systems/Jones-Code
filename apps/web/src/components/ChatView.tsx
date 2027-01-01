@@ -3097,6 +3097,7 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadShell,
     threadDriver: lockedProvider,
     activeLatestRun,
+    activeActivityRun,
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,

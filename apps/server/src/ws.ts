@@ -4176,8 +4176,8 @@ export const layerWsRpc = (
           ...retainedHandlers,
           [WS_METHODS.pullRequestsCiStatus]: (input) => pullRequests.ciStatus(input),
           [WS_METHODS.serverReadTokenAccounting]: (_input) => tokenAccounting.read,
-          [WS_METHODS.serverGetHostStartAdmission]: (_input) =>
-            hostStartAdmission.snapshot.pipe(Effect.map((value) => value ?? null)),
+          [WS_METHODS.serverGetHostStartAdmission]: (input) =>
+            HostStartAdmissionBroker.readHostStartAdmission(hostStartAdmission, input),
           [WS_METHODS.serverSetHostStartAdmissionMode]: (input) =>
             hostStartAdmission.setMode(input),
           [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) =>

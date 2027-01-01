@@ -27,6 +27,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import { createMobileThreadVisitTracker } from "../../jones/threadVisits/tracker";
 import { useFocusedRoutedArrivalDwell } from "../../jones/threadVisits/useFocusedRoutedArrivalDwell";
 import { useDescendantApproval } from "../../jones/descendantApproval/useDescendantApproval";
+import { useRunStartHoldLabel } from "../../jones/hostAdmission/useRunStartHoldLabel";
 import { DescendantApprovalCard } from "../../jones/descendantApproval/DescendantApprovalCard";
 import {
   PendingApprovalStack,
@@ -826,6 +827,11 @@ function ThreadDetailBody(
       );
     }
   };
+  const runStartHoldLabel = useRunStartHoldLabel({
+    environmentId: props.environmentId,
+    run: props.activityRun,
+    capabilities: props.serverConfig?.environment.capabilities,
+  });
   const statusRequest = props.statusRequests[selectedThreadKey] ?? null;
   const statusPending = isBackgroundWorkStopPending(
     statusRequest,
@@ -1129,6 +1135,7 @@ function ThreadDetailBody(
     if (props.activePendingApproval !== null || props.activePendingUserInput !== null) {
       return null;
     }
+    if (runStartHoldLabel !== null) return { kind: "preparing", label: runStartHoldLabel };
     if (props.creationState?.kind === "preparing") {
       // The feed shows worktree setup in place, so only a plain start needs the pill.
       if (props.worktreeSetup || props.creationState.preparingWorktree) return null;

@@ -1,4 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
+import type {
+  HostStartAdmissionSnapshot,
+  HostStartAdmissionStatus,
+} from "@t3tools/contracts/jones/hostStartAdmission";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { presentRunStartHold, startHoldRunId } from "./runStartHold.ts";
 import { hasThreadProviderActivity, threadActivityLabel } from "./threadActivityLabel.ts";
 import { ProviderTurnId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -60,4 +68,72 @@ it("requires native work from the current run and provider turn before showing T
       providerTurnId,
     ),
   ).toBe(false);
+});
+
+describe("why a starting run has not started", () => {
+  const runId = RunId.make("held-run");
+  const load = {
+    mode: "enforce",
+    held: true,
+    slowPercent: 150,
+    holdPercent: 200,
+    loadPercent: 20,
+    logicalCpus: 10,
+  } as const;
+  const batch = {
+    state: "held",
+    reason: "batch_cooldown",
+    detail: "Server detail.",
+    nextEligibleAt: "2027-01-01T00:00:15.000Z",
+    batchCap: 4,
+    cooldownMs: 10_000,
+  } as const;
+  /** The host as a whole is held for memory, whatever the run's own state is. */
+  const answer = (run: { readonly runHold?: HostStartAdmissionStatus | null }) =>
+    AsyncResult.success<HostStartAdmissionSnapshot | null, string>({
+      profile: "macos_laptop",
+      batchCap: 4,
+      batchUsed: 0,
+      cooldownMs: 10_000,
+      state: "held",
+      holdReason: "batch_cooldown",
+      detail: batch.detail,
+      nextEligibleAt: batch.nextEligibleAt,
+      queueDepth: 1,
+      swapHoldEnabled: true,
+      hostLoad: { ...load, memoryHeld: true },
+      ...run,
+    });
+
+  it("asks only about a run that has yet to start, on a server that can answer", () => {
+    const supported = { runStartHold: true };
+    expect(startHoldRunId({ runId, status: "starting" }, supported)).toBe(runId);
+    expect(startHoldRunId({ runId, status: "preparing" }, supported)).toBe(runId);
+    for (const status of ["running", "interrupted", "cancelled", "completed"] as const) {
+      expect(startHoldRunId({ runId, status }, supported)).toBeNull();
+    }
+    expect(startHoldRunId(null, supported)).toBeNull();
+    expect(startHoldRunId({ runId, status: "starting" }, {})).toBeNull();
+  });
+
+  it("never infers a run's hold from the host-wide state or a failed read", () => {
+    const failed = AsyncResult.failure<HostStartAdmissionSnapshot | null, string>(
+      Cause.fail("offline"),
+      { previousSuccess: Option.some(answer({ runHold: batch })) },
+    );
+    for (const result of [answer({}), answer({ runHold: null }), failed, AsyncResult.initial()]) {
+      expect(presentRunStartHold(result)).toBeNull();
+    }
+  });
+
+  it.each<[Partial<HostStartAdmissionStatus>, string]>([
+    [{ hostLoad: { ...load, memoryHeld: true } }, "Waiting for host memory pressure to clear"],
+    [{ hostLoad: { ...load, loadPercent: 210 } }, "Waiting for host load to clear"],
+    [{ hostLoad: load }, "Waiting for its turn to start"],
+    [{}, "Waiting for its turn to start"],
+    [{ reason: "macos_swap_hold" }, "Waiting for host memory swapping to settle"],
+    [{ reason: "reserved_capacity" }, "Waiting for other agents to finish starting"],
+  ])("names the hold %j", (hold, label) => {
+    expect(presentRunStartHold(answer({ runHold: { ...batch, ...hold } }))).toBe(label);
+  });
 });
