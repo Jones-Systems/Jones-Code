@@ -3667,6 +3667,18 @@
       ]
     },
     {
+      "id": "jones-pull-request-running-version",
+      "tests": [
+        "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx",
+        "apps/server/src/pullRequest/PullRequestService.test.ts",
+        "packages/source-control-github/src/server/GitHubPullRequestApi.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx apps/server/src/pullRequest/PullRequestService.test.ts packages/source-control-github/src/server/GitHubPullRequestApi.test.ts --maxWorkers=1 --no-file-parallelism",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-ordinary-checkout-lifecycle",
       "tests": [
         "apps/server/src/jones/ordinaryCheckout/CheckoutTarget.test.ts",

@@ -13660,5 +13660,9 @@
   "a9e8c91519f41f16": "No Workstreams found",
   "ada77a24eaa6a633": ["Create “", ["name"], "”"],
   "b1c51288cb885574": "Open Workstreams",
-  "c1686e1830394685": "Profiles"
+  "c1686e1830394685": "Profiles",
+  "d198647b09acf6ef": "현재 버전에 포함됨",
+  "196619ba5dc3b331": "현재 버전에 아직 포함되지 않음",
+  "1704fd6cfb97caac": "현재 버전 확인 중…",
+  "8a6e67e36178475b": "현재 버전에 포함되었는지 확인할 수 없음"
 }

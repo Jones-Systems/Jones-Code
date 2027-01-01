@@ -1830,6 +1830,8 @@ export const PullRequestPreviewRepositoryPullRequestPullRequest = Schema.Struct(
   isDraft: Schema.Boolean,
   /** Identifies the date and time when the object was created. */
   createdAt: Shared.DateTime,
+  /** The commit that was created when this pull request was merged. */
+  mergeCommit: Schema.NullOr(MergeCommitCommit),
   /** The actor who authored the comment. */
   author: Schema.NullOr(Schema.Union([
     MergedByUser,
@@ -1854,7 +1856,7 @@ export const PullRequestPreview = GraphQL.query("PullRequestPreview", {
       { name: "number", body: "Int!" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){number title url state isDraft createdAt author{__typename login avatarUrl...on User{name}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequest(number:$", "number", "){number title url state isDraft createdAt mergeCommit{oid}author{__typename login avatarUrl...on User{name}}}}"] }
     ],
     fragments: []
   },
