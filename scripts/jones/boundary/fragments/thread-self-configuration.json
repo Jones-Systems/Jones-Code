@@ -46,10 +46,6 @@
       "to": "apps/server/src/jones/threadConfiguration/executionSelection.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
-      "to": "apps/server/src/jones/threadConfiguration/ownerIngress.ts"
-    },
-    {
       "from": "apps/server/src/mcp/McpHttpServer.ts",
       "to": "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.ts"
     },
@@ -84,10 +80,6 @@
     {
       "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
       "to": "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/threadSelfConfiguration.ts"
     },
     {
       "from": "packages/provider-core/src/server/orchestrationInstructions.ts",

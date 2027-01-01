@@ -307,6 +307,7 @@ const key = (id: string, environmentId?: string) => personalThreadKey(thread(id,
 const profiles: SidebarProfilesState = {
   supported: true,
   canEdit: true,
+  canEditIcons: false,
   profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("home", "Home", "a1")],
   profileIdByWorkstreamId: new Map([["release", "work"]]),
   profileIdByThreadKey: new Map([

@@ -47,6 +47,7 @@ vi.mock(import("../../state/orchestration"), async (original) => {
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   useQuietThreadProjection: () => null,
+  useThreadOutline: () => null,
   useThreadRelationshipShells: () => [child],
   // The parent is absent from this client's shell, as for a parent never loaded here.
   useQuietThreadShell: () => null,

@@ -113,6 +113,7 @@ import * as NodeUtil from "node:util";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+import { fileSystemBlockSize } from "./fileSystemBlockSize.ts";
 import { isNoCopyOnWrite, markNoCopyOnWrite, onBtrfs, setNoCopyOnWrite } from "./noCopyOnWrite.ts";
 
 import type {
@@ -681,6 +682,8 @@ const CLONED_BACKUP_MIN_HEADROOM_BYTES = GIB;
 const CLONED_BACKUP_HEADROOM_FRACTION = 0.1;
 // A btrfs reflink was measured to add about 110 bytes of metadata per extent of the source file.
 const REFLINK_METADATA_BYTES_PER_EXTENT = 144;
+// The smallest btrfs block, so a file never has more extents than this many bytes each.
+const MIN_EXTENT_BYTES = 4096;
 // While the online backup holds its snapshot, the live WAL and its copy can each reach the server's 128 MiB gate.
 const ONLINE_BACKUP_WAL_HEADROOM_BYTES = 2 * 128 * 1024 ** 2;
 
@@ -804,13 +807,14 @@ async function readBtrfsMetadataFreeBytes(directory: string): Promise<number | u
   return undefined;
 }
 
-/** Undefined when filefrag is missing or fails: a size-based guess would refuse updates that fit. */
+/** Undefined when filefrag is missing, fails or is aborted: a size-based guess would refuse updates that fit. */
 export async function countExtents(
   file: string,
   command = "filefrag",
+  signal?: AbortSignal,
 ): Promise<number | undefined> {
   const output = await new Promise<string | undefined>((resolve) => {
-    NodeChildProcess.execFile(command, [file], (error, stdout) =>
+    NodeChildProcess.execFile(command, [file], { signal }, (error, stdout) =>
       resolve(error === null ? stdout : undefined),
     );
   });
@@ -821,15 +825,23 @@ export async function countExtents(
 async function readCloneMetadataSpace(
   dbPath: string,
   backupRoot: string,
+  signal?: AbortSignal,
 ): Promise<{ readonly free: number; readonly needed: number } | undefined> {
   const free = await readBtrfsMetadataFreeBytes(backupRoot);
   if (free === undefined) return undefined;
+  const maxExtents = (await statDatabaseFiles(dbPath)).reduce(
+    (total, file) => total + Math.ceil(file.size / MIN_EXTENT_BYTES),
+    0,
+  );
+  const maxNeeded = maxExtents * REFLINK_METADATA_BYTES_PER_EXTENT;
+  // Counting reads every extent's metadata, which on a fragmented file and a slow disk can outlast the request.
+  if (free >= maxNeeded) return { free, needed: maxNeeded };
   const resolved = await NodeFSP.realpath(dbPath);
   let extents = 0;
   for (const suffix of DB_FILE_SUFFIXES) {
     const file = `${resolved}${suffix}`;
     if (suffix !== "" && !(await pathExists(file))) continue;
-    const count = await countExtents(file);
+    const count = await countExtents(file, "filefrag", signal);
     if (count === undefined) return undefined;
     extents += count;
   }
@@ -844,18 +856,19 @@ export interface BackupSpaceProbe {
   readonly readCloneMetadataSpace: (
     dbPath: string,
     backupRoot: string,
+    signal?: AbortSignal,
   ) => Promise<{ readonly free: number; readonly needed: number } | undefined>;
 }
 
 const filesystemBackupSpaceProbe: BackupSpaceProbe = {
   readFreeBytes: async (directory) => {
     const stats = await NodeFSP.statfs(directory);
-    return stats.bavail * stats.bsize;
+    return stats.bavail * fileSystemBlockSize(stats);
   },
   canClone: backupCanClone,
   cloneBlocksReads,
-  readCloneMetadataSpace: (dbPath, backupRoot) =>
-    readCloneMetadataSpace(dbPath, backupRoot).catch(() => undefined),
+  readCloneMetadataSpace: (dbPath, backupRoot, signal) =>
+    readCloneMetadataSpace(dbPath, backupRoot, signal).catch(() => undefined),
 };
 
 // A new update request means the previous server got through startup. A local install can
@@ -897,6 +910,7 @@ export async function databaseBackupBlocker(
   baseDir: string,
   dbPath: string,
   probe: Partial<BackupSpaceProbe> = {},
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   const { readFreeBytes, canClone, readCloneMetadataSpace } = {
     ...filesystemBackupSpaceProbe,
@@ -909,8 +923,12 @@ export async function databaseBackupBlocker(
   const [files, free, metadata] = await Promise.all([
     statDatabaseFiles(dbPath),
     readFreeBytes(backupRoot),
-    readCloneMetadataSpace(dbPath, backupRoot),
+    readCloneMetadataSpace(dbPath, backupRoot, signal),
   ]);
+  // Unlike a missing filefrag, a retry can finish: the aborted count leaves extents it read in the page cache.
+  if (metadata === undefined && signal?.aborted) {
+    return "Checking that the database backup fits took too long. The server was not stopped. Retry the update.";
+  }
   const size = files.reduce((total, file) => total + file.size, 0);
   const gb = (bytes: number) => (bytes / GIB).toFixed(1);
   // Only a reflink copies every extent reference; a full copy writes few, large extents.
@@ -1149,8 +1167,16 @@ const QUALIFIED_DATABASE_COPY_ATTEMPTS = 3;
 
 // Only a checkpoint writes the main file; a reader that adds or removes -wal and -shm does not.
 const databaseFileStamp = async (dbPath: string) => {
-  const { ino, size, mtimeNs } = await NodeFSP.stat(dbPath, { bigint: true });
-  return `${ino}:${size}:${mtimeNs}`;
+  const file = await NodeFSP.open(dbPath, "r");
+  try {
+    const { ino, size, mtimeNs } = await file.stat({ bigint: true });
+    // Two commits can share one filesystem clock tick. Include the SQLite header change counter.
+    const counter = Buffer.alloc(4);
+    await file.read(counter, 0, counter.length, 24);
+    return [ino, size, mtimeNs, counter.readUInt32BE()].join(":");
+  } finally {
+    await file.close();
+  }
 };
 
 /**
@@ -3759,15 +3785,26 @@ export class Launcher {
     const backupBlocker =
       qualified !== undefined && message.stateRecovery !== undefined
         ? undefined
-        : await databaseBackupBlocker(this.#baseDir, message.dbPath, this.#backupSpaceProbe).catch(
+        : await databaseBackupBlocker(
+            this.#baseDir,
+            message.dbPath,
+            this.#backupSpaceProbe,
+            AbortSignal.timeout(
+              Math.max(
+                0,
+                Math.ceil(
+                  (qualified === undefined
+                    ? UPDATE_SELECTION_BUDGET_MS
+                    : QUALIFIED_EXCHANGE_FENCE_MS) -
+                    (this.#now() - receivedAt),
+                ),
+              ),
+            ),
+          ).catch(
             (error: unknown) =>
               `Could not check that the database backup fits before updating: ${error instanceof Error ? error.message : String(error)}. The server was not stopped.`,
           );
     if (!child.process.connected) return;
-    if (backupBlocker !== undefined) {
-      await reject(backupBlocker);
-      return;
-    }
     if (message.stagedHandle !== undefined) {
       if (this.#child !== child || this.#stopRequested || this.#stopping) return;
       if (this.#exchangeExpired(receivedAt)) {
@@ -3778,6 +3815,10 @@ export class Launcher {
         ).catch(() => undefined);
         return;
       }
+    }
+    if (backupBlocker !== undefined) {
+      await reject(backupBlocker);
+      return;
     }
     try {
       if (message.stagedHandle !== undefined)

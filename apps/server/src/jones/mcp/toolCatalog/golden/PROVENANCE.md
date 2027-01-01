@@ -23,6 +23,32 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`7f357eb71b` into `6c812602a7`. Only `t3_queue` differs from `main`, retaining
+the optional `basedOnUpdatedAt` input for queued edits.
+
+Regenerated in write mode on 2026-12-31 EST while merging T3 `5a1954c53dde`
+into Jones `4ff1fa7d8e9d`. All 203 tools keep their visibility. Optional inputs
+identify a dialog (`preview_dialog`), choose settlement (`pull_request_merge`),
+target a single skill attempt (`t3_queue`), preserve message context and sender
+on a linked handoff (`t3_thread_import`), and filter out local subagents
+(`t3_thread_list`). The `t3_thread_launch` attachment description now specifies
+fresh upload IDs. The eight-attachment limit stays in place.
+
+Regenerated in write mode on 2026-12-27 EST while merging `main` at
+`fc9fcf9f3e` into `f0f41ba5c0`. The catalog contains 203 tools. The two
+profile inputs keep icon support. All other entries match `main`, including
+both timer tools.
+
+Regenerated in write mode on 2026-12-27 EST while merging `main` at
+`cde5e98b79` into `1aa41c878d`. The catalog contains 201 tools. The
+`t3_profile_create` and `t3_profile_update` inputs include icons, and every
+other catalog entry matches `main`.
+
+Regenerated in write mode on 2026-12-27 EST from `1dd72e7be2` plus sidebar
+profile icons. Only `t3_profile_create` and `t3_profile_update` changed their
+input schemas. Both accept a Lucide icon, an emoji, or an explicit null.
+
 Regenerated in write mode on 2026-12-27 EST while merging `fdf55a2a3e` into
 `5aed147572`. All 203 tools remain. Only `t3_queue` differs from `main`,
 retaining the optional `basedOnUpdatedAt` input for queued edits.

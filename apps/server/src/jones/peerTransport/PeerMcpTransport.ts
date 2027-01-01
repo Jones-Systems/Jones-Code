@@ -1,3 +1,4 @@
+import * as ToolFailures from "../../mcp/ToolFailures.ts";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type LINKED_SEND_RECEIPT_VERSION,
@@ -140,13 +141,16 @@ const peerRefusals = new WeakSet<object>();
 const peerRefusal = (fields: ConstructorParameters<typeof OrchestratorMcpFailure>[0]) => {
   const failure = new OrchestratorMcpFailure(fields);
   peerRefusals.add(failure);
-  return failure;
+  return ToolFailures.atStage(failure, "peer_refusal");
 };
 const malformed = () =>
-  new OrchestratorMcpFailure({
-    code: "orchestration_error",
-    message: "The linked environment answered in an unexpected shape.",
-  });
+  ToolFailures.atStage(
+    new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: "The linked environment answered in an unexpected shape.",
+    }),
+    "peer_response",
+  );
 
 /** What is known about a lost transport. `unreachable` names the peer and the addresses that stayed silent. */
 const TransportLoss = Schema.Union([
@@ -216,13 +220,26 @@ export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTran
 )({ loss: TransportLoss, cause: Schema.optionalKey(Schema.Defect()) }) {
   static from(loss: TransportLoss, cause?: PeerLinkError) {
     const unreachable = loss.kind === "unreachable" || loss.kind === "unreachableDetail";
-    return new PeerTransportFailure({
-      code: "orchestration_error",
-      message: `${diagnose(loss)} ${advise(loss)}`,
-      ...(unreachable ? { deliveryDisposition: "destination_unreachable" as const } : {}),
-      loss,
-      ...(cause === undefined ? {} : { cause }),
-    });
+    return ToolFailures.atStage(
+      new PeerTransportFailure({
+        code: "orchestration_error",
+        message: `${diagnose(loss)} ${advise(loss)}`,
+        ...(unreachable ? { deliveryDisposition: "destination_unreachable" as const } : {}),
+        loss,
+        ...(cause === undefined ? {} : { cause }),
+      }),
+      unreachable
+        ? "discovery"
+        : loss.kind === "sessionNotStarted"
+          ? "handshake"
+          : loss.kind === "replyLost"
+            ? "reply_lost"
+            : loss.kind === "timeout"
+              ? "timeout"
+              : loss.toolRequestSent
+                ? "gateway_after_send"
+                : "gateway_before_send",
+    );
   }
   get diagnosis() {
     return diagnose(this.loss);
@@ -248,21 +265,27 @@ const fromLinkError = (error: PeerLinkError) =>
       )
     : error.reason === "unreachable"
       ? PeerTransportFailure.from({ kind: "unreachableDetail", detail: error.message }, error)
-      : new OrchestratorMcpFailure({
-          code:
-            error.reason === "unknown_link"
-              ? "invalid_request"
-              : error.reason === "expired" || error.reason === "incompatible"
-                ? "capability_denied"
-                : "orchestration_error",
-          message: error.message,
-        });
+      : ToolFailures.atStage(
+          new OrchestratorMcpFailure({
+            code:
+              error.reason === "unknown_link"
+                ? "invalid_request"
+                : error.reason === "expired" || error.reason === "incompatible"
+                  ? "capability_denied"
+                  : "orchestration_error",
+            message: error.message,
+          }),
+          "discovery",
+        );
 
-const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
-  code: "orchestration_error",
-  message:
-    "The linked environment has linked environments turned off. A managed policy there may turn them off, or it may run an older Jones Code version: update it.",
-});
+const linkedEnvironmentsOffThere = ToolFailures.atStage(
+  new OrchestratorMcpFailure({
+    code: "orchestration_error",
+    message:
+      "The linked environment has linked environments turned off. A managed policy there may turn them off, or it may run an older Jones Code version: update it.",
+  }),
+  "peer_refusal",
+);
 
 /** JSON-RPC invalid params: how Effect's MCP server refuses a tools/call before any handler. */
 const INVALID_PARAMS = -32602;
@@ -345,11 +368,14 @@ export const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function*
     }
     return yield* refused._tag === "Some"
       ? peerRefusal(refused.value)
-      : new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message:
-            "The linked environment reported an unrecognized RPC error. The call was not replayed; its outcome remains uncertain.",
-        });
+      : ToolFailures.atStage(
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message:
+              "The linked environment reported an unrecognized RPC error. The call was not replayed; its outcome remains uncertain.",
+          }),
+          "peer_response",
+        );
   }
   return envelope;
 });
@@ -431,20 +457,26 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((response) => {
           if (response.status >= 300 && response.status < 400)
             return Effect.fail(
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message:
-                  "The linked environment redirected the request. Verify its address before retrying.",
-              }),
+              ToolFailures.atStage(
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message:
+                    "The linked environment redirected the request. Verify its address before retrying.",
+                }),
+                "peer_response",
+              ),
             );
           if (response.status === 403) return Effect.fail(linkedEnvironmentsOffThere);
           if (response.status === 401)
             return Effect.fail(
-              new OrchestratorMcpFailure({
-                code: "capability_denied",
-                message:
-                  "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
-              }),
+              ToolFailures.atStage(
+                new OrchestratorMcpFailure({
+                  code: "capability_denied",
+                  message:
+                    "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
+                }),
+                "handshake",
+              ),
             );
           if (response.status >= 500)
             return Effect.fail(
@@ -479,10 +511,13 @@ export const make = Effect.gen(function* () {
       );
       const sessionId = initialized.headers["mcp-session-id"];
       if (initialized.status !== 200 || !sessionId)
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
-        });
+        return yield* ToolFailures.atStage(
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
+          }),
+          "handshake",
+        );
       const envelope = yield* readEnvelope(initialized, id);
       yield* decodeInitialization(envelope.result).pipe(Effect.mapError(malformed));
       const notified = yield* post(
@@ -497,10 +532,13 @@ export const make = Effect.gen(function* () {
         "handshake",
       );
       if (notified.status !== 200 && notified.status !== 202)
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `The linked environment refused MCP initialization (HTTP ${notified.status}).`,
-        });
+        return yield* ToolFailures.atStage(
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: `The linked environment refused MCP initialization (HTTP ${notified.status}).`,
+          }),
+          "handshake",
+        );
       return {
         id: sessionId,
         linkExpiresAt: initialized.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER],
@@ -736,11 +774,14 @@ export const make = Effect.gen(function* () {
             }
           });
           // HTTP failure does not prove that a mutation was not committed remotely.
-          return yield* new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message:
-              "The linked environment lost the MCP session (HTTP 404). The call was not replayed. Reconcile its outcome before explicitly retrying with the same operation key.",
-          });
+          return yield* ToolFailures.atStage(
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message:
+                "The linked environment lost the MCP session (HTTP 404). The call was not replayed. Reconcile its outcome before explicitly retrying with the same operation key.",
+            }),
+            "peer_response",
+          );
         }
         if (
           response.status === 400 &&
@@ -753,10 +794,13 @@ export const make = Effect.gen(function* () {
               "The linked environment rejected the long sender thread ID. Update both environments before retrying.",
           });
         if (response.status !== 200)
-          return yield* new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: `The linked environment answered HTTP ${response.status}.`,
-          });
+          return yield* ToolFailures.atStage(
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: `The linked environment answered HTTP ${response.status}.`,
+            }),
+            "peer_response",
+          );
         const envelope = yield* readEnvelope(response, id, input.tool);
         const result = yield* decodeToolResult(envelope.result).pipe(Effect.mapError(malformed));
         const text = result.content
@@ -785,14 +829,15 @@ export const make = Effect.gen(function* () {
             ? Schema.decodeUnknownEffect(success)(result.structuredContent)
             : Schema.decodeEffect(Schema.fromJsonString(success))(text)
         ).pipe(
-          Effect.mapError(
-            () =>
-              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
+          Effect.mapError(() =>
+            ToolFailures.atStage(
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message:
                   "The linked environment's answer did not match this version. Update both environments.",
               }),
+              "peer_response",
+            ),
           ),
         );
         if (input.reuseForSession) hold(input.tool, value);

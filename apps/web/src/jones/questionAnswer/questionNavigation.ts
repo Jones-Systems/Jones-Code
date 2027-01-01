@@ -221,11 +221,12 @@ export function useQuestionCardNavigation(input: {
     }
     const card = cardRef.current;
     if (!card || !engagedRef.current) return;
-    const active = document.activeElement;
-    const activeDisabled = active instanceof Element && active.matches(":disabled");
+    const { ownerDocument } = card;
+    const active = ownerDocument.activeElement;
+    const activeDisabled = active?.matches(":disabled");
     if (
       activeDisabled ||
-      (!card.contains(active) && (active === null || active === document.body))
+      (!card.contains(active) && (active === null || active === ownerDocument.body))
     ) {
       card.focus({ preventScroll: true });
     }
@@ -235,7 +236,7 @@ export function useQuestionCardNavigation(input: {
     const card = cardRef.current;
     if (!card) return;
     engagedRef.current = true;
-    if (!card.contains(document.activeElement)) {
+    if (!card.contains(card.ownerDocument.activeElement)) {
       card.focus({ preventScroll: true });
     }
   };

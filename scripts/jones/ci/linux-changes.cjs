@@ -29,6 +29,7 @@ function packageBatch(packages) {
 // These scripts control selection, execution and sharding across packages.
 // Every workspace Vite config imports the typecheck task cache, and the root
 // Vite config, which every vp task loads, imports the remote cache and laptop test guard.
+// vite.package.config.ts also shares test discovery and worker limits across workspaces.
 function requiresFullQualification(files) {
   return (
     files === null ||
@@ -36,6 +37,9 @@ function requiresFullQualification(files) {
       (file) =>
         file.startsWith("scripts/jones/ci/") ||
         file.startsWith("scripts/jones/server-shard-weights/") ||
+        file === "scripts/lib/cached-tests.ts" ||
+        file === "scripts/lib/cli-test-files.ts" ||
+        file === "packages/shared/src/testing/workerLimit.ts" ||
         file === "scripts/jones/ci-test-progress-reporter.ts" ||
         file === "scripts/jones/laptop-test-guard.ts" ||
         file === "scripts/jones/tsrs/task-cache.ts" ||
@@ -76,6 +80,11 @@ const UNDECLARED_PATH_READS = [
   // Nitro's Wrapped story loads the generated web bundle checked into apps/mobile.
   [
     /^apps\/mobile\/src\/features\/wrapped\/wrappedWebBundle\.generated\.json$/,
+    ["@t3tools/mobile-nitro"],
+  ],
+  // Nitro's environment settings share the mobile build labels and update actions.
+  [
+    /^apps\/mobile\/src\/jones\/updates\/(buildVersion|jonesUpdates)\.ts$/,
     ["@t3tools/mobile-nitro"],
   ],
   // The web Vite config reads device tool versions for third-party notices.

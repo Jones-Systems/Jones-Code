@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { makeThreadFixture } from "../../test-fixtures";
 import { resolveNavigationAttentionPill } from "./attention";
@@ -58,5 +59,29 @@ describe("composed navigation attention", () => {
         thread: { ...thread, pendingSubagentRequest: "user_input" },
       })?.label,
     ).toBe("Awaiting Input");
+  });
+
+  it("shows unseen permission denials ahead of passive monitors", () => {
+    const thread = makeThreadFixture({
+      runtime: { ...runtime, status: "completed" },
+      latestRun: {
+        runId: RunId.make("denied"),
+        status: "completed",
+        requestedAt: null,
+        startedAt: null,
+        completedAt: "2026-11-16T12:00:00.000Z",
+        assistantMessageId: null,
+      },
+      lastVisitedAt: "2026-11-16T11:59:00.000Z",
+      pendingBackgroundTasks: [{ taskId: "pr-watch", kind: "monitor" }],
+    });
+    const denied = { ...thread, source: { ...thread.source, latestRunPermissionDenied: true } };
+
+    expect(resolveNavigationAttentionPill({ thread: denied })?.label).toBe("Needs you");
+    expect(
+      resolveNavigationAttentionPill({
+        thread: { ...denied, lastVisitedAt: "2026-11-16T12:01:00.000Z" },
+      })?.label,
+    ).toBe("Waiting");
   });
 });

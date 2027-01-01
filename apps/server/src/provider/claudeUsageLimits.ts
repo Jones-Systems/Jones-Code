@@ -162,10 +162,18 @@ export function claudeRateLimitEventToUpdate(
     !info.overageInUse;
   if (!exhausted && (typeof info.utilization !== "number" || !Number.isFinite(info.utilization)))
     return undefined;
-  const usedPercent = exhausted ? 100 : info.utilization! * 100;
   const resetsAt = isoFromEpochSeconds(info.resetsAt);
+  // Without its own reset the session can be blocked by another window, such as the weekly limit.
+  const usedPercent =
+    exhausted && (resetsAt || !Number.isFinite(info.utilization)) ? 100 : info.utilization! * 100;
   if (Object.hasOwn(WINDOWS, type)) {
-    return { windows: [makeWindow(type, usedPercent, resetsAt)] };
+    const window = makeWindow(type, usedPercent, resetsAt);
+    if (resetsAt) {
+      return { windows: [window] };
+    }
+    // Omit duration without a reset so borrowed weekly timestamps do not gain session pace.
+    const { windowDurationMins: _, ...withoutDuration } = window;
+    return { windows: [withoutDuration] };
   }
   if (type === "seven_day_opus" || type === "seven_day_sonnet") {
     return {
@@ -198,6 +206,19 @@ export function claudeUsageResponseToLimits(input: {
     const window = response.rate_limits[id as "five_hour" | "seven_day"];
     if (!window || typeof window.utilization !== "number") continue;
     windows.push(makeWindow(id, window.utilization, isoFromString(window.resets_at)));
+  }
+  // An unstarted session has no clock; while the weekly limit is spent, it opens at the weekly reset.
+  const session = windows.find((window) => window.id === "five_hour");
+  const weekly = windows.find((window) => window.id === "seven_day");
+  if (
+    session &&
+    session.usedPercent === 0 &&
+    !session.resetsAt &&
+    weekly?.resetsAt &&
+    weekly.usedPercent >= 100
+  ) {
+    const { windowDurationMins: _, ...unstartedSession } = session;
+    windows[windows.indexOf(session)] = { ...unstartedSession, resetsAt: weekly.resetsAt };
   }
   // The CLI's overage allowlist currently has one model; events refer to its first entry.
   let overageIncluded: string | undefined;

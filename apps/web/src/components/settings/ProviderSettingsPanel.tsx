@@ -64,7 +64,6 @@ import {
   resolveProviderInstanceEnablement,
   resolveRemoteOperateAccess,
   settleProviderInstanceSave,
-  withCodexSetupMode,
 } from "@t3tools/client-runtime/provider-instance-settings";
 import {
   isAtomCommandInterrupted,
@@ -106,7 +105,7 @@ import { useEnvironmentSessionState } from "../../state/session";
 import { useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
-import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
+import { ProviderUpdatesAction, UncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import {
@@ -128,9 +127,10 @@ import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { ProviderSetupSection, useProviderProgramActions } from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
+import { useCodexCliSwitch } from "./CodexCliSwitch";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { providerClients } from "./providerDriverMeta";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { CompactIdleThreadsRow } from "./SettingsPanels";
 import { durationToSeconds, PROVIDER_HEALTH_INTERVAL_STEP_SECONDS } from "./SettingsPanels.logic";
 import {
@@ -354,6 +354,7 @@ export function EnvironmentProviderSettings({
   readonly readOnly?: boolean;
 }) {
   const resolveNow = useMessages();
+  const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const registry = useContext(RegistryContext);
@@ -700,6 +701,7 @@ export function EnvironmentProviderSettings({
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"
+        description={<UncheckedProvidersNote />}
         titleAction={
           canAddProvider ? (
             <SharedTooltipTrigger
@@ -775,13 +777,15 @@ export function EnvironmentProviderSettings({
             "overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:grid-cols-[17rem_minmax(0,1fr)]",
           )}
         >
-          <div className="border-b border-border/60 bg-muted/10 @min-[48rem]/providers:flex @min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-col @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0">
+          <div className="min-w-0 border-b border-border/60 bg-muted/10 @min-[48rem]/providers:flex @min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-col @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0">
             <ScrollArea
               scrollFade
               chainVerticalScroll
-              className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
+              persistentHorizontalScrollbar
+              radius="none"
+              className="max-h-[min(16rem,40dvh)] @min-[48rem]/providers:max-h-none @min-[48rem]/providers:flex-1"
             >
-              <nav aria-label={gt`Providers`} className="divide-y divide-border/50">
+              <nav aria-label={gt`Providers`} className="min-w-0 divide-y divide-border/50">
                 <SortableProviderRows
                   environmentId={environmentId}
                   rows={rows}
@@ -853,7 +857,7 @@ export function EnvironmentProviderSettings({
         />
       ) : null}
 
-      <SettingsSection title={gt`Advanced`}>
+      <SettingsSection {...subsection("providers-advanced")}>
         <SettingsRow
           {...searchableSetting("provider-auto-update")}
           settingKeys={["autoUpdateProviders"]}
@@ -1108,6 +1112,16 @@ function ProviderInstanceEntry({
 
   const enabled = resolveProviderInstanceEnabled(instance);
   const codexSetupMode = driver === "codex" ? readCodexSetupMode(instance.config) : null;
+  const codexCliSwitch = useCodexCliSwitch({
+    environmentId,
+    environmentLabel,
+    instanceId,
+    instance,
+    name: providerInstanceName(instance),
+    provider: liveProvider,
+    readOnly,
+    onUpdate,
+  });
   const setupProps = {
     environmentId,
     environmentLabel,
@@ -1130,7 +1144,7 @@ function ProviderInstanceEntry({
       (driver !== "antigravity" && liveProvider?.setup?.canInstall !== true),
   });
   const row = { instanceId, driver, explicitInstance, isDefault };
-  const renderSetup: ComponentProps<typeof ProviderInstanceCard>["setup"] = ({
+  const renderAccountSetup: ComponentProps<typeof ProviderInstanceCard>["setup"] = ({
     signInKey,
     keyRow,
   }) =>
@@ -1141,10 +1155,8 @@ function ProviderInstanceEntry({
         environmentId={environmentId}
         instanceId={instanceId}
         provider={liveProvider}
-        mode={codexSetupMode}
         enabled={enabled}
         readOnly={readOnly}
-        onModeChange={(setupMode) => onUpdate(withCodexSetupMode(instance, setupMode))}
       />
     ) : readOnly ? (
       keyRow
@@ -1180,6 +1192,17 @@ function ProviderInstanceEntry({
         }
       />
     ) : null;
+  const renderSetup: ComponentProps<typeof ProviderInstanceCard>["setup"] = (input) => {
+    const account = renderAccountSetup(input);
+    if (!codexCliSwitch.notice && !codexCliSwitch.switchBack) return account;
+    return (
+      <>
+        {codexCliSwitch.notice}
+        {account}
+        {codexCliSwitch.switchBack}
+      </>
+    );
+  };
 
   return (
     <ProviderInstanceCard

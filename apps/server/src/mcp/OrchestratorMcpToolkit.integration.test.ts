@@ -998,6 +998,26 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ).toBe(true);
 
+        const beforeSelfRead = threadRecordReads.length;
+        yield* invoke("t3_thread_read", { threadId: parentThreadId, limit: 1 });
+        expect(
+          threadRecordReads
+            .slice(beforeSelfRead)
+            .some(({ fields }) => fields.includes("subagents")),
+        ).toBe(false);
+
+        const beforeProgress = threadRecordReads.length;
+        const progress = yield* invoke("t3_thread_read", {
+          threadId: delegated.childThreadId,
+          limit: 1,
+        });
+        const progressPage = yield* decodeThreadRead(progress.structuredContent);
+        expect(progressPage.items.map((item) => item.runId)).toEqual([runningFollowup.runId]);
+        expect(
+          threadRecordReads
+            .slice(beforeProgress)
+            .some(({ fields }) => fields.includes("turnItems")),
+        ).toBe(false);
         const recordReadCountBefore = threadRecordReads.length;
         const pendingStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
@@ -1712,12 +1732,22 @@ describe("orchestrator MCP toolkit", () => {
               name: string,
               args: Record<string, unknown>,
             ) =>
-              server
-                .callTool({ name, arguments: args })
-                .pipe(
-                  Effect.provideService(McpInvocationContext.McpInvocationContext, callScope),
+              Effect.gen(function* () {
+                // This in-process caller receives the reply when callTool succeeds.
+                const afterReply: Array<Effect.Effect<void>> = [];
+                const result = yield* server.callTool({ name, arguments: args }).pipe(
+                  Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                    ...callScope,
+                    afterResponseSent: (work) =>
+                      Effect.sync(() => {
+                        afterReply.push(work);
+                      }),
+                  }),
                   Effect.provideService(McpSchema.McpServerClient, client),
                 );
+                if (!result.isError) yield* Effect.all(afterReply, { discard: true });
+                return result;
+              });
             const invoke = (name: string, args: Record<string, unknown>) =>
               invokeAs(invocation, name, args);
             const invokePullRequest = (name: string, args: Record<string, unknown>) =>
@@ -2233,6 +2263,8 @@ describe("orchestrator MCP toolkit", () => {
               limit: 1,
             });
             expect(queueSecondPage.structuredContent).toEqual({
+              targetRunId: parentRun.id,
+              restartForSkillAttemptId: parentRun.activeAttemptId,
               items: [
                 {
                   queuedRunId: queuedUserRun.id,
@@ -3444,7 +3476,7 @@ describe("orchestrator MCP toolkit", () => {
               repository: prIdentity.repository,
               number: prIdentity.number,
               wasLinked: true,
-              next: expect.stringContaining("t3_thread_organize unsettle"),
+              next: expect.stringContaining("settleThread:false on pull_request_merge"),
             });
             const repeatedUnlink = yield* invokePullRequest("unlink_pull_request", prTarget);
             expect(yield* decodeUnlinked(repeatedUnlink.structuredContent)).toMatchObject({
@@ -3452,7 +3484,7 @@ describe("orchestrator MCP toolkit", () => {
               repository: prIdentity.repository,
               number: prIdentity.number,
               wasLinked: false,
-              next: expect.stringContaining("t3_thread_organize unsettle"),
+              next: expect.stringContaining("settleThread:false on pull_request_merge"),
             });
             const afterUnlinkRead = yield* decodeThreadReadResult(
               (yield* invoke("t3_thread_read", { threadId: emptyThread.threadId }))

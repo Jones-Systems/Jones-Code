@@ -193,5 +193,6 @@ it("focuses the toolbar before the iframe receives the updated shortcut configur
   } finally {
     await userEvent.keyboard("{/u}{/Shift}{/Control}");
   }
-  await vi.waitFor(() => expect(onCite).toHaveBeenCalledExactlyOnceWith("Revenue"));
+  // This standalone frame has no thread citation anchor.
+  await vi.waitFor(() => expect(onCite).toHaveBeenCalledExactlyOnceWith("Revenue", undefined));
 });

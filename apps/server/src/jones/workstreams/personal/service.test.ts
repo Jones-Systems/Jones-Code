@@ -12,7 +12,7 @@ import { handlers } from "../../mcp/workstreams/handlers.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import type * as Profile from "@t3tools/contracts/jones/sidebarProfiles";
+import * as Profile from "@t3tools/contracts/jones/sidebarProfiles";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
@@ -1633,6 +1633,67 @@ it.effect("keeps the newest copy of each record whatever order copies arrive in"
   }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
 );
 
+it.effect("retains icon revisions through old writers, retries, clears, and a service reload", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    const sql = yield* SqlClient.SqlClient;
+    const icon = { kind: "lucide", name: "bot" } as const;
+    const create = { kind: "create", id: "work", name: "Work", icon } as const;
+    assert.equal((yield* service.edit(create)).outcome, "applied");
+    assert.equal((yield* service.edit(create)).outcome, "already_satisfied");
+    const { icon: _legacyIcon, ...oldCreate } = create;
+    assert.equal((yield* service.edit(oldCreate)).outcome, "already_satisfied");
+    assert.equal(
+      (yield* service.edit({ ...create, icon: null }).pipe(Effect.flip)).code,
+      "id_conflict",
+    );
+    assert.deepEqual((yield* service.list).profiles[0]?.icon, icon);
+
+    const [saved] = (yield* service.snapshot).profiles;
+    const rename = { ...Profile.withoutSidebarProfileIcon(saved!), name: "Systems", rev: 3 };
+    yield* service.put({ profiles: [rename], memberships: [] });
+    const reopened = yield* SidebarProfiles.SidebarProfiles.pipe(
+      Effect.provide(Layer.fresh(SidebarProfiles.layer)),
+    );
+    const {
+      profiles: [renamed],
+      sequence,
+    } = yield* reopened.snapshot;
+    assert.deepEqual(renamed?.icon, icon);
+    assert.equal(renamed?.iconVersion?.rev, 1);
+    assert.equal(renamed?.name, "Systems");
+
+    const replacing = {
+      kind: "update",
+      id: "work",
+      expectedSequence: sequence,
+      icon: { kind: "emoji", emoji: "🤖" },
+    } as const;
+    const replaced = yield* service.edit(replacing);
+    assert.deepEqual(replaced.profiles[0]?.icon, replacing.icon);
+    assert.equal(
+      (yield* service.edit({ ...replacing, expectedSequence: replaced.sequence })).outcome,
+      "already_satisfied",
+    );
+    const clearing = { ...replacing, expectedSequence: replaced.sequence, icon: null };
+    const cleared = yield* service.edit(clearing);
+    assert.equal(
+      (yield* service.edit({ ...clearing, expectedSequence: cleared.sequence })).outcome,
+      "already_satisfied",
+    );
+    yield* service.put({
+      profiles: [saved!, { ...rename, rev: 8, color: "#124578" }],
+      memberships: [],
+    });
+    assert.equal((yield* service.list).profiles[0]?.icon, null);
+
+    yield* service.put({ profiles: [{ ...rename, deletedAt: now }], memberships: [] });
+    yield* service.put({ profiles: [saved!], memberships: [] });
+    assert.deepEqual((yield* service.list).profiles, []);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profile_icons`, []);
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
 it.effect("saves the rest of a write when a thread is not on this server", () =>
   Effect.gen(function* () {
     const service = yield* SidebarProfiles.SidebarProfiles;
@@ -1918,7 +1979,7 @@ it.effect(
           Effect.provideService(Invocation.McpInvocationContext, readOnly),
         );
       assert.deepEqual(list.at(-1)?.result, { environmentId, sequence: 0, profiles: [] });
-      const input = { id: "work", name: "Work" };
+      const input = { id: "work", name: "Work", icon: { kind: "lucide", name: "bot" } } as const;
       const denied = yield* tools
         .handle("t3_profile_create", input)
         .pipe(
@@ -1932,6 +1993,13 @@ it.effect(
         .handle("t3_profile_create", input)
         .pipe(Stream.unwrap, Stream.runCollect);
       assert.equal(created.at(-1)?.isFailure, false);
+      const withIcon = yield* tools
+        .handle("t3_profiles_list", {})
+        .pipe(Stream.unwrap, Stream.runCollect);
+      const result = withIcon.at(-1)?.result as
+        | { profiles: readonly Profile.SidebarProfile[] }
+        | undefined;
+      assert.deepEqual(result?.profiles[0]?.icon, input.icon);
       const personal = yield* Personal.PersonalWorkstreams;
       yield* personal.put(workstream("billing"));
       const mixed = {
@@ -1973,6 +2041,11 @@ it.effect(
       assert.equal(remote.at(-1)?.isFailure, true);
       assert.deepEqual(forwarded, [["t3_profile_update", update.environmentId, update]]);
       assert.equal((yield* service.list).profiles[0]?.id, "work");
+      const cleared = yield* tools
+        .handle("t3_profile_update", { id: "work", expectedSequence: 2, icon: null })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      assert.equal(cleared.at(-1)?.isFailure, false);
+      assert.equal((yield* service.list).profiles[0]?.icon, null);
     }).pipe(
       Effect.provideService(Invocation.McpInvocationContext, scope),
       Effect.provide(Layer.merge(threads, profilesFixture)),

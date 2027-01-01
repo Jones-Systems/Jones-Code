@@ -141,10 +141,6 @@
       "to": "packages/contracts/src/jones/userResponseRequest.ts"
     },
     {
-      "from": "apps/mobile/src/lib/threadActivity.ts",
-      "to": "packages/contracts/src/jones/userResponseRequest.ts"
-    },
-    {
       "from": "apps/mobile/src/state/use-selected-thread-requests.ts",
       "to": "packages/contracts/src/jones/userResponseRequest.ts"
     },

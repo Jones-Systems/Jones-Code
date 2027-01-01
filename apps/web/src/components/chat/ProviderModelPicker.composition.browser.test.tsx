@@ -15,7 +15,13 @@ import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 
 const instanceId = ProviderInstanceId.make("codex");
 
-function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig }) {
+function Picker({
+  keybindings = [],
+  onToggleModel,
+}: {
+  keybindings?: ResolvedKeybindingsConfig;
+  onToggleModel?: (instance: ProviderInstanceId, model: string) => void;
+}) {
   const [model, setModel] = useState("original");
   return (
     <>
@@ -52,22 +58,28 @@ function Picker({ keybindings = [] }: { keybindings?: ResolvedKeybindingsConfig 
             ],
           ])
         }
-        triggerAriaLabel="Choose model"
+        settingLabel="Fallback model"
+        {...(onToggleModel ? { onToggleModel } : {})}
         onInstanceModelChange={(_, selected) => setModel(selected)}
       />
     </>
   );
 }
 
-it("keeps composition keys out of model selection and dismissal", async () => {
+it("keeps composition, modified and repeated keys out of model selection and dismissal", async () => {
   await using screen = await render(<Picker />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
   await page.getByRole("button", { name: "Codex", exact: true }).click();
   const search = page.getByPlaceholder("Search models...");
   await search.fill("Target");
   await expect.element(page.getByRole("option", { name: /Target model/ })).toBeVisible();
 
-  for (const nativeEvent of [{ isComposing: true }, { keyCode: 229 }]) {
+  for (const nativeEvent of [
+    { isComposing: true },
+    { keyCode: 229 },
+    { ctrlKey: true },
+    { repeat: true },
+  ]) {
     for (const key of ["Enter", "Escape"]) {
       const event = new KeyboardEvent("keydown", {
         key,
@@ -89,7 +101,7 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await expect
     .element(screen.getByRole("status", { name: "Selected model" }))
     .toHaveTextContent("target");
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Fallback model: Target model" }).click();
   await page.getByRole("button", { name: "Codex", exact: true }).click();
   await expect.element(search).toBeVisible();
   await userEvent.keyboard("{Escape}");
@@ -101,7 +113,7 @@ it("keeps composing keys from triggering model jump shortcuts", async () => {
     { key: "enter", command: "modelPicker.jump.1", when: "modelPickerOpen" },
   ]);
   await using screen = await render(<Picker keybindings={keybindings} />);
-  await page.getByRole("button", { name: "Choose model" }).click();
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
   await page.getByRole("button", { name: "Codex", exact: true }).click();
   const search = page.getByPlaceholder("Search models...");
   await search.fill("Target");
@@ -123,6 +135,18 @@ it("keeps composing keys from triggering model jump shortcuts", async () => {
   }
 });
 
+it("toggles the highlighted model with Shift+Enter", async () => {
+  const onToggleModel = vi.fn();
+  await using _screen = await render(<Picker onToggleModel={onToggleModel} />);
+  await page.getByRole("button", { name: "Fallback model: Original model" }).click();
+  await page.getByRole("button", { name: "Codex", exact: true }).click();
+  const search = page.getByPlaceholder("Search models...");
+  await search.fill("Target");
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  expect(onToggleModel).toHaveBeenCalledExactlyOnceWith(instanceId, "target");
+  await expect.element(search).toBeVisible();
+});
+
 it("locks background scroll on the owning pop-out window instead of the main window", async () => {
   const popout = window.open("about:blank", "", "popup,width=640,height=480");
   if (popout === null) throw new Error("expected pop-out window to open");
@@ -140,7 +164,7 @@ it("locks background scroll on the owning pop-out window instead of the main win
   );
 
   const trigger = popout.document.querySelector<HTMLButtonElement>(
-    'button[aria-label="Choose model"]',
+    'button[aria-label="Fallback model: Original model"]',
   );
   if (trigger === null) throw new Error("expected model picker trigger in pop-out");
   await act(() => trigger.click());

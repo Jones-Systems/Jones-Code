@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Root and mode enumeration share the native recording-file checks.
+// oxlint-disable effecttsgo/node-builtin-import -- Read the macOS preference and use native recording-file checks.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
@@ -15,14 +16,87 @@ import {
   type StatTuple,
 } from "./metaParser.ts";
 
+/** Resolves to null without a usable setting, and may reject when it could not be read. */
+export type AppFolderDirectoryReader = () => Promise<string | null>;
+
+export function readSuperwhisperAppFolderDirectory(
+  execFile: (
+    file: string,
+    args: ReadonlyArray<string>,
+    options: NodeChildProcess.ExecFileOptionsWithStringEncoding,
+    callback: (error: NodeChildProcess.ExecFileException | null, stdout: string) => void,
+  ) => void = NodeChildProcess.execFile,
+): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "/usr/bin/defaults",
+      ["read", "com.superduper.superwhisper", "appFolderDirectory"],
+      {
+        encoding: "utf8",
+        shell: false,
+        timeout: 2_000,
+        killSignal: "SIGKILL",
+        maxBuffer: 16 * 1024,
+      },
+      (error, stdout) => {
+        // `defaults` exits with 1 when the setting does not exist. Anything else says nothing.
+        if (error === null) resolve(stdout.replace(/\n$/, ""));
+        else if (error.code === 1) resolve(null);
+        else reject(error);
+      },
+    );
+  });
+}
+
+async function readAppFolderParent(reader: AppFolderDirectoryReader | undefined) {
+  try {
+    const parent = await reader?.();
+    return parent && NodePath.isAbsolute(parent) && !parent.includes("\0") ? parent : null;
+  } catch {
+    return null;
+  }
+}
+
+async function isRecordingsDirectory(dir: string) {
+  const stats = await readPathStats(dir);
+  return stats.kind === "ready" && stats.stats.isDirectory();
+}
+
+/**
+ * Where Superwhisper records now, for a capture that already waits somewhere, or null when that is
+ * not certain. A setting that could not be read must not move it to a default folder.
+ */
+export async function findCurrentRecordingsDir(
+  options: Parameters<typeof resolveSuperwhisperRoot>[0],
+): Promise<string | null> {
+  const { readAppFolderDirectory } = options;
+  let isUnread = false;
+  const { recordingsDir } = await resolveSuperwhisperRoot({
+    ...options,
+    readAppFolderDirectory:
+      readAppFolderDirectory &&
+      (async () => {
+        try {
+          return await readAppFolderDirectory();
+        } catch (error) {
+          isUnread = true;
+          throw error;
+        }
+      }),
+  });
+  return isUnread || recordingsDir === null ? null : NodePath.resolve(recordingsDir);
+}
+
 export async function resolveSuperwhisperRoot({
   platform,
   homeDir,
   overrideDir,
+  readAppFolderDirectory,
 }: {
   readonly platform: string;
   readonly homeDir: string;
   readonly overrideDir?: string | null;
+  readonly readAppFolderDirectory?: AppFolderDirectoryReader | undefined;
 }): Promise<SuperwhisperRootResolution> {
   if (platform !== "darwin") {
     return {
@@ -34,16 +108,40 @@ export async function resolveSuperwhisperRoot({
     };
   }
 
+  // Read on every resolution. A usable override can return while the preference is being read.
+  const parentRead = readAppFolderParent(readAppFolderDirectory);
   const override = trimmedString(overrideDir);
-  if (override !== null) {
-    const stats = await readPathStats(NodePath.resolve(override));
-    const valid = stats.kind === "ready" && stats.stats.isDirectory();
+  if (override !== null && (await isRecordingsDirectory(NodePath.resolve(override)))) {
     return {
-      status: valid ? "ready" : "missing",
-      recordingsDir: valid ? override : null,
+      status: "ready",
+      recordingsDir: override,
       overrideDir: override,
       candidates: [override],
-      message: valid ? null : "The configured Superwhisper recordings folder is unavailable.",
+      message: null,
+    };
+  }
+
+  const parent = await parentRead;
+  if (parent !== null) {
+    // Superwhisper stores the parent of its app folder. A default copy may still exist.
+    const expected = NodePath.join(parent, "superwhisper", "recordings");
+    const valid = await isRecordingsDirectory(expected);
+    return {
+      status: valid ? "ready" : "missing",
+      recordingsDir: valid ? expected : null,
+      overrideDir: override,
+      candidates: [expected],
+      message: valid ? null : `The Superwhisper recordings folder at ${expected} is unavailable.`,
+    };
+  }
+
+  if (override !== null) {
+    return {
+      status: "missing",
+      recordingsDir: null,
+      overrideDir: override,
+      candidates: [override],
+      message: "The configured Superwhisper recordings folder is unavailable.",
     };
   }
 
@@ -52,8 +150,7 @@ export async function resolveSuperwhisperRoot({
     NodePath.join(homeDir, "superwhisper", "recordings"),
     NodePath.join(homeDir, "Documents", "superwhisper", "recordings"),
   ]) {
-    const result = await readPathStats(candidate);
-    if (result.kind === "ready" && result.stats.isDirectory()) candidates.push(candidate);
+    if (await isRecordingsDirectory(candidate)) candidates.push(candidate);
   }
 
   if (candidates.length > 1) {
@@ -63,7 +160,7 @@ export async function resolveSuperwhisperRoot({
       overrideDir: null,
       candidates,
       message:
-        "Multiple Superwhisper recording folders exist. Configure an explicit recordings folder override.",
+        "Multiple Superwhisper recording folders exist. In Superwhisper, choose the folder again under Settings → Advanced → Other → App folder location.",
     };
   }
 

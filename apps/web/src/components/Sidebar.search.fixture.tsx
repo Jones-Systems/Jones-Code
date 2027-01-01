@@ -33,12 +33,15 @@ const second = threadWithHistory("search-second", 1);
 
 // Mounts the whole app on the second thread with `history` as the saved recent searches.
 // Each test mounts its own app: one long flow overran the per-test timeout on slow CI runners.
-export async function openSearchApp(history: ReadonlyArray<string> = []) {
+export async function openSearchApp(
+  history: ReadonlyArray<string> = [],
+  options?: Parameters<typeof installFakeEnvironment>[1],
+) {
   await using stack = new AsyncDisposableStack();
   const searchHistory = useSearchQueryHistoryStore.getState();
   searchHistory.clear();
   for (const query of history) searchHistory.remember(query);
-  stack.use(installFakeEnvironment([first, second]));
+  stack.use(installFakeEnvironment([first, second], options));
   stack.use(
     vi
       .spyOn(primaryAuth, "resolveInitialServerAuthGateState")

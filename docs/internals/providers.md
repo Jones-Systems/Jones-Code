@@ -76,7 +76,7 @@ clients show the account it will use and an edit that never saw the move is refu
 `jones_message_account_choices` records whether a message's account was picked or inherited when
 it was sent or edited, keyed by message, because a steered or returned message has no queued run.
 Each run of a returned batch takes the choice of its own message. Cleanup after 30 days skips
-messages that still wait. Migration 221 fills it from the inherited markers earlier builds kept for
+messages that still wait. Migration 225 fills it from the inherited markers earlier builds kept for
 queued runs.
 `queued-run.edit` carries that fact as `modelSelectionExplicit` and its base version as
 `basedOnUpdatedAt`. Never derive the choice by comparing selections. Clients that omit both keep
@@ -130,6 +130,11 @@ uses its own exact closure proof without stopping healthy sibling conversations.
 That proof can arrive minutes after a Codex turn ends. Run admission waits
 up to 110 seconds on the same observer. If the wait expires, a later send
 can rejoin the observer without repeating the retirement request.
+Claude and Antigravity run one conversation per session and have no such proof, so
+closing that session retires them once it also confirms that every agent process it
+started exited. This covers the agent process, not a tool it detached into its own
+session. An adapter that cannot confirm this must not claim it: a close that ignores
+a failed abort proves nothing, and the thread stays fenced.
 
 A session whose event stream died must not hold its thread. Its finalizer still
 stops the native processes; after a proven exit it waits only briefly for

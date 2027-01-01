@@ -244,6 +244,37 @@ function makeService(input: Parameters<typeof makePullRequestServiceHarness>[0])
   return makePullRequestServiceHarness(input).pipe(Effect.map((harness) => harness.service));
 }
 
+it.effect("reads the merge commit for a Jones Code preview after listing the pull request", () =>
+  Effect.gen(function* () {
+    const repository = "jones-systems/jones-code";
+    const projectId = ProjectId.make("jones-preview");
+    const mergeCommitSha = "a".repeat(40);
+    const change = hostedChangeRequest("Change preview");
+    const merged = { ...change, state: "merged" as const, mergedAt: change.updatedAt };
+    const service = yield* makeService({
+      projects: [
+        project({ id: projectId, title: "Jones Code", workspaceRoot: "/jones", repository }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.succeed({ items: [merged], truncated: false, continues: false }),
+          getChangeRequestPreview: ({ number }) =>
+            Effect.succeed({ ...(number === 1 ? merged : change), number, mergeCommitSha }),
+        }),
+      ],
+    });
+    const listed = yield* service.list({ state: "merged", projectId });
+    assert.strictEqual(listed.entries[0]?.number, 1);
+
+    const reference = { projectId, repository, host: "github.com" };
+    const preview = yield* service.preview({ ...reference, number: 1 });
+    assert.strictEqual(preview.mergeCommitSha, mergeCommitSha);
+    const unmergedPreview = yield* service.preview({ ...reference, number: 2 });
+    assert.notProperty(unmergedPreview, "mergeCommitSha");
+  }),
+);
+
 it.effect(
   "lists and reads pull requests of every repository a multi-repository project tracks",
   () =>
@@ -255,7 +286,11 @@ it.effect(
         "/ws/api": identityOf("acme/api"),
       };
       const detailCwds: Array<string> = [];
+      let projectReads = 0;
       const service = yield* makeService({
+        onProjectRead: () => {
+          projectReads += 1;
+        },
         projects: [
           {
             ...project({ id: "p1", title: "workspace", workspaceRoot: "/ws" }),
@@ -313,6 +348,7 @@ it.effect(
         scoped.entries.map(({ repository, number }) => [repository, number]),
         [["acme/web", 1]],
       );
+      projectReads = 0;
       const { stats } = yield* service.listStats({
         refs: [
           { projectId: "p1" as ProjectId, repository: "acme/web", number: 7 },
@@ -323,6 +359,8 @@ it.effect(
           { projectId: "p2" as ProjectId, repository: "acme/api", number: 7 },
         ],
       });
+      // One read per project, however many of its pull requests are in the batch.
+      assert.strictEqual(projectReads, 2);
       assert.deepStrictEqual(
         stats
           .map(
@@ -1610,7 +1648,7 @@ it.effect("routes a hosted reference to another repository through a project on 
         { projectId: "frontend" as ProjectId, host: "github.com", repository: "acme/api", number },
         { recoverTransientFailure: false },
       );
-    assert.isAbove(readsPerReference, 2);
+    assert.strictEqual(readsPerReference, 2);
     yield* service.withSharedProjectReads(Effect.all([read(8), read(9), read(10)]));
     // One read of the project and one of the host's projects, for all three references.
     assert.strictEqual(projectReads, readsPerReference + 2);

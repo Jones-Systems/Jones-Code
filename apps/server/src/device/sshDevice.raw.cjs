@@ -347,10 +347,9 @@ const inspectPlatforms = () => {
 };
 (async () => {
   if (mode === "probe") {
+    if (Number.parseInt(process.versions.node, 10) < 24)
+      throw Error("Node 24 or newer is required on the device host.");
     const { platforms } = inspectPlatforms();
-    const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
-    if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 12))
-      throw Error("Node 22.12 or newer is required on the device host.");
     if (run("npm", ["--version"]).status !== 0)
       throw Error("npm is missing from the non-interactive SSH PATH.");
     console.log(JSON.stringify({ nodePath: process.execPath, platforms, tools: versions() }));

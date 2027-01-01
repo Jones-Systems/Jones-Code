@@ -113,6 +113,10 @@ function useTestGesture(config: TestGesture["config"]): TestGesture {
   return { handlerTag, config };
 }
 
+// Expo folds Platform.OS at compile time. Android uses the inspector and normal thread routes.
+const android = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+const dispatcherRoute = android ? "ThreadInspectorFullscreen" : ORCHESTRATOR_DIRECT_THREAD_ROUTE;
+const linkedRoute = android ? "LinkedThread" : ORCHESTRATOR_DIRECT_THREAD_ROUTE;
 const mocks = vi.hoisted(() => ({
   dismiss: vi.fn(),
   blur: vi.fn(),
@@ -320,7 +324,7 @@ vi.mock("react-native", () => ({
     ) : null;
   },
   TextInput: () => null,
-  Platform: { OS: "ios" },
+  Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM ?? "ios" },
   Pressable,
   StyleSheet: { create: (styles: unknown) => styles },
   View: Host,
@@ -1040,8 +1044,11 @@ vi.mock("./dispatcherSync", () => ({
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
 vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
 vi.mock("../../features/threads/useOpenLinkedThread", () => ({
-  useOpenLinkedThread: () => vi.fn(),
-  useOpenLinkedThreadRead: () => vi.fn(),
+  useOpenLinkedThread: () => (ref: ScopedThreadRef) =>
+    mocks.dispatch(StackActions.push("Thread", ref)),
+  useOpenLinkedThreadRead:
+    () => (ref: ScopedThreadRef, linked: { viaEnvironmentId: string; label: string }) =>
+      mocks.dispatch(StackActions.push("LinkedThread", { ...ref, ...linked })),
 }));
 vi.mock("./useMains", () => ({ useMains: () => mocks.mains }));
 vi.mock("../../components/ui/FitSheet", () => ({
@@ -1227,7 +1234,10 @@ function mountScreen() {
               </recoveryState.Provider>
             </screenState.Provider>
           </NativeWorkspaceTabActivityContext>
-          {top?.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE ? (
+          {top &&
+          (top.name === dispatcherRoute ||
+            top.name === linkedRoute ||
+            (android && active && top.name === "Thread")) ? (
             <OrchestratorDirectThreadScreen
               route={top as ComponentProps<typeof OrchestratorDirectThreadScreen>["route"]}
             />
@@ -1346,6 +1356,15 @@ describe("Orchestrator keyboard dismissal", () => {
     using screen = mountScreen();
     const backdrop = () =>
       screen.container.querySelector<HTMLElement>('[data-testid="orchestrator-keyboard-backdrop"]');
+    if (android) {
+      for (const height of [0, 128, 320, 0]) {
+        mocks.keyboardTranslation = -height;
+        screen.render();
+        expect(backdrop()).toBeNull();
+        expect(screen.editor()).not.toBeNull();
+      }
+      return;
+    }
     expect(backdrop()?.style.height).toBe("0px");
     for (const height of [128, 320, 0]) {
       mocks.keyboardTranslation = -height;
@@ -1873,7 +1892,7 @@ function mountNavigationScreen() {
   const base = StackRouter({});
   const router = { ...base, ...workspaceDetailRouter(base) };
   const options = {
-    routeNames: ["Home", ORCHESTRATOR_DIRECT_THREAD_ROUTE, "Thread"],
+    routeNames: ["Home", dispatcherRoute, "Thread", "LinkedThread"],
     routeParamList: {},
     routeGetIdList: {},
   };
@@ -1968,7 +1987,7 @@ describe("watched mains", () => {
     expect(comet!.disabled).toBe(true);
     act(() => atlas!.click());
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-      StackActions.replace(ORCHESTRATOR_DIRECT_THREAD_ROUTE, routedTarget),
+      StackActions.replace(dispatcherRoute, routedTarget),
     );
     act(() => root.unmount());
     container.remove();
@@ -2001,25 +2020,33 @@ describe("direct Orchestrator thread navigation", () => {
       );
       expect(stack.primary).toEqual(screen.home);
       expect(stack.detail).toMatchObject([
-        { name: ORCHESTRATOR_DIRECT_THREAD_ROUTE, params: destination },
+        {
+          name: android && label === "Open Thread" ? "Thread" : dispatcherRoute,
+          params: destination,
+        },
       ]);
       expect(stack.overlays).toEqual([]);
       expect(orchestratorDirectThreadOptions.gestureEnabled).toBe(true);
       expect(screen.container.querySelector("[data-thread]")?.getAttribute("data-thread")).toBe(
         destination.threadId,
       );
-      expect(workspaceSelectionsIn(state.routes, {})).toEqual({});
+      if (android && label === "Open Thread") {
+        expect(workspaceSelectionsIn(state.routes, {}).threads).toMatchObject(destination);
+      } else expect(workspaceSelectionsIn(state.routes, {})).toEqual({});
 
       if (answer) screen.click("Answer input");
       screen.nativeBack();
       expect(screen.state().routes).toEqual([screen.home]);
       expect(screen.container.querySelector("[data-thread]")).toBeNull();
-      expect(screen.container.querySelector("[data-scroll]")).toBe(scroll);
-      expect(scroll.scrollTop).toBe(87);
-      expect(scroll.textContent).toContain("Route a request");
+      // Only the iOS direct route keeps the status list mounted while covered.
+      const returned = screen.container.querySelector<HTMLElement>("[data-scroll]")!;
+      if (android) expect(returned).not.toBe(scroll);
+      else expect(returned).toBe(scroll);
+      expect(returned.scrollTop).toBe(android ? 0 : 87);
+      expect(returned.textContent).toContain("Route a request");
       expect(button(screen.container, answer ? "Input 0" : "Input 1")).toBeDefined();
       if (destination === target) {
-        expect(scroll.textContent).toContain(
+        expect(returned.textContent).toContain(
           answer ? "Dispatcher is working" : "Dispatcher needs your input",
         );
       }
@@ -2067,16 +2094,20 @@ describe("direct Orchestrator thread navigation", () => {
       target.environmentId,
     );
     expect(screen.state().routes[1]).toMatchObject({
-      name: ORCHESTRATOR_DIRECT_THREAD_ROUTE,
+      name: linkedRoute,
       params: { ...routedTarget, viaEnvironmentId: target.environmentId, label: "Laptop" },
     });
     screen.nativeBack();
+    if (android) {
+      expect(screen.container.querySelector('[role="dialog"]')).toBeNull();
+      await act(async () => button(screen.container, "Open the full answer")!.click());
+    }
     expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain("Dispatcher");
     expect(
       screen.container
         .querySelector('[role="dialog"] [data-scroll]')
         ?.getAttribute("data-content-offset"),
-    ).toBe("63");
+    ).toBe(android ? null : "63");
   });
 });
 
@@ -2414,9 +2445,13 @@ describe("Orchestrator clarification replies", () => {
     act(() => button(sheet(screen.container)!, "Open dispatcher")!.click());
     expect(sheet(screen.container)).toBeNull();
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-      StackActions.push(ORCHESTRATOR_DIRECT_THREAD_ROUTE, target),
+      StackActions.push(dispatcherRoute, target),
     );
     screen.nativeBack();
+    if (android) {
+      expect(sheet(screen.container)).toBeNull();
+      screen.click("View clarification");
+    }
     expect(sheet(screen.container)?.textContent).toContain("Where?");
     act(() => button(sheet(screen.container)!, "Close")!.click());
     expect(button(screen.container, "Open Dispatcher")).toBeDefined();
@@ -2454,7 +2489,7 @@ describe("Orchestrator clarification replies", () => {
     expect(button(modal, "Send")).toBeUndefined();
     act(() => button(modal, "Open dispatcher")!.click());
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-      StackActions.push(ORCHESTRATOR_DIRECT_THREAD_ROUTE, target),
+      StackActions.push(dispatcherRoute, target),
     );
     expect(mocks.respond).not.toHaveBeenCalled();
   });
@@ -2700,25 +2735,31 @@ describe("Orchestrator clarification replies", () => {
       act(() => button(sheet(screen.container)!, "Open dispatcher")!.click());
       expect(sheet(screen.container)).toBeNull();
       expect(screen.state().routes[1]).toMatchObject({
-        name: ORCHESTRATOR_DIRECT_THREAD_ROUTE,
+        name: dispatcherRoute,
         params: target,
       });
 
       if (answered) screen.click("Answer input");
       screen.nativeBack();
       expect(screen.state().routes).toEqual([screen.home]);
-      expect(screen.container.querySelector("[data-scroll]")).toBe(composerScroll);
-      expect(composerScroll.scrollTop).toBe(88);
+      const returned = screen.container.querySelector<HTMLElement>("[data-scroll]")!;
+      if (android) expect(returned).not.toBe(composerScroll);
+      else expect(returned).toBe(composerScroll);
+      expect(returned.scrollTop).toBe(android ? 0 : 88);
       if (answered) {
         expect(sheet(screen.container)).toBeNull();
         expect(button(screen.container, "View clarification")).toBeUndefined();
       } else {
+        if (android) {
+          expect(sheet(screen.container)).toBeNull();
+          screen.click("View clarification");
+        }
         expect(reply(screen.container).value).toBe("The preview build.");
         expect(
           sheet(screen.container)
             ?.querySelector("[data-scroll]")
             ?.getAttribute("data-content-offset"),
-        ).toBe("37");
+        ).toBe(android ? null : "37");
       }
     },
   );
@@ -3474,9 +3515,14 @@ describe("Dispatcher failure and selection", () => {
       viaEnvironmentId: target.environmentId,
     });
     screen.nativeBack();
+    if (android) {
+      expect(dialog()).toBeNull();
+      screen.click("Routing receipts");
+      await act(async () => button(screen.container, "Routing receipt")!.click());
+    }
     expect(dialog()?.querySelector("pre")?.textContent).toContain(markdown);
     expect(dialog()?.querySelector("[data-scroll]")?.getAttribute("data-content-offset")).toBe(
-      "82",
+      android ? null : "82",
     );
     screen.click("Close");
     expect(dialog()).toBeNull();

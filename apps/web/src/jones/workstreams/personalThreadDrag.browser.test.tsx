@@ -796,12 +796,14 @@ describe("personal thread pointer placement", () => {
     expect(sourceRow.style.opacity).toBe("");
     expect(insertion()).toBeNull();
     const title = sourceRow.querySelector<HTMLElement>("span")!;
-    await act(() => title.click());
+    const clickTitle = () =>
+      title.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    await act(clickTitle);
     expect(setup.activate).not.toHaveBeenCalled();
     await act(() => {
       pointer(title, "pointerdown", point(title));
       pointer(document, "pointerup", point(title), 0);
-      title.click();
+      clickTitle();
     });
     expect(setup.activate).toHaveBeenCalledTimes(1);
   });

@@ -121,6 +121,7 @@ it.each([
       restartCommand: "t3 service restart --base-dir /home/me/.t3",
     },
     "Run `t3 service restart --base-dir /home/me/.t3`",
+    true,
   ],
   [
     "an old launcher whose service would start an old launcher again",
@@ -130,13 +131,25 @@ it.each([
       restartCommand: "t3 service restart --base-dir /home/me/.t3",
     },
     "The running t3@0.1.17-nightly.20261217.6347 service launcher cannot update safely.",
+    true,
+  ],
+  [
+    "an unverified running launcher whose installed service starts a safe one",
+    {
+      runningLauncherVersion: null,
+      nextLauncherVersion: "0.1.18-nightly.20261223.6656",
+      restartCommand: "t3 service restart",
+    },
+    "Run `t3 service restart`",
+    false,
   ],
   [
     "an unverified running launcher",
     { runningLauncherVersion: null },
     "Could not verify that the running service launcher can update safely.",
+    false,
   ],
-] as const)("blocks %s with short copy and a More info link", (_, trial, prefix) => {
+] as const)("blocks %s with short copy and a More info link", (_, trial, prefix, untilRestart) => {
   const result = runServicePreflight({
     databasePath: "/missing/statev2.sqlite",
     launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
@@ -148,6 +161,8 @@ it.each([
   if (result.status !== "blocked") return;
   const moreInfo = `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`;
   expect(result.reason.startsWith(prefix)).toBe(true);
+  // A failed probe can pass on the next try, so clients must keep offering the update.
+  expect(result.untilRestart).toBe(untilRestart);
   expect(result.reason).toContain("nothing was changed");
   expect(result.reason.endsWith(moreInfo)).toBe(true);
 });
@@ -316,7 +331,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         }).status,
       ).toBe("ready");
 
-      // Only migration 139 is too slow on a large database; the ones after it fit the deadline.
+      // Migration 188 rewrites message search text and can outlast the deadline; 192 is far cheaper.
       const largeTrial = (latest: number) => {
         db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id > ?").run(latest);
         return runServicePreflight({
@@ -325,6 +340,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
           trial: { ...noMemory, liveBytes: 64 * GiB },
         }).status;
       };
+      expect(LATEST_DEADLINE_BREAKING_MIGRATION_ID).toBe(188);
       expect(largeTrial(LATEST_DEADLINE_BREAKING_MIGRATION_ID)).toBe("ready");
       expect(largeTrial(LATEST_DEADLINE_BREAKING_MIGRATION_ID - 1)).toBe("blocked");
       for (const [id, name] of migrationManifest.filter(

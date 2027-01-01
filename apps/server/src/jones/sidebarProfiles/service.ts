@@ -49,8 +49,27 @@ const reportStorage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const isProfileCommandError = Schema.is(Commands.ProfileCommandError);
 const isPutInput = Schema.is(P.PutSidebarProfilesInput);
 
-const profileColumns = `id, name, color, order_key AS orderKey, created_at AS createdAt,
-  updated_at AS updatedAt, deleted_at AS deletedAt, rev, origin`;
+const profileQuery = `SELECT p.id, p.name, p.color, p.order_key AS orderKey,
+  p.created_at AS createdAt, p.updated_at AS updatedAt, p.deleted_at AS deletedAt, p.rev, p.origin,
+  i.icon_state_json AS iconStateJson
+  FROM jones_sidebar_profiles p LEFT JOIN jones_sidebar_profile_icons i ON i.profile_id = p.id`;
+type ProfileRow = Omit<P.SidebarProfile, "icon" | "iconVersion"> & {
+  readonly iconStateJson: string | null;
+};
+const iconStateJson = Schema.fromJsonString(
+  Schema.Struct({
+    icon: P.SidebarProfile.fields.icon,
+    iconVersion: P.SidebarProfile.fields.iconVersion,
+  }),
+);
+const decodeIconState = Schema.decodeEffect(iconStateJson);
+const encodeIconState = Schema.encodeEffect(iconStateJson);
+const readProfile = ({ iconStateJson, ...base }: ProfileRow) =>
+  iconStateJson === null
+    ? Effect.succeed(base)
+    : Effect.map(decodeIconState(iconStateJson), (icon) =>
+        P.mergeSidebarProfile(base, { ...base, ...icon }),
+      );
 const memberColumns = `m.member_kind AS kind, m.member_id AS id, m.profile_id AS profileId,
   m.updated_at AS updatedAt, m.rev, m.origin`;
 
@@ -69,9 +88,9 @@ const make = Effect.gen(function* () {
     return {
       environmentId,
       sequence: yield* readSequence,
-      profiles: yield* sql.unsafe<P.SidebarProfile>(
-        `SELECT ${profileColumns} FROM jones_sidebar_profiles ORDER BY order_key, id`,
-      ),
+      profiles: yield* sql
+        .unsafe<ProfileRow>(`${profileQuery} ORDER BY p.order_key, p.id`)
+        .pipe(Effect.flatMap(Effect.forEach(readProfile))),
       memberships: yield* sql.unsafe<P.SidebarProfileMembership>(
         `SELECT ${memberColumns} FROM jones_sidebar_profile_members m
          WHERE m.member_kind = 'workstream' OR EXISTS (
@@ -86,27 +105,39 @@ const make = Effect.gen(function* () {
     .pipe(reportStorage, Effect.withSpan("SidebarProfiles.snapshot"));
 
   const mergeProfile = Effect.fn("SidebarProfiles.mergeProfile")(function* (
-    next: P.SidebarProfile,
+    incoming: P.SidebarProfile,
   ) {
-    const [stored] = yield* sql.unsafe<P.SidebarProfile>(
-      `SELECT ${profileColumns} FROM jones_sidebar_profiles WHERE id = ?`,
-      [next.id],
-    );
-    if (stored && P.compareSidebarProfiles(next, stored) <= 0) return false;
-    yield* sql`INSERT INTO jones_sidebar_profiles ${sql.insert({
-      id: next.id,
-      name: next.name,
-      color: next.color,
-      order_key: next.orderKey,
-      created_at: next.createdAt,
-      updated_at: next.updatedAt,
-      deleted_at: next.deletedAt,
-      rev: next.rev,
-      origin: next.origin,
-    })} ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color,
+    const [row] = yield* sql.unsafe<ProfileRow>(`${profileQuery} WHERE p.id = ?`, [incoming.id]);
+    const stored = row ? yield* readProfile(row) : undefined;
+    const next = P.mergeSidebarProfile(stored, incoming);
+    if (next === stored) return false;
+    if (!stored || P.compareSidebarProfiles(next, stored) > 0)
+      yield* sql`INSERT INTO jones_sidebar_profiles ${sql.insert({
+        id: next.id,
+        name: next.name,
+        color: next.color,
+        order_key: next.orderKey,
+        created_at: next.createdAt,
+        updated_at: next.updatedAt,
+        deleted_at: next.deletedAt,
+        rev: next.rev,
+        origin: next.origin,
+      })} ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color,
       order_key = excluded.order_key, created_at = excluded.created_at,
       updated_at = excluded.updated_at, deleted_at = excluded.deleted_at,
       rev = excluded.rev, origin = excluded.origin`;
+    if (next.deletedAt !== null && row?.iconStateJson != null) {
+      yield* sql`DELETE FROM jones_sidebar_profile_icons WHERE profile_id = ${next.id}`;
+    } else if (next.icon !== undefined) {
+      const { rev, updatedAt, origin } = next.iconVersion ?? next;
+      const iconState = yield* encodeIconState({
+        icon: next.icon,
+        iconVersion: { rev, updatedAt, origin },
+      });
+      yield* sql`INSERT INTO jones_sidebar_profile_icons (profile_id, icon_state_json)
+        VALUES (${next.id}, ${iconState}) ON CONFLICT(profile_id) DO UPDATE SET
+        icon_state_json = excluded.icon_state_json`;
+    }
     return true;
   });
   const mergeMembership = Effect.fn("SidebarProfiles.mergeMembership")(function* (
@@ -233,6 +264,7 @@ const make = Effect.gen(function* () {
       }),
     ).pipe(
       Effect.catchTags({
+        SchemaError: (error) => reportStorage(Effect.fail(error)),
         SqlError: (error) => reportStorage(Effect.fail(error)),
         WorkstreamsPersonalError: (error) => reportStorage(Effect.fail(error)),
       }),

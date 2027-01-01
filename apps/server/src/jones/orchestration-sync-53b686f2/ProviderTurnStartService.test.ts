@@ -13,6 +13,7 @@ import {
   CodexPendingStartStop,
   CodexQueuedStartStop,
 } from "../provider/codex/CodexLateStartRecovery.ts";
+import { makeConversationFolderFixture } from "../conversationWorkspace/ConversationFolder.testkit.ts";
 import * as ConversationPolicy from "../conversationWorkspace/ConversationPolicy.ts";
 import * as PlannedUpdateContinuity from "../updates/PlannedUpdateContinuityService.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -449,6 +450,7 @@ function startWithMissingWorktree(
         }),
         layerWorktreeLocation(native?.worktreesDir),
         Layer.mock(GitWorkflow.GitWorkflowService)({
+          findSavedWorktreeHead: () => Effect.succeed(null),
           pruneWorktrees,
           createWorktree,
           listLocalBranchNames,
@@ -2160,6 +2162,7 @@ function makeLocalCommandHarness(
               // The fixture policy owns no conversation checkout unless a case says so.
               Layer.mock(ConversationPolicy.ConversationPolicy)({
                 ownsPath: () => false,
+                prepareTurnDirectory: () => Effect.succeed({ previousPath: null, replaced: null }),
                 ...input.conversations,
               }),
             ]),
@@ -2256,6 +2259,7 @@ function makeLocalCommandHarness(
           : Layer.succeed(FileSystem.FileSystem, input.fileSystem),
         input.gitWorkflow === undefined
           ? Layer.mock(GitWorkflow.GitWorkflowService)({
+              findSavedWorktreeHead: () => Effect.succeed(null),
               pruneWorktrees: () => Effect.void,
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
               createWorktree,
@@ -2669,6 +2673,128 @@ effectIt.effect(
         "Start a new conversation request",
       );
     }),
+);
+
+effectIt.effect.each(["idle", "background work"] as const)(
+  "a leftover file moves the next turn to an empty folder and retires the old session: %s",
+  (mode) =>
+    Effect.gen(function* () {
+      let harness: ReturnType<typeof makeLocalCommandHarness> | undefined;
+      const fixture = yield* makeConversationFolderFixture("thread-native-account-command");
+      const old = fixture.binding;
+      yield* fixture.policy.startTurn(old.threadId, "previous-run");
+      yield* fixture.write(old.path, "CLAUDE.md", "leftover instructions");
+      const detach = vi.fn(() => Effect.void);
+      let busy = mode === "background work";
+      harness = makeLocalCommandHarness({
+        text: "continue",
+        sideChat: { contextRun: "current" },
+        conversations: fixture.policy,
+        registry: {
+          getInstance: () =>
+            Effect.succeed({
+              driverKind: "codex",
+              snapshot: { getSnapshot: Effect.succeed({ models: [] }) },
+            } as never),
+        },
+        manager: {
+          detach,
+          get: () =>
+            Effect.succeedSome({
+              hasPendingBackgroundWorkForThread: () => Effect.sync(() => busy),
+            } as never),
+          captureThreadRetirement: (binding) =>
+            Effect.succeed({
+              binding,
+              awaitRetired: Effect.succeed({ binding, evidence: "thread_closed" as const }),
+            }),
+          open: (input) =>
+            Effect.succeed({
+              driver: ProviderDriverKind.make("codex"),
+              providerSession: {
+                ...session,
+                id: input.providerSessionId,
+                cwd: input.runtimePolicy.cwd,
+              },
+              resumeThread: (
+                resume: Parameters<
+                  ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
+                >[0],
+              ) => Effect.succeed(resume.providerThread),
+              startTurn: harness!.startTurn,
+            } as never),
+        },
+      });
+      const original = harness.projection();
+      const provider = original.providerThreads[0]!;
+      const session: OrchestrationV2ThreadProjection["providerSessions"][number] = {
+        id: provider.providerSessionId!,
+        driver: provider.driver,
+        providerInstanceId: provider.providerInstanceId,
+        status: "ready",
+        cwd: old.path,
+        model: null,
+        capabilities: CodexProviderCapabilities,
+        createdAt: original.updatedAt,
+        updatedAt: original.updatedAt,
+        lastError: null,
+      };
+      harness.setProjection({
+        ...original,
+        thread: {
+          ...original.thread,
+          lineage: { ...original.thread.lineage, parentThreadId: null },
+        },
+        providerThreads: [
+          {
+            ...provider,
+            nativeThreadRef: {
+              driver: provider.driver,
+              nativeId: "original-writer",
+              strength: "strong",
+            },
+            runtimeIdentity: {
+              ...ProviderAdapter.identityForRequest(
+                ProviderAdapter.requestedRuntimeIdentity(
+                  original.runs[0]!.modelSelection,
+                  provider.driver,
+                ),
+                undefined,
+              ),
+              runtimeGeneration: "original-writer-generation",
+            },
+          },
+        ],
+        providerSessions: [session],
+      });
+      if (busy) {
+        yield* harness.startWithRetry.pipe(Effect.flip);
+        expect(detach).not.toHaveBeenCalled();
+        expect(harness.open).not.toHaveBeenCalled();
+        expect((yield* fixture.policy.lookup(old.threadId))?.path).toBe(old.path);
+        busy = false;
+      }
+      yield* harness.start;
+      expect(harness.settledRuns, JSON.stringify(harness.events)).toEqual([]);
+      const cwd = harness.open.mock.calls[0]![0].runtimePolicy.cwd!;
+      expect(cwd).not.toBe(old.path);
+      expect(yield* fixture.list(cwd)).toEqual([]);
+      expect(yield* fixture.read(old.path, "CLAUDE.md")).toBe("leftover instructions");
+      expect((yield* fixture.obligations).map((row) => row.path)).toEqual([old.path]);
+      expect(detach).toHaveBeenCalledTimes(1);
+      expect(detach).toHaveBeenCalledWith(
+        expect.objectContaining({ providerSessionId: session.id, requireWriterRetirement: true }),
+      );
+      expect(harness.startTurn).toHaveBeenCalledTimes(1);
+      const sent = harness.startTurn.mock.calls[0]![0];
+      expect(sent.providerThread.nativeThreadRef?.nativeId).toBe("original-writer");
+      expect(sent.message.text).not.toContain(old.path);
+      expect(
+        harness
+          .projection()
+          .turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
+      ).toEqual([expect.stringContaining(old.path)]);
+    }).pipe(Effect.scoped),
 );
 
 effectIt.effect.each(["attached", "unproved-adapter", "explicit-worktree"] as const)(

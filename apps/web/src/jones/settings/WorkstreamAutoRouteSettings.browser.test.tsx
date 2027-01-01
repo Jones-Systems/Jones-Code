@@ -6,6 +6,9 @@ import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import "~/index.css";
+import { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ThreadNow } from "~/components/chat/ThreadNow";
+import { useRunStartHoldNow } from "../hostAdmission/useRunStartHoldNow";
 import { HostStartAdmissionSettings } from "./HostStartAdmissionSettings";
 import { WorkstreamAutoRouteSettings } from "./WorkstreamAutoRouteSettings";
 
@@ -32,11 +35,19 @@ vi.mock("~/state/environmentAtomList", async (importOriginal) => ({
 }));
 vi.mock("~/state/server", async (importOriginal) => {
   const original = await importOriginal<typeof import("~/state/server")>();
+  // Each run is its own read. Only `run:held` is held, though the host is held for both.
+  const answerFor = Atom.family((runId: string | undefined) =>
+    Atom.make(() => {
+      const snapshot = hostStart.snapshot as HostStartAdmissionSnapshot;
+      const runHold = runId === "run:held" ? { ...snapshot, state: "held" } : null;
+      return runId === undefined ? null : AsyncResult.success({ ...snapshot, runHold });
+    }),
+  );
   return {
     ...original,
     serverEnvironment: {
       ...original.serverEnvironment,
-      hostStartAdmission: () => Atom.make(null),
+      hostStartAdmission: ({ input }: { input: { runId?: string } }) => answerFor(input.runId),
     },
   };
 });
@@ -145,4 +156,33 @@ it("hides the load limits for a server that cannot measure load", async () => {
   await using screen = await render(<HostStartAdmissionSettings />);
   await expect.element(screen.getByText("macOS swap hold")).toBeVisible();
   await expect.element(screen.getByText("When host load is high")).not.toBeInTheDocument();
+});
+
+function StartingThread(props: { readonly run: string; readonly stopped?: boolean }) {
+  const hold = useRunStartHoldNow({
+    environmentId: EnvironmentId.make("environment-1"),
+    run: { runId: RunId.make(props.run), status: props.stopped ? "interrupted" : "starting" },
+    capabilities: { runStartHold: true },
+  });
+  return (
+    <section aria-label={props.run}>
+      <ThreadNow attention={null} work={hold} goal={null} />
+    </section>
+  );
+}
+
+it("names the host's hold only on the held run, until that run stops", async () => {
+  hostStart.snapshot = { ...heldLaptop, hostLoad: { ...heldLaptop.hostLoad, memoryHeld: true } };
+  const threads = (stopped: boolean) => (
+    <>
+      <StartingThread run="run:held" stopped={stopped} />
+      <StartingThread run="run:other" />
+    </>
+  );
+  await using screen = await render(threads(false));
+  const held = screen.getByRole("region", { name: "run:held" });
+  await expect.element(held).toHaveTextContent("Waiting for host memory pressure to clear");
+  await expect.element(screen.getByRole("region", { name: "run:other" })).toBeEmptyDOMElement();
+  await screen.rerender(threads(true));
+  await expect.element(held).toBeEmptyDOMElement();
 });

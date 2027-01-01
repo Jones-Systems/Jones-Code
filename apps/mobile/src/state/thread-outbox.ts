@@ -24,10 +24,10 @@ export async function enqueueThreadOutboxMessage(message: QueuedThreadMessage): 
   if (appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(message.environmentId)) {
     throw new Error((await getMessages())(msg("Could not preserve queued messages.")));
   }
-  await threadOutboxManager.enqueue({
-    ...message,
-    issuance: message.issuance ?? { state: "unissued" },
-  });
+  await threadOutboxManager.enqueue(
+    { ...message, issuance: message.issuance ?? { state: "unissued" } },
+    true,
+  );
 }
 
 export function confirmThreadOutboxMessageQueued(message: QueuedThreadMessage): Promise<boolean> {

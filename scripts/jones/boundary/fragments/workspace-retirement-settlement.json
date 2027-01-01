@@ -147,10 +147,6 @@
       "to": "apps/server/src/jones/workspaceRetirement/Duty.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/workspaceRetirement.ts"
-    },
-    {
       "from": "packages/contracts/src/orchestrationV2.ts",
       "to": "packages/contracts/src/jones/workspaceRetirement.ts"
     },
@@ -237,10 +233,6 @@
     {
       "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
       "to": "apps/server/src/jones/workspaceRetirement/CheckoutOwed.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/checkoutOwed.ts"
     },
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",

@@ -23,7 +23,7 @@ import type {
   DesktopDeviceMediaTunnel,
 } from "./jones/deviceMedia.ts";
 import { SnapShotSource } from "./chatAttachment.ts";
-import { EnvironmentId, PortSchema, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { EnvironmentId, PortSchema, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { BrowserProfileId } from "./browserProfile.ts";
 import type {
   BrowserImportResult,
@@ -278,6 +278,8 @@ export type DesktopSnapShot = typeof DesktopSnapShot.Type;
 
 export const DesktopSnapShotAnimationDestination = Schema.Struct({
   id: DesktopSnapShotId,
+  /** The thread pop-out window `viewportFrame` is in; absent for the main window. */
+  popoutName: Schema.optional(Schema.String),
   viewportFrame: Schema.Struct({
     x: Schema.Number,
     y: Schema.Number,
@@ -1178,6 +1180,34 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopThreadNotificationTarget = Schema.Struct({
+  id: Schema.String.check(Schema.isUUID(4)),
+  environmentId: EnvironmentId.check(Schema.isMaxLength(512)),
+  threadId: ThreadId.check(Schema.isMaxLength(512)),
+  sideChatParentId: Schema.NullOr(ThreadId.check(Schema.isMaxLength(512))),
+});
+export type DesktopThreadNotificationTarget = typeof DesktopThreadNotificationTarget.Type;
+
+export const DesktopThreadNotification = Schema.Struct({
+  ...DesktopThreadNotificationTarget.fields,
+  visitedAtMs: Schema.NullOr(Schema.Finite),
+  completion: Schema.Boolean,
+  tag: Schema.String.check(Schema.isPattern(/^[a-f0-9]{16}$/)),
+  title: Schema.String.check(Schema.isMaxLength(128)),
+  body: Schema.String.check(Schema.isMaxLength(1024)),
+});
+export type DesktopThreadNotification = typeof DesktopThreadNotification.Type;
+
+export type DesktopThreadNotificationEvent =
+  | { type: "activated"; target: DesktopThreadNotificationTarget }
+  | { type: "failed"; notification: DesktopThreadNotification }
+  | {
+      type: "restore";
+      notifications: ReadonlyArray<
+        Pick<DesktopThreadNotification, "id" | "tag" | "environmentId" | "threadId" | "visitedAtMs">
+      >;
+    };
+
 export interface DesktopBridge {
   getConnectionCatalogSnapshot?: () => Promise<string | null>;
   listConnectionCompatibilityHints?: () => Promise<
@@ -1218,6 +1248,14 @@ export interface DesktopBridge {
     source?: "dispatcher";
   }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
+  /** Used only on Windows, where Electron drops clicks on a web notification that timed out. */
+  threadNotifications?: {
+    /** Returns whether native delivery started. Windows can report a failure later. */
+    show: (notification: DesktopThreadNotification) => Promise<boolean>;
+    close: (id: string) => Promise<void>;
+    setReady: (ready: boolean) => Promise<void>;
+    onEvent: (listener: (event: DesktopThreadNotificationEvent) => void) => () => void;
+  };
   onSystemResume: (listener: () => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
@@ -1350,7 +1388,10 @@ export interface DesktopBridge {
     threadPopoutName?: string,
   ) => () => void;
   getWindowZoomFactor: () => number;
-  /** Whether the main window is minimized or hidden, which its page cannot see while a pop-out is open. */
+  /**
+   * Whether the main window is out of view, which its page cannot see while a pop-out is open or
+   * an agent captures a browser tab.
+   */
   onWindowHiddenStateChange: (listener: (hidden: boolean) => void) => () => void;
   getUpdateState: () => Promise<DesktopUpdateState>;
   /** `minimumVersion` is a track switch's checked release; nothing older is offered after. */

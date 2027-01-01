@@ -12,6 +12,14 @@ import "vite-plus/test/config";
 
 guardLaptopTests("vite");
 
+const compilerCheck = "src/reactCompilerCoverage.test.ts";
+const unitSetup = [
+  "./src/i18n/testing.ts",
+  "../../packages/shared/src/testing/longTempDir.ts",
+  "../../packages/shared/src/testing/providerEnv.ts",
+  "../../packages/shared/src/testing/gitEnv.ts",
+];
+
 const reactTests = [
   "src/jones/usage/AntigravityLimits.test.tsx",
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
@@ -87,6 +95,17 @@ const reactTests = [
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
+// The CI package step always sets TEST_PACKAGES, including for a full run.
+// Keep local file filters on the single Vitest command.
+const splitCompiler = process.env.TEST_PACKAGES !== undefined;
+const testCache = {
+  // Vitest reads and rewrites these caches while running otherwise unchanged tests.
+  input: [{ auto: true }, "!**/node_modules/.vite/**", "!**/node_modules/.vitest-cache/**"],
+  output: [],
+  env: ["T3_MOBILE_TEST_PLATFORM"],
+  untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
+};
+
 const babelConfigPath = NodeURL.fileURLToPath(new URL("./babel.config.js", import.meta.url));
 const babelWorkerUrl = new URL("./src/jones/testing/reactCompilerBabelWorker.mjs", import.meta.url);
 const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
@@ -253,7 +272,16 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    run: { tasks: { "tsrs:typecheck": typecheckTask(packageJson.scripts["typecheck:native"]) } },
+    run: {
+      tasks: {
+        "tsrs:typecheck": typecheckTask(packageJson.scripts["typecheck:native"]),
+        test: splitCompiler
+          ? { command: [], dependsOn: ["test:compiler", "test:runtime"] }
+          : { command: "vp test run", cache: testCache },
+        "test:runtime": { command: "vp test run --project unit --project react", cache: testCache },
+        "test:compiler": { command: "vp test run --project compiler", cache: testCache },
+      },
+    },
     resolve: {
       // gt-react-native loads react-native; its testing entry does not, and renders English with no provider.
       alias: [{ find: /^gt-react-native$/, replacement: "gt-react-native/testing" }],
@@ -268,19 +296,18 @@ export default defineConfig(({ mode }) => {
       projects: [
         {
           extends: true,
+          test: { name: "compiler", include: [compilerCheck], setupFiles: unitSetup },
+        },
+        {
+          extends: true,
           test: {
             name: "unit",
+            // Deferred draft saves must never run against the next file’s native mocks.
             pool: "forks",
-            isolate: false,
+            isolate: true,
             include: ["**/*.test.{ts,tsx,mjs}"],
-            exclude: ["**/node_modules/**", ...reactTests],
-            setupFiles: [
-              "./src/i18n/testing.ts",
-              "../../packages/shared/src/testing/longTempDir.ts",
-              "../../packages/shared/src/testing/providerEnv.ts",
-              "../../packages/shared/src/testing/gitEnv.ts",
-              "./src/jones/testing/isolateFileState.setup.mjs",
-            ],
+            exclude: ["**/node_modules/**", compilerCheck, ...reactTests],
+            setupFiles: unitSetup,
           },
         },
         {
@@ -305,7 +332,7 @@ export default defineConfig(({ mode }) => {
           test: {
             name: "react",
             pool: "forks",
-            isolate: false,
+            isolate: true,
             include: reactTests,
             // Native components mock React Native and render through react-dom in these tests.
             environment: "jsdom",
@@ -313,7 +340,6 @@ export default defineConfig(({ mode }) => {
               "./src/i18n/testing.ts",
               "../../packages/shared/src/testing/providerEnv.ts",
               "../../packages/shared/src/testing/gitEnv.ts",
-              "./src/jones/testing/isolateFileState.setup.mjs",
             ],
           },
         },

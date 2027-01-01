@@ -47,6 +47,9 @@ const HOST_RESPONSE_GRACE_MS = 1_000;
 // Carry an explicit preview_open reveal through navigation only on the in-process host.
 export const explicitReveal = Symbol("explicitReveal");
 
+// Only the in-process browser can report its resolved tab separately from page data.
+export const onEvaluationTarget = Symbol("onEvaluationTarget");
+
 export interface PreviewAutomationInvokeInput {
   readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly operation: PreviewAutomationOperation;
@@ -656,7 +659,12 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     }
     const { connection, requestId, requestContext, requestSequence } = route;
     const { timeoutMs } = requestContext;
-    input.onTargetTab?.(requestContext.tabId);
+    let targetTabId = requestContext.tabId;
+    const resolveEvaluationTarget =
+      input.operation === "evaluate" &&
+      targetTabId === undefined &&
+      connection.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID;
+    if (!resolveEvaluationTarget) input.onTargetTab?.(targetTabId);
     const removePending = SynchronizedRef.update(state, (next) => {
       if (!next.pending.has(requestId)) return next;
       const pending = new Map(next.pending);
@@ -679,6 +687,13 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             requestId,
             threadId: input.scope.thread.threadId,
             tabId: requestContext.tabId,
+            ...(resolveEvaluationTarget
+              ? {
+                  [onEvaluationTarget]: (tabId: PreviewTabId) => {
+                    targetTabId = tabId;
+                  },
+                }
+              : {}),
             tabIdExplicit: input.tabId !== undefined,
             ...(route.selected ? { tabIdSelected: true } : {}),
             agentSessionId: hostAssignmentKey(input.scope),
@@ -772,6 +787,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         }),
       }),
     );
+    if (resolveEvaluationTarget) input.onTargetTab?.(targetTabId);
     if (input.updateCurrentTab === false) return result;
     // Only a host-authored tab receipt can select or retire a tab. A page can
     // return arbitrary JSON (including { tabId: null }) through evaluate.
@@ -789,7 +805,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       "privateSignIn",
     ].includes(input.operation)
       ? readResultTabId(result)
-      : undefined;
+      : input.operation === "evaluate"
+        ? targetTabId
+        : undefined;
     const resultTabId = responseTabId === undefined ? input.tabId : responseTabId;
     if (
       requestContext.tabId !== undefined &&

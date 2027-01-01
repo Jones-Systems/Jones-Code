@@ -11,7 +11,8 @@ import {
   type PersonalWorkstreamsTransport,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { act, fakeTimers, render } from "../../../test/render";
+import { act, fakeTimers } from "../../../test/render";
+import { renderPainted as render } from "./renderPainted.test-support";
 import { WorkstreamSidebarSection } from "../../components/workstreams/WorkstreamSidebarSection";
 import { ToastProvider, toastManager } from "../../components/ui/toast";
 import { SidebarAppearanceOverride } from "../sidebarAppearance/SidebarAppearanceContext";
@@ -1109,12 +1110,12 @@ describe("Workstream options and header ordering", () => {
 
   it("scrolls upward and finds an offscreen Workstream beneath a stationary drag", async () => {
     using setup = fixture();
-    using _timers = fakeTimers();
     const viewport = document.createElement("div");
     viewport.dataset.slot = "scroll-area-viewport";
     viewport.style.cssText =
       "position:fixed;top:60px;left:8px;width:360px;height:220px;overflow:auto";
     await using _screen = await render(setup.ui, { container: viewport });
+    using _timers = fakeTimers();
     const bounds = viewport.getBoundingClientRect();
     const x = bounds.left + bounds.width / 2;
     const y = bounds.top + 28;
@@ -1147,12 +1148,12 @@ describe("Workstream options and header ordering", () => {
 
   it("keeps scrolling when the drag goes above the list and stops beside it or on release", async () => {
     using setup = fixture();
-    using _timers = fakeTimers();
     const viewport = document.createElement("div");
     viewport.dataset.slot = "scroll-area-viewport";
     viewport.style.cssText =
       "position:fixed;top:60px;left:8px;width:360px;height:220px;overflow:auto";
     await using _screen = await render(setup.ui, { container: viewport });
+    using _timers = fakeTimers();
     const spacer = document.createElement("div");
     spacer.style.height = "20000px";
     viewport.append(spacer);

@@ -72,7 +72,7 @@ export function agentDeviceQuickStart(
     `  ${executable} open <bundle-or-package-id> <deep-link-url>`,
     `  ${executable} alert accept`,
     `  ${executable} settings appearance dark`,
-    `  ${executable} record start --scope device /tmp/run.mp4  # then record stop`,
+    `  ${executable} record start --scope device run.mp4  # then record stop run.mp4 from the same folder, which also receives a telemetry JSON file`,
     `  ${executable} install <app> <path-to-.app-or-.apk>`,
     `Run ${executable} help <command> for flags and ${executable} help workflow for guides.`,
     "Use the typed tools and the bound command for device interaction so the user can watch. simctl, idb, adb and ssh are available for builds, installs, code sync, Metro, port forwards, logs, test runners and operations the device tools cannot do.",
@@ -344,9 +344,12 @@ const handlers = {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
       const known = yield* devices.state;
+      const knownHostId = yield* resolveHostId(known.hosts, input.hostId).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       // open checks the device itself; list only to find it, as listing waits on every host.
       const listed = known.devices.some(
-        (device) => device.id === input.deviceId && device.hostId === input.hostId,
+        (device) => device.id === input.deviceId && device.hostId === knownHostId,
       );
       const state = listed ? known : yield* devices.list;
       if (state.hostStatus === "disabled") {

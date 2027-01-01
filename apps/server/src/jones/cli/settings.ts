@@ -6,7 +6,7 @@ import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import { projectLocationFlags } from "../../cli/config.ts";
-import { withThreadTools } from "../../cli/thread.ts";
+import { reportThreadErrors, ThreadUsageError, withThreadTools } from "../../cli/thread.ts";
 import { AgentSettingsEntries } from "../settings/AgentSettingsProtocol.ts";
 
 const isPatch = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
@@ -17,15 +17,6 @@ const common = {
   environmentId: Flag.String("environment-id").pipe(Flag.optional),
   projectId: Flag.String("project").pipe(Flag.optional),
 };
-
-class SettingsCliInputError extends Schema.TaggedError<SettingsCliInputError>()(
-  "SettingsCliInputError",
-  {},
-) {
-  override get message() {
-    return "Supply a key and value, or use --patch with a JSON object.";
-  }
-}
 
 function parseValue(input: string): unknown {
   try {
@@ -61,7 +52,7 @@ function callSettings(
           Console.log(flags.json ? JSON.stringify(result) : JSON.stringify(result, null, 2)),
         ),
       ),
-  );
+  ).pipe(reportThreadErrors);
 }
 
 const keys = Argument.String("key").pipe(Argument.atLeast(1));
@@ -92,7 +83,9 @@ const set = Command.make("set", {
         return yield* callSettings(flags, "t3_settings_update", {
           set: { [key]: parseValue(value) },
         });
-      return yield* new SettingsCliInputError();
+      return yield* new ThreadUsageError({
+        detail: "Supply a key and value, or use --patch with a JSON object.",
+      }).pipe(reportThreadErrors);
     }),
   ),
 );

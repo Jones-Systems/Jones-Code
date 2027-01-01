@@ -15,6 +15,39 @@ export const remoteId = EnvironmentId.make("superwhisper-remote");
 export const providerId = ProviderInstanceId.make("codex");
 export const createdAt = "2026-12-06T15:00:00.000Z";
 
+export function screenshotFixture(id: string) {
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQkAAAAASUVORK5CYII=";
+  const file = new File(
+    [Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0))],
+    "screenshot.png",
+    {
+      type: "image/png",
+    },
+  );
+  return {
+    type: "image" as const,
+    id,
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    file,
+    previewUrl: `data:image/png;base64,${png}`,
+  };
+}
+
+export function fileFixture(id: string) {
+  const file = new File(["Notes from the fixture"], "notes.txt", { type: "text/plain" });
+  return {
+    type: "file" as const,
+    id,
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    file,
+  };
+}
+
 export function projectFixture(environmentId = localId, name = "fixture"): EnvironmentProject {
   return {
     environmentId,

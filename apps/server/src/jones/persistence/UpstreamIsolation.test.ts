@@ -504,8 +504,11 @@ it.effect(
         [217, "ThreadChecklistDetails"],
         [218, "UnofferedClaudePrompts"],
         [219, "BulletproofTimers"],
-        [220, "CodexGoalRestarts"],
-        [221, "MessageAccountChoices"],
+        [221, "SidebarProfileIcons"],
+        [222, "AnswerRecovery"],
+        [223, "RefusedStarts"],
+        [224, "CodexGoalRestarts"],
+        [225, "MessageAccountChoices"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

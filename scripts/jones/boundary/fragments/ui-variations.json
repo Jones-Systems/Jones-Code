@@ -35,10 +35,6 @@
       "to": "apps/desktop/src/jones/uiVariations/selection.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/uiVariations.ts"
-    },
-    {
       "from": "packages/contracts/src/ipc.ts",
       "to": "packages/contracts/src/jones/uiVariations.ts"
     },
