@@ -44,6 +44,12 @@ export const supportsEnhancedThreadChecklists = (
   supportsThreadChecklists(environment) &&
   environment?.capabilities?.supportsEnhancedThreadChecklists === true;
 
+export const supportsThreadChecklistSubtasks = (
+  environment: Pick<ExecutionEnvironmentDescriptor, "capabilities"> | null | undefined,
+): boolean =>
+  supportsEnhancedThreadChecklists(environment) &&
+  environment?.capabilities?.supportsThreadChecklistSubtasks === true;
+
 const unavailable = () => new ThreadChecklistError({ code: "storage_unavailable" });
 
 const validateChecklistSession =
@@ -56,12 +62,34 @@ const validateChecklistSession =
     );
 
 const validateSession = validateChecklistSession(supportsThreadChecklists);
+const validateSubtaskSession = validateChecklistSession(supportsThreadChecklistSubtasks);
 const validateEnhancedSession = validateChecklistSession(supportsEnhancedThreadChecklists);
 
 // A reconnect can replace the server between opening an editor and saving.
 // Do not let an older decoder silently discard a details-only edit.
 const requiresEnhanced = (item: Pick<ThreadChecklistItemDraft, "status" | "details">) =>
   item.status === "needs_you" || item.details !== undefined;
+
+const validateItems = (
+  items: readonly Pick<ThreadChecklistItemDraft, "parentId" | "status" | "details">[],
+) =>
+  items.some((item) => item.parentId !== undefined)
+    ? validateSubtaskSession
+    : items.some(requiresEnhanced)
+      ? validateEnhancedSession
+      : validateSession;
+
+export function indexChecklistSubtasks(items: readonly ThreadChecklistItem[]) {
+  const children = new Map<string, ThreadChecklistItem[]>();
+  const byId = new Map(items.map((item) => [item.id, item]));
+  for (const item of items) {
+    if (item.parentId == null) continue;
+    const siblings = children.get(item.parentId) ?? [];
+    siblings.push(item);
+    children.set(item.parentId, siblings);
+  }
+  return { children, byId };
+}
 
 export type ThreadChecklistFilter = "all" | ThreadChecklistItemStatus;
 
@@ -167,7 +195,10 @@ export function moveThreadChecklistItem<T extends ThreadChecklistItem>(
   if (groupIndex === -1) return null;
   const group = groups[groupIndex]!;
   const item = group.items.find((entry) => entry.id === itemId)!;
-  const lane = group.items.filter((entry) => isDone(entry) === isDone(item));
+  const lane = group.items.filter(
+    (entry) =>
+      (entry.parentId ?? null) === (item.parentId ?? null) && isDone(entry) === isDone(item),
+  );
   const laneTarget = lane.findIndex((entry) => entry.id === itemId) + direction;
 
   if (laneTarget >= 0 && laneTarget < lane.length) {
@@ -175,20 +206,26 @@ export function moveThreadChecklistItem<T extends ThreadChecklistItem>(
     const to = group.items.indexOf(lane[laneTarget]!);
     group.items[from] = group.items[to]!;
     group.items[to] = item;
-    return groups.flatMap((entry) => entry.items);
+    return settleThreadChecklistOrder(groups.flatMap((entry) => entry.items));
   }
 
+  if (item.parentId != null) return null;
   const neighbour = groups[groupIndex + direction];
   if (neighbour === undefined) return null;
   group.items = group.items.filter((entry) => entry.id !== itemId);
   const moved = { ...item, section: neighbour.section };
-  const unfinished = neighbour.items.filter((entry) => !isDone(entry));
-  const done = neighbour.items.filter(isDone);
+  const roots = neighbour.items.filter((entry) => entry.parentId == null);
+  const unfinished = roots.filter((entry) => !isDone(entry));
+  const done = roots.filter(isDone);
   const targetLane = isDone(item) ? done : unfinished;
   if (direction === 1) targetLane.unshift(moved);
   else targetLane.push(moved);
-  neighbour.items = [...unfinished, ...done];
-  return groups.flatMap((entry) => entry.items);
+  neighbour.items = [
+    ...unfinished,
+    ...done,
+    ...neighbour.items.filter((entry) => entry.parentId != null),
+  ];
+  return settleThreadChecklistOrder(groups.flatMap((entry) => entry.items));
 }
 
 /**
@@ -203,8 +240,15 @@ export function planThreadChecklistDrop<T extends ThreadChecklistItem>(
   if (activeId === overId) return null;
   const visual = threadChecklistVisualOrder(items);
   const from = visual.findIndex((entry) => entry.id === activeId);
-  const to = visual.findIndex((entry) => entry.id === overId);
-  if (from === -1 || to === -1) return null;
+  const target = visual.find((entry) => entry.id === overId);
+  if (from === -1 || !target) return null;
+  const parentId = visual[from]!.parentId;
+  if (parentId != null && parentId !== target.parentId) return null;
+  const to =
+    parentId == null && target.parentId != null
+      ? visual.findIndex((entry) => entry.id === target.parentId)
+      : visual.indexOf(target);
+  if (to === -1 || from === to) return null;
   const moved = [...visual];
   const [active] = moved.splice(from, 1);
   moved.splice(to, 0, { ...active!, section: visual[to]!.section });
@@ -317,7 +361,7 @@ export function makeThreadChecklistAddItem() {
     const checklist = yield* requestGuarded(
       THREAD_CHECKLIST_RPC_METHODS.addItem,
       { ...input, id },
-      { validateSession: requiresEnhanced(input) ? validateEnhancedSession : validateSession },
+      { validateSession: validateItems([input]) },
     ).pipe(
       Effect.catchTags({
         ThreadChecklistError: (error) =>
@@ -331,7 +375,10 @@ export function makeThreadChecklistAddItem() {
 
 /** Removes an item. One that is already gone, by a second press or a lost reply, counts as removed. */
 export const removeThreadChecklistItem = (input: ThreadChecklistRemoveItemInput) =>
-  requestGuarded(THREAD_CHECKLIST_RPC_METHODS.removeItem, input, { validateSession }).pipe(
+  requestGuarded(THREAD_CHECKLIST_RPC_METHODS.removeItem, input, {
+    validateSession:
+      input.expectedSubtaskIds !== undefined ? validateSubtaskSession : validateSession,
+  }).pipe(
     Effect.catchTags({
       ThreadChecklistError: (error) =>
         error.code === "item_not_found" ? currentThreadChecklist(input, error) : error,
@@ -358,9 +405,7 @@ export function createThreadChecklistAtoms<R, E>(
       tag: THREAD_CHECKLIST_RPC_METHODS.create,
       execute: (input) =>
         requestGuarded(THREAD_CHECKLIST_RPC_METHODS.create, input, {
-          validateSession: input.items?.some(requiresEnhanced)
-            ? validateEnhancedSession
-            : validateSession,
+          validateSession: validateItems(input.items ?? []),
         }),
     }),
     addItem: createEnvironmentRpcCommand(runtime, {
@@ -373,7 +418,7 @@ export function createThreadChecklistAtoms<R, E>(
       tag: THREAD_CHECKLIST_RPC_METHODS.updateItem,
       execute: (input) =>
         requestGuarded(THREAD_CHECKLIST_RPC_METHODS.updateItem, input, {
-          validateSession: requiresEnhanced(input) ? validateEnhancedSession : validateSession,
+          validateSession: validateItems([input]),
         }),
     }),
     removeItem: createEnvironmentRpcCommand(runtime, {

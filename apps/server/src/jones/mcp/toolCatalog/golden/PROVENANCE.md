@@ -24,9 +24,13 @@ one tool, sorted by name:
 ## Provenance
 
 Regenerated in write mode on 2027-01-01 EST while merging `main` at
-`7f357eb71b` into browser action receipts at `1ba6dea1e7`. The catalog contains
+`52dbdbd3fc` into browser action receipts at `279100266a`. The catalog contains
 203 tools. Only the optional `actionId` on `preview_status`, `preview_act`,
 `preview_navigate`, `preview_dialog` and `preview_evaluate` differs from `main`.
+
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`bc96fe2c3d` into checklist subtasks. Only `t3_thread_checklist_update`
+changes, adding nullable `parentId` to items and updates.
 
 Regenerated in write mode on 2026-12-31 EST while merging T3 `5a1954c53dde`
 into Jones `4ff1fa7d8e9d`. All 203 tools keep their visibility. Optional inputs

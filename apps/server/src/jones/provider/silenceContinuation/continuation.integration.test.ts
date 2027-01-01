@@ -296,10 +296,10 @@ it.effect("transient start refusal at enqueue does not discard the durable conti
     name: "silence-transient-refusal",
     deferEffectsAfter: pending,
     startRefusalProbeLayer: Layer.succeed(StartRefusalProbe.Probe, {
-      open: () =>
+      check: () =>
         Effect.sync(() => {
           if (!open) refused++;
-          return open;
+          return open ? "open" : "closed";
         }),
     }),
   })(
@@ -350,10 +350,10 @@ it.effect("a refusal that still applies at dispatch blocks continuation", () => 
   return Story.make({
     name: "silence-dispatch-refusal",
     startRefusalProbeLayer: Layer.succeed(StartRefusalProbe.Probe, {
-      open: () =>
+      check: () =>
         Effect.sync(() => {
           checked = true;
-          return false;
+          return "closed";
         }),
     }),
   })(

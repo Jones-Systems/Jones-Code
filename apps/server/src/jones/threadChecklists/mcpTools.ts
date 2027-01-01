@@ -44,6 +44,7 @@ const ThreadChecklistMcpItemUpdate = Schema.Struct({
   checked: Schema.optionalKey(Schema.Boolean),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  parentId: Schema.optionalKey(Schema.NullOr(ThreadChecklistItemId)),
   details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 
@@ -83,7 +84,7 @@ const ThreadChecklistMcpUpdateInput = Schema.Struct({
 
 const readTool = Tool.make("t3_thread_checklist_read", {
   description:
-    "Read a persistent checklist and the thread’s checklist index. Defaults to the current thread and primary list. Outside callers must pass local threadId. Select by checklistId. Returns items (open, needs_you, waiting, blocked, done), sections, notes, details, revision and progress, or null if absent. showInChat displays a live card.",
+    "Read a persistent checklist and the thread’s checklist index. Defaults to the current thread and primary list. Outside callers must pass local threadId. Select by checklistId. Returns items (open, needs_you, waiting, blocked, done), parentId for subtasks, sections, notes, details, revision and progress, or null if absent. showInChat displays a live card.",
   parameters: ThreadChecklistMcpReadInput,
   success: ThreadChecklistToolResult,
   failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),
@@ -97,7 +98,7 @@ const readTool = Tool.make("t3_thread_checklist_read", {
 
 const updateTool = Tool.make("t3_thread_checklist_update", {
   description:
-    "Manage a persistent checklist on the current or specified local thread (outside callers must pass threadId). checklistId defaults to primary. set replaces items. Keep preserveExistingState true (default) and omit status/checked to preserve checkoffs. add_items appends. set_title renames. These three create missing lists. update_items patches by itemId. Use needs_you for owner input, waiting for async work, blocked for a snag. Keep note short. details accepts 4000 characters or null to clear. Start bullets with a dash and space. remove_items takes itemIds. reorder takes order or itemIds. Done items sort last in their section. create_checklist requires title, optionally checklistId and items. clear deletes that list. showInChat displays a live card synced with the panel.",
+    "Manage a persistent checklist on the current or specified local thread (outside callers must pass threadId). checklistId defaults to primary. set replaces items. Keep preserveExistingState true (default) and omit status/checked to preserve checkoffs. add_items appends. set_title renames. These three create missing lists. update_items patches by itemId. Use needs_you for owner input, waiting for async work, blocked for a snag. Keep note short. details accepts 4000 characters or null to clear. Start bullets with a dash and space. Set parentId on items or updates to nest under a top-level item in this list, null to detach. Subtasks inherit section, not status. Omit parentId to preserve nesting. remove_items cascades and returns removedItemIds. reorder takes order or itemIds. Done sorts last among siblings. create_checklist requires title, optionally checklistId and items. clear deletes that list. showInChat displays a live card synced with the panel.",
   parameters: ThreadChecklistMcpUpdateInput,
   success: ThreadChecklistToolResult,
   failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),
@@ -274,6 +275,7 @@ const normalizeDraftItems = (
       ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
       ...(draft.section !== undefined ? { section: draft.section } : {}),
       ...(draft.note !== undefined ? { note: draft.note } : {}),
+      ...(draft.parentId !== undefined ? { parentId: draft.parentId } : {}),
       ...(draft.details !== undefined ? { details: draft.details } : {}),
     })),
   );
@@ -369,6 +371,7 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
                 ...(status !== undefined ? { status } : {}),
                 ...(patch.section !== undefined ? { section: patch.section } : {}),
                 ...(patch.note !== undefined ? { note: patch.note } : {}),
+                ...(patch.parentId !== undefined ? { parentId: patch.parentId } : {}),
                 ...(patch.details !== undefined ? { details: patch.details } : {}),
               })),
             );
@@ -383,10 +386,10 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
                 "Action 'remove_items' requires a non-empty 'itemIds' array.",
               );
             }
-            const checklist = yield* service
+            const { checklist, removedItemIds } = yield* service
               .removeItems({ threadId, ...target, itemIds: input.itemIds })
               .pipe(mapError(input.itemIds));
-            return yield* result(checklist);
+            return { ...(yield* result(checklist)), removedItemIds };
           }
           case "reorder": {
             const order = input.order ?? input.itemIds?.map((itemId) => ({ itemId })) ?? undefined;

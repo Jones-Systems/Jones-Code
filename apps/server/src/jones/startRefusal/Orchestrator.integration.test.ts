@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
@@ -61,6 +62,7 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadDispatch from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Store from "./Store.ts";
+import { makeDatabaseFile, makeSqlFault } from "../testing/SqlFaults.testkit.ts";
 import { ScopedTaskStop } from "../remoteDelegation/StopScope.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import * as Layer from "effect/Layer";
@@ -1586,7 +1588,7 @@ it.effect(
 );
 
 it.effect.each(["held", "armed"] as const)(
-  "a reconstructed orchestrator never releases persisted %s work",
+  "a reconstructed orchestrator releases only armed persisted work (%s)",
   (state) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1599,10 +1601,14 @@ it.effect.each(["held", "armed"] as const)(
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const offers = yield* Fixture.Offers;
+        if (state === "armed") yield* Queue.take(offers.offered);
         yield* orchestrator.recoverDelegatedTasks;
         yield* orchestrator.recoverDelegatedTasks;
-        assert.lengthOf(offers.requests, 0);
-        assert.equal((yield* sql`SELECT state FROM jones_start_refusal_holds`)[0]!.state, state);
+        assert.equal(
+          (yield* sql`SELECT state FROM jones_start_refusal_holds`)[0]!.state,
+          state === "armed" ? "consumed" : "held",
+        );
+        if (state === "held") assert.lengthOf(offers.requests, 0);
         const projection = yield* orchestrator.getThreadProjection(retained.threadId);
         assert.isNotNull(
           projection.runs.find((run) => run.id === retained.parentRunId)!.delegatedCompletion!
@@ -1910,4 +1916,86 @@ it.effect.each(["stop", "missing-claimed-member"] as const)(
         assert.lengthOf((yield* Fixture.Offers).requests, 0);
       }).pipe(Effect.provide(Fixture.runtimeOn(sql, true)));
     }).pipe(Effect.provide(Fixture.database)),
+);
+
+const childHolds = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql<{ readonly state: string }>`SELECT state FROM jones_start_refusal_holds`;
+});
+
+it.live("an unreadable gate keeps a refused child result armed and then releases it once", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const fault = yield* makeSqlFault(Fixture.isGateRead);
+    const { control, layer } = yield* Fixture.makeControl;
+    yield* Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      yield* f.refuse;
+      const offers = yield* Fixture.Offers;
+      yield* Queue.clear(offers.offered);
+      const before = offers.requests.length;
+      control.held = false;
+      fault.state.remaining = 2;
+      // The only accepted start. No later one can release the result.
+      yield* f.witness("only");
+      yield* Queue.take(offers.offered).pipe(Effect.timeout("12 seconds"));
+      assert.equal(fault.state.remaining, 0);
+      assert.deepEqual(yield* childHolds, [{ state: "consumed" }]);
+      assert.equal(offers.requests.length, before + 1);
+    }).pipe(
+      Effect.provide(Fixture.runtimeWithGates(database(), layer).pipe(Layer.provide(fault.layer))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a control hold found after a failed read still returns the child result to held", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const fault = yield* makeSqlFault(Fixture.isGateRead);
+    const { control, layer } = yield* Fixture.makeControl;
+    yield* Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      yield* f.refuse;
+      const offers = yield* Fixture.Offers;
+      yield* Queue.clear(offers.offered);
+      const before = offers.requests.length;
+      yield* Queue.clear(control.refused);
+      fault.state.remaining = 1;
+      const first = yield* f.witness("closed");
+      yield* Queue.take(fault.state.failed);
+      yield* Queue.take(control.refused).pipe(Effect.timeout("12 seconds"));
+      yield* (yield* ThreadDispatch.ThreadCommandExecutor).withLock(f.threadId, Effect.void);
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`SELECT state, created_sequence FROM jones_start_refusal_holds`, [
+        { state: "held", created_sequence: first.sequence },
+      ]);
+      assert.equal(offers.requests.length, before);
+      // A later start can still release it once the control hold clears.
+      control.held = false;
+      yield* f.witness("open");
+      yield* Queue.take(offers.offered).pipe(Effect.timeout("12 seconds"));
+    }).pipe(
+      Effect.provide(Fixture.runtimeWithGates(database(), layer).pipe(Layer.provide(fault.layer))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a child result armed just before a crash is released by the next server", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const { control, layer } = yield* Fixture.makeControl;
+    yield* Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      yield* f.refuse;
+      yield* f.witness("before-crash");
+      assert.deepEqual(yield* childHolds, [{ state: "armed" }]);
+    }).pipe(Effect.provide(Fixture.runtimeCrashingBeforeRelease(database(), layer)));
+    control.held = false;
+    yield* Effect.gen(function* () {
+      const offers = yield* Fixture.Offers;
+      yield* Queue.take(offers.offered).pipe(Effect.timeout("12 seconds"));
+      assert.lengthOf(offers.requests, 1);
+      assert.deepEqual(yield* childHolds, [{ state: "consumed" }]);
+    }).pipe(Effect.provide(Fixture.runtimeWithGates(database(), layer)));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
