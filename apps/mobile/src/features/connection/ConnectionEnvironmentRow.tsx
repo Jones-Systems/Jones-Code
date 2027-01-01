@@ -114,11 +114,9 @@ export function ConnectionEnvironmentRow(props: {
     );
   };
 
-  const toggleLabel = props.opensDetails
-    ? gt`Manage ${{ environment: props.environment.environmentLabel }}`
-    : props.expanded
-      ? gt`Collapse details for ${{ environment: props.environment.environmentLabel }}`
-      : gt`Expand details for ${{ environment: props.environment.environmentLabel }}`;
+  const toggleLabel = props.expanded
+    ? gt`Collapse details for ${{ environment: props.environment.environmentLabel }}`
+    : gt`Expand details for ${{ environment: props.environment.environmentLabel }}`;
 
   return (
     <View className="bg-grouped-card">
@@ -219,7 +217,6 @@ export function ConnectionEnvironmentRow(props: {
           </Pressable>
         ) : null}
 
-        {props.opensDetails ? <View className="h-6 w-px bg-icon-muted opacity-60" /> : null}
         <ThemedSwitch
           accessibilityLabel={gt`Enable ${{ environment: props.environment.environmentLabel }}`}
           style={{ alignSelf: "center" }}

@@ -25,7 +25,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { GlassSurface } from "../../ui/GlassSurface.tsx";
-import { MenuOverlay } from "../../ui/MenuButton.tsx";
+import { MenuOverlay, type MenuItem } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
@@ -150,7 +150,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
   };
 
   const host = stateData?.hosts.find((candidate) => candidate.id === preview?.session.hostId);
-  const menuItems = [
+  const menuItems: ReadonlyArray<MenuItem> = [
     ...(previews.length > 1
       ? previews.map((device) => ({
           id: `device:${device.key}`,
@@ -168,7 +168,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
       .map((candidate) => ({
         id: `retry:${candidate.id}`,
         title: m(msg`Retry ${{ host: candidate.label }}`),
-        icon: "arrow.clockwise",
+        systemImage: "arrow.clockwise",
         group: "",
         on: false,
       })) ?? []),
@@ -177,7 +177,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
           {
             id: "check-device-tools",
             title: m(msg("Check device tool versions")),
-            icon: "arrow.clockwise",
+            systemImage: "arrow.clockwise",
             group: "",
             on: false,
           },
@@ -186,14 +186,14 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
     {
       id: "device-tools",
       title: m(msg("Device tool versions")),
-      icon: "info.circle",
+      systemImage: "info.circle",
       group: "",
       on: false,
     },
     {
       id: "reload",
       title: m(msg("Reload stream")),
-      icon: "arrow.clockwise",
+      systemImage: "arrow.clockwise",
       group: "",
       on: false,
       disabled: !preview || shuttingDown,
@@ -203,7 +203,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
           {
             id: "back",
             title: m(msg({ context: "Android back button" })`Back`),
-            icon: "arrow.left",
+            systemImage: "arrow.left",
             group: "",
             on: false,
             disabled: !inputConnected,
@@ -215,7 +215,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
           {
             id: appTarget.key,
             title: m(msg("Open app")),
-            icon: "square.grid.2x2",
+            systemImage: "square.grid.2x2",
             group: "",
             on: false,
             disabled: !activeAppKey || appProgress !== null,
@@ -226,7 +226,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
     {
       id: "app-switcher",
       title: m(msg("App switcher")),
-      icon: "square.on.square",
+      systemImage: "square.on.square",
       group: "",
       on: false,
       disabled: !inputConnected,
@@ -236,7 +236,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
           {
             id: "rotate",
             title: m(msg("Rotate device")),
-            icon: "arrow.clockwise",
+            systemImage: "arrow.clockwise",
             group: "",
             on: false,
             disabled: !inputConnected,
@@ -246,7 +246,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
     {
       id: "shutdown",
       title: shuttingDown ? m(msg("Shutting down…")) : m(msg("Shut down device")),
-      icon: "power",
+      systemImage: "power",
       group: "",
       on: false,
       destructive: true,

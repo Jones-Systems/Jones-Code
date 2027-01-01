@@ -1,3 +1,8 @@
+import { Alert } from "react-native";
+import { createJonesUpdateAtoms } from "@t3tools/client-runtime/jones/updates";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { uuidv4 } from "../../lib/uuid";
+import { mobileJonesJournal } from "./actionJournal";
 import { jonesBuildLabels, type JonesBuildRef } from "@t3tools/shared/jones/buildTime";
 import { JonesBuildVersion } from "./JonesBuildVersion";
 import {
@@ -17,7 +22,7 @@ import {
   JonesOperationReadResult,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import {
   useContext,
   useEffect,
@@ -34,15 +39,14 @@ import {
 } from "@t3tools/client-runtime/jones/updates/target-status";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
-import {
-  createMobileJonesActions,
-  jonesUpdates,
-  mobileJonesObservation,
-  mobileJonesUpdateSession,
-} from "./jonesUpdates";
+import { createMobileJonesRuntime, mobileJonesObservation } from "./jonesUpdates";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../../features/settings/components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+
+export const jonesUpdates = createJonesUpdateAtoms(connectionAtomRuntime);
+const { session: mobileJonesUpdateSession, actions: createMobileJonesActions } =
+  createMobileJonesRuntime(mobileJonesJournal, { uuidv4, alert: Alert.alert });
 
 const decodeOperationReceipt = Schema.decodeUnknownSync(JonesOperationReceipt);
 const decodeRecoveryPreflight = Schema.decodeUnknownSync(JonesRecoveryPreflight);
@@ -56,6 +60,7 @@ export function JonesUpdateControls({
   readonly allowed: boolean;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const observed = useAtomValue(jonesUpdates.observation(environmentId));
   const registry = useContext(RegistryContext);
   const action = useAtomCommand(jonesUpdates.action, { reportFailure: false, reportDefect: false });
@@ -130,9 +135,10 @@ export function JonesUpdateControls({
   const observation = mobileJonesObservation(observed, saved);
   const state = observation.state;
   const check = jonesCheckOutcome(state);
-  const presentation = state === null ? undefined : jonesUpdatePresentation(state);
+  const presentation = state === null ? undefined : jonesUpdatePresentation(state, resolve);
   const status = jonesTargetStatus(observation, {
     canOperate: allowed && state?.environmentId === environmentId,
+    resolve,
     targetSource: state?.provenance?.sourceSha,
     capability: observation.freshness === "fresh" ? (state?.capability ?? null) : null,
   });

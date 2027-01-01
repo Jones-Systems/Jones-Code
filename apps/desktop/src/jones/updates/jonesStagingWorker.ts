@@ -3,14 +3,13 @@
 // and payload removal never block Electron's main process.
 import * as NodeOS from "node:os";
 
-import { JonesActionsError } from "@t3tools/shared/jones/jonesActions";
-
 import { stageJonesMacApp } from "./jonesMacStaging.ts";
 import { runJonesStagingJob, type JonesStagingJob } from "./stagingJobs.ts";
 import {
   JONES_STAGING_WORKER_PROTOCOL,
   type JonesStagingWorkerMessage,
   JonesStagingStopped,
+  stagingWorkerFailure,
 } from "./stagingWorkerProtocol.ts";
 
 const send = (message: JonesStagingWorkerMessage) =>
@@ -29,6 +28,7 @@ try {
 
 let finished = false;
 let admitted = false;
+let artifactReady = false;
 // The parent signals the whole group: children stop, the job's own cleanup runs, then exit.
 process.on("SIGTERM", () => {
   setTimeout(() => process.exit(143), 10_000).unref();
@@ -51,7 +51,23 @@ process.once("message", (raw: unknown) => {
       !/^[a-f0-9-]{36}$/.test(jobId)
     )
       throw new Error("Unknown staging worker request.");
+    let sendingProgress = false;
     const value = await runJonesStagingJob(job.job, {
+      onArtifactReady: () => {
+        artifactReady = true;
+      },
+      onDownloadProgress: (progress) => {
+        if (sendingProgress && progress !== undefined) return;
+        sendingProgress = true;
+        void send({ type: "download-progress", jobId, progress: progress ?? null }).then(
+          () => {
+            sendingProgress = false;
+          },
+          () => {
+            sendingProgress = false;
+          },
+        );
+      },
       // The parent forks this worker as the leader of a separate process group.
       stageApp: (artifact, root, platform, admit) =>
         stageJonesMacApp(artifact, root, platform, admit, {
@@ -80,17 +96,7 @@ process.once("message", (raw: unknown) => {
       send({
         type: "error",
         jobId,
-        error: {
-          name: cause instanceof Error ? cause.name : "Error",
-          message: cause instanceof Error ? cause.message : "Staging failed.",
-          ...(cause instanceof JonesActionsError ? { reason: cause.reason } : {}),
-          ...(typeof cause === "object" &&
-          cause !== null &&
-          "code" in cause &&
-          typeof cause.code === "string"
-            ? { code: cause.code }
-            : {}),
-        },
+        error: stagingWorkerFailure(cause, artifactReady),
       }),
     )
     .finally(() => {

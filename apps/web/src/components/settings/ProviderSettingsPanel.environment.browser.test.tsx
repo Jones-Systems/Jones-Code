@@ -3,7 +3,11 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderAuthState } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_UNIFIED_SETTINGS,
+  type UnifiedSettings,
+} from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import type { ReactNode } from "react";
@@ -80,7 +84,10 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     })[command.label ?? ""] ?? vi.fn()) as never,
 }));
 vi.mock(import("~/localApi"), async (original) => {
-  const api = { dialogs: { confirm: state.confirm } };
+  const api = {
+    dialogs: { confirm: state.confirm },
+    persistence: { getClientSettings: async () => DEFAULT_CLIENT_SETTINGS },
+  };
   return {
     ...(await original()),
     readLocalApi: (() => api) as never,
@@ -164,6 +171,7 @@ vi.mock(import("./UsageProviderSettings"), async (original) => ({
 vi.mock(import("../ProviderUpdatesAction"), async (original) => ({
   ...(await original()),
   ProviderUpdatesAction: (() => null) as never,
+  UncheckedProvidersNote: (() => null) as never,
 }));
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -203,12 +211,15 @@ const setProviders = (providers: ReadonlyArray<ServerProvider>) =>
   act(async () => appAtomRegistry.set(state.providers, providers));
 
 function panel(options?: {
+  readonly narrow?: boolean;
   readonly readOnly?: boolean;
   readonly openInstanceId?: ProviderInstanceId;
 }) {
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
-      <div className="@container/providers">
+      <div
+        className={options?.narrow ? "@container/providers max-w-[24rem]" : "@container/providers"}
+      >
         <EnvironmentProviderSettings
           environmentId={environmentId}
           environmentLabel="Remote device"
@@ -245,6 +256,41 @@ async function setup() {
 }
 
 describe("EnvironmentProviderSettings routing", () => {
+  it("scrolls long provider lists inside a narrow pane", async () => {
+    await setup();
+    const accounts = Array.from({ length: 16 }, (_, index) => ({
+      ...provider(),
+      instanceId: ProviderInstanceId.make(`codex_account_${index + 1}`),
+      displayName: `Account ${String(index + 1).padStart(2, "0")}`,
+    }));
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: Object.fromEntries(
+        accounts.map(({ instanceId, driver, displayName }) => [
+          instanceId,
+          { driver, displayName, enabled: true },
+        ]),
+      ),
+    };
+    await setProviders(accounts);
+    await using _screen = await render(panel({ narrow: true }));
+
+    const navigation = page.getByRole("navigation", { name: "Providers" });
+    await expect.element(navigation).toBeVisible();
+    const viewport = navigation
+      .element()
+      .closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    expect(viewport).not.toBeNull();
+    expect(viewport!.scrollHeight).toBeGreaterThan(viewport!.clientHeight);
+    viewport!.scrollTop = viewport!.scrollHeight;
+    expect(viewport!.scrollTop).toBeGreaterThan(0);
+
+    await userEvent.click(
+      navigation.getByRole("button", { name: "Select Account 16", exact: true }),
+    );
+    expect(state.openInstance).toHaveBeenCalledWith(accounts.at(-1)!.instanceId);
+  });
+
   it("warns that the environment's settings file cannot be used, and stops when it can", async () => {
     await setup();
     const config = (issues: ReadonlyArray<{ kind: string; message: string }>) => ({
@@ -378,7 +424,7 @@ describe("EnvironmentProviderSettings routing", () => {
     expect(rows.elements()).toHaveLength(1);
   });
 
-  it("lets a signed-out managed Codex account switch to the existing CLI", async () => {
+  it("switches a ChatGPT connection to the Codex CLI in the folder it already uses", async () => {
     await setup();
     const codex = ProviderDriverKind.make("codex");
     state.settings = {
@@ -405,12 +451,15 @@ describe("EnvironmentProviderSettings routing", () => {
         ...provider(),
         auth: { status: "unauthenticated" },
         setup: { canAuthenticate: true, canInstall: true },
+        runtimePaths: { homePath: "/home/me/.codex", shadowHomePath: null },
       },
     ]);
     await using _screen = await render(panel({ openInstanceId: codexId }));
     await expect.element(page.getByRole("button", { name: "Reconnect account" })).toBeVisible();
-    await userEvent.click(page.getByRole("button", { name: "Use existing CLI" }).element());
+    state.confirm.mockResolvedValue(true);
+    await userEvent.click(page.getByRole("button", { name: "Switch", exact: true }).element());
 
+    await vi.waitFor(() => expect(state.mutateProviderInstance).toHaveBeenCalledOnce());
     expect(state.mutateProviderInstance).toHaveBeenCalledWith(
       {
         operation: "upsert",
@@ -418,7 +467,12 @@ describe("EnvironmentProviderSettings routing", () => {
         instance: {
           driver: codex,
           enabled: true,
-          config: { enabled: true, setupMode: "existing" },
+          config: {
+            enabled: true,
+            setupMode: "existing",
+            switchedFromChatGpt: true,
+            homePath: "/home/me/.codex",
+          },
         },
       },
       {},

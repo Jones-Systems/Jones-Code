@@ -38,14 +38,24 @@ function utilizationHealth(percent: number): MetricHealth {
     ? "critical"
     : percent > 75
       ? "elevated"
-      : percent >= 50
+      : percent > 65
         ? "warning"
         : "healthy";
 }
 
 // Demand above the core count is expected on busy hosts, so CPU turns red only past double.
 function cpuLoadHealth(shownPercent: number): MetricHealth {
-  return shownPercent > 200 ? "critical" : shownPercent > 100 ? "warning" : "healthy";
+  if (shownPercent > 200) return "critical";
+  if (shownPercent > 150) return "elevated";
+  if (shownPercent > 100) return "warning";
+  return "healthy";
+}
+
+function swapIoHealth(shownSwapMB: number): MetricHealth {
+  if (shownSwapMB > 300) return "critical";
+  if (shownSwapMB > 200) return "elevated";
+  if (shownSwapMB > 100) return "warning";
+  return "healthy";
 }
 
 function storageFreeHealth(
@@ -145,6 +155,10 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
   const cpuHealth = cpuLoadHealth(shownCpuPercent);
   const cpu = `${shownCpuPercent}%`;
   const availableMemoryBytes = host.availableMemoryBytes;
+  const isMac = host.id === "mini" || host.id === "home";
+  const swap = isMac ? host.swapIoBytesPerSecond : undefined;
+  const shownSwapMB = swap === undefined ? undefined : (swap / 1024 ** 2).toFixed(1);
+  const swapReading = shownSwapMB === undefined ? undefined : `${shownSwapMB} MB/s`;
   const formatGB = (bytes: number) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
   const coreUnit = host.logicalCpuCount === 1 ? "core" : "cores";
   const cpuTooltipLine =
@@ -167,19 +181,12 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
           `CPU wait ${(host.cpuWaitPercent / 10).toFixed(1)}s / 10s (${Math.round(host.cpuWaitPercent)}%)`,
         ]),
     `RAM ${availableMemoryBytes === undefined ? "unavailable" : `${formatGB(availableMemoryBytes)} available of ${formatGB(host.totalMemoryBytes)}`}`,
-    ...(host.id === "mini" || host.id === "home"
-      ? [
-          `Swap I/O ${host.swapIoBytesPerSecond === undefined ? "unavailable" : `${(host.swapIoBytesPerSecond / 1024 ** 2).toFixed(1)} MB/s`}`,
-        ]
-      : []),
+    ...(isMac ? [`Swap I/O ${swapReading ?? "unavailable"}`] : []),
     `${storageLabel} ${host.availableStorageBytes === undefined || host.totalStorageBytes === undefined ? "unavailable" : `${formatGB(host.availableStorageBytes)} free of ${formatGB(host.totalStorageBytes)}`}`,
   ];
-  if (host.id === "mini" || host.id === "home") {
-    const swap = host.swapIoBytesPerSecond;
-    const swapMB = swap === undefined ? undefined : swap / 1024 ** 2;
+  if (isMac) {
     const ramHealth: HostMetricHealth =
-      swapMB === undefined ? "unavailable" : swapMB > 10 ? "warning" : "healthy";
-    const ram = swapMB === undefined ? UNAVAILABLE_READING : `${swapMB.toFixed(1)} MB/s`;
+      shownSwapMB === undefined ? "unavailable" : swapIoHealth(Number(shownSwapMB));
     const health = worstHealth(cpuHealth, ramHealth, storageHealth);
     return {
       health,
@@ -187,7 +194,7 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
       ramHealth,
       storageHealth,
       cpu,
-      ram,
+      ram: swapReading ?? UNAVAILABLE_READING,
       detail: tooltipLines.join(". "),
       tooltipLines,
     } as const;

@@ -33,7 +33,8 @@ import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { Sheet } from "../../components/ui/Sheet";
 import { PdfPreview } from "../../components/PdfPreview";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
-import { removeDocumentPickerCacheFiles } from "../../lib/composerImages";
+import { removePickerCacheFiles } from "../../lib/composerImages";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
 import { usePreviewStreamAccess } from "../../state/preview";
 import { previewPromptText } from "./previewPromptText";
@@ -104,7 +105,7 @@ async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean)
         (await response.text()) || (await getMessages())(msg("The upload was refused.")),
       );
   } finally {
-    await removeDocumentPickerCacheFiles(stagedUris);
+    await removePickerCacheFiles(stagedUris);
   }
 }
 
@@ -299,10 +300,17 @@ function PreviewStreamDocumentView({
       .finally(() => setUploadingChooser((current) => (current === chooser ? null : current)));
   };
   const [selectMenu, setSelectMenu] = useState<PreviewStreamSelectMenu | null>(null);
-  const command = (input: PreviewStreamInput) =>
+  const releaseWarning = useRef<string | undefined>(undefined);
+  const command = (input: PreviewStreamInput) => {
+    if (
+      (input.type === "releaseControl" || input.type === "endPrivateSignIn") &&
+      releaseWarning.current
+    )
+      input = { ...input, releaseWarningId: releaseWarning.current };
     webView.current?.injectJavaScript(
       `window.T3PreviewStream?.command(${JSON.stringify(input)}); true;`,
     );
+  };
   // Reads here rather than in the screen: a tab switch during the iOS paste prompt unmounts
   // this view and nulls its WebView ref, so the text can never type into another tab.
   const paste = () =>
@@ -422,6 +430,39 @@ function PreviewStreamDocumentView({
             if (message === null) return;
             switch (message.type) {
               case "control": {
+                if (message.privateReleaseNotice === "cleared")
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in ended. The page changed again, so it was cleared before sharing.",
+                      ),
+                    ),
+                  );
+                else if (message.privateReleaseNotice === "changed")
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in is still on. The page changed. Check it before ending again. If it changes during the next attempt, it will be cleared.",
+                      ),
+                    ),
+                    undefined,
+                    [
+                      {
+                        text: messages(msg("OK")),
+                        onPress: () => {
+                          releaseWarning.current = message.releaseWarningId;
+                        },
+                      },
+                    ],
+                  );
+                else if (message.privateReleaseFailed)
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in is still on. Close any open dialog or pop-up, wait for the page to settle, then try again.",
+                      ),
+                    ),
+                  );
                 setControl(message);
                 if (message.controller !== "you") setSelectMenu(null);
                 const previousDialog = dialogRef.current;
@@ -598,6 +639,7 @@ function PreviewStreamDocumentView({
                   onPress={() =>
                     command({
                       type: "dialog",
+                      dialogId: control.dialog?.dialogId,
                       accept: false,
                       authChallengeId: control.dialog?.authChallengeId,
                     })
@@ -609,6 +651,7 @@ function PreviewStreamDocumentView({
                   onPress={() =>
                     command({
                       type: "dialog",
+                      dialogId: control.dialog?.dialogId,
                       accept: true,
                       ...(control.dialog?.type === "prompt" ? { promptText } : {}),
                       ...(control.dialog?.type === "auth"
@@ -649,9 +692,7 @@ function PreviewStreamDocumentView({
               accessibilityRole="button"
               accessibilityLabel={gt`Copy ${{ command: hostSetup.command }}`}
               className="w-full flex-row items-center gap-2 rounded-xl border border-secondary-border bg-secondary px-4 py-3"
-              onPress={() => {
-                void Clipboard.setStringAsync(hostSetup.command).catch(() => undefined);
-              }}
+              onPress={() => copyTextWithHaptic(hostSetup.command, { target: "setup command" })}
             >
               <AppText selectable className="flex-1 font-mono text-sm text-secondary-foreground">
                 {hostSetup.command}

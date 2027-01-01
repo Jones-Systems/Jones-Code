@@ -220,9 +220,12 @@ const readTaskListItem = Effect.fn("TaskRoster.readTaskListItem")(function* (
     return yield* deps.mapThreadManagementError(childControlsResult.failure);
   }
 
-  const childControls = childControlsResult.success;
+  const { limitedRunIds, subagents } = yield* deps.threadManagement
+    .delegatedWaitState(task.childThreadId, childControlsResult.success)
+    .pipe(Effect.mapError(deps.mapThreadManagementError));
+  const childControls = { ...childControlsResult.success, subagents };
   const childRun = deps.delegatedTaskRun(childControls, task);
-  const progress = delegatedTaskProgress(childControls);
+  const progress = delegatedTaskProgress(childControls, { limitedRunIds });
   const followupRuns =
     childRun?.delegatedTaskId === task.id ? delegatedTaskRuns(childControls, task.id) : undefined;
   const taskResultRun =
@@ -231,6 +234,7 @@ const readTaskListItem = Effect.fn("TaskRoster.readTaskListItem")(function* (
       : delegatedTaskResultRun(
           followupRuns,
           task.cancelledRunId === undefined ? childControls.messages : [],
+          limitedRunIds,
         );
   const dependencyDuty = yield* deps.hasOutgoingDependencies(task.childThreadId);
   const taskWorkState = dependencyDuty

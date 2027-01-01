@@ -15,7 +15,6 @@ import { readCaptureRecords } from "./captureRecords";
 import { clearComposerCursor, migrateComposerCursor } from "./composerCursor";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { trackTyping } from "./finishQuestionFill";
-import { startQuestionCaptureLeader } from "./questionCaptureRelay";
 import {
   notifyLostSuperwhisperCaptures,
   notifySuperwhisperArmEnded,
@@ -150,7 +149,6 @@ export function SuperwhisperCoordinator() {
         .catch(readsFailed);
     };
     useSuperwhisperStore.setState({ reconcile });
-    const stopRelay = startQuestionCaptureLeader(router);
     const stopTyping = trackTyping();
     reconcile();
     const unsubscribeReturn = subscribeDocumentReturn(reconcile);
@@ -158,7 +156,6 @@ export function SuperwhisperCoordinator() {
       active = false;
       useSuperwhisperStore.setState({ reconcile: null });
       unsubscribe();
-      stopRelay();
       stopTyping();
       unsubscribeDrafts();
       unsubscribeReturn();

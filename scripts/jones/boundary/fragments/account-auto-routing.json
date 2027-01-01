@@ -331,10 +331,6 @@
       "to": "apps/web/src/jones/accountRouting/AccountRoutingSettings.tsx"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/accountRouting.ts"
-    },
-    {
       "from": "packages/contracts/src/orchestrationV2.ts",
       "to": "packages/contracts/src/jones/accountRouting.ts"
     },

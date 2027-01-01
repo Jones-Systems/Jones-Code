@@ -24,6 +24,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { PendingOrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
+import { processLossCancellation } from "../orchestration/SteerRecovery.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as Schema from "effect/Schema";
 
@@ -117,6 +118,20 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
   const present = makeJonesTablePresence(sql);
   const available = present("jones_task_owned_stops");
   const evidenceAvailable = present("jones_task_stop_provider_evidence");
+  const unofferedAvailable = present("jones_task_stop_unoffered_prompts");
+  // Local proof is narrower than promptDropped, which can also follow an
+  // attempted send. Never use it to settle a background task or descendant.
+  const unoffered = sql`
+    attempt.status = 'interrupted' AND turn.status = 'interrupted'
+    AND json_extract(attempt.payload_json, '$.providerSettlement') IS NULL
+    AND json_extract(turn.payload_json, '$.promptDropped') = 1
+    AND (attempt.provider_turn_id IS NULL OR attempt.provider_turn_id = turn.provider_turn_id)
+    AND EXISTS (
+      SELECT 1 FROM jones_task_stop_unoffered_prompts AS proof
+      WHERE proof.provider_turn_id = turn.provider_turn_id
+        AND proof.thread_id = attempt.thread_id AND proof.run_id = attempt.run_id
+        AND proof.attempt_id = attempt.attempt_id AND proof.provider_thread_id = attempt.provider_thread_id
+    )`;
   const scope = (threadId: ThreadId) => sql`
     FROM jones_task_owned_stops AS stop
     JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
@@ -126,6 +141,59 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
     JOIN json_each(stop.run_ids_json) AS run
     WHERE stop.thread_id = ${threadId}`;
   return {
+    recordUnoffered: Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      runId: RunId,
+      attemptId: RunAttemptId,
+      turnId: ProviderTurnId,
+    ) {
+      if (!(yield* unofferedAvailable)) return;
+      yield* sql`INSERT INTO jones_task_stop_unoffered_prompts
+          (provider_turn_id, thread_id, run_id, attempt_id, provider_thread_id)
+        SELECT turn.provider_turn_id, attempt.thread_id, attempt.run_id, attempt.attempt_id, attempt.provider_thread_id
+        FROM orchestration_v2_projection_run_attempts AS attempt
+        JOIN orchestration_v2_projection_provider_turns AS turn
+          ON turn.thread_id = attempt.thread_id
+          AND turn.run_attempt_id = attempt.attempt_id AND turn.provider_thread_id = attempt.provider_thread_id
+        WHERE attempt.thread_id = ${threadId} AND attempt.run_id = ${runId}
+          AND attempt.attempt_id = ${attemptId} AND turn.provider_turn_id = ${turnId}
+          AND (attempt.provider_turn_id IS NULL OR attempt.provider_turn_id = turn.provider_turn_id)
+          AND attempt.status = 'interrupted' AND turn.status = 'interrupted'
+          AND json_extract(attempt.payload_json, '$.providerSettlement') IS NULL
+          AND json_extract(turn.payload_json, '$.promptDropped') = 1
+          AND EXISTS (
+            SELECT 1 FROM jones_task_owned_stops AS stop JOIN json_each(stop.attempt_ids_json) AS captured
+            WHERE stop.thread_id = attempt.thread_id AND captured.value = attempt.attempt_id
+          )
+        ON CONFLICT (provider_turn_id) DO NOTHING`;
+    }),
+    wasNeverOffered: Effect.fn("TaskStop.wasNeverOffered")(
+      function* (
+        threadId: ThreadId,
+        turn: OrchestrationV2ProviderTurn,
+        attempt: OrchestrationV2RunAttempt,
+      ) {
+        if (
+          !turn.promptDropped ||
+          turn.status !== "interrupted" ||
+          attempt.status !== "interrupted" ||
+          (attempt.providerTurnId !== null && attempt.providerTurnId !== turn.id) ||
+          turn.runAttemptId !== attempt.id ||
+          turn.providerThreadId !== attempt.providerThreadId ||
+          !(yield* unofferedAvailable)
+        )
+          return false;
+        const proof = yield* sql`SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
+        JOIN orchestration_v2_projection_provider_turns AS turn
+          ON turn.thread_id = attempt.thread_id
+          AND turn.run_attempt_id = attempt.attempt_id AND turn.provider_thread_id = attempt.provider_thread_id
+        WHERE attempt.thread_id = ${threadId} AND attempt.run_id = ${attempt.runId}
+          AND attempt.attempt_id = ${attempt.id} AND turn.provider_turn_id = ${turn.id}
+          AND attempt.provider_thread_id = ${turn.providerThreadId} AND ${unoffered}`;
+        return proof.length > 0;
+      },
+      Effect.orElseSucceed(() => false),
+    ),
     recordHistoricalTerminal: Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
       source: Extract<ProviderAdapterEvent, { type: "provider_turn.updated" }>,
@@ -283,12 +351,35 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
         WHERE command_id = ${commandId} AND unsettled_effects > 0`,
     confirmed: Effect.fnUntraced(function* (threadId: ThreadId, commandId: CommandId) {
       if (!(yield* available) || !(yield* evidenceAvailable)) return false;
+      const localProof = (yield* unofferedAvailable) ? unoffered : sql`0`;
+      // Process loss cancels a pending interrupt without decrementing the Stop's
+      // counter. Only the sole remaining obligation can be this exact root
+      // interrupt. A shell, another effect or an unconfirmed target still blocks.
+      const recoveredInterrupt = sql`owned.unsettled_effects = 1 AND EXISTS (
+        SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+        JOIN json_each(owned.attempt_ids_json) AS captured
+        JOIN orchestration_v2_projection_run_attempts AS attempt
+          ON attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
+        JOIN orchestration_v2_projection_provider_turns AS turn
+          ON turn.thread_id = attempt.thread_id AND turn.run_attempt_id = attempt.attempt_id
+          AND turn.provider_thread_id = attempt.provider_thread_id
+        WHERE effect.command_id = owned.command_id AND effect.thread_id = owned.thread_id
+          AND effect.effect_type = 'provider-turn.interrupt-owned'
+          AND effect.status = 'cancelled' AND effect.last_error = ${processLossCancellation}
+          AND json_type(effect.payload_json, '$.backgroundTaskId') IS NULL
+          AND json_extract(effect.payload_json, '$.runId') = attempt.run_id
+          AND json_extract(effect.payload_json, '$.attemptId') = attempt.attempt_id
+          AND json_extract(effect.payload_json, '$.providerThreadId') = turn.provider_thread_id
+          AND json_extract(effect.payload_json, '$.providerTurnId') = turn.provider_turn_id
+          AND (${localProof})
+      )`;
       const rows = yield* sql`SELECT 1 FROM jones_task_owned_stops AS root
         WHERE root.command_id = ${commandId} AND root.thread_id = ${threadId}
           AND root.root_command_id = root.command_id
           AND NOT EXISTS (
             SELECT 1 FROM jones_task_owned_stops AS owned
             WHERE owned.root_command_id = root.command_id AND owned.unsettled_effects > 0
+              AND NOT (${recoveredInterrupt})
           )
           AND NOT EXISTS (
             SELECT 1
@@ -342,6 +433,7 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
                 AND turn.status IN ('completed', 'interrupted', 'failed', 'cancelled')
                 AND ((json_extract(attempt.payload_json, '$.providerSettlement.runAttemptId') = attempt.attempt_id
                       AND json_extract(attempt.payload_json, '$.providerSettlement.providerTurnId') = turn.provider_turn_id)
+                     OR (${localProof})
                      OR (attempt.status = 'superseded'
                       AND attempt.provider_turn_id = turn.provider_turn_id
                       AND EXISTS (

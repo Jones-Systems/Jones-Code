@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vite-plus/test";
-import type { ServerConfigStreamEvent } from "@t3tools/contracts/server";
+import { expect, it } from "vite-plus/test";
+import type { ServerConfigIssue, ServerConfigStreamEvent } from "@t3tools/contracts/server";
 
 import { createKeybindingsUpdateToastController } from "./KeybindingsUpdateToast.logic";
 
@@ -18,30 +18,44 @@ function keybindingsUpdated(issueMessages: ReadonlyArray<string>): ServerConfigS
   };
 }
 
-describe("keybindings update toast", () => {
-  it("shows one warning when a save and the file watcher report the same issue", () => {
-    let currentTime = 0;
-    const controller = createKeybindingsUpdateToastController({ now: () => currentTime });
-    const invalid = { _tag: "InvalidConfiguration", message: "unknown command" };
+it("warns about new problems only, not while the user removes them one by one", () => {
+  const controller = createKeybindingsUpdateToastController();
+  const tag = (messages: ReadonlyArray<string>) =>
+    controller.handle(keybindingsUpdated(messages))?._tag ?? null;
 
-    expect(controller.handle(keybindingsUpdated(["unknown command"]))).toEqual(invalid);
-    currentTime = 100;
-    expect(controller.handle(keybindingsUpdated(["unknown command"]))).toBeNull();
+  expect(tag(["unknown command", "bad shortcut"])).toBe("Warn");
+  // A save and the file watcher report the same file twice.
+  expect(tag(["unknown command", "bad shortcut"])).toBeNull();
+  expect(tag(["bad shortcut"])).toBe("Close");
+  expect(tag(["bad shortcut", "bad condition"])).toBe("Warn");
+  expect(tag([])).toBe("Close");
+  expect(tag([])).toBeNull();
+  expect(tag(["bad shortcut"])).toBe("Warn");
+  // Two entries can share a message.
+  expect(tag(["bad shortcut", "bad shortcut"])).toBe("Warn");
+  expect(tag(["bad shortcut"])).toBe("Close");
+});
 
-    currentTime = 200;
-    expect(controller.handle(keybindingsUpdated(["bad shortcut"]))).toEqual({
-      _tag: "InvalidConfiguration",
-      message: "bad shortcut",
+it("only reports keybinding issues from a mixed config update", () => {
+  const controller = createKeybindingsUpdateToastController();
+  const serverIssue: ServerConfigIssue = {
+    kind: "settings.unreadable",
+    message: "Could not open settings.json.",
+  };
+  const invalidBinding: ServerConfigIssue = {
+    kind: "keybindings.invalid-entry",
+    index: 2,
+    message: "Unknown command.",
+  };
+  const update = (issues: ServerConfigIssue[]) =>
+    controller.handle({
+      version: 1,
+      type: "keybindingsUpdated",
+      payload: { keybindings: [], issues },
     });
 
-    currentTime = 5_000;
-    expect(controller.handle(keybindingsUpdated(["bad shortcut"]))).toEqual({
-      _tag: "InvalidConfiguration",
-      message: "bad shortcut",
-    });
-    currentTime = 5_100;
-    expect(controller.handle(keybindingsUpdated([]))).toEqual({ _tag: "Success" });
-    currentTime = 5_200;
-    expect(controller.handle(keybindingsUpdated([]))).toBeNull();
-  });
+  expect(update([serverIssue])).toBeNull();
+  expect(update([serverIssue, invalidBinding])).toEqual({ _tag: "Warn", issues: [invalidBinding] });
+  expect(update([invalidBinding])).toBeNull();
+  expect(update([serverIssue])).toEqual({ _tag: "Close" });
 });

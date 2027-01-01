@@ -22,6 +22,7 @@ export interface JonesCatalogStorage {
   > | null;
   beforeHintWrite: PersistenceHook | undefined;
   beforeReorder: PersistenceHook | undefined;
+  beforeRouteSave?: PersistenceHook;
   beforeSetEnabled: PersistenceHook | undefined;
 }
 
@@ -71,6 +72,10 @@ export const attachJonesCatalogStorage = (
                 registrations
                   .remove(environmentId, options)
                   .pipe(Effect.tap(() => Effect.sync(() => dropHints(environmentId)))),
+              setLastConnectedRoute: (environmentId, routeId) =>
+                runHook(catalog.beforeRouteSave).pipe(
+                  Effect.andThen(registrations.setLastConnectedRoute(environmentId, routeId)),
+                ),
               setEnabled: (environmentId, enabled) =>
                 runHook(catalog.beforeSetEnabled).pipe(
                   Effect.andThen(registrations.setEnabled(environmentId, enabled)),

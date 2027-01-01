@@ -44,7 +44,10 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../components/ui/LoadingStrip", () => ({ LoadingStrip: () => null }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
 vi.mock("../../components/PdfPreview", () => ({ PdfPreview: () => null }));
-vi.mock("../../components/ui/useBarInset", () => ({ useContentTopInset: () => 0 }));
+vi.mock("../../components/ui/useBarInset", () => ({
+  useContentTopInset: () => 0,
+  useUnadjustedBottomInset: () => 0,
+}));
 vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
 vi.mock("../../lib/attachmentDownload", () => ({ downloadAttachmentForPreview: vi.fn() }));
 vi.mock("./FilePreviewFeedback", () => ({ FilePreviewLoading: () => null }));
@@ -76,7 +79,7 @@ it("hands top-frame links to other sites to the system browser", async () => {
 it("reports a page that iOS cut while it loaded, but no page that finished", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
-  platform.OS = "ios";
+  platform.OS = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
   const root = createRoot(document.createElement("div"));
   onTestFinished(() => {
     act(() => root.unmount());
@@ -108,5 +111,6 @@ it("reports a page that iOS cut while it loaded, but no page that finished", asy
     progress(1);
   });
   act(() => vi.advanceTimersByTime(5_000));
-  expect(onLoadError).toHaveBeenCalledTimes(1);
+  // Only the iOS web view uses the interrupted-page watchdog.
+  expect(onLoadError).toHaveBeenCalledTimes(platform.OS === "ios" ? 1 : 0);
 });

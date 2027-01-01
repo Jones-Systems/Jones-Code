@@ -95,6 +95,29 @@ it("wakes again after a positively observed rerun while preserving partial-read 
   assert.isDefined(evaluateObservedChecks({ ...green, ...rerun }).pass);
 });
 
+it("reports a new failed attempt after a partial read, keeping the same job quiet otherwise", () => {
+  const failure = {
+    ...check("build", "failure"),
+    jonesWatchKey: "check:1:2:build",
+    attemptId: "one",
+  };
+  const first = evaluateObservedChecks({ ...initial, checks: [failure] });
+  const partial = evaluateObservedChecks({
+    ...initial,
+    ...first,
+    checks: [check("test", "success")],
+    observation: { ...observation, enumerationComplete: false },
+  });
+  assert.deepEqual(partial.failedAttemptIds, ["one"]);
+  const retry = { ...failure, attemptId: "two" };
+  const again = evaluateObservedChecks({ ...initial, ...partial, checks: [retry] });
+  assert.deepEqual(again.newlyFailed, [retry]);
+  assert.deepEqual(
+    evaluateObservedChecks({ ...initial, ...again, checks: [retry] }).newlyFailed,
+    [],
+  );
+});
+
 it("rearms only failures contradicted by a same-head partial read", () => {
   const failed = [check("lint", "failure"), check("test", "failure")];
   const first = evaluateObservedChecks({ ...initial, checks: failed });

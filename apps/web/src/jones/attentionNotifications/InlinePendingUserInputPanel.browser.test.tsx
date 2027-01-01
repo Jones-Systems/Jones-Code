@@ -3,9 +3,10 @@ import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/ba
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { render, stubGlobal } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
 import { getAnswerDraftStore, getAttentionFocusScope } from "./attentionStores";
+import { AttentionPanelWindow } from "./AttentionPanelWindow";
 import { InlinePendingUserInputPanel } from "./InlinePendingUserInputPanel";
 
 const environmentId = EnvironmentId.make("env-inline");
@@ -117,3 +118,70 @@ it("leaves the digit shortcuts to another panel once the user is working in it",
     unregister();
   }
 });
+
+it.each(["legacy", "denied", "blocked", "failed reveal", "closed", "pagehide"])(
+  "keeps the request editable after a %s pop-out",
+  async (outcome) => {
+    using _drafts = freshDrafts();
+    const store = getAnswerDraftStore();
+    store.setAnswer(key, "question", { customAnswer: "Keep this text" });
+    store.claimLease(key, "popout");
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const child = frame.contentWindow!;
+    let closed: ((name: string) => void) | undefined;
+    let name = "";
+    const allow = vi.fn(async (id: string) => {
+      name = id;
+      if (outcome === "denied") throw new Error("denied");
+    });
+    const reveal = vi.fn(async () => {
+      if (outcome === "failed reveal") throw new Error("lost child");
+    });
+    const oldOpen = vi.fn();
+    using _old = stubGlobal("jonesAttentionPanel", { openAttentionPanel: oldOpen });
+    using _bridge = stubGlobal(
+      "jonesAttentionPopout",
+      outcome === "legacy"
+        ? undefined
+        : {
+            onClosed: (callback: (name: string) => void) => {
+              closed = callback;
+              return () => {
+                closed = undefined;
+              };
+            },
+          },
+    );
+    using _desktop = stubGlobal("desktopBridge", {
+      allowThreadPopout: allow,
+      revealThreadPopout: reveal,
+    });
+    using open = vi.spyOn(window, "open").mockReturnValue(outcome === "blocked" ? null : child);
+    try {
+      await using screen = await render(
+        <AttentionPanelWindow active>{(layout) => <button>{layout}</button>}</AttentionPanelWindow>,
+      );
+      if (outcome === "closed" || outcome === "pagehide") {
+        await vi.waitFor(() => expect(child.document.body.textContent).toContain("fill"));
+        expect(getAttentionFocusScope(child)).not.toBe(getAttentionFocusScope());
+        closed?.("stale");
+        expect(store.get(key)?.lease).toBe("popout");
+        if (outcome === "closed") closed?.(name);
+        else child.dispatchEvent(new Event("pagehide"));
+        await vi.waitFor(() => expect(store.get(key)?.lease).toBe("dock"));
+      } else {
+        if (outcome === "legacy") expect(allow).not.toHaveBeenCalled();
+        else await vi.waitFor(() => expect(closed).toBeUndefined());
+        if (outcome === "failed reveal") expect(reveal).toHaveBeenCalledOnce();
+        if (outcome === "blocked") expect(open).toHaveBeenCalledOnce();
+        expect(store.get(key)?.lease).toBe("popout");
+      }
+      await expect.element(screen.getByText("floating-top")).toBeVisible();
+      expect(store.get(key)?.answers.question?.customAnswer).toBe("Keep this text");
+      expect(oldOpen).not.toHaveBeenCalled();
+    } finally {
+      frame.remove();
+    }
+  },
+);

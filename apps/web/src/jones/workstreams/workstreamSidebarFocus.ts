@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
 type FocusListener = (workstreamId: string) => void;
-type NamedRevealListener = () => void;
+type NamedRevealListener = (workstreamId: string) => void;
 
 const focusListeners = new Set<FocusListener>();
 const namedRevealListeners = new Set<NamedRevealListener>();
@@ -20,16 +20,20 @@ function subscribeWorkstreamSidebarFocus(listener: FocusListener): () => void {
   };
 }
 
-export function useRegisterNamedWorkstreamsReveal(reveal: () => void): void {
+export function useRegisterNamedWorkstreamsReveal(
+  reveal: NamedRevealListener,
+  enabled = true,
+): void {
   const onReveal = useStableCallback(reveal);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the mounted named-workstreams reveal callback with the module listener registry until unmount
   useEffect(() => {
-    const listener: NamedRevealListener = () => onReveal();
+    if (!enabled) return;
+    const listener: NamedRevealListener = (workstreamId) => onReveal(workstreamId);
     namedRevealListeners.add(listener);
     return () => {
       namedRevealListeners.delete(listener);
     };
-  }, [onReveal]);
+  }, [onReveal, enabled]);
 }
 
 function escapeAttributeValue(value: string): string {
@@ -74,7 +78,7 @@ export function useWorkstreamSidebarReveal(options: {
       options.expandSnoozedShelf();
     } else {
       for (const showNamed of namedRevealListeners) {
-        showNamed();
+        showNamed(workstreamId);
       }
     }
   });
@@ -111,7 +115,10 @@ export function useWorkstreamSidebarReveal(options: {
       let remainingFrames = MAX_REVEAL_FRAMES;
       const attempt = () => {
         rafId = null;
-        const target = findWorkstreamSidebarTarget(document, workstreamId);
+        const target = findWorkstreamSidebarTarget(
+          document.querySelector("[data-profile-pane]:not([inert])") ?? document,
+          workstreamId,
+        );
         if (target && target.isConnected && target.getClientRects().length > 0) {
           const reducedMotion =
             typeof window.matchMedia === "function" &&

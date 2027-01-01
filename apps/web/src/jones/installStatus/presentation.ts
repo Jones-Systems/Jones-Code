@@ -15,11 +15,10 @@ import { lastHeardLabel, updateCheckFailedLabel } from "./copy";
 export function panelPresentation(snapshot: InstallStatusSnapshot, now: number, resolve?: M) {
   const native = snapshot.native;
   if (native === null) return null;
+  const desktopTarget = targetForDesktop(snapshot.desktop);
   const archived =
     snapshot.showLast ||
-    (native.current === null &&
-      targetForDesktop(snapshot.desktop) === undefined &&
-      native.last !== null);
+    (native.current === null && desktopTarget === undefined && native.last !== null);
   const deskReadOnly = native.readOnly !== undefined || snapshot.nativeRefusal !== null;
   let state: JonesInstallPlanState = archived
     ? { ...native, current: null, last: selectedHistoryPlan(snapshot) }
@@ -29,16 +28,15 @@ export function panelPresentation(snapshot: InstallStatusSnapshot, now: number, 
   }
   let preview = false;
   if (state.current === null && !archived) {
-    const target = targetForDesktop(snapshot.desktop);
     const environmentId = native.laptop.environmentId;
-    if (target === undefined || environmentId === undefined) return null;
+    if (desktopTarget === undefined || environmentId === undefined) return null;
     preview = true;
     state = {
       ...state,
       current: startPlan({
         planId: snapshot.previewId,
         origin: "update-button",
-        target,
+        target: desktopTarget,
         from: { version: snapshot.desktop!.currentVersion },
         laptopEnvironmentId: environmentId,
         select: snapshot.previewSelection,
@@ -57,8 +55,32 @@ export function panelPresentation(snapshot: InstallStatusSnapshot, now: number, 
       ? {}
       : { laptop: { state: snapshot.desktop.jones, freshness: "fresh" as const } }),
   });
+  const planTarget = presentation.plan?.target;
+  const desktop = snapshot.desktop?.jones;
+  // These two native messages describe the current stage. The plan owns the recorded outcomes.
+  const laptopStageBlock =
+    !archived &&
+    ["preview", "staged", "blocked", "failed", "refused", "interrupted", "rolled-back"].includes(
+      presentation.laptop?.phase ?? "",
+    ) &&
+    presentation.laptop?.reopenToCheckInstall !== true &&
+    presentation.laptop?.progress?.active !== true &&
+    desktop?.phase === "blocked" &&
+    desktop.stagedHandle !== undefined &&
+    !desktop.capability.install &&
+    (desktop.message === "The staged app is missing." ||
+      desktop.message === "The staged app could not be read.") &&
+    planTarget !== undefined &&
+    desktopTarget?.sourceSha === planTarget.sourceSha &&
+    desktopTarget.sourceTree === planTarget.sourceTree &&
+    desktopTarget.version === planTarget.version &&
+    (planTarget.laptopArtifactId === undefined ||
+      desktopTarget.laptopArtifactId === planTarget.laptopArtifactId)
+      ? desktop.message
+      : undefined;
   return {
     ...presentation,
+    laptopStageBlock,
     summary:
       !presentation.complete && presentation.plan?.devices.every((d) => d.membership === "removed")
         ? "Laptop only"
@@ -159,7 +181,7 @@ export function deviceAttention(
       };
   }
   if (liveness.kind !== "live") return liveness;
-  if (progress?.active) {
+  if (progress?.active && !progress.liveDownload) {
     const idle = hostElapsedMs(progress.updatedAt, now, progress.skewMs);
     if (idle >= STALLED_AFTER_MS)
       return { kind: "stalled", text: `No progress for ${Math.floor(idle / 60_000)}m` };

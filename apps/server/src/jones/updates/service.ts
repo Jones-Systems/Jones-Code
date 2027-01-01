@@ -1081,6 +1081,7 @@ export const layer = Layer.effect(
         publishCapability(state);
         progressRecorder.persist(state);
       },
+      reportsDownloadProgress: preparation !== undefined,
       progressHistory: (activeOperationId) => progressHistory.served(activeOperationId),
       checkFailed: (context) => void run(Effect.logWarning("Jones update check failed", context)),
       startupOutcome: () => {
@@ -1173,7 +1174,10 @@ export const layer = Layer.effect(
             preparation,
           )
         ).sourceSha,
-      prepare: async (candidate, { signal, onVerifying, onReserved, onStarted, onAdopting }) => {
+      prepare: async (
+        candidate,
+        { signal, onVerifying, onDownloadProgress, onReserved, onStarted, onAdopting },
+      ) => {
         if (preparation === undefined) throw preparationUnavailable();
         const activeVersion = launcher.currentVersion;
         if (!launcher.managed || launcher.qualifiedStaging !== true || activeVersion === undefined)
@@ -1207,6 +1211,7 @@ export const layer = Layer.effect(
               signal,
               ...(onReserved === undefined ? {} : { onReserved }),
               onPhase: (phase) => (phase === "verifying" ? onVerifying() : undefined),
+              onDownloadProgress,
             },
           );
           onStarted?.(job.settled);

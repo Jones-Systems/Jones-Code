@@ -4,6 +4,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { assert, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -15,7 +16,6 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -935,7 +935,11 @@ it.effect("a turn someone stopped there is stopped, and a refused link fails at 
     assert.deepStrictEqual(result, { ending: "stopped", detail: "interrupted", reply: "" });
     // Stopping names the step's turn, so a person's turn on that thread keeps going.
     assert.equal(interrupted, "ended");
-    assert.deepInclude(stopped.calls.at(-1)?.arguments, { threadId: "thread-1", runId: "turn-1" });
+    assert.deepInclude(stopped.calls.at(-1)?.arguments, {
+      threadId: "thread-1",
+      runId: "turn-1",
+      reason: "Its workflow run was cancelled",
+    });
 
     const revoked = peer({
       t3_thread_launch: [launched],
@@ -949,6 +953,30 @@ it.effect("a turn someone stopped there is stopped, and a refused link fails at 
     );
     assert.match(error.reason, /link revoked/);
     assert.equal(revoked.calls.filter((call) => call.tool === "t3_thread_wait").length, 1);
+    assert.equal(error.final, true);
+
+    // A link lost after the turn was seen at work is a new drop; one never reached is not.
+    const down = Array.from(
+      { length: 6 },
+      () => new OrchestratorMcpFailure({ code: "orchestration_error", message: "unreachable" }),
+    );
+    const working = { ...waited, status: "running", timedOut: true };
+    const finished = { ...waited, status: "completed", timedOut: false };
+    for (const { seen, ...answers } of [
+      { seen: false, t3_thread_wait: down },
+      { seen: true, t3_thread_wait: [working, ...down] },
+      { seen: false, t3_thread_wait: [finished], t3_thread_read: down },
+      { seen: true, t3_thread_wait: [working, finished], t3_thread_read: down },
+    ]) {
+      const lost = yield* launchAndRead().pipe(
+        Effect.provide(peer({ ...answers, t3_thread_launch: [launched] }).layer),
+        Effect.flip,
+        // SQLite can finish provisioning after the first clock tick.
+        Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+      );
+      if (lost._tag !== "WorkflowAgentError") return yield* Effect.die(lost);
+      assert.deepStrictEqual([lost.reached === true, lost.final === true], [seen, false]);
+    }
   }),
 );
 
@@ -972,8 +1000,26 @@ it.effect("a turn that failed there reports the turn's error, not only its statu
     assert.equal(result.ending, "failed");
     assert.match(result.detail, /^failed: .*Codex exited with code 1: connection reset/);
 
+    assert.isUndefined(result.refused);
+
     // The error comes with the status read: ending the step costs no extra call.
     assert.equal(there.calls.filter((call) => call.tool === "t3_thread_read").length, 1);
+
+    // regression: #69022 a refusal lost on the way back has the step send the prompt again
+    const refusals = [];
+    for (const latestRunId of ["turn-1", "turn-2"]) {
+      const refusing = peer({
+        t3_thread_launch: [launched],
+        t3_thread_wait: [{ ...waited, timedOut: false }],
+        t3_thread_read: [
+          { ...page, thread: { ...threadDetail, latestRunId, lastErrorCode: "refusal" } },
+        ],
+      });
+      const refused = yield* launchAndRead().pipe(Effect.provide(refusing.layer));
+      refusals.push(refused.refused);
+    }
+    // A later turn's refusal says nothing about this one.
+    assert.deepStrictEqual(refusals, [true, undefined]);
   }),
 );
 

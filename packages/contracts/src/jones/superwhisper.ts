@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "./threadToolIds.ts";
 import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "../baseSchemas.ts";
 
@@ -35,14 +36,14 @@ export const SuperwhisperTargetSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("thread"),
     environmentId: EnvironmentId,
-    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
     label: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
   }),
   // Send this kind only to a desktop that reports `questionTargets`; an older one rejects it.
   Schema.Struct({
     kind: Schema.Literal("question"),
     environmentId: EnvironmentId,
-    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
     requestId: RequestScopedId,
     /** The question the capture started on. Later ones are the client's marks. */
     questionId: RequestScopedId,
@@ -126,9 +127,16 @@ export const SuperwhisperStatusSchema = Schema.Struct({
 });
 export type SuperwhisperStatus = typeof SuperwhisperStatusSchema.Type;
 
+const SuperwhisperRecordingIdentitySchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+);
+
 export const SuperwhisperArmRequestSchema = Schema.Struct({
   target: SuperwhisperTargetSchema,
   modeProfile: Schema.optional(SuperwhisperModeProfileSchema),
+  /** When supplied, this arm can only take the recording returned by the desktop check. */
+  recordingIdentity: Schema.optional(SuperwhisperRecordingIdentitySchema),
 });
 export type SuperwhisperArmRequest = typeof SuperwhisperArmRequestSchema.Type;
 
@@ -174,6 +182,8 @@ export const SuperwhisperRecordingCheckSchema = Schema.Struct({
   stopped: Schema.optional(Schema.Boolean),
   /** An earlier capture has it or gets it first. Absent on older desktops. */
   taken: Schema.optional(Schema.Boolean),
+  /** A desktop-issued reference to the observed recording, valid only on that desktop. */
+  recordingIdentity: Schema.optional(SuperwhisperRecordingIdentitySchema),
 });
 export type SuperwhisperRecordingCheck = typeof SuperwhisperRecordingCheckSchema.Type;
 

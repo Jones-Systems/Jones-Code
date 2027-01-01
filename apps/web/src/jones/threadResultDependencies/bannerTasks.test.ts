@@ -138,6 +138,27 @@ describe("dependency banner roster", () => {
     expect(deriveDependencyBannerTasks({ ...base, shell: null })).toEqual([]);
   });
 
+  it("keeps a shell PR watch visible without exposing foreground duties", () => {
+    const watch = {
+      taskId: "pull-request-watch:github.com/example/repo#1",
+      kind: "monitor",
+    } as const;
+    const roster = { ...shell, pendingBackgroundTasks: [task, watch, child] };
+    expect(deriveDependencyBannerTasks({ ...base, shell: roster, hasActiveRun: true })).toEqual([
+      watch,
+    ]);
+    expect(
+      deriveDependencyBannerTasks({ ...base, shell: { ...roster, activityRunStatus: "running" } }),
+    ).toEqual([watch]);
+    expect(
+      deriveDependencyBannerTasks({
+        ...base,
+        shell: { ...roster, id: ThreadId.make("other") },
+        hasActiveRun: true,
+      }),
+    ).toEqual([]);
+  });
+
   it("preserves foreground suppression while detail and shell catch up independently", () => {
     const shellWithChild = { ...shell, pendingBackgroundTasks: [task, child] };
     expect(

@@ -284,8 +284,8 @@ async function visualsCapture(
     throw new Error("maxAttempts must be a whole number from 2 to 10.");
   }
 
-  // Whatever the scene last clicked is still hovered unless the pointer leaves the page.
-  await context.page.mouse.move(-1, -1);
+  // Park the pointer for ordinary captures. Hovered surfaces need it to stay in place.
+  if (!input.keepPointer) await context.page.mouse.move(-1, -1);
   const frame = await testerFrame(context);
   const shooter =
     input.selector === undefined

@@ -186,9 +186,11 @@ it.effect.each(["missing", "failed", "defect", "throw"] as const)(
 
 it.effect("drops invalid IDs per part and invalid icons without dropping the project", () =>
   Effect.gen(function* () {
+    const longThread = ThreadId.make("t".repeat(300));
+    expect((yield* send({ ...source, id: longThread }))?.thread?.threadId).toBe(longThread);
     const context = yield* send({
       ...source,
-      id: ThreadId.make("t".repeat(300)),
+      id: ThreadId.make("t".repeat(4097)),
       delegatedFrom: {
         environmentId: EnvironmentId.make("bad\u202eid"),
         threadId: ThreadId.make("parent"),

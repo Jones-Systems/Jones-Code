@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as OpenCodeCreationPolicy from "./OpenCodeCreationPolicy.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise HTTP authentication with the real SDK.
@@ -293,6 +294,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     resume = false,
     turnKey = suffix,
     continuation?: { model?: string },
+    model = continuation?.model ?? modelSelection.model,
   ) =>
     runtime.startTurn({
       appThread: {
@@ -333,7 +335,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
         text,
         attachments: turnSettings.attachments ?? [],
       },
-      modelSelection: { ...modelSelection, model: continuation?.model ?? modelSelection.model },
+      modelSelection: { ...modelSelection, model },
       runtimePolicy: turnPolicy,
       ...(turnSettings.revalidateStartAdmission === undefined
         ? {}
@@ -353,6 +355,161 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
 });
 
 describe("OpenCodeAdapter", () => {
+  it.effect.each(["create", "fork", "prompt"] as const)(
+    "honors Stop before OpenCode 1 %s",
+    (phase) =>
+      Effect.gen(function* () {
+        const id = "ses_stopped";
+        const calls: string[] = [];
+        const session = { data: { id, directory: "/workspace", time: { created: 1, updated: 1 } } };
+        const harness = yield* makeOpenCodeRuntimeHarness(id, id, {
+          event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+          session: {
+            create: async () => {
+              calls.push("create");
+              return session;
+            },
+            fork: async () => {
+              calls.push("fork");
+              return { ...session, data: { ...session.data, id: "ses_fork" } };
+            },
+            get: async () => session,
+            messages: async () => ({ data: [] }),
+            children: async () => ({ data: [] }),
+            promptAsync: async (input: { sessionID: string; model: { modelID: string } }) => {
+              assert.equal(input.sessionID, id);
+              assert.equal(input.model.modelID, "other");
+              calls.push("prompt");
+              return { data: true };
+            },
+          },
+        }).pipe(
+          Effect.provideService(
+            Admission.CurrentRevalidation,
+            phase === "create"
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: OPENCODE_PROVIDER,
+                    detail: "Start stopped",
+                  }),
+                )
+              : Effect.void,
+          ),
+          Effect.result,
+        );
+        if (phase === "create") {
+          assert.isEmpty(calls);
+          assert.equal(harness._tag, "Failure");
+          return;
+        }
+        if (harness._tag === "Failure") return yield* harness.failure;
+        const { runtime, providerThread, policy, threadId, startTurn, events } = harness.success;
+        if (phase === "fork") {
+          const input = {
+            sourceProviderThread: providerThread,
+            targetThreadId: ThreadId.make("target"),
+          };
+          const failed = yield* runtime.forkThread(input).pipe(
+            Effect.provideService(
+              Admission.CurrentRevalidation,
+              Effect.fail(
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: OPENCODE_PROVIDER,
+                  detail: "Start stopped",
+                }),
+              ),
+            ),
+            Effect.result,
+          );
+          assert.deepEqual(calls, ["create"]);
+          assert.equal(failed._tag, "Failure");
+          assert.equal((yield* runtime.forkThread(input)).nativeThreadRef?.nativeId, "ses_fork");
+          return;
+        }
+        const terminal = yield* events.pipe(
+          Stream.filter((e) => e.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const result = yield* startTurn().pipe(
+          Effect.provideService(Admission.CurrentPromptStop, () => Effect.succeed(true)),
+          Effect.result,
+        );
+        assert.deepEqual(calls, ["create"]);
+        assert.equal(result._tag, "Success");
+        assert.include(Option.getOrThrow(yield* Fiber.join(terminal)), {
+          status: "interrupted",
+          promptDropped: true,
+          evidenceKind: "local_failure",
+        });
+        const resumed = yield* runtime.resumeThread({
+          providerThread,
+          threadId,
+          runtimePolicy: policy,
+        });
+        assert.equal(resumed.nativeThreadRef?.nativeId, id);
+        yield* startTurn("next", resumed, policy, false, "next", undefined, "anthropic/other");
+        assert.deepEqual(calls, ["create", "prompt"]);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "settles an unsent OpenCode 1 prompt interrupted during admission without an idle event",
+    () =>
+      Effect.gen(function* () {
+        const checking = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const id = "ses_stop_while_checking";
+        const calls: string[] = [];
+        const harness = yield* makeOpenCodeRuntimeHarness(id, id, {
+          event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+          session: {
+            create: async () => ({ data: { id, time: { created: 1, updated: 1 } } }),
+            messages: async () => ({ data: [] }),
+            children: async () => ({ data: [] }),
+            abort: async () => {
+              calls.push("abort");
+              return { data: true };
+            },
+            promptAsync: async () => {
+              calls.push("prompt");
+              return { data: true };
+            },
+          },
+        });
+        const start = yield* harness.startTurn().pipe(
+          Effect.provideService(Admission.CurrentPromptStop, () =>
+            Deferred.succeed(checking, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(true),
+            ),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(checking);
+        const turn = yield* harness.awaitLatestTurn();
+        const ended = yield* harness.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const interrupt = yield* harness.runtime
+          .interruptTurn({ providerThread: harness.providerThread, providerTurnId: turn.id })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(start);
+        yield* Fiber.join(interrupt);
+        assert.deepEqual(calls, ["abort"]);
+        yield* harness.startTurn("next", harness.providerThread, harness.policy, false, "next");
+        assert.deepEqual(calls, ["abort", "prompt"]);
+        assert.include(Option.getOrThrow(yield* Fiber.join(ended)), {
+          status: "interrupted",
+          promptDropped: true,
+          threadDisposition: "reusable",
+        });
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect.each(["prompt", "compact"] as const)(
     "rechecks recovered checkout after outgoing %s diagnostics",
     (operation) =>

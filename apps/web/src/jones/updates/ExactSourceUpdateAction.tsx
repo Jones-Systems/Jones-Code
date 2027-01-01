@@ -12,6 +12,7 @@ import {
 import { useJonesExecutionJournal, webJonesJournal } from "../installStatus/executionJournal";
 import { readLegacyConnectionsAuthority } from "../installStatus/entrypoints";
 import {
+  jonesDownloadProgressText,
   jonesExactSourceResultError,
   jonesInstallRefusal,
   resolveJonesExactSourceAction,
@@ -31,7 +32,7 @@ import type {
   JonesUpdateInstallInput,
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
@@ -394,10 +395,14 @@ export function useExactSourceFeedback(environmentId: EnvironmentId) {
 }
 export type ExactSourceFeedback = ReturnType<typeof useExactSourceFeedback>;
 
-export function ExactSourceStatus({ tone, text }: Pick<Report, "tone" | "text">) {
+export function ExactSourceStatus({
+  tone,
+  text,
+  announce = true,
+}: Pick<Report, "tone" | "text"> & { readonly announce?: boolean }) {
   return (
     <span
-      role="status"
+      role={announce ? "status" : undefined}
       className={
         tone === "error"
           ? "col-span-full max-w-72 text-end text-destructive text-xs"
@@ -445,6 +450,7 @@ export function ExactSourceUpdateAction({
   host,
 }: ExactSourceTarget & { readonly host: ExactSourceHost }) {
   const gt = useGT();
+  const messages = useMessages();
   const journal = useJonesExecutionJournal();
   const observedReceipt = host.snapshot.observation.state?.operation;
   const observedFreshness = host.snapshot.observation.freshness;
@@ -530,27 +536,39 @@ export function ExactSourceUpdateAction({
     );
   };
 
-  const status =
+  const state = host.snapshot.observation.state;
+  const progress =
+    observedFreshness === "fresh" ? jonesDownloadProgressText(state, messages) : undefined;
+  const transfer =
+    working === "download" && state?.provenance?.sourceSha === targetSource ? progress : undefined;
+  const observingTransfer =
+    alternative === undefined &&
+    progress !== undefined &&
+    decision.status === "unavailable" &&
+    decision.reason === "busy";
+  const status: (Pick<Report, "tone" | "text"> & { readonly announce?: boolean }) | null =
     working !== null
       ? null
       : unresolved !== undefined
-        ? { tone: "info" as const, text: unresolved.message }
+        ? { tone: "info", text: unresolved.message }
         : report?.tone === "error"
           ? report
           : decision.status === "unavailable"
-            ? ({ tone: "info", text: decision.message } as const)
+            ? { tone: "info", text: decision.message, announce: !observingTransfer }
             : report;
   return (
     <>
-      {status && (!compact || report !== null) ? (
-        <ExactSourceStatus tone={status.tone} text={status.text} />
+      {transfer !== undefined ? (
+        <ExactSourceStatus tone="info" text={transfer} announce={false} />
+      ) : status && (!compact || report !== null) ? (
+        <ExactSourceStatus {...status} />
       ) : null}
       {working !== null || decision.status === "ready" || buttonLabel !== undefined ? (
         <ExactActionButton
           reason={
             unresolved !== undefined
               ? unresolved.message
-              : working !== null
+              : working !== null || observingTransfer
                 ? "An update request is in progress."
                 : decision.status === "unavailable"
                   ? decision.message

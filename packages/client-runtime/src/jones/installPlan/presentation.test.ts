@@ -1225,3 +1225,45 @@ it("calls a refused download waiting only when the host proves its build is newe
     expect(row.text).not.toContain("newer build");
   }
 });
+
+it.each(["failed", "held"] as const)(
+  "shows the recorded preparation reason for a %s download",
+  (status) => {
+    const plan = startPlan({
+      planId,
+      now,
+      origin: "update-button",
+      laptopEnvironmentId: env,
+      select: [],
+      target: {
+        repository: "Jones-Systems/Jones-Code",
+        sourceSha: source,
+        sourceTree: tree,
+        version: "new",
+      },
+      from: { version: "old" },
+    });
+    const message = "Download finished. App preparation failed (app extraction failed).";
+    const state: JonesInstallPlanState = {
+      schema: 1,
+      last: null,
+      laptop: { observedAt: now, activationBlocked: false },
+      view: { complete: false },
+      current: {
+        ...plan,
+        laptop: {
+          ...plan.laptop,
+          operations: [
+            {
+              operationId: planId,
+              step: "download",
+              requestedAt: now,
+              result: { status, at: now, message },
+            },
+          ],
+        },
+      },
+    };
+    expect(installPlanPresentation(state, { now: Date.parse(now) }).laptop?.text).toBe(message);
+  },
+);

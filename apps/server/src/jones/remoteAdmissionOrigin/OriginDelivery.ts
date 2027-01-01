@@ -28,7 +28,7 @@ import {
   type ReturnBinding,
 } from "./OriginStore.ts";
 
-export const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
+const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
 export const waitForRemoteLaunchCompletion = <E, R>(
   wait: Effect.Effect<OrchestratorMcpThreadWaitResult, E, R>,
 ) =>

@@ -1,4 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as LaunchNotices from "../../mcp/LaunchNotices.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { DispatcherSlotService } from "../dispatcher/DispatcherSlotService.ts";
 import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -77,6 +79,10 @@ import type { ProjectionTimelinePageOptions } from "../../orchestration-v2/Proje
 import * as TestClock from "effect/testing/TestClock";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
+const laptopEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+  getDescriptor: Effect.succeed(laptop),
+  getEnvironmentId: Effect.succeed(laptop.environmentId),
+});
 const box = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
 const boxThread = ThreadId.make("thread:box-auto");
@@ -408,7 +414,9 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, withDispatc
       ...(withDispatcher
         ? [McpHttpServer.layerDispatcherToolkit.pipe(Layer.provide(dispatcher))]
         : []),
-      McpHttpServer.layerProjectRegistration,
+      McpHttpServer.layerProjectRegistration.pipe(
+        Layer.provide(Layer.mock(LaunchNotices.LaunchNotices)({})),
+      ),
       McpHttpServer.layerThreadToolkit,
     )
       .pipe(
@@ -485,7 +493,9 @@ const makeLaptop = Effect.gen(function* () {
   const layerHere = Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerDispatcherToolkit,
-    McpHttpServer.layerProjectRegistration,
+    McpHttpServer.layerProjectRegistration.pipe(
+      Layer.provide(Layer.mock(LaunchNotices.LaunchNotices)({})),
+    ),
     McpHttpServer.layerThreadToolkit,
   ).pipe(
     Layer.provide(fixtureDispatcher("laptop")),
@@ -1000,6 +1010,7 @@ it.effect(
     }).pipe(
       Effect.provide(
         PeerForwarding.layer.pipe(
+          Layer.provide(laptopEnvironment),
           Layer.provide(NodeCrypto.layer),
           Layer.provide(Sqlite.layerMemory),
           Layer.provide(
@@ -1098,6 +1109,7 @@ it.effect("sends a scheduled task's gate only to a linked environment that accep
   }).pipe(
     Effect.provide(
       PeerForwarding.layer.pipe(
+        Layer.provide(laptopEnvironment),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(Sqlite.layerMemory),
         Layer.provide(
@@ -1234,6 +1246,7 @@ it.effect("keeps an older peer's linked task wait independent of unrelated work"
   }).pipe(
     Effect.provide(
       PeerForwarding.layer.pipe(
+        Layer.provide(laptopEnvironment),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(
           Layer.mock(PeerLinks.PeerLinks)({

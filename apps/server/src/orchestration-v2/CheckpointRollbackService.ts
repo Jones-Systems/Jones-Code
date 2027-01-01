@@ -28,6 +28,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import { addSavedCheckout } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   withCheckpointRestoreReservation,
@@ -42,6 +43,7 @@ import { EventSinkV2 } from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
+import { removeEmptyDirectory } from "../vcs/removeEmptyDirectory.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
@@ -96,12 +98,13 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock
- * gets its own explanation; other reasons carry internal ids or raw Git
+ * The message clients see when a rollback fails. Failures the user can act on
+ * keep their own explanation; other reasons carry internal ids or raw Git
  * output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
   if (error.reason === "task-folder-unverified") return error.message;
+  if (error.reason === "shared-workspace") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -118,6 +121,7 @@ export interface CheckpointRollbackServiceV2Shape {
       readonly scopeId: CheckpointScopeId;
       readonly restoreFiles?: boolean;
       readonly requestId?: CommandId;
+      readonly requestedAt?: DateTime.Utc;
     },
     checkClaim: Effect.Effect<void, unknown>,
   ) => Effect.Effect<void, CheckpointRollbackExecutionError>;
@@ -170,24 +174,34 @@ export const layer: Layer.Layer<
         readonly scopeId: CheckpointScopeId;
         readonly restoreFiles?: boolean;
         readonly requestId?: CommandId;
+        readonly requestedAt?: DateTime.Utc;
       },
       checkClaim: Effect.Effect<void, unknown>,
       reserved: { readonly worktreePath: string | null; readonly taskFolderRoot: string | null },
     ) {
       yield* checkClaim;
-      // A leftover folder set aside for a new checkout, kept until the session opens: the
-      // provider can still change (reconcile) until then, and any failure puts the folder back.
+      // Keep the original until the session opens. A failed checkout can leave new files behind.
       let setAside: { readonly worktreePath: string; readonly aside: string } | undefined;
+      const restoredHeads: Array<Parameters<typeof gitWorkflow.forgetWorktreeHead>[0]> = [];
       yield* Effect.addFinalizer(() => {
-        if (setAside === undefined) return Effect.void;
+        if (setAside === undefined)
+          return Effect.forEach(restoredHeads, gitWorkflow.forgetWorktreeHead, {
+            discard: true,
+          }).pipe(Effect.ignore({ log: true }));
         const { worktreePath, aside } = setAside;
         const saved = path.join(aside, "folder");
         return Effect.gen(function* () {
-          // Whatever is at the path now is the checkout recreated after the folder was set aside
-          // (a failed checkout leaves nothing); the original folder and its files go back.
-          yield* fileSystem.remove(worktreePath, { recursive: true, force: true });
+          // Even a checkout we created can have new writes. Only absence permits restoration.
+          const occupant = yield* fileSystem
+            .lstat(worktreePath)
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          if (occupant !== null)
+            return yield* Effect.logWarning("Worktree path occupied, original folder preserved", {
+              worktreePath,
+              setAside: saved,
+            });
           yield* fileSystem.rename(saved, worktreePath);
-          yield* fileSystem.remove(aside, { recursive: true });
+          yield* removeEmptyDirectory(aside).pipe(Effect.ignore({ log: true }));
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not restore the original worktree folder", {
@@ -420,6 +434,20 @@ export const layer: Layer.Layer<
         expectedDriver,
       });
 
+      const recreateCheckout = Effect.fnUntraced(function* (checkout: {
+        readonly cwd: string;
+        readonly worktreePath: string;
+        readonly branch: string;
+      }) {
+        const { cwd, worktreePath: checkoutPath, branch: refName } = checkout;
+        // The restore that follows needs index.lock.
+        const options = { refreshIndexBeforeReturning: true };
+        yield* gitWorkflow.pruneWorktrees({ cwd, path: checkoutPath, branch: refName });
+        const saved = yield* addSavedCheckout(gitWorkflow, checkout, options);
+        if (saved !== null) restoredHeads.push({ cwd, saved });
+        else yield* gitWorkflow.createWorktree({ cwd, refName, path: checkoutPath }, options);
+      });
+
       const checkTaskFolder = Effect.gen(function* () {
         if (taskFolder === null) return;
         if (
@@ -467,16 +495,11 @@ export const layer: Layer.Layer<
           yield* ensureProviderCanOpen;
           const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {
-            const recreate = gitWorkflow
-              .pruneWorktrees({ cwd: project.value.workspaceRoot, path: worktreePath, branch })
-              .pipe(
-                Effect.andThen(
-                  gitWorkflow.createWorktree(
-                    { cwd: project.value.workspaceRoot, refName: branch, path: worktreePath },
-                    { refreshIndexBeforeReturning: true },
-                  ),
-                ),
-              );
+            const recreate = recreateCheckout({
+              cwd: project.value.workspaceRoot,
+              worktreePath,
+              branch,
+            });
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
               yield* Effect.uninterruptible(
@@ -500,14 +523,15 @@ export const layer: Layer.Layer<
       if (restoreFiles && !(yield* isolated)) return yield* sharedWorkspace();
 
       // Before the provider conversation changes: a rewind with nothing to restore is refused.
-      const readable =
-        restoreFiles && taskFolder !== null
-          ? yield* checkpoints.repositoryScopesIfReadable({
-              rootScope: scope,
-              projectId: context.thread.projectId,
-              worktreePath,
-            })
-          : [];
+      // Outside a task folder these are the worktree's submodules. They restore with the worktree,
+      // from its checkpoint: their own snapshots have gaps, and go when the worktree is removed.
+      const readable = restoreFiles
+        ? yield* checkpoints.repositoryScopesIfReadable({
+            rootScope: scope,
+            projectId: context.thread.projectId,
+            worktreePath,
+          })
+        : [];
       // Unknown repositories are not "none": the rewind would leave their changes unmentioned.
       if (readable === null) {
         return yield* new CheckpointRollbackExecutionError({
@@ -547,7 +571,8 @@ export const layer: Layer.Layer<
         repositories.length === 0
           ? []
           : (yield* projections.getCheckpointContext(input.threadId)).checkpoints;
-      const repositoryTargets = repositories.flatMap((repository) => {
+      const ownTargets = taskFolder === null ? [] : repositories;
+      const repositoryTargets = ownTargets.flatMap((repository) => {
         const target = repositoryRewindCheckpoint(
           recorded.filter((candidate) => candidate.scopeId === repository.id),
           targetOrdinal,
@@ -555,7 +580,7 @@ export const layer: Layer.Layer<
         return target === null ? [] : [{ scope: repository, checkpoint: target }];
       });
       // Changed by a discarded run, with no snapshot of how it was before: left as it is.
-      const unrestorable = repositories.filter(
+      const changedWithoutTarget = repositories.filter(
         (repository) =>
           !repositoryTargets.some((target) => target.scope.id === repository.id) &&
           recorded.some(
@@ -565,6 +590,15 @@ export const layer: Layer.Layer<
               candidate.status !== "stale" &&
               (candidate.status === "ready" || candidate.runId !== null),
           ),
+      );
+      const restoredWithWorktree =
+        taskFolder !== null
+          ? []
+          : yield* Effect.filter(changedWithoutTarget, (submodule) =>
+              checkpoints.hasSnapshot({ cwd: submodule.cwd, checkpointRef: checkpoint.ref }),
+            );
+      const unrestorable = changedWithoutTarget.filter(
+        (repository) => !restoredWithWorktree.includes(repository),
       );
       if (unrestorable.length > 0) {
         if (restoreFiles && taskFolder !== null && input.requestId === undefined)
@@ -589,6 +623,15 @@ export const layer: Layer.Layer<
           if (!exists)
             return yield* taskFolderUnverified("A task folder checkpoint ref is unavailable.");
         }
+      }
+      // A shortened provider conversation cannot be put back, so a restore known to fail stops here.
+      if (restoreFiles) {
+        yield* checkpoints.validateRestore({
+          targets: [
+            ...restoreTargets,
+            ...restoredWithWorktree.map((submodule) => ({ scope: submodule, checkpoint })),
+          ],
+        });
       }
 
       // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
@@ -674,8 +717,12 @@ export const layer: Layer.Layer<
           },
         };
       };
+      const nothingToDiscard = runsToRollback.length === 0;
+      // Work an earlier rewind to this point left running could overwrite the restored files.
+      const endsKeptWork =
+        nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
       const snapshot =
-        runsToRollback.length === 0 || providerNeverStarted
+        (nothingToDiscard && !endsKeptWork) || providerNeverStarted
           ? { providerThread }
           : session === undefined
             ? clearedNonTruncatingThread()
@@ -684,13 +731,15 @@ export const layer: Layer.Layer<
                   providerThread,
                   target: rollbackTarget,
                   providerThreadTurns,
+                  restoreFiles,
                 })
                 .pipe(Effect.provideService(StartAdmission.CurrentRevalidation, rollbackAdmission));
       if (restoreFiles) {
         yield* checkpoints.restore({
-          rewindId: input.requestId ?? input.checkpointId,
           targets: restoreTargets,
-          scopes: [scope, ...repositories],
+          scopes: [scope, ...ownTargets],
+          ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+          ...(input.requestedAt === undefined ? {} : { requestedAt: input.requestedAt }),
         });
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.

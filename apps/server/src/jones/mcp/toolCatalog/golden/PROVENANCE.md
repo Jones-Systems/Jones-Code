@@ -23,6 +23,51 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-31 EST while merging T3 `5a1954c53dde`
+into Jones `4ff1fa7d8e9d`. All 203 tools keep their visibility. Optional inputs
+identify a dialog (`preview_dialog`), choose settlement (`pull_request_merge`),
+target a single skill attempt (`t3_queue`), preserve message context and sender
+on a linked handoff (`t3_thread_import`), and filter out local subagents
+(`t3_thread_list`). The `t3_thread_launch` attachment description now specifies
+fresh upload IDs. The eight-attachment limit stays in place.
+
+Regenerated in write mode on 2026-12-27 EST while merging `main` at
+`fc9fcf9f3e` into `f0f41ba5c0`. The catalog contains 203 tools. The two
+profile inputs keep icon support. All other entries match `main`, including
+both timer tools.
+
+Regenerated in write mode on 2026-12-27 EST while merging `main` at
+`cde5e98b79` into `1aa41c878d`. The catalog contains 201 tools. The
+`t3_profile_create` and `t3_profile_update` inputs include icons, and every
+other catalog entry matches `main`.
+
+Regenerated in write mode on 2026-12-27 EST from `1dd72e7be2` plus sidebar
+profile icons. Only `t3_profile_create` and `t3_profile_update` changed their
+input schemas. Both accept a Lucide icon, an emoji, or an explicit null.
+
+Regenerated in write mode on 2026-12-27 EST after merging `941755bae5` into
+`c441b7dbec`. The 203 tools include both timer tools and retain the five
+updated input schemas for opaque IDs and observation tokens described below.
+
+Regenerated in write mode on 2026-12-27 EST from `901281b494` plus redundant
+timers. Added `bulletproof_timer` for threads and `t3_timer_replica` for linked
+callers. The other 201 entries are unchanged.
+
+Regenerated in write mode on 2026-12-27 EST from `b65dbbe954` plus the
+runtime-only length checks for opaque IDs and observation tokens. Removed
+those `maxLength` entries from the advertised inputs of `t3_thread_send`,
+`t3_thread_request_fulfill`, `t3_thread_request_observe`,
+`t3_thread_dependency_release` and `t3_remote_admission_recovery_status`.
+
+Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
+sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
+`t3_profile_update` and `t3_profile_members_set`. The 197 existing entries
+are unchanged.
+
+Regenerated on 2026-12-26 EST on `work/enhanced-thread-checklists` from
+`d805108baa` plus the checklist changes. Only `t3_thread_checklist_update`
+changed. Item drafts and patches accept `needs_you` and optional `details`.
+
 Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
 on `sync/t3-8f712c20-gates-after-main3`, the top of the upstream T3 Code sync
 (upstream `15d46e5a8508` and `b1105c8d8a`) after it merged Jones `main` at
