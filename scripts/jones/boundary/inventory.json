@@ -128,7 +128,6 @@
     "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts": "jones-owned",
     "apps/server/src/jones/scheduledTasks/dispatchTimeout.test.ts": "jones-owned",
     "apps/server/src/jones/scheduledTasks/schedulePolicy.test.ts": "jones-owned",
-    "apps/server/src/jones/scheduledTasks/interruptedRunRecheck.test.ts": "jones-owned",
     "apps/server/src/jones/scheduledTasks/schedulerHealth.test.ts": "jones-owned",
     "apps/server/src/jones/scheduledTasks/dispatchTelemetry.test.ts": "jones-owned",
     "apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts": "jones-owned",

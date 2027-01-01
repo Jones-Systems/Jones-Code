@@ -5299,7 +5299,6 @@
         "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",
         "apps/server/src/jones/scheduledTasks/dispatchTimeout.test.ts",
         "apps/server/src/jones/scheduledTasks/schedulePolicy.test.ts",
-        "apps/server/src/jones/scheduledTasks/interruptedRunRecheck.test.ts",
         "apps/server/src/jones/scheduledTasks/schedulerHealth.test.ts",
         "apps/server/src/jones/scheduledTasks/dispatchTelemetry.test.ts",
         "apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts",
