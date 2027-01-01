@@ -1,0 +1,25 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "asset-url-session-binding",
+  "jonesOwnedPaths": ["apps/server/src/jones/assets/AssetSessionGrants.ts"],
+  "hookPaths": ["apps/server/src/assets/AssetAccess.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/assets/AssetAccess.ts",
+      "to": "apps/server/src/jones/assets/AssetSessionGrants.ts"
+    },
+    {
+      "from": "apps/server/src/assets/AssetAccess.test.ts",
+      "to": "apps/server/src/jones/assets/AssetSessionGrants.ts"
+    },
+    {
+      "from": "apps/server/src/ws.test.ts",
+      "to": "apps/server/src/jones/assets/AssetSessionGrants.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/assets/AssetSessionGrants.ts"
+    }
+  ]
+}

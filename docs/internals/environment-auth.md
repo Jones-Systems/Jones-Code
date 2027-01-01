@@ -147,9 +147,20 @@ file's identity when serving it, so atomic replacement requires a new URL while
 editing the same file in place does not. An HTML file authorized this way cannot
 load sibling assets; directory-scoped workspace previews are a separate grant.
 Clients should share the authored file reference so they do not disclose the
-temporary URL's credential. `filesystem:read` is checked when the URL is minted,
-not when it is served: a URL issued before the grant was revoked keeps working
-until it expires, and it is not bound to the session that minted it.
+temporary URL's credential.
+
+The server signs the issuing session ID and the permission required by
+`assets.createUrl` into each new URL. For host files that is `filesystem:read`.
+On every request, [asset session grants](../../apps/server/src/jones/assets/AssetSessionGrants.ts)
+recheck that permission using the same session and renewal rules as socket
+admission. A missing, revoked, expired or unreadable session, a replaced
+development credential, or a lost permission returns `403`. An invalid signature
+or expired URL returns `404`. Older URLs without a session keep their signed
+expiry.
+
+Anyone with the URL can use it while the grant holds. The check applies when
+the server receives a request. It cannot recall a cached copy, stop a transfer
+already admitted, or verify the identity of the person presenting the URL.
 
 Host videos can change in place. Their [HTTP
 responses](../../apps/server/src/http.ts) omit cache validators because file

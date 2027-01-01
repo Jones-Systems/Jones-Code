@@ -5721,6 +5721,16 @@
         "apps/mobile/src/state/use-composer-drafts.test.ts"
       ],
       "scope": "The Expo app saves a sent message to its outbox before the saved draft lets go of the text, keeps queued messages in the order they were sent whatever the clock does, and turns an unsent message into a listed draft when its thread was deleted elsewhere. Nitro storage is separate and unchanged."
+    },
+    {
+      "id": "asset-url-session-binding",
+      "tests": [
+        "apps/server/src/assets/AssetAccess.test.ts",
+        "apps/server/src/ws.test.ts",
+        "apps/server/src/auth/RpcAuthorization.test.ts",
+        "apps/server/src/auth/SessionStore.test.ts"
+      ],
+      "scope": "Each signed asset URL issued over RPC binds its session and the existing read permission selected by RpcAuthorization. AssetAccess checks the signed grant before serving an asset. SessionStore checks the current permission on its admission chain, including renewals. The Jones service rejects unavailable sessions and replaced development credentials. HTTP returns 403 for lost grants. Legacy URLs retain their original expiry. The asset and WS integration suites reuse the real signer, session store and route."
     }
   ]
 }

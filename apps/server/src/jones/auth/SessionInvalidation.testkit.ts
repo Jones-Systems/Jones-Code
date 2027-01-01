@@ -7,7 +7,10 @@ export function mockSessionInvalidation(
 ): Pick<SessionStore["Service"], "watchInvalidation" | "awaitInvalidation"> {
   return {
     awaitInvalidation,
-    watchInvalidation: (...args) =>
-      Effect.succeed({ admit: Effect.succeed(true), wait: awaitInvalidation(...args) }),
+    watchInvalidation: (sessionId, proofKeyThumbprint) =>
+      Effect.succeed({
+        admit: Effect.succeed(true),
+        wait: awaitInvalidation(sessionId, proofKeyThumbprint),
+      }),
   };
 }
