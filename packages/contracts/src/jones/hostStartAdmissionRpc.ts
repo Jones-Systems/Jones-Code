@@ -4,6 +4,7 @@ import { EnvironmentAuthorizationError } from "../auth.ts";
 import {
   HostStartAdmissionConfigError,
   HostStartAdmissionModeUpdateInput,
+  HostStartAdmissionReadInput,
   HostStartAdmissionSnapshot,
 } from "./hostStartAdmission.ts";
 
@@ -15,7 +16,7 @@ export const HOST_START_ADMISSION_RPC_METHODS = {
 export const GetHostStartAdmissionRpc = Rpc.make(
   HOST_START_ADMISSION_RPC_METHODS.serverGetHostStartAdmission,
   {
-    payload: Schema.Struct({}),
+    payload: HostStartAdmissionReadInput,
     success: Schema.NullOr(HostStartAdmissionSnapshot),
     error: EnvironmentAuthorizationError,
   },
