@@ -8703,6 +8703,22 @@
         "vp run --filter @t3tools/mobile typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-error-desk",
+      "tests": [
+        "apps/server/src/jones/errorDesk/ErrorDesk.test.ts",
+        "apps/server/src/jones/errorDesk/classifier.test.ts",
+        "apps/server/src/jones/errorDesk/cli.test.ts",
+        "apps/server/src/jones/errorDesk/http.test.ts",
+        "apps/server/src/jones/errorDesk/redaction.test.ts",
+        "apps/server/src/jones/errorDesk/store.test.ts"
+      ],
+      "commands": [
+        "cd apps/server && vp test run src/jones/errorDesk --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

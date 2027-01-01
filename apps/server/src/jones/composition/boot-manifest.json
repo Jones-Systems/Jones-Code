@@ -7,6 +7,10 @@
       "startedIn": "apps/server/src/jones/destructiveGuardHold/GuardHoldService.ts"
     },
     {
+      "id": "error-desk",
+      "startedIn": "apps/server/src/jones/errorDesk/ErrorDesk.ts"
+    },
+    {
       "id": "held-queue-expiry",
       "startedIn": "apps/server/src/jones/orchestration/HeldQueueExpiry.ts"
     },

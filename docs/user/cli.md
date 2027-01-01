@@ -42,6 +42,7 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 | `t3 auth`        | Manage pairing codes, sessions, and T3 Connect device approvals (`pairing create`, `session list/revoke/issue`, `connect-device list/approve/revoke`).                                |
 | `t3 theme`       | Manage server-published themes (`set <id>`, `clear`, `show`). See [Appearance](./appearance.md#environment-themes).                                                                   |
 | `t3 settings`    | Read and change server settings (`list`, `get <key>`, `set <key> <value>`, `reset <key>`). See [Change settings](#change-settings).                                                   |
+| `t3 errors`      | See errors that happened on a running server, or report one. See [Recorded errors](#recorded-errors).                                                                                 |
 | `t3 policy`      | Validate, inspect, sign, and generate MDM/GPO templates for [managed policies](./managed-policy.md) (`check`, `show`, `settings`, `templates`, `sign`).                               |
 
 ### Change settings
@@ -65,6 +66,27 @@ in the bar, `more` in its More menu, and `hidden` nowhere. Include all three. Th
 buttons are `pullRequests`, `usage`, `uiVariations`, `requests`, `prompts` and
 `wrapped`. A button you leave out returns to its usual place. The app reads this
 from the computer it runs on or signs in to, so change it there.
+
+### Recorded errors
+
+A running server keeps a list of errors that really happened, such as a thread
+that could not start. It only records them; nothing starts an agent. Stopped
+runs, usage limits, and starts that work again within 10 minutes are left out,
+so an error shows about 10 minutes after it happened.
+
+```sh
+t3 errors list
+t3 errors show <incident-id>
+t3 errors report "The sidebar froze after I renamed a project" --code sidebar_freezes
+t3 errors link-pr <incident-id> https://github.com/<owner>/<repo>/pull/<number>
+t3 errors dismiss <incident-id>
+t3 errors status
+```
+
+Repeats of one error add to its count. Reports group by `--code`, or by their
+wording without one. Paths, links, addresses and IDs are removed from a report,
+but leave other private details out. To stop recording, run
+`t3 settings set errorDesk '{"mode":"off"}'`; `record` turns it back on.
 
 ## Diagnostics and maintenance
 

@@ -4,6 +4,7 @@ import * as LegacyCleanup from "./TerminalCleanupWorker.ts";
 import { launchFailureMessage } from "../launchFailure/launchFailureMessage.ts";
 import * as WorkspaceProvenance from "../workspaceLifecycle/Provenance.ts";
 import { logPreparationFailure } from "../launchDiagnostics/preparationFailureLog.ts";
+import { makePreparationFailureRecorder } from "../errorDesk/preparationFailures.ts";
 import {
   LegacyOwnedTerminalControl,
   LegacyNoTerminalControl,
@@ -127,6 +128,9 @@ export const make = Effect.gen(function* () {
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const privateStorage = Storage.make(yield* SqlClient.SqlClient);
+  const recordPreparationFailure = makePreparationFailureRecorder(
+    yield* Effect.serviceOption(SqlClient.SqlClient),
+  );
   const legacyCleanup = yield* Effect.serviceOption(LegacyCleanup.TerminalCleanupWorker);
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
@@ -1793,7 +1797,7 @@ export const make = Effect.gen(function* () {
             (persistFailure) =>
               Effect.andThen(
                 logPreparationFailure({ commandId: input.commandId, threadId, runId, cause }),
-                persistFailure,
+                Effect.andThen(recordPreparationFailure({ runId, cause }), persistFailure),
               ),
             Effect.catchCause((persistCause) =>
               Effect.logWarning("Failed to persist thread workspace preparation failure", {

@@ -381,8 +381,8 @@ it.effect(
       Effect.gen(function* () {
         const agent = yield* Agent.AgentSettingsService;
         const list = yield* agent.read({});
-        expect(list.entries).toHaveLength(91);
-        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(84);
+        expect(list.entries).toHaveLength(92);
+        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(85);
         for (const [key, access] of Object.entries(agentSettingsPolicy)) {
           if (access === "read_write") continue;
           const code = access === "read_only" ? "read_only" : "excluded_setting";
@@ -451,6 +451,30 @@ it.effect("replaces the sidebar button layout and refuses an incomplete or repea
     }),
   ),
 );
+
+it.effect("turns the Error Desk off and on, and refuses a mode this version does not have", () =>
+  withSettings(
+    Effect.gen(function* () {
+      const agent = yield* Agent.AgentSettingsService;
+      const errorDesk = { mode: "off" };
+      expect(values(yield* agent.update({ set: { errorDesk } }))).toEqual({ errorDesk });
+      for (const refused of [{ mode: "auto" }, {}, "off"])
+        expect((yield* Effect.flip(agent.update({ set: { errorDesk: refused } }))).code).toBe(
+          "invalid_value",
+        );
+      expect(values(yield* agent.update({ reset: ["errorDesk"] }))).toEqual({
+        errorDesk: { mode: "record" },
+      });
+    }),
+  ),
+);
+
+it("reads an Error Desk mode saved by a newer version as recording", () => {
+  const decode = Schema.decodeUnknownSync(ServerSettings);
+  expect(decode({ errorDesk: { mode: "auto", later: 1 } }).errorDesk).toEqual({ mode: "record" });
+  expect(decode({ errorDesk: { mode: "off" } }).errorDesk).toEqual({ mode: "off" });
+  expect(decode({}).errorDesk).toEqual({ mode: "record" });
+});
 
 it.effect("resets every classified writable environment key through the validated patch path", () =>
   withSettings(
