@@ -268,6 +268,7 @@ export function QuestionAnswerFooter({
           target={captureTarget}
           questionIds={prompt.questions.map((question) => question.id)}
           unanswered={unanswered}
+          showCancel={!state.showField}
         />
         {state.blockedReason ? (
           <p id={reasonId} className="text-xs text-muted-foreground">

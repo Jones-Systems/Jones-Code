@@ -10,6 +10,7 @@ import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { m } from "../i18n/messages";
 import { removeCaptureRecord } from "./captureRecords";
+import { bindHandSendToCapture } from "./lateTranscriptReview";
 import { discardUnboundQuestionMarks } from "./questionMarks";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import {
@@ -49,6 +50,7 @@ export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = fa
   const current = useSuperwhisperStore.getState();
   const pending = current.pendingByTarget[key];
   if (!pending || current.armIdByTargetKey[key] !== arm.armId) return;
+  bindHandSendToCapture(pending.id, arm.armId);
   if (pending.phase === "cancel-requested") {
     void cancelSuperwhisperArm(arm.armId);
   } else if (pending.phase === "starting") {

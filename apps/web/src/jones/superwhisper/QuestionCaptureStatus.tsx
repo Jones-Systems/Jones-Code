@@ -1,5 +1,7 @@
 import type { SuperwhisperQuestionTarget } from "@t3tools/contracts/jones/superwhisper";
 import { part, plural, useGT, useLocale } from "gt-react";
+import { Button } from "../../components/ui/button";
+import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
 import { isQuestionCaptureActive, useQuestionCapture } from "./questionCaptures";
 
 /** Says which questions the recording answers, and what still keeps the request from sending. */
@@ -8,12 +10,15 @@ export function QuestionCaptureStatus({
   target,
   questionIds,
   unanswered,
+  showCancel,
 }: {
   id: string;
   target: SuperwhisperQuestionTarget;
   questionIds: ReadonlyArray<string>;
   /** Indexes of questions without a real answer yet. */
   unanswered: ReadonlyArray<number>;
+  /** The open question takes only a choice, so it has no recorder button to cancel from. */
+  showCancel: boolean;
 }) {
   const gt = useGT();
   const list = new Intl.ListFormat(useLocale());
@@ -62,6 +67,17 @@ export function QuestionCaptureStatus({
           ? gt`Can't send yet. Still to answer: ${{ missing }}.`
           : gt`Sends when the recording arrives.`}
       </p>
+      {showCancel ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={capture.phase === "cancelling" || capture.phase === "delivering"}
+          onClick={() => toggleSuperwhisperTarget(target)}
+        >
+          {gt`Cancel recording`}
+        </Button>
+      ) : null}
     </div>
   );
 }

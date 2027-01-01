@@ -32,6 +32,7 @@ import {
 } from "../../jones/questionAnswer/submitUserInputResponse";
 import {
   captureCoversQuestion,
+  questionDraftNeedsReview,
   readQuestionCapture,
 } from "../../jones/superwhisper/questionCaptures";
 import {
@@ -572,6 +573,7 @@ export function usePendingThreadRequests(input: {
     });
     if (answers) {
       clearPendingAutoAdvance();
+      if (questionDraftNeedsReview(activePendingRequestKey)) return true;
       void onRespondToUserInput(activePendingUserInput.requestId, answers);
     } else {
       const nextIndex = derivePendingUserInputProgress(

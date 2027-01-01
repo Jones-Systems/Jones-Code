@@ -15,6 +15,7 @@ import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachmen
 import { readAttachmentUpload } from "../../lib/attachmentUploadQueue";
 import {
   asKnownContextRecord,
+  attachmentContextRecord,
   copyableAttachmentContextRecord,
 } from "../../lib/composerContextRecords";
 import {
@@ -28,6 +29,8 @@ import {
   restoreFailedComposerSend,
 } from "../../components/chat/composerSendRecovery";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { isFileAttachment, isImageAttachment } from "../../types";
+import type { PendingSend } from "./store";
 
 // A launch may promote its draft while the first message is still unconfirmed.
 export function createPendingComposerRecovery(
@@ -67,6 +70,61 @@ export function createPendingComposerRecovery(
       restored = undefined;
     },
   };
+}
+
+function writeMessageToClipboard(text: string, fragment: string | null, m: M) {
+  // Text alone would paste chips with no attachment behind them.
+  void writeTextToClipboard(
+    text,
+    {
+      target: "failed message",
+      unavailableMessage: msg("Clipboard API is unavailable while copying failed message."),
+      failureMessage: msg("Failed to copy failed message to the clipboard."),
+    },
+    fragment ? { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: fragment } : undefined,
+    { requireHtml: fragment !== null },
+  ).catch((error: unknown) => {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title:
+          error instanceof Error
+            ? error.message
+            : m(msg("Failed to copy failed message to the clipboard.")),
+      }),
+    );
+  });
+}
+
+/** Copies a saved message with its contexts and the files its server already has. */
+export function copyPendingMessage(
+  { environmentId, threadId, message }: Pick<PendingSend, "environmentId" | "threadId" | "message">,
+  m: M,
+) {
+  const records = [...(message.context?.records ?? [])];
+  const inline = new Set(collectInlineContextIds(message.text));
+  const chips: string[] = [];
+  for (const attachment of message.attachments ?? []) {
+    if (!isImageAttachment(attachment) && !isFileAttachment(attachment)) continue;
+    const known = records
+      .map(asKnownContextRecord)
+      .find(
+        (record) =>
+          (record?.kind === "image" || record?.kind === "file") &&
+          record.attachmentId === attachment.id,
+      );
+    const record = known ?? attachmentContextRecord({ attachment, attachmentId: attachment.id });
+    if (!known) records.push(record);
+    if (!inline.has(record.contextId)) chips.push(formatInlineContextReference(record));
+  }
+  const text = [message.text, chips.join(" ")].filter(Boolean).join("\n");
+  writeMessageToClipboard(
+    text,
+    records.length === 0
+      ? null
+      : encodeComposerContextFragment({ version: 1, source: { environmentId, threadId }, records }),
+    m,
+  );
 }
 
 /**
@@ -193,31 +251,7 @@ export function notifyFailedSendKeptDraft(input: {
                 if (failedFragment) {
                   rememberCopiedComposerAttachments(environmentId, failedFiles);
                 }
-                // Text alone would paste chips with no attachment behind them.
-                void writeTextToClipboard(
-                  failedText,
-                  {
-                    target: "failed message",
-                    unavailableMessage: msg(
-                      "Clipboard API is unavailable while copying failed message.",
-                    ),
-                    failureMessage: msg("Failed to copy failed message to the clipboard."),
-                  },
-                  failedFragment
-                    ? { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: failedFragment }
-                    : undefined,
-                  { requireHtml: failedFragment !== null },
-                ).catch((error: unknown) => {
-                  toastManager.add(
-                    stackedThreadToast({
-                      type: "error",
-                      title:
-                        error instanceof Error
-                          ? error.message
-                          : m(msg("Failed to copy failed message to the clipboard.")),
-                    }),
-                  );
-                });
+                writeMessageToClipboard(failedText, failedFragment, m);
               },
             },
           }

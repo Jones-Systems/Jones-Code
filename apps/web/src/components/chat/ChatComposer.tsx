@@ -242,6 +242,7 @@ import {
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
 import { ComposerSuperwhisperButton } from "../../jones/superwhisper/ComposerSuperwhisperButton";
+import { useLateTranscriptBanners } from "../../jones/superwhisper/useLateTranscriptBanners";
 import { readComposerEnterDraft } from "../../jones/superwhisper/composerEnterDraft";
 import {
   recordComposerCursor,
@@ -3879,6 +3880,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 }),
           },
         ];
+  const lateTranscriptItems = useLateTranscriptBanners(composerDraftTarget);
   const shelfItems = hasBlockingComposerTopDrawer
     ? bannerItems.filter(
         (item) =>
@@ -3886,7 +3888,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           (item.group === "environment" &&
             (item.variant === "error" || item.variant === "warning")),
       )
-    : bannerItems;
+    : [...bannerItems, ...lateTranscriptItems];
 
   const acceptsComposerText =
     !activePendingIsResponding &&

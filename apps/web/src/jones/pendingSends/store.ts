@@ -12,6 +12,7 @@ import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import { threadTurnDeliveryStatus } from "@t3tools/client-runtime/jones/deliveryEvidence";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { ChatMessage } from "../../types";
+import { forgetSavedSend, markSavedSend } from "./savedSends";
 
 export type Delivery = "sending" | "uncertain" | "failed" | "accepted";
 export type DeliveryEvidence = DispatchDeliveryEvidence | LaunchDeliveryEvidence;
@@ -33,6 +34,12 @@ export interface PendingSend {
   readonly deliveryEvidence?: DeliveryEvidence | undefined;
   readonly creationAccepted?: boolean;
   readonly durable?: boolean;
+  /** Where the whole message is saved until its server confirms it. */
+  readonly savedKey?: string | undefined;
+  /** An earlier window sent this message. */
+  readonly recovered?: boolean;
+  /** Sends a recovered message that was never issued. */
+  readonly resume?: (() => Promise<unknown>) | undefined;
 }
 
 export function createPendingSendStore(revoke = (url: string) => URL.revokeObjectURL(url)) {
@@ -86,22 +93,29 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
     const entry = entries.find((entry) => entry.key === entryKey);
     if (!entry) return;
     release(entry);
+    if (entry.savedKey) forgetSavedSend(entry.savedKey);
     publish(entries.filter((entry) => entry.key !== entryKey));
   };
   const accept = (entryKey: string) => {
     const entry = entries.find((entry) => entry.key === entryKey);
     if (
       !entry ||
-      (entry.delivery === "accepted" && !entry.onAccepted && !entry.retry && !entry.onRejected)
+      (entry.delivery === "accepted" &&
+        !entry.onAccepted &&
+        !entry.retry &&
+        !entry.onRejected &&
+        !entry.savedKey)
     )
       return;
     const callback = entry.onAccepted;
+    if (entry.savedKey) forgetSavedSend(entry.savedKey);
     update(entryKey, (entry) => ({
       ...entry,
       delivery: "accepted",
       retry: undefined,
       onAccepted: undefined,
       onRejected: undefined,
+      savedKey: undefined,
     }));
     callback?.();
   };
@@ -140,6 +154,7 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
       };
     });
     const entry = entries.find((entry) => entry.key === entryKey);
+    if (entry?.delivery === "failed" && entry.savedKey) markSavedSend(entry.savedKey, "rejected");
     if (entry?.delivery === "accepted") accept(entryKey);
     else if (entry?.delivery === "failed" && entry.onRejected) {
       const callback = entry.onRejected;
@@ -200,6 +215,19 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
     retainDurably(entryKey: string) {
       update(entryKey, (entry) => (entry.durable ? entry : { ...entry, durable: true }));
     },
+    savedAs(entryKey: string, savedKey: string, recovered = false) {
+      update(entryKey, (entry) => ({ ...entry, durable: true, savedKey, recovered }));
+    },
+    /** The composer has the message again, so a reload must not bring back a second copy. */
+    forgetSaved(entryKey: string) {
+      const savedKey = entries.find((entry) => entry.key === entryKey)?.savedKey;
+      if (!savedKey) return;
+      forgetSavedSend(savedKey);
+      update(entryKey, (entry) => ({ ...entry, durable: false, savedKey: undefined }));
+    },
+    resumeWith(entryKey: string, resume: () => Promise<unknown>) {
+      update(entryKey, (entry) => ({ ...entry, resume }));
+    },
     restoreUncertain(entryKey: string) {
       update(entryKey, (entry) => ({
         ...entry,
@@ -217,6 +245,7 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
         ...entry,
         issued: true,
         inFlight: true,
+        resume: undefined,
         delivery: entry.delivery === "accepted" ? "accepted" : "sending",
       }));
     },
@@ -309,3 +338,17 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
   };
 }
 export const pendingSends = createPendingSendStore();
+
+/** An earlier window launched this thread and its first message is still unresolved. */
+export function awaitsRecoveredLaunch(
+  thread: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId },
+  entries: readonly PendingSend[] = pendingSends.getSnapshot(),
+): boolean {
+  return entries.some(
+    (entry) =>
+      entry.recovered === true &&
+      entry.delivery !== "failed" &&
+      entry.environmentId === thread.environmentId &&
+      entry.threadId === thread.threadId,
+  );
+}

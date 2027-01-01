@@ -43,7 +43,10 @@ export function canSendAfterInitialMessageRejection(
 }
 
 export function pendingNewThread(
-  template: EnvironmentThreadShell,
+  template: Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "projectId" | "runtimeMode" | "interactionMode" | "branch"
+  >,
   id: ThreadId,
   title: string,
   modelSelection: ModelSelection,

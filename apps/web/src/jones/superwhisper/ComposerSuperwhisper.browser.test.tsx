@@ -32,6 +32,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
+import { ComposerBannerStack } from "../../components/chat/ComposerBannerStack";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import { ComposerSurface } from "../../components/chat/ComposerSurface";
 import {
@@ -56,9 +57,11 @@ import { recordDeliveryStep } from "./captureRecords";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
 import { prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
+import { holdLateTranscript, useLateTranscripts } from "./lateTranscriptReview";
 import { useQuestionCaptures } from "./questionCaptures";
 import { rehydrateQuestionMarksForTests, useQuestionMarks } from "./questionMarks";
 import { useSuperwhisperStore } from "./superwhisperStore";
+import { useLateTranscriptBanners } from "./useLateTranscriptBanners";
 import {
   armFixture,
   bridgeFixture,
@@ -1083,7 +1086,8 @@ function setupQuestions(
     requestId,
     questionId: questions[0]!.id,
   };
-  const armId = `arm-${fixtureCount}`;
+  let recordingId = String(fixtureCount);
+  const armId = `arm-${recordingId}`;
   // Like the desktop, a status read reports the capture that is under way.
   let active: SuperwhisperArmStatus | null = null;
   const { getStatus } = recorder.bridge;
@@ -1101,11 +1105,15 @@ function setupQuestions(
     return { acknowledged: true };
   });
   recorder.bridge.arm.mockImplementation(async (input) => {
-    active = { ...armFixture(input.target, armId), armedAt: new Date(START).toISOString() };
+    if (recorder.bridge.arm.mock.calls.length > 1) recordingId += "-next";
+    active = {
+      ...armFixture(input.target, `arm-${recordingId}`),
+      armedAt: new Date(START).toISOString(),
+    };
     return active;
   });
   const armState = (state: SuperwhisperArmState) => {
-    active = { ...armFixture(target, armId), state };
+    active = { ...armFixture(active?.target ?? target, active?.armId ?? armId), state };
     const arm = active;
     return act(() => recorder.emit({ type: "arm-updated", arm }));
   };
@@ -1136,10 +1144,10 @@ function setupQuestions(
       );
       const spoken = sentences.map(([sentence]) => sentence).join(" ");
       const delivery: SuperwhisperDeliveryPayload = {
-        armId,
-        deliveryId: `delivery-${fixtureCount}`,
-        target,
-        folderId: `folder-${fixtureCount}`,
+        armId: active?.armId ?? armId,
+        deliveryId: `delivery-${recordingId}`,
+        target: active?.target ?? target,
+        folderId: `folder-${recordingId}`,
         text: spoken,
         rawText: spoken,
         usedLlmResult: false,
@@ -1150,6 +1158,7 @@ function setupQuestions(
         recordingEndedAtMs: START + 60_000,
         ...overrides,
       };
+      recorder.bridge.acknowledgeDelivery.mockClear();
       await armState("delivering");
       await act(() => recorder.emit({ type: "delivery-ready", delivery }));
       await vi.waitFor(() => expect(recorder.bridge.acknowledgeDelivery).toHaveBeenCalled());
@@ -1536,6 +1545,163 @@ describe("question cards", () => {
     expect(sendButton().ariaDisabled).toBe("false");
   });
 
+  it("waits for Send when a shared recording completes both required answers", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    await pressAt(5);
+    await fixture.deliver([["Blue and small.", 1]], { timeline: null });
+    expect(fixture.answer("color")).toBe("Blue and small.");
+    expect(fixture.answer("size")).toBe("Blue and small.");
+    expect(respond).not.toHaveBeenCalled();
+    await expect
+      .element(page.getByText("The recording couldn't be split, so each question has all of it."))
+      .toBeVisible();
+    expect(answerBox().disabled).toBe(false);
+    await act(() => sendButton().click());
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["two questions share one span", 0.5, {}],
+    [
+      "neither transcript matches the timings",
+      5,
+      { text: "A different answer.", rawText: "Something else." },
+    ],
+  ] as const)("holds timed answers when %s", async (_reason, secondPress, overrides) => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    await pressAt(secondPress);
+    await fixture.deliver(
+      [
+        ["Blue.", 1],
+        ["Small.", 6],
+      ],
+      overrides,
+    );
+    expect(fixture.answer("color")).toContain("Blue.");
+    expect(fixture.answer("size")).toContain("Small.");
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("keeps a shared recording for review when a later verified answer completes the request", async () => {
+    using fixture = setupQuestions([text("color"), text("size"), text("date")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    await pressAt(5);
+    await fixture.deliver([["Blue and small.", 1]], { timeline: null });
+    expect(fixture.answer("date")).toBeUndefined();
+    expect(respond).not.toHaveBeenCalled();
+    await pressAt(10);
+    await fixture.deliver([["Friday.", 11]]);
+    expect(fixture.answer("date")).toBe("Friday.");
+    expect(fixture.answer("color")).toBe("Blue and small.");
+    expect(fixture.answer("size")).toBe("Blue and small.");
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("does not submit shared answers when the last choice is picked", async () => {
+    using fixture = setupQuestions([
+      text("color"),
+      text("size"),
+      choice("shade", { allowCustomAnswer: false }),
+    ]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    await pressAt(5);
+    await fixture.deliver([["Blue and small.", 1]], { timeline: null });
+    expect(fixture.answer("shade")).toBeUndefined();
+    await pick("Green");
+    expect(respond).not.toHaveBeenCalled();
+    await act(() => sendButton().click());
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a vanished question's words in the draft without sending the surviving answer", async () => {
+    const questions = [text("color"), text("size")];
+    using fixture = setupQuestions(questions);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    await pressAt(5);
+    questions.pop();
+    await act(() => fixture.setRequestStatus("pending"));
+    await fixture.deliver([
+      ["Blue.", 1],
+      ["Small.", 6],
+    ]);
+    expect(fixture.answer("color")).toBe("Blue.");
+    expect(fixture.draftPrompt()).toBe("Small.");
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("holds the original question's answer when the recording marks are missing", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await act(() => useQuestionMarks.setState({ entries: {} }));
+    await fixture.deliver([["Blue.", 1]]);
+    expect(fixture.answer("color")).toBe("Blue.");
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("holds an answered question that was pressed but got no words", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    await goTo(2);
+    await page.getByRole("textbox", { name: "Your answer" }).fill("Large");
+    await goTo(1);
+    await pressAt(0);
+    await goTo(2);
+    await pressAt(5);
+    await fixture.deliver([["Blue.", 1]]);
+    expect(fixture.answer("color")).toBe("Blue.");
+    expect(fixture.answer("size")).toBe("Large");
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("still sends by itself after a pressed question got no words the first time", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    await pressAt(5);
+    await fixture.deliver([["Blue.", 1]]);
+    expect(respond).not.toHaveBeenCalled();
+    await pressAt(10);
+    await fixture.deliver([["Small.", 11]]);
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ answers: { color: "Blue.", size: "Small." } }),
+      }),
+    );
+  });
+
+  it("can cancel the recording from a question that takes only a choice", async () => {
+    using fixture = setupQuestions([text("color"), choice("shade", { allowCustomAnswer: false })]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    await page.getByRole("button", { name: "Cancel recording" }).click();
+    expect(fixture.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: fixture.armId });
+  });
+
+  it("sends one verified answer once without needing word timings", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.deliver([["Blue.", 1]], { timeline: null });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ input: expect.objectContaining({ answers: { color: "Blue." } }) }),
+    );
+  });
+
   it("gives every covered question the recording when it cannot be split", async () => {
     using fixture = setupQuestions([text("color"), text("size"), text("date")]);
     await using _screen = await render(questionApp(fixture));
@@ -1645,4 +1811,38 @@ describe("question cards", () => {
     expect(captureStatus()).toContain(covers);
     expect(captureStatus()).toContain(sends);
   });
+});
+
+function LateTranscriptFixture() {
+  return (
+    <ComposerSurface.Shell>
+      <ComposerBannerStack items={useLateTranscriptBanners(draftId)} />
+    </ComposerSurface.Shell>
+  );
+}
+
+it.each([
+  { action: "Send alone", draft: "Message B", sent: true },
+  { action: "Insert into draft", draft: "Message B\n\nA formatted recording.", sent: false },
+  { action: "Discard", draft: "Message B", sent: false },
+])("offers $action for a recording that arrived late", async ({ action, draft, sent }) => {
+  using _draft = setupDraft();
+  mockSuccessfulTurn();
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(draftId, "Message B");
+  const delivery = deliveryFixture(target, `late-${action}`);
+  holdLateTranscript(delivery, draftId);
+  await using _screen = await render(<LateTranscriptFixture />);
+  await expect
+    .element(page.getByText("Late Superwhisper recording from an earlier message"))
+    .toBeVisible();
+  await expect.element(page.getByText(delivery.text)).toBeVisible();
+  const button = page.getByRole("button", { name: action });
+  await button.click();
+  await expect.element(button).not.toBeInTheDocument();
+  expect(useLateTranscripts.getState().entries).toEqual([]);
+  expect(sendTurn).toHaveBeenCalledTimes(sent ? 1 : 0);
+  if (sent) expect(sendTurn.mock.calls[0]![0].input.message.text).toBe(delivery.text);
+  const ref = scopeThreadRef(localId, threadId);
+  expect((store.getComposerDraft(sent ? ref : draftId) ?? { prompt: null }).prompt).toBe(draft);
 });

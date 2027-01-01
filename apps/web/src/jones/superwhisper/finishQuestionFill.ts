@@ -32,6 +32,7 @@ import {
   type RespondToUserInput,
 } from "../questionAnswer/submitUserInputResponse";
 import { archivedThreadText, deletedThreadText } from "./superwhisperPresentation";
+import { holdQuestionDraftForReview, questionDraftNeedsReview } from "./questionCaptures";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 const THREAD_LOAD_TIMEOUT_MS = 8_000;
@@ -233,9 +234,25 @@ export async function finishQuestionFill(
     const { environmentId, threadId } = ref;
     const { requestId } = request;
     const draft = readQuestionAnswers(ref, request);
+    const key = userInputDraftKey(environmentId, threadId, requestId);
+    const filled = Object.entries(fill.answers);
+    if (
+      fill.shared ||
+      !live ||
+      filled.length === 0 ||
+      filled.some(
+        ([id, text]) =>
+          !request.questions.some(
+            (question) => question.id === id && question.allowCustomAnswer !== false,
+          ) || draft.activePendingDraftAnswers[id]?.customAnswer !== text,
+      )
+    ) {
+      holdQuestionDraftForReview(key);
+    }
+    const review = questionDraftNeedsReview(key);
     const unanswered = unansweredQuestionIndexes(request, draft.activePendingDraftAnswers);
     const toast = (input: {
-      type: "success" | "error";
+      type: "success" | "warning" | "error";
       title: string;
       description?: string | undefined;
       timeout?: number;
@@ -244,9 +261,9 @@ export async function finishQuestionFill(
         superwhisperTargetToast({ ...input, router, target: ref, fallbackLabel: undefined }),
       );
     if (
+      !review &&
       unanswered.length === 0 &&
       draft.activePendingResolvedAnswers !== null &&
-      live &&
       !hasActiveVoiceInputForQuestionRequest(environmentId, threadId, requestId, request.questions)
     ) {
       let failure: string | null = null;
@@ -283,15 +300,17 @@ export async function finishQuestionFill(
       isEditableFocused(typingDocument?.activeElement);
     if (next !== undefined && !typing) {
       usePendingUserInputQuestionIndex.setState({
-        [userInputDraftKey(environmentId, threadId, requestId)]: next,
+        [key]: next,
       });
     }
     toast({
-      type: "success",
+      type: review ? "warning" : "success",
       title: filledToastTitle(request, fill, unanswered.length),
       description: fill.shared
         ? m(msg("The recording couldn't be split, so each question has all of it."))
-        : undefined,
+        : review
+          ? m(msg("Review the recorded answers before sending."))
+          : undefined,
     });
   });
 }

@@ -25,7 +25,7 @@ import {
 import type * as Context from "effect/Context";
 // oxlint-disable-next-line t3code/require-disposable-render -- The delayed target subscription holds async act open; _rootCleanup owns this synchronous mount and unmount.
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
@@ -33,7 +33,11 @@ import { ThreadRouteView } from "../../components/ThreadRouteView";
 import { SharedTooltipProvider } from "../../components/ui/shared-tooltip";
 import { SidebarProvider } from "../../components/ui/sidebar";
 import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  DraftId,
+  flushComposerDraftStorage,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { I18nProvider } from "../../i18n/I18nProvider";
@@ -255,20 +259,37 @@ async function openRecoveryScenario(
   await ensureViewport(1400, 900);
   const router = createChatTestRouter(initialPath, { sidebar });
   await router.load();
-  const container = document.createElement("div");
-  container.style.cssText = "height: 900px; width: 1400px;";
-  document.body.append(container);
-  const root = createRoot(container);
-  resources.defer(() => {
-    root.unmount();
-    container.remove();
-  });
-  root.render(<ChatTestRoot router={router} />);
-  await expect.element(composerEditor).toBeVisible();
+  let unmount = () => {};
+  const mount = async () => {
+    const container = document.createElement("div");
+    container.style.cssText = "height: 900px; width: 1400px;";
+    document.body.append(container);
+    const root = createRoot(container);
+    unmount = () => {
+      root.unmount();
+      container.remove();
+    };
+    root.render(<ChatTestRoot router={router} />);
+    await expect.element(composerEditor).toBeVisible();
+  };
+  resources.defer(() => unmount());
+  await mount();
   const owned = resources.move();
   return {
     router,
     delivery,
+    /** Loses everything but what this moment's storage holds, as a killed renderer does. */
+    async reload(edit: (key: string, value: string) => string = (_key, value) => value) {
+      const stored = Object.entries({ ...localStorage });
+      unmount();
+      for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
+      useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+      flushComposerDraftStorage();
+      localStorage.clear();
+      for (const [key, value] of stored) localStorage.setItem(key, edit(key, value));
+      await useComposerDraftStore.persist.rehydrate();
+      await mount();
+    },
     [Symbol.dispose]: () => owned.dispose(),
   };
 }
@@ -482,3 +503,146 @@ it.each(["failed", "superseded"] as const)(
     ]);
   },
 );
+
+describe("a renderer killed before its send is confirmed", () => {
+  const confirmation = page.getByText("Waiting for confirmation", { exact: true });
+  const sentText = page.getByText("Message A", { exact: true });
+
+  it("keeps the issued message beside the next draft and reconciles it without sending again", async () => {
+    const previous = useComposerDraftStore.getState();
+    using _draftCleanup = {
+      [Symbol.dispose]: () => useComposerDraftStore.setState(previous, true),
+    };
+    const existing = threadWithHistory("killed-existing", 1);
+    using scenario = await openRecoveryScenario([existing], `/${ENVIRONMENT_ID}/${existing.id}`);
+    const { delivery, reload } = scenario;
+    await expect.element(page.getByText(`Answer 0 for ${existing.id}.`)).toBeVisible();
+    await fillEmptyEditor("Message A");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
+    await fillEmptyEditor("Draft B");
+    flushComposerDraftStorage();
+
+    await reload();
+
+    await expect.element(sentText).toBeVisible();
+    await expect.element(confirmation).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Copy", exact: true }).first())
+      .toBeVisible();
+    await expect.element(composerEditor).toHaveTextContent("Draft B");
+    expect(delivery.requests).toHaveLength(1);
+
+    await delivery.requests[0]!.commit();
+    await expect.element(confirmation).not.toBeInTheDocument();
+    await expect.element(sentText).toBeVisible();
+    await expect.element(composerEditor).toHaveTextContent("Draft B");
+    expect(delivery.requests).toHaveLength(1);
+    expect(Object.keys(localStorage).filter((key) => key.includes("pending-send"))).toEqual([]);
+  });
+
+  it.each(["issued", "never issued", "issued without a draft"] as const)(
+    "leads back to a launch that was %s",
+    async (phase) => {
+      const previous = useComposerDraftStore.getState();
+      using _draftCleanup = {
+        [Symbol.dispose]: () => useComposerDraftStore.setState(previous, true),
+      };
+      const name = phase.replaceAll(" ", "-");
+      const draftId = DraftId.make(`killed-launch-${name}`);
+      const threadId = ThreadId.make(`killed-launch-target-${name}`);
+      previous.setLogicalProjectDraftThreadId(
+        `killed-launch-${name}`,
+        scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID),
+        draftId,
+        {
+          threadId,
+          envMode: "local",
+          environmentSelection: "manual",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        },
+      );
+      previous.setModelSelection(draftId, {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+      });
+      using scenario = await openRecoveryScenario(
+        [threadWithHistory(`killed-launch-other-${name}`, 1)],
+        `/draft/${draftId}`,
+        { sidebar: true },
+      );
+      const { delivery, reload } = scenario;
+      await fillEmptyEditor("Message A");
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
+      const original = delivery.requests[0]!;
+
+      // The fixture's connection outlives the renderer, and the first request still holds its
+      // thread there. A real reload drops both, so the revived launch gets a thread of its own.
+      const revivedThreadId = `${threadId}-revived`;
+      await reload((key, value) => {
+        // A message sent to several models launches threads no draft leads to.
+        if (phase === "issued without a draft")
+          return key.includes("pending-send")
+            ? value
+            : value.replace('"promotedTo"', '"unknown"').replaceAll(threadId, `${threadId}-draft`);
+        return phase === "never issued"
+          ? value
+              .replaceAll(threadId, revivedThreadId)
+              .replace('"phase":"issuing"', '"phase":"prepared"')
+          : value;
+      });
+
+      if (phase === "issued without a draft") {
+        const shelf = await vi.waitFor(() => {
+          const row = document.querySelector<HTMLElement>('[data-sidebar-row="shelf:working"]');
+          expect(row).not.toBeNull();
+          return row!;
+        }, WAIT_OPTIONS);
+        if (shelf.getAttribute("aria-expanded") === "false") shelf.click();
+        const row = page.getByRole("button", { name: /^Message A,/ });
+        await expect.element(row).toBeVisible();
+        // The shelf is still opening, so a pointer could press and release on different rows.
+        (row.element() as HTMLElement).click();
+        await vi.waitFor(
+          () => expect(scenario.router.state.location.pathname).toContain(threadId),
+          WAIT_OPTIONS,
+        );
+      }
+      const actions = page.getByRole("button", { name: "Copy", exact: true });
+      if (phase !== "never issued") await expect.element(actions.first()).toBeVisible();
+      await expect.element(sentText.first()).toBeVisible();
+      if (phase === "never issued") {
+        await vi.waitFor(() => expect(delivery.requests).toHaveLength(2), WAIT_OPTIONS);
+        expect(delivery.requests[1]!.payload).toEqual({
+          ...original.payload,
+          threadId: revivedThreadId,
+        });
+      } else if (phase === "issued") {
+        // Once in the message, once in the sidebar row that leads back to it.
+        await expect.element(confirmation.nth(1)).toBeVisible();
+        await fillEmptyEditor("Draft B");
+        await userEvent.keyboard("{Enter}");
+        await expect
+          .element(
+            page.getByText("The first message here is waiting for confirmation.", { exact: false }),
+          )
+          .toBeVisible();
+        await expect.element(composerEditor).toHaveTextContent("Draft B");
+        expect(delivery.requests).toHaveLength(1);
+      }
+      const last = delivery.requests.at(-1)!;
+      await last.commit();
+      last.acknowledge();
+      await vi.waitFor(
+        () =>
+          expect(Object.keys(localStorage).filter((key) => key.includes("pending-send"))).toEqual(
+            [],
+          ),
+        WAIT_OPTIONS,
+      );
+      await expect.element(sentText.first()).toBeVisible();
+    },
+  );
+});
