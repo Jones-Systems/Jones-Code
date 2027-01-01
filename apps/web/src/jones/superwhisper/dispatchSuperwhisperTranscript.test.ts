@@ -4,6 +4,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
@@ -39,6 +40,7 @@ import {
   draftFanoutSelectionsAtom,
   prepareTurnAttachments,
 } from "../../components/chat/chatViewSend";
+import { clearSubmittedComposer } from "../../components/chat/composerSendRecovery";
 import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
 import {
   addPreparingComposerImages,
@@ -55,9 +57,11 @@ import { environmentThreadDetails } from "../../state/threads";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
+import { saveSend } from "../pendingSends/savedSends";
+import { sendPendingTurn } from "../pendingSends/send";
 import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
-import { recordDeliveryStep } from "./captureRecords";
+import { readDeliveryRecord, recordDeliveryStep } from "./captureRecords";
 import { readComposerEnterDraft } from "./composerEnterDraft";
 import {
   clearComposerCursor,
@@ -67,7 +71,11 @@ import {
   recordComposerCursor,
   rehydrateComposerCursorsForTests,
 } from "./composerCursor";
-import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
+import {
+  dispatchSuperwhisperTranscript,
+  sendLateTranscriptAlone,
+} from "./dispatchSuperwhisperTranscript";
+import { rehydrateLateTranscripts, useLateTranscripts } from "./lateTranscriptReview";
 import { chooseCuts, splitTranscript, type QuestionMark } from "./splitTranscript";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 import {
@@ -202,6 +210,7 @@ function newDraft(environmentId = localId) {
 
 beforeEach(() => {
   useSuperwhisperStore.getState().resetForTests();
+  useLateTranscripts.setState({ entries: [] });
   useComposerDraftStore.persist.clearStorage();
   useComposerDraftStore.setState({
     draftsByThreadKey: {},
@@ -597,6 +606,182 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
   expect(toast?.timeout).toBe(2_500);
   expect(toast?.actionProps).toBeUndefined();
   expect(options.navigate).not.toHaveBeenCalled();
+});
+
+describe("a recording that outlives its message", () => {
+  beforeEach(() => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    });
+  });
+  const late = () => useLateTranscripts.getState().entries;
+  /** What the Send button does to the composer. */
+  const sendByHand = (
+    target: Parameters<typeof clearSubmittedComposer>[0]["composerDraftTarget"],
+  ) =>
+    expect(
+      clearSubmittedComposer({
+        routeThreadKey: "route",
+        currentRouteThreadKeyRef: { current: "elsewhere" },
+        composerDraftTarget: target,
+        promptRef: { current: "" },
+        expectedDraft: useComposerDraftStore.getState().getComposerDraft(target),
+        isCurrentSend: () => true,
+        resetCursor: () => {},
+      }),
+    ).not.toBeNull();
+
+  it.each(["an armed recording", "a recording that is still starting"])(
+    "keeps %s away from the next message once its own was sent by hand",
+    async (phase) => {
+      const { store, draftId, target, threadId } = newDraft();
+      const ref = scopeThreadRef(localId, threadId);
+      const options = createOptions(ref);
+      const armed = Promise.withResolvers<ReturnType<typeof armFixture>>();
+      options.bridge.arm.mockReturnValue(armed.promise);
+      vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+      const arming = armSuperwhisperTarget(target);
+      if (phase === "an armed recording") {
+        armed.resolve(armFixture(target));
+        await arming;
+      }
+      store.setPrompt(draftId, "Message A");
+      sendByHand(draftId);
+      armed.resolve(armFixture(target));
+      await arming;
+      store.markDraftThreadPromoting(draftId, ref);
+      store.finalizePromotedDraftThread(draftId);
+      store.setPrompt(ref, "Message B");
+      const before = store.getComposerDraft(ref);
+
+      const delivery = deliveryFixture(target, `late-${phase}`);
+      await dispatchSuperwhisperTranscript(delivery, options);
+
+      expect(options.sendTurn).not.toHaveBeenCalled();
+      expect(store.getComposerDraft(ref)).toBe(before);
+      expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+      expect(lastToast()).toMatchObject({ type: "warning" });
+      // A reload still has the words.
+      useLateTranscripts.setState({ entries: [] });
+      rehydrateLateTranscripts();
+      expect(late()).toMatchObject([
+        { delivery: { text: delivery.text, target: { kind: "thread", ...ref } } },
+      ]);
+    },
+  );
+
+  it("leaves a late recording with Superwhisper until its words are saved here", async () => {
+    const { store, draftId, target, threadId } = newDraft();
+    const options = createOptions(scopeThreadRef(localId, threadId));
+    vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+    options.bridge.arm.mockResolvedValue(armFixture(target));
+    await armSuperwhisperTarget(target);
+    store.setPrompt(draftId, "Message A");
+    sendByHand(draftId);
+    const delivery = deliveryFixture(target, "late-unsaved");
+    const { setItem } = localStorage;
+    localStorage.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+
+    localStorage.setItem = setItem;
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(late()).toMatchObject([{ delivery: { text: delivery.text } }]);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    expect(options.sendTurn).not.toHaveBeenCalled();
+  });
+
+  it("sends the reviewed words alone and keeps them when that fails", async () => {
+    const { store, draftId, target, threadId } = newDraft();
+    const ref = scopeThreadRef(localId, threadId);
+    const options = createOptions(ref);
+    useSuperwhisperStore.getState().upsertArm(armFixture(target));
+    store.setPrompt(draftId, "Message A");
+    sendByHand(draftId);
+    store.setPrompt(draftId, "Message B");
+    const delivery = deliveryFixture(target, "late-send-alone");
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    options.sendTurn.mockImplementationOnce(async ({ environmentId, input: { message } }) => {
+      const messageId = message.messageId!;
+      pendingSends.admit(environmentId, threadId, {
+        id: messageId,
+        role: "user",
+        text: message.text,
+        streaming: false,
+        runId: null,
+        createdAt,
+        updatedAt: createdAt,
+      });
+      pendingSends.failBeforeDispatch(environmentId, threadId, messageId);
+      return AsyncResult.failure(Cause.die(new Error("Refused")));
+    });
+    await sendLateTranscriptAlone(late()[0]!, options);
+    expect(late()).toHaveLength(1);
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("Message B");
+
+    await sendLateTranscriptAlone(late()[0]!, options);
+    expect(options.sendTurn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          // The refused id would only repeat its refusal.
+          message: expect.objectContaining({
+            text: delivery.text,
+            messageId: `superwhisper:${delivery.deliveryId}:1`,
+          }),
+        }),
+      }),
+    );
+    expect(late()).toEqual([]);
+    expect(store.getComposerDraft(ref)?.prompt).toBe("Message B");
+  });
+
+  it.each([
+    { to: "another computer", environmentId: remoteId, held: true },
+    { to: "another project on the same computer", environmentId: localId, held: false },
+  ])("handles a draft moved to $to", async ({ to, environmentId, held }) => {
+    const { store, draftId, target } = newDraft();
+    const options = createOptions();
+    useSuperwhisperStore.getState().upsertArm(armFixture(target));
+    store.setPrompt(draftId, "Moved draft");
+    const project = projectFixture(environmentId, "destination");
+    store.setLogicalProjectDraftThreadId(
+      "destination",
+      scopeProjectRef(environmentId, project.id),
+      draftId,
+    );
+    vi.mocked(readProject).mockReturnValue(project);
+
+    await dispatchSuperwhisperTranscript(deliveryFixture(target, `moved-${to}`), options);
+
+    expect(options.sendTurn).toHaveBeenCalledTimes(held ? 0 : 1);
+    expect(late()).toHaveLength(held ? 1 : 0);
+    if (held) expect(store.getComposerDraft(draftId)?.prompt).toBe("Moved draft");
+  });
+
+  it("still sends by itself with text typed while it was recording", async () => {
+    const { store, draftId, target } = newDraft();
+    const options = createOptions();
+    useSuperwhisperStore.getState().upsertArm(armFixture(target));
+    store.setPrompt(draftId, "First");
+    store.setPrompt(draftId, "First, edited");
+    const delivery = deliveryFixture(target, "same-message");
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          message: expect.objectContaining({ text: `First, edited\n\n${delivery.text}` }),
+        }),
+      }),
+    );
+    expect(late()).toEqual([]);
+  });
 });
 
 it.each(["cancelled", "held", "expired"] as const)(
@@ -1217,6 +1402,86 @@ it.each(["accepted", "rejected", "accepted late"] as const)(
   },
 );
 
+it("keeps an interrupted recording's whole message and never sends its words again", async () => {
+  const storage = stubMemoryStorage();
+  const { store, draftId, threadId, target } = newDraft();
+  const { id: _id, file: _bytes, ...metadata } = fileFixture("notes");
+  store.addFiles(draftId, [fileFixture("notes")], { appendReference: false });
+  store.setPrompt(draftId, "Typed before");
+  const uploaded = { ...metadata, id: "uploaded-notes" };
+  vi.mocked(prepareTurnAttachments).mockResolvedValueOnce([uploaded]);
+  const prepare = (input: Parameters<SendTurn>[0]["input"]) =>
+    decodePreparedThreadTurn({
+      method: "orchestration.dispatchCommand",
+      payload: {
+        type: "message.dispatch",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        messageId: input.message.messageId,
+        text: input.message.text,
+        attachments: input.message.attachments,
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+      },
+    });
+  const issued = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const options = createOptions();
+  options.sendTurn.mockImplementationOnce(({ environmentId, input, beforeDispatch }) =>
+    sendPendingTurn({
+      environmentId,
+      input,
+      ...(beforeDispatch ? { beforeDispatch } : {}),
+      prepare: async () => AsyncResult.success(prepare(input)),
+      save: (prepared, savedAt) => saveSend(environmentId, savedAt, prepared),
+      dispatch: async (_prepared, onIssuing) => {
+        onIssuing?.();
+        issued.resolve();
+        await reply.promise;
+        return AsyncResult.failure(
+          Cause.fail(new OrchestrationDispatchCommandError({ message: "No reply" })),
+        );
+      },
+    }),
+  );
+  const delivery = deliveryFixture(target, "interrupted");
+  const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+  const delivering = dispatchSuperwhisperTranscript(delivery, options);
+  await issued.promise;
+
+  // A renderer killed here leaves the whole message, and a repeated delivery has nothing to send.
+  const savedKey = Object.keys(storage).find((key) => key.includes(messageId))!;
+  const saved = storage.getItem(savedKey)!;
+  const { payload } = JSON.parse(saved).prepared;
+  expect(payload).toMatchObject({ messageId, attachments: [{ id: uploaded.id }] });
+  expect(payload.text).toContain("Typed before");
+  expect(payload.text).toContain(delivery.text);
+  expect(readDeliveryRecord(delivery).step).toBe("handled");
+  expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+
+  const ref = scopeThreadRef(localId, threadId);
+  store.setPrompt(draftId, "Message B");
+  reply.resolve();
+  await delivering;
+  expect(store.getComposerDraft(ref)?.prompt).toBe("Message B");
+  expect(pendingSends.get(localId, threadId, messageId)?.delivery).toBe("uncertain");
+  expect(lastToast()).toMatchObject({ type: "warning" });
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+
+  // The same recording delivered to a window that only has the saved message.
+  const again = { ...deliveryFixture(target, "interrupted-again"), armId: "arm-again" };
+  storage.setItem(
+    savedKey.replace(delivery.deliveryId, again.deliveryId),
+    saved.replaceAll(delivery.deliveryId, again.deliveryId),
+  );
+  await dispatchSuperwhisperTranscript(again, options);
+  expect(options.sendTurn).toHaveBeenCalledOnce();
+  expect(store.getComposerDraft(ref)?.prompt).toBe("Message B");
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledTimes(2);
+  pendingSends.dismiss(pendingSends.get(localId, threadId, messageId)!.key);
+});
+
 it.each(["matching suffix", "matching insertion range"] as const)(
   "leaves the next draft untouched when replaying a send with a %s",
   async (match) => {
@@ -1762,12 +2027,12 @@ describe("splitTranscript", () => {
 });
 
 function stubMemoryStorage() {
-  const entries = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => entries.get(key) ?? null,
-    setItem: (key: string, value: string) => entries.set(key, value),
-    removeItem: (key: string) => entries.delete(key),
-  };
+  // Its keys list like those of a real Storage.
+  const storage = Object.create({
+    getItem: (key: string) => storage[key] ?? null,
+    setItem: (key: string, value: string) => void (storage[key] = value),
+    removeItem: (key: string) => void delete storage[key],
+  }) as Storage;
   vi.stubGlobal("localStorage", storage);
   return storage;
 }

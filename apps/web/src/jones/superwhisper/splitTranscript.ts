@@ -13,8 +13,11 @@ export interface QuestionMark {
 export interface TranscriptSplit {
   /** Each question's text in spoken order. A question the recording says nothing for is absent. */
   readonly textByQuestionId: ReadonlyMap<string, string>;
-  /** `shared`: the recording could not be split, so every question has the whole transcript. */
-  readonly mode: "whole" | "split" | "shared";
+  /**
+   * `shared`: the recording could not be split, so every question has the whole transcript.
+   * `unverified`: some words may belong to another marked question.
+   */
+  readonly mode: "whole" | "split" | "shared" | "unverified";
 }
 
 type Segment = SuperwhisperTimeline["segments"][number];
@@ -223,7 +226,14 @@ export function splitTranscript(
 
   const segments = (delivery.timeline?.segments ?? []).filter(({ text: word }) => word.trim());
   const startedAt = delivery.timeline?.recordingStartedAtMs;
-  if (startedAt === undefined || segments.length === 0) {
+  if (
+    startedAt === undefined ||
+    segments.length === 0 ||
+    segments.some(
+      (segment, i) =>
+        segment.endMs < segment.startMs || (i > 0 && segment.startMs < segments[i - 1]!.startMs),
+    )
+  ) {
     const endedAt = delivery.recordingEndedAtMs ?? Number.POSITIVE_INFINITY;
     const during = pressed.filter(
       (mark, index) => index === 0 || mark.pressedAt <= endedAt + AFTER_END_TOLERANCE_MS,
@@ -274,15 +284,20 @@ export function splitTranscript(
     build(source, cutByAlignment(source, segments, bounds));
   const words = segments.map((segment) => segment.text.trim());
   const spoken = words.join(" ");
+  const aligned = cutText(text) ?? cutText(delivery.rawText.trim());
   const textByQuestionId =
-    cutText(text) ??
-    cutText(delivery.rawText.trim()) ??
+    aligned ??
     build(
       spoken,
       bounds.map((cut) => words.slice(0, cut).join(" ").length),
     )!;
   return {
     textByQuestionId,
-    mode: textByQuestionId.size > 1 ? "split" : "whole",
+    // Presses with no speech between them share what is said next. After the last word there is
+    // nothing left to share.
+    mode:
+      aligned && cuts.every((cut, i) => cut === segments.length || cuts.indexOf(cut) === i)
+        ? "split"
+        : "unverified",
   };
 }

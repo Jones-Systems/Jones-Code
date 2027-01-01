@@ -1,4 +1,5 @@
 import { planCreation } from "../jones/pendingSends/planCreation";
+import { clearSavedSends } from "../jones/pendingSends/savedSends";
 import { clearMonitorEnvironment } from "../jones/threadMonitor/store";
 import { getMessages, msg } from "gt-react";
 import {
@@ -945,6 +946,7 @@ const layerEnvironmentOwnedDataCleanup = Layer.succeed(
         const plansRetired = planCreation.clearEnvironment(environmentId);
         clearComposerDraftsEnvironment(environmentId);
         clearSavedAnswers(environmentId);
+        clearSavedSends(environmentId);
         clearIssueCommentDraftsEnvironment(appAtomRegistry, environmentId);
         const retired = clearMonitorEnvironment(environmentId);
         return Effect.all(
