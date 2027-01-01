@@ -1875,7 +1875,7 @@
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
-        "apps/server/src/jones/orchestration/ClaudeWakeRead.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
