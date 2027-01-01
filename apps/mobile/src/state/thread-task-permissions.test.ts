@@ -220,6 +220,13 @@ vi.mock("./use-thread-outbox", async () => {
   return { dispatchingQueuedMessageIdsAtom: Atom.make({}), useThreadOutboxMessages: () => ({}) };
 });
 vi.mock("./thread-outbox", () => ({ enqueueThreadOutboxMessage: state.enqueue }));
+vi.mock("../jones/outboxDurability/draftHandoff", () => ({
+  queueThreadDraft: (draftKey: string, message: unknown) => {
+    const queued = Reflect.apply(state.enqueue, undefined, [message]);
+    state.clearDraft(draftKey, { deferAttachmentCleanup: true });
+    return queued;
+  },
+}));
 vi.mock("./composer-attachment-uploads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
