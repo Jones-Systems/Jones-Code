@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { StartBlocker } from "@t3tools/contracts/jones/queuedRunHold";
 import {
   WORKSPACE_MISSING_ERROR_CODE,
   missingWorkspaceMessage,
@@ -58,6 +59,7 @@ import * as PreSessionFailure from "../jones/workspaceRecreation/PreSessionFailu
 import * as CheckoutRecreation from "../jones/workspaceRecreation/Runtime.ts";
 import * as CheckoutRecovery from "../jones/workspaceRecreation/Recovery.ts";
 import * as WaitingWake from "../jones/workspaceRecreation/WaitingWake.ts";
+import * as ParkedStart from "../jones/orchestration/ParkedStart.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
@@ -86,7 +88,11 @@ import {
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
 import { nativeConversationMustBePreserved } from "../jones/goals/preserveGoalConversation.ts";
-import { startFailureCauseMessage } from "../jones/provider/startFailureMessage.ts";
+import {
+  startFailureCauseMessage,
+  unstartedFailure,
+} from "../jones/provider/startFailureMessage.ts";
+import { findTransferRefusal } from "../jones/providerRetirement/transferPreflight.ts";
 import {
   CodexPendingStartStop,
   CodexQueuedStartStop,
@@ -590,8 +596,12 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
   ProviderTurnStartRunStateMissingError,
 );
 
-const START_GAVE_UP_MESSAGE =
-  "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
+const ADMISSION_BLOCKERS = {
+  restart_admission: "restart",
+  continuity_unavailable: "continuity",
+  continuity_held: "goal",
+  control_held: "control",
+} as const satisfies Record<string, StartBlocker>;
 
 const startFailureMessage = (error: Error): string => {
   const nestedCause = "cause" in error ? error.cause : undefined;
@@ -691,6 +701,8 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly rootNodeId: NodeId;
     readonly message?: string;
     readonly resetAt?: string;
+    /** What failed the start. A refused provider switch waits for its source instead. */
+    readonly cause?: unknown;
     /** Owner of a native thread that was never released; the next start releases it again. */
     readonly unreleasedProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
@@ -1810,6 +1822,29 @@ export const layer: Layer.Layer<
         | "continuity_unavailable"
         | "continuity_held"
         | "control_held";
+      // Jones: nothing has opened a session for this run yet, so a refusal that can clear puts it
+      // back in the queue to start by itself. Never call this after `openOrAttach`.
+      const parkStart = Effect.fn("ProviderTurnStartService.parkStart")(function* (
+        blocker: StartBlocker | undefined,
+      ) {
+        if (
+          blocker === undefined ||
+          input.nativeCreationGuard !== undefined ||
+          input.autoReplacement !== undefined ||
+          !ParkedStart.mayPark({ thread: projection.thread, message, run, attempt })
+        )
+          return false;
+        const parked = yield* ParkedStart.park({
+          write: writeWithStartClaim,
+          idAllocator,
+          run,
+          attemptId: attempt.id,
+          turnItems: projection.turnItems,
+          blocker,
+        });
+        if (parked) yield* launches.finish(attempt.id, false);
+        return parked;
+      });
       // Jones: an evidenced refusal keeps the receiving signal, persisted copy and
       // failure class; a missing admission owner keeps the fail-closed notice.
       const refusalNotice = (
@@ -1883,9 +1918,25 @@ export const layer: Layer.Layer<
               }),
             };
       };
-      const refuseAdmission = (reason: AdmissionRefusal, cause: unknown) => {
+      const refuseAdmission = Effect.fnUntraced(function* (
+        reason: AdmissionRefusal,
+        cause: unknown,
+      ) {
         const notice = refusalNotice(reason, cause);
-        return DateTime.now.pipe(
+        // A delivery with its own refusal record is offered again by that record's owner. A string
+        // means a service is missing, which no wait brings back.
+        if (
+          typeof cause !== "string" &&
+          Option.isSome(startRefusals) &&
+          (yield* startRefusals.value.readPrefix({
+            threadId: input.threadId,
+            runId,
+            attemptId: attempt.id,
+          })).state !== "eligible" &&
+          (yield* parkStart(ADMISSION_BLOCKERS[notice.reason]))
+        )
+          return;
+        yield* DateTime.now.pipe(
           Effect.flatMap((now) =>
             writeBeforeStart({
               run,
@@ -1901,9 +1952,8 @@ export const layer: Layer.Layer<
               item: { type: "error", title: notice.title, failure: notice.failure },
             }),
           ),
-          Effect.asVoid,
         );
-      };
+      });
       // The outbox owns the run, not the replacement's live admission. On retry or
       // recovery, settle that exact attempt even if its binding has disappeared.
       if (
@@ -3224,6 +3274,7 @@ export const layer: Layer.Layer<
             }).pipe(guardClaim, Effect.result)
           : undefined;
       if (conversationFolder?._tag === "Failure") {
+        if (yield* parkStart(ParkedStart.startBlocker(conversationFolder.failure))) return;
         if (input.willRetry === true) return yield* conversationFolder.failure;
         yield* settleStartFailure({
           signal: "conversation-workspace-failure",
@@ -3277,6 +3328,7 @@ export const layer: Layer.Layer<
       if (preparation._tag === "Failure") {
         // Pending proof has its own admission budget, outside ordinary startup retries.
         const failure = preparation.failure;
+        if (yield* parkStart(ParkedStart.startBlocker(failure))) return;
         const retirement = isWriterRetirementWaitExpired(failure)
           ? failure
           : "cause" in failure
@@ -7283,6 +7335,7 @@ export const layer: Layer.Layer<
           rootNodeId,
           message,
           resetAt,
+          cause,
           unreleasedProviderThread,
         }) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);
@@ -7300,6 +7353,27 @@ export const layer: Layer.Layer<
           );
           if (rootNode === undefined || attempt === undefined) {
             return yield* new ProviderTurnStartRunStateMissingError({ runId });
+          }
+          // Jones: a refused transfer detached nothing and opened no session for this run.
+          const refusedTransfer = findTransferRefusal(cause);
+          const blocker = ParkedStart.startBlocker(refusedTransfer);
+          const queuedMessage = projection.messages.find(
+            (candidate) => candidate.id === run.userMessageId,
+          );
+          if (
+            blocker !== undefined &&
+            queuedMessage !== undefined &&
+            ParkedStart.mayPark({ thread: projection.thread, message: queuedMessage, run, attempt })
+          ) {
+            yield* ParkedStart.park({
+              write: eventSink.writeIfRunCurrent,
+              idAllocator,
+              run,
+              attemptId,
+              turnItems: projection.turnItems,
+              blocker,
+            });
+            return;
           }
           const now = yield* DateTime.now;
           const providerThread =
@@ -7337,7 +7411,7 @@ export const layer: Layer.Layer<
                     message: `Provider usage limit reached. Try again at ${resetAt}.`,
                     resetAt,
                   })
-                : makeProviderFailure({ message: message ?? START_GAVE_UP_MESSAGE }),
+                : unstartedFailure(refusedTransfer?.message ?? message, cause),
             },
           });
         },

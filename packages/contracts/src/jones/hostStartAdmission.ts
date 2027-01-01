@@ -153,6 +153,8 @@ export const HostStartAdmissionStatus = Schema.Struct({
   swapAverageMiBPerSec: Schema.optional(Schema.NullOr(Schema.Number)),
   swapThresholdMiBPerSec: Schema.optional(Schema.Number),
   hostLoad: Schema.optional(HostStartLoad),
+  /** The thread itself holds this start, not the host; `reason` is only there for older clients. */
+  startHold: Schema.optional(Schema.Struct({ blocker: Schema.String, waits: Schema.Boolean })),
 });
 export type HostStartAdmissionStatus = typeof HostStartAdmissionStatus.Type;
 

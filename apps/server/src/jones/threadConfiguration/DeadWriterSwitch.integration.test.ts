@@ -3,9 +3,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EventId,
   MessageId,
   ProjectId,
   type ProviderSessionId,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -15,11 +17,15 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   CLAUDE_MODEL_SELECTION,
@@ -31,10 +37,14 @@ import {
   makeClaudeRestartReplayHarness,
 } from "../../orchestration-v2/Adapters/ClaudeAdapter.testkit.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "./testkit.ts";
+import { makeQueueHoldStore } from "../orchestration/QueueHoldStore.ts";
+import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { captureExclusiveSource } from "../providerRetirement/exclusiveSource.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -68,6 +78,8 @@ const standIn = (
     readonly refuseOpen?: Ref.Ref<boolean>;
     /** The one shared process whose unconfirmed start closes it to new conversations. */
     readonly unconfirmed?: Ref.Ref<ProviderSessionId | null>;
+    /** Whether its subagents could outlive a close; each answer is counted in `asked`. */
+    readonly working?: { readonly now: Ref.Ref<boolean>; readonly asked: Queue.Queue<boolean> };
   } = {},
 ): ProviderAdapter.ProviderAdapter["Service"] => {
   const adapter = makeRestartAdapter(
@@ -87,8 +99,20 @@ const standIn = (
             providerSessionId: input.providerSessionId,
             cause: "Synthetic provider could not start.",
           });
-        const runtime = yield* adapter.openSession(input);
-        const { unconfirmed } = options;
+        const opened = yield* adapter.openSession(input);
+        const { unconfirmed, working } = options;
+        const { retireThreadForTransfer: _retire, ...closesOnly } = opened;
+        const runtime =
+          working === undefined
+            ? opened
+            : {
+                ...closesOnly,
+                closedProcessesExited: Effect.succeed(true),
+                backgroundTasksEndWithProcess: true as const,
+                closeMayLeaveWork: Ref.get(working.now).pipe(
+                  Effect.tap((value) => Queue.offer(working.asked, value)),
+                ),
+              };
         if (unconfirmed === undefined) return runtime;
         const refuses = Ref.get(unconfirmed).pipe(
           Effect.map((sessionId) => sessionId === input.providerSessionId),
@@ -387,4 +411,179 @@ it.live(
         ),
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+const heldReason = (runId: RunId) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const holds = yield* makeQueueHoldStore(sql, makeJonesTablePresence(sql)).get([runId]);
+    return holds.get(runId)?.reason;
+  });
+/** Waits until the run is held for this reason. A run that settles instead ends the wait. */
+const heldFor = (
+  thread: Effect.Success<ReturnType<typeof makeThread>>,
+  ordinal: number,
+  reason: string,
+) =>
+  thread.orchestrator.streamStoredEvents.pipe(
+    Stream.filter(
+      ({ event }) => event.type === "run.updated" && event.threadId === thread.threadId,
+    ),
+    Stream.mapEffect(() =>
+      Effect.gen(function* () {
+        const { runs } = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        const run = runs.find((candidate) => candidate.ordinal === ordinal);
+        if (run?.status === "failed" || run?.status === "completed")
+          return yield* Effect.die("The run settled instead of waiting.");
+        return run?.queueHeld === true && (yield* heldReason(run.id)) === reason ? run : undefined;
+      }),
+    ),
+    Stream.filter((run) => run !== undefined),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+/** The source provider reports that a task or its session ended. */
+const sourceReports = (
+  thread: Effect.Success<ReturnType<typeof makeThread>>,
+  type: "provider-thread.updated" | "provider-session.updated",
+) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const occurredAt = yield* DateTime.now;
+    const { providerThreads, providerSessions } = yield* thread.orchestrator.getThreadProjection(
+      thread.threadId,
+    );
+    const base = { id: EventId.make(`source:${type}`), threadId: thread.threadId, occurredAt };
+    yield* sink.write({
+      events: [
+        type === "provider-thread.updated"
+          ? { ...base, type, payload: { ...providerThreads[0]!, pendingBackgroundTasks: [] } }
+          : { ...base, type, payload: { ...providerSessions[0]!, status: "stopped" } },
+      ],
+    });
+  });
+
+it.live.each(["finished", "stopped"] as const)(
+  "a switch refused while subagents work waits for them and sends once: %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const name = `switch-waits-for-subagents-${outcome}`;
+      const cwd = yield* checkpointWorkspace(name);
+      const source = selection("antigravity-source");
+      const target = selection("codex-target");
+      const targetState = yield* adapterState;
+      const working = { now: yield* Ref.make(false), asked: yield* Queue.unbounded<boolean>() };
+      yield* Effect.gen(function* () {
+        const thread = yield* makeThread(name, cwd, source);
+        yield* thread.send(1, "remember the first request", source);
+        assert.equal((yield* thread.settled(1)).run.status, "completed");
+
+        yield* Ref.set(working.now, true);
+        yield* thread.send(2, "continue on codex", target);
+        const parked = yield* heldFor(thread, 2, "start_wait:exit");
+        yield* Queue.clear(working.asked);
+        yield* sourceReports(thread, "provider-thread.updated");
+        assert.isTrue(yield* Queue.take(working.asked), "the report made it look again");
+        yield* heldFor(thread, 2, "start_wait:exit");
+        assert.lengthOf((yield* Ref.get(targetState)).opened, 0);
+
+        if (outcome === "stopped") {
+          yield* thread.orchestrator.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make(`${name}:stop`),
+            threadId: thread.threadId,
+          });
+          yield* Ref.set(working.now, false);
+          yield* sourceReports(thread, "provider-session.updated");
+          yield* thread.send(3, "a later request", target);
+          assert.equal((yield* thread.settled(3)).run.status, "completed");
+          yield* heldFor(thread, 2, "stop");
+          const { started } = yield* Ref.get(targetState);
+          assert.lengthOf(started, 1);
+          assert.include(started[0]!.input.message.text, "a later request");
+          return;
+        }
+        yield* Ref.set(working.now, false);
+        yield* sourceReports(thread, "provider-session.updated");
+        const { run, errors, projection } = yield* thread.settled(2);
+        assert.equal(run.status, "completed", errors.join("\n"));
+        assert.equal(run.id, parked.id);
+        assert.deepEqual(errors, []);
+        assert.lengthOf(
+          projection.messages.filter((message) => message.role === "user"),
+          2,
+        );
+        const { started } = yield* Ref.get(targetState);
+        assert.lengthOf(started, 1);
+        const copies =
+          started[0]!.input.message.text.split("remember the first request").length - 1;
+        assert.equal(copies, 1, "the earlier conversation is sent once");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Harness.layerWithRegistryAndServices(
+            { name, runtimePolicyOverride: { cwd } },
+            Adapters.layerFromAdapters([
+              standIn(yield* adapterState, source.instanceId, antigravity, { working }),
+              standIn(targetState, target.instanceId, codex, { pooled: true }),
+            ]),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("messages refused behind a restart hold start once, in order, when it is released", () =>
+  Effect.gen(function* () {
+    const name = "restart-hold-released";
+    const cwd = yield* checkpointWorkspace(name);
+    const only = selection("codex-only");
+    const state = yield* adapterState;
+    const held = yield* Ref.make(false);
+    const listeners = new Set<(threadId: ThreadId) => void>();
+    yield* Effect.gen(function* () {
+      const thread = yield* makeThread(name, cwd, only);
+      yield* thread.send(1, "first", only);
+      assert.equal((yield* thread.settled(1)).run.status, "completed");
+
+      yield* Ref.set(held, true);
+      yield* thread.send(2, "second", only);
+      yield* heldFor(thread, 2, "start_wait:restart");
+      yield* thread.send(3, "third", only);
+      assert.lengthOf((yield* Ref.get(state)).started, 1);
+
+      yield* Ref.set(held, false);
+      for (const listener of listeners) listener(thread.threadId);
+      const { projection } = yield* thread.settled(3);
+      assert.deepEqual(
+        projection.runs.map((run) => run.status),
+        ["completed", "completed", "completed"],
+      );
+      assert.deepEqual(
+        (yield* Ref.get(state)).started.map(({ input }) => input.message.text),
+        ["first", "second", "third"],
+      );
+      assert.isFalse(projection.turnItems.some((item) => item.type === "error"));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Harness.layerWithRegistryAndServices(
+          { name, runtimePolicyOverride: { cwd } },
+          Adapters.layerFromAdapters([standIn(state, only.instanceId, codex)]),
+          {
+            // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- A real restart hold needs a second server process; only these two reads matter.
+            restartPreparationLayer: Layer.mock(RestartPreparation.RestartPreparation)({
+              assertThreadOpen: (threadId) =>
+                Effect.flatMap(Ref.get(held), (closed) =>
+                  closed
+                    ? new RestartPreparation.RestartThreadHeld({ threadId, stage: "detach" })
+                    : Effect.void,
+                ),
+              subscribeHoldReleased: (listener) => Effect.sync(() => void listeners.add(listener)),
+            }),
+          },
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

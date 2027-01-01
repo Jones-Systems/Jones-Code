@@ -264,6 +264,7 @@ export const layerExecutor: Layer.Layer<
                     runId,
                     attemptId: failure.attemptId,
                     rootNodeId: failure.rootNodeId,
+                    cause,
                   });
                 }),
               ),
@@ -433,6 +434,7 @@ export const layerExecutor: Layer.Layer<
                         rootNodeId,
                         message:
                           "The previous provider did not confirm releasing this conversation.",
+                        cause,
                       }),
                     ),
                   ),

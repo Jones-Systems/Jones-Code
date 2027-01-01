@@ -5,7 +5,10 @@
    migrate them to Story before adding cases. */
 import { WriterRetirementPendingError } from "../providerRetirement/admissionWait.ts";
 import { WriterRetirementError } from "../providerRetirement/RetirementLedger.ts";
+import { ProviderTransferRefused } from "../providerRetirement/transferPreflight.ts";
 import { RuntimeUseError } from "../cleanup/RuntimeUseProtocol.ts";
+import { UNCONFIRMED_START_MESSAGE } from "../provider/startFailureMessage.ts";
+import type * as StartRefusal from "../startRefusal/model.ts";
 import * as StartRefusals from "../startRefusal/Store.ts";
 import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
@@ -63,6 +66,7 @@ import {
   ScheduledTaskId,
 } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
+import { GoalContinuityError } from "@t3tools/contracts/jones/goalContinuity";
 import {
   type OrchestrationV2ThreadProjection,
   OrchestrationV2DomainEvent,
@@ -70,6 +74,7 @@ import {
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -82,6 +87,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../config.ts";
@@ -1060,6 +1066,8 @@ effectIt.effect.each([
 function makeLocalCommandHarness(
   input: ReaderAdmissionHarnessInput & {
     readonly keepWarm?: boolean;
+    /** No delivery record owns this message, so a refused start may park it. */
+    readonly ordinaryMessage?: boolean;
     readonly unattended?: boolean;
     readonly conversations?: Partial<ConversationPolicy.ConversationPolicy["Service"]>;
     readonly registry?: Partial<ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]>;
@@ -2188,7 +2196,16 @@ function makeLocalCommandHarness(
               return { project, worktreePath: input.worktreePath };
             }),
         }),
-        Layer.mock(StartRefusals.StartRefusals)({ cross: () => Effect.void }),
+        Layer.mock(StartRefusals.StartRefusals)({
+          cross: () => Effect.void,
+          // A delivery with its own refusal record is offered again by that record's owner.
+          readPrefix: () =>
+            Effect.succeed(
+              input.ordinaryMessage === true
+                ? { state: "unknown" }
+                : ({ state: "eligible" } as StartRefusal.PrefixEvidence),
+            ),
+        }),
         Layer.mock(RestartPreparation.RestartPreparation)({
           assertThreadOpen: (id) =>
             workerPersistence?.restartPreparation.assertThreadOpen(id) ?? Effect.void,
@@ -2763,11 +2780,17 @@ effectIt.effect.each(["idle", "background work"] as const)(
         providerSessions: [session],
       });
       if (busy) {
-        yield* harness.startWithRetry.pipe(Effect.flip);
+        const before = harness.projection();
+        yield* harness.startWithRetry;
+        expect(harness.projection().runs.at(-1)).toMatchObject({
+          status: "queued",
+          queueHeld: true,
+        });
         expect(detach).not.toHaveBeenCalled();
         expect(harness.open).not.toHaveBeenCalled();
         expect((yield* fixture.policy.lookup(old.threadId))?.path).toBe(old.path);
         busy = false;
+        harness.setProjection(before);
       }
       yield* harness.start;
       expect(harness.settledRuns, JSON.stringify(harness.events)).toEqual([]);
@@ -3100,8 +3123,7 @@ effectIt.effect(
           title: "Turn failed to start",
           failure: {
             class: "unknown",
-            message:
-              "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.",
+            message: UNCONFIRMED_START_MESSAGE,
           },
         },
       ]);
@@ -3111,6 +3133,103 @@ effectIt.effect(
     }).pipe(Effect.provide(layerStartEffectWorker(harness)));
   },
 );
+
+effectIt.effect.each([
+  {
+    name: "an unreadable continuity check waits",
+    hold: "start_wait:continuity",
+    admission: Effect.fail(
+      Object.defineProperty(new GoalContinuityError({ reason: "unavailable" }), "cause", {
+        value: new SqlError.SqlError({
+          reason: SqlError.classifySqliteError(
+            new SqliteReaderAdmissionError({ reason: "queue-timeout" }),
+          ),
+        }),
+      }),
+    ),
+  },
+  {
+    name: "a goal delivery nobody can confirm needs the user",
+    hold: "start_held:goal",
+    admission: Effect.succeed({
+      outcome: "hold",
+      reason: "delivery_unknown",
+      current: null,
+      gate: {
+        outcome: "hold",
+        reason: "delivery_unknown",
+        fenceRevision: "9",
+        deliveryIds: ["original-delivery"],
+      },
+    } as const),
+  },
+] as const)("keeps an unsent message queued: $name", ({ hold, admission }) =>
+  Effect.gen(function* () {
+    for (const sender of ["user", "schedule", "subagent"] as const) {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        ordinaryMessage: true,
+        continuityRead: () => admission,
+        ...(sender === "schedule" ? { scheduledTaskId: ScheduledTaskId.make("nightly") } : {}),
+      });
+      const original = harness.projection();
+      if (sender === "subagent")
+        harness.setProjection({
+          ...original,
+          thread: {
+            ...original.thread,
+            lineage: { ...original.thread.lineage, relationshipToParent: "subagent" },
+          },
+        });
+      yield* harness.start;
+      const run = harness.projection().runs.at(-1);
+      expect(harness.open).not.toHaveBeenCalled();
+      // A parent or a schedule hears of the failure at once.
+      if (sender !== "user") {
+        expect(run?.status).toBe("failed");
+        continue;
+      }
+      expect(run).toMatchObject({ status: "queued", queueHeld: true, startedAt: null });
+      expect(harness.projection().turnItems.some((item) => item.type === "error")).toBe(false);
+      expect(harness.writeIfRunCurrent.mock.lastCall?.[0].queueHold?.reason).toBe(hold);
+    }
+  }),
+);
+
+effectIt.effect.each([
+  { refusal: "work_may_continue", hold: "start_wait:subagents" },
+  { refusal: "exit_unprovable", hold: "start_wait:exit" },
+  { refusal: "source_replaced", hold: undefined },
+] as const)("a switch its source refused waits for the source: $refusal", ({ refusal, hold }) => {
+  const harness = makeLocalCommandHarness({ text: "Continue" });
+  const run = harness.projection().runs.at(-1)!;
+  const cause = new ProviderTransferRefused({
+    providerSessionId: ProviderSessionId.make("source-session"),
+    reason: refusal,
+  });
+  return Effect.gen(function* () {
+    const service = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
+    yield* service.failStartingRun({
+      threadId: run.threadId,
+      runId: run.id,
+      attemptId: run.activeAttemptId!,
+      rootNodeId: run.rootNodeId!,
+      message: "Generic text.",
+      cause: new Error("The detach failed.", { cause }),
+    });
+    const settled = harness.projection().runs.at(-1);
+    if (hold === undefined) {
+      expect(settled?.status).toBe("failed");
+      expect(harness.projection().turnItems).toMatchObject([
+        { type: "error", failure: { message: cause.message } },
+      ]);
+      return;
+    }
+    expect(settled).toMatchObject({ id: run.id, status: "queued", queueHeld: true });
+    expect(harness.projection().turnItems).toEqual([]);
+    expect(harness.writeIfRunCurrent.mock.lastCall?.[0].queueHold?.reason).toBe(hold);
+  }).pipe(Effect.provide(harness.layer));
+});
 
 effectIt.effect("retries a failed settlement past the start budget until it is persisted", () => {
   const harness = makeLocalCommandHarness({ text: "Continue", missingProviderSession: true });
@@ -4831,11 +4950,13 @@ effectIt.effect.each(["complete", "expired", "cancelled", "selection-changed"] a
       if (outcome === "expired") {
         yield* TestClock.adjust("9 minutes");
         yield* Fiber.join(starting);
-        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
-        expect(harness.projection().turnItems[0]).toMatchObject({
-          title: "Previous provider is still releasing this conversation",
-          failure: { message: expect.stringContaining("shared-codex-session") },
+        // Nothing was sent, so the message waits in the queue for the writer's proof.
+        expect(harness.projection().runs.at(-1)).toMatchObject({
+          status: "queued",
+          queueHeld: true,
+          startedAt: null,
         });
+        expect(harness.projection().turnItems).toEqual([]);
         expect(harness.open).not.toHaveBeenCalled();
         expect(detach).toHaveBeenCalledTimes(1);
         return;

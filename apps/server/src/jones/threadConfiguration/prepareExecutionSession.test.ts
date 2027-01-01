@@ -731,6 +731,29 @@ it.effect.each([true, false])(
     }),
 );
 
+it.effect.each([true, false])(
+  "returning to the original writer after a selection that never started needs its exit: %s",
+  (absent) =>
+    Effect.gen(function* () {
+      const destination = retiredNativeDestination();
+      const fixture = makeFixture(
+        "restart_and_resume",
+        "no-proof",
+        false,
+        {
+          ...destination,
+          provider: { ...destination.provider, id: ProviderThreadId.make("retired-provider") },
+        },
+        undefined,
+        { absent, sourceLive: false },
+      );
+      const result = yield* Effect.result(fixture.start);
+      assert.lengthOf(fixture.absenceProofs, 1);
+      assert.equal(result._tag, absent ? "Success" : "Failure");
+      assert.deepEqual(fixture.order, absent ? ["persist", "open"] : []);
+    }),
+);
+
 it.effect.each([
   { name: "a fresh conversation", bound: false, refusesNew: true, moves: true },
   { name: "a fresh conversation on a healthy process", bound: false, refusesNew: false },

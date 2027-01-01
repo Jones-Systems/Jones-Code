@@ -625,6 +625,7 @@ export interface ProviderReplayLayerOptions {
   readonly idleTimeoutMs?: number;
   readonly mcpSessionRegistryLayer?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
   readonly startRefusalProbeLayer?: Layer.Layer<StartRefusalProbe.Probe> | false;
+  readonly restartPreparationLayer?: Layer.Layer<RestartPreparation.RestartPreparation>;
   readonly isMcpCallerAttached?: ProviderSessionManager.ProviderSessionManagerV2["Service"]["isMcpCallerAttached"];
   readonly continuationRequestsLayer?: Layer.Layer<never>;
   readonly startAdmissionLayer?: Layer.Layer<ControlAdmission.ControlAdmission>;
@@ -959,9 +960,9 @@ export function layerWithRegistryAndServices<Error>(
       ),
     ),
   );
-  const layerRestartPreparation = RestartPreparation.layer.pipe(
-    Layer.provide(Layer.merge(layerStores, layerEventSinkProvided)),
-  );
+  const layerRestartPreparation =
+    options.restartPreparationLayer ??
+    RestartPreparation.layer.pipe(Layer.provide(Layer.merge(layerStores, layerEventSinkProvided)));
   const layerNativeStartAdmission = NativeStartAdmission.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -1060,6 +1061,7 @@ export function layerWithRegistryAndServices<Error>(
     }),
   );
   const layerOrchestratorProvided = Orchestrator.layer.pipe(
+    Layer.provide(layerRestartPreparation),
     Layer.provide(
       Layer.mergeAll(
         layerCheckpointServiceProvided,

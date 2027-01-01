@@ -339,7 +339,9 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
         candidate.appThreadId === run.threadId &&
         candidate.ownerNodeId === null &&
         candidate.driver === provider.driver &&
-        candidate.providerInstanceId !== provider.providerInstanceId &&
+        // After a selection that never started, the destination can be the original writer.
+        (candidate.id === provider.id ||
+          candidate.providerInstanceId !== provider.providerInstanceId) &&
         candidate.nativeThreadRef !== null &&
         // A provider selected in between can fail before it starts. The destination then opens
         // a new conversation from the transcript, which shares no native reference to match.
