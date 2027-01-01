@@ -154,6 +154,22 @@ export function makeWakeObligations(sql: SqlClient.SqlClient, tables: JonesTable
     }>`SELECT dependency_id,generation,release_sequence
       FROM jones_peer_wake_holds WHERE release_event_id = ${eventId} AND state = 'armed'`;
   });
+  const listArmed = Effect.fn("WakeObligations.listArmed")(function* (
+    afterSequence: number,
+    limit: number,
+  ) {
+    if (!(yield* available)) return [];
+    return yield* sql<{
+      dependency_id: string;
+      generation: number;
+      release_sequence: number;
+      thread_id: string;
+    }>`SELECT h.dependency_id,h.generation,h.release_sequence,d.waiter_thread_id AS thread_id
+      FROM jones_peer_wake_holds h
+      JOIN jones_thread_result_dependencies d ON d.dependency_id = h.dependency_id
+      WHERE h.state = 'armed' AND h.release_sequence > ${afterSequence}
+      ORDER BY h.release_sequence LIMIT ${limit}`;
+  });
   const finishArming = Effect.fn("WakeObligations.finishArming")(function* (
     hold: { dependency_id: string; generation: number; release_sequence: number },
     open: boolean,
@@ -176,5 +192,15 @@ export function makeWakeObligations(sql: SqlClient.SqlClient, tables: JonesTable
     yield* sql`UPDATE jones_peer_wake_holds SET state = 'void' WHERE dependency_id IN
       (SELECT dependency_id FROM jones_thread_result_dependencies WHERE waiter_thread_id = ${threadId} AND state = 'released')`;
   });
-  return { available, holdState, bind, certified, events, armedBy, finishArming, voidReleased };
+  return {
+    available,
+    holdState,
+    bind,
+    certified,
+    events,
+    armedBy,
+    listArmed,
+    finishArming,
+    voidReleased,
+  };
 }

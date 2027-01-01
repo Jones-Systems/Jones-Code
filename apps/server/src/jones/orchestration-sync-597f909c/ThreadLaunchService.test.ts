@@ -986,14 +986,11 @@ it.effect.each(linkedLaunchStates)(
             generation: 1,
             followUp: { clientRequestId, requestDigest, threadCreatedAt },
           };
-          assert.isTrue(
-            Exit.isFailure(
-              yield* acceptDelegatedTaskStop({
-                ...input,
-                followUp: { ...input.followUp, requestDigest: "b".repeat(64) },
-              }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.exit),
-            ),
-          );
+          const forged = yield* acceptDelegatedTaskStop({
+            ...input,
+            followUp: { ...input.followUp, requestDigest: "b".repeat(64) },
+          }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.flip);
+          assert.deepEqual(forged.details, { delegatedTaskStop: { reason: "missing_send_proof" } });
           assert.equal(
             (yield* acceptDelegatedTaskStop(input).pipe(
               Effect.provideService(McpInvocationContext, scope),
@@ -1015,18 +1012,21 @@ it.effect.each(linkedLaunchStates)(
         };
         const stop = (input: typeof stopInput) =>
           acceptDelegatedTaskStop(input).pipe(Effect.provideService(McpInvocationContext, scope));
-        assert.isTrue(
-          Exit.isFailure(
-            yield* Effect.exit(
-              stop({
-                ...stopInput,
-                originalRunId: RunId.make("run:other"),
-              }),
-            ),
-          ),
-        );
+        const assertUnconfirmed = Effect.fnUntraced(function* (
+          reason: string,
+          input: typeof stopInput = stopInput,
+        ) {
+          const failure = yield* Effect.flip(stop(input));
+          // Peers from before the reason read only this message.
+          assert.equal(failure.message, "Stop for this task's original run is still unconfirmed.");
+          assert.deepEqual(failure.details, { delegatedTaskStop: { reason } });
+        });
+        yield* assertUnconfirmed("birth_verification_failed", {
+          ...stopInput,
+          originalRunId: RunId.make("run:other"),
+        });
         if (pendingControl) {
-          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          yield* assertUnconfirmed("unsettled_effects");
           const outbox = yield* EffectOutbox.EffectOutboxV2;
           const control = (yield* outbox.listByThreadId(threadId)).find(
             (item) => item.request.type === "provider-turn.interrupt-owned",
@@ -1042,7 +1042,7 @@ it.effect.each(linkedLaunchStates)(
               assert.isUndefined(request.backgroundTaskId);
             }
           }
-          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          yield* assertUnconfirmed("unsettled_effects");
           yield* sql`UPDATE orchestration_v2_effect_outbox SET status='running', lease_owner='fixture-control'
               WHERE effect_id=${control.id}`;
           if (state === "control-failed") {
@@ -1053,7 +1053,7 @@ it.effect.each(linkedLaunchStates)(
                 error: "Provider cannot stop the background task individually.",
               }),
             );
-            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            yield* assertUnconfirmed("lost_stop_effect");
             assert.deepEqual(
               (yield* outbox.listByThreadId(threadId))
                 .filter((item) => item.request.type === "provider-turn.interrupt-owned")
@@ -1068,7 +1068,7 @@ it.effect.each(linkedLaunchStates)(
           assert.isFalse(yield* settle());
           yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id=${control.id}`;
           if (liveAfterFailure) {
-            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            yield* assertUnconfirmed("live_turn_pending");
             const projections = yield* ProjectionStore.ProjectionStoreV2;
             const evidence = yield* projections.getThreadRecords(threadId, [
               "providerTurns",
@@ -1086,6 +1086,7 @@ it.effect.each(linkedLaunchStates)(
               occurredAt: completedAt,
               payload: { ...turn, status: "interrupted", completedAt },
             });
+            yield* assertUnconfirmed("missing_terminal_settlement");
             yield* projections.apply({
               id: EventId.make("event:scoped-stop:provider-settlement"),
               type: "run-attempt.updated",

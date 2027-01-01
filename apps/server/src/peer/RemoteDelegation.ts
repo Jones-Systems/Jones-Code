@@ -12,6 +12,7 @@ import type {
   OrchestratorMcpRemoteWaitReason,
   OrchestratorMcpTaskCancelResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { DelegatedTaskStopUnconfirmed } from "@t3tools/contracts/jones/remoteTaskObservation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -30,6 +31,10 @@ export class RemoteDelegation extends Context.Service<
     readonly unboundWaitReason: (
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<OrchestratorMcpRemoteWaitReason | undefined>;
+    /** Why a Stop this finished task owes its linked environment is not confirmed, if known. */
+    readonly unconfirmedStop: (
+      task: OrchestrationV2Subagent,
+    ) => Effect.Effect<DelegatedTaskStopUnconfirmed | undefined>;
     readonly observe: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,

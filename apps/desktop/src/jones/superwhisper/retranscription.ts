@@ -9,7 +9,8 @@ const IMPORT_MARGIN_MS = 1_500;
 const IMPORT_MARGIN_SHARE = 1 / 4;
 /**
  * Whether the audio is too long to have been spoken since the folder was created. `liveMs` is how
- * much this app knows was spoken, which no adjustment of the clock can change.
+ * much this app knows was spoken, which no adjustment of the clock can change. Nothing was spoken
+ * during `sleptMs`.
  */
 export function isImportedRecording(
   {
@@ -20,6 +21,7 @@ export function isImportedRecording(
     readonly files: { readonly wavStats: WavStats | null; readonly audioMs: number | null };
   },
   liveMs = 0,
+  sleptMs = 0,
 ): boolean {
   const { wavStats, audioMs } = files;
   if (wavStats === null || audioMs === null || stats.birthtimeMs <= 0) return false;
@@ -27,9 +29,27 @@ export function isImportedRecording(
   // Audio dated before its folder only proves that the clock was set back.
   return (
     writtenInMs > -IMPORT_MARGIN_MS &&
-    audioMs - Math.max(writtenInMs, liveMs) >
+    audioMs - Math.max(writtenInMs - sleptMs, liveMs) >
       Math.max(IMPORT_MARGIN_MS, audioMs * IMPORT_MARGIN_SHARE)
   );
+}
+
+/** When the computer slept, or this app was stopped: nothing could be observed. */
+export interface Sleep {
+  readonly fromMs: number;
+  readonly toMs: number;
+}
+
+export function sleptBetween(
+  sleeps: ReadonlyArray<Sleep>,
+  fromMs: number,
+  untilMs: number,
+): number {
+  let sleptMs = 0;
+  for (const sleep of sleeps) {
+    sleptMs += Math.max(0, Math.min(untilMs, sleep.toMs) - Math.max(fromMs, sleep.fromMs));
+  }
+  return sleptMs;
 }
 
 export interface RetryCandidate {
@@ -44,6 +64,20 @@ export interface RetryCandidate {
 export interface RetrySource extends Pick<RetryCandidate, "id"> {
   readonly audioBytes: number;
   readonly finishedAtMs: number;
+}
+
+/** Whether `folder` has exactly the size of a recording that was finished before it was made. */
+export function isCopyOfFinished(
+  folder: Pick<RetryCandidate, "id" | "createdAtMs" | "audioBytes">,
+  folders: ReadonlyArray<RetryCandidate>,
+): boolean {
+  return folders.some(
+    ({ id, audioBytes, finishedAtMs }) =>
+      id !== folder.id &&
+      audioBytes !== null &&
+      audioBytes === folder.audioBytes &&
+      (finishedAtMs ?? Infinity) <= folder.createdAtMs,
+  );
 }
 
 /**

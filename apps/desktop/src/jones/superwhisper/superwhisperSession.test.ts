@@ -218,6 +218,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     sleep: (ms: number) => {
       asleepMs += ms;
     },
+    startImport,
     /** "a" is the message box of thread a, and "a?" a question in it. */
     arm: (to: string) => {
       const thread = { environmentId: EnvironmentId.make("session"), threadId: to[0]! };
@@ -461,6 +462,53 @@ describe("a simulated Superwhisper session", () => {
   it.effect.each(Array.from({ length: 25 }, (_, seed) => seed))(
     "sends every recording once, to its own thread (seed %s)",
     (seed) => Effect.map(playSession(seed), (wrong) => assert.deepEqual(wrong, [])).pipe(simulated),
+  );
+
+  it.effect("sends nobody another thread's words after a sleep during Jarvis's import", () =>
+    Effect.gen(function* () {
+      const [session] = yield* playSession(1077);
+      // The import can no longer be proven to be A's, so A gets its first transcript and is told.
+      assert.deepEqual(
+        new Map(session?.sent),
+        new Map([
+          ["a", "one"],
+          ["b", "two"],
+        ]),
+      );
+      assert.deepEqual(session?.failed, []);
+      assert.deepEqual(session?.warned, ["a"]);
+    }).pipe(simulated),
+  );
+
+  it.effect.each([
+    { name: "holds an import of an unknown recording", known: false },
+    { name: "passes over the import of a known one", known: true },
+  ])("$name that the computer slept through", ({ known }) =>
+    Effect.gen(function* () {
+      const session = yield* makeSession();
+      const source = { id: "source", startMs: 1_000, seconds: 300, importEmptyMs: 3_000 };
+      if (known) session.dictate({ ...source, importAtMs: 340_000 });
+      else session.at(340_000, () => session.startImport(source));
+      session.at(341_000, () => session.sleep(480_000));
+      session.dictate({ id: "mine", startMs: 380_000, seconds: 30 });
+      yield* session.runUntil(330_000);
+      yield* session.arm("b");
+      yield* session.runUntil(700_000);
+      assert.deepEqual(session.sent, known ? [["b", "mine"]] : []);
+      assert.deepEqual(session.failed, known ? [] : ["b"]);
+    }).pipe(simulated),
+  );
+
+  it.effect("still sends a recording that the computer slept through", () =>
+    Effect.gen(function* () {
+      const session = yield* makeSession();
+      session.dictate({ id: "mine", startMs: 5_000, seconds: 60 });
+      session.at(8_000, () => session.sleep(480_000));
+      yield* session.runUntil(6_000);
+      yield* session.arm("a");
+      yield* session.runUntil(200_000);
+      assert.deepEqual(session.sent, [["a", "mine"]]);
+    }).pipe(simulated),
   );
 
   it.effect.each([

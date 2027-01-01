@@ -1,10 +1,11 @@
-import { CommandId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { readOwedResultMessages } from "./OwedResultDelivery.ts";
 import { type QueueHold, RESTART_CONTINUATION_MESSAGE_PREFIX } from "./QueueHold.ts";
 import { makeQueueHoldStore } from "./QueueHoldStore.ts";
 
@@ -52,6 +53,8 @@ export function isHumanTypedHeldMessage(row: HeldQueuedRunRow): boolean {
 
 /** A held queued run with its recorded hold, when Jones recorded one. */
 export interface HeldQueuedRun extends HeldQueuedRunRow {
+  /** It delivers a result its thread is still owed, which cancelling it would drop. */
+  readonly owesResult: boolean;
   readonly hold: QueueHold | undefined;
 }
 
@@ -67,13 +70,13 @@ function heldLongEnough(run: HeldQueuedRun, nowMs: number, expiryMs: number): bo
   return Number.isFinite(since) && nowMs - since >= expiryMs;
 }
 
-/** The sweep cancels a held run only when it carries an automatic message held this long. */
+/** The sweep cancels a held run only when its message is automatic, held this long and owes no result. */
 export function isExpiredAutomaticHold(
   run: HeldQueuedRun,
   nowMs: number,
   expiryMs: number,
 ): boolean {
-  return heldLongEnough(run, nowMs, expiryMs) && !isHumanTypedHeldMessage(run);
+  return heldLongEnough(run, nowMs, expiryMs) && !isHumanTypedHeldMessage(run) && !run.owesResult;
 }
 
 // The partial recovery index on (status, thread_id) bounds this to queued runs; each message is
@@ -106,10 +109,20 @@ export const readHeldQueuedRuns = Effect.fnUntraced(function* (
       AND json_extract(run.payload_json, '$.queueHeld') = 1
       ${runIds === undefined ? sql`` : sql`AND run.run_id IN ${sql.in(runIds)}`}
   `;
-  const holds = yield* makeQueueHoldStore(sql, makeJonesTablePresence(sql)).get(
+  const tables = makeJonesTablePresence(sql);
+  const holds = yield* makeQueueHoldStore(sql, tables).get(
     rows.map((row) => RunId.make(row.run_id)),
   );
-  return rows.map((row): HeldQueuedRun => ({ ...row, hold: holds.get(RunId.make(row.run_id)) }));
+  const owed = yield* readOwedResultMessages(
+    sql,
+    tables,
+    rows.flatMap((row) => (row.message_id === null ? [] : [MessageId.make(row.message_id)])),
+  );
+  return rows.map((row): HeldQueuedRun => ({
+    ...row,
+    hold: holds.get(RunId.make(row.run_id)),
+    owesResult: row.message_id !== null && owed.has(row.message_id),
+  }));
 });
 
 const HELD_QUEUE_EXPIRY_COMMAND_PREFIX = "command:held-queue-expiry:";
@@ -176,7 +189,8 @@ const sameHold = (left: QueueHold | undefined, right: QueueHold | undefined) =>
 
 /**
  * Runs inside the transaction that would append the cancellation. A resume, a newer hold, an
- * unexpired hold or a person's message keeps the run; the sweep's earlier read is not enough.
+ * unexpired hold, a person's message or a result still owed keeps the run; the sweep's earlier read
+ * is not enough.
  */
 export const acceptanceRejection = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -199,6 +213,10 @@ export const acceptanceRejection = Effect.fnUntraced(function* (
   if (isHumanTypedHeldMessage(current))
     return new HeldQueueExpiryStale(
       `Run ${precondition.runId} delivers a person's message, which never expires.`,
+    );
+  if (current.owesResult)
+    return new HeldQueueExpiryStale(
+      `Run ${precondition.runId} delivers a result its thread is still owed, which never expires.`,
     );
   if (!heldLongEnough(current, DateTime.toEpochMillis(yield* DateTime.now), precondition.expiryMs))
     return new HeldQueueExpiryStale(`Run ${precondition.runId} has not been held long enough.`);

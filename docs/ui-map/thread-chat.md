@@ -42,7 +42,11 @@ a bullet note and details. Show that list in chat with `showInChat`. The
 [card](../../apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx)
 shows the note. Use **Open in side panel** to read the details, filter, and switch
 the [panel](../../apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx)
-to **By section** and **All** for reordering. Check the item in chat and verify the
+to **By section** and **All** for reordering. Add two subtasks with the plus next
+to a task. Check one, collapse the count, then filter for **Done** and verify
+the subtask names its parent. Return to **All** and expand the count. Move the
+parent, check that both children follow, and verify removal names the count
+before confirming. Undo the removal and verify the two checkmarks independently. Check the item in chat and verify the
 panel and Thread Details progress agree. While editing **Details** under **By status**,
 change the item's status from another client. Save the draft and check that the
 other client's status survives. Open a second list with the same item ID from
