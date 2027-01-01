@@ -1627,7 +1627,7 @@ describe("question cards", () => {
     using fixture = setupQuestions([text("color"), text("size")]);
     await using _screen = await render(questionApp(fixture));
     await goTo(2);
-    await userEvent.type(answerBox(), "Large");
+    await page.getByRole("textbox", { name: "Your answer" }).fill("Large");
     await goTo(1);
     await pressAt(0);
     await goTo(2);
@@ -1660,7 +1660,7 @@ describe("question cards", () => {
     await using _screen = await render(questionApp(fixture));
     await pressAt(0);
     await goTo(2);
-    await act(() => page.getByRole("button", { name: "Cancel recording" }).click());
+    await page.getByRole("button", { name: "Cancel recording" }).click();
     expect(fixture.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: fixture.armId });
   });
 
