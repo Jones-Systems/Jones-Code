@@ -576,16 +576,27 @@ const make = Effect.gen(function* () {
     for (const threadId of invalidators) yield* voidInvalid(threadId);
   });
 
+  const armedHold = (row: HoldRow): ArmedHold => ({
+    ...keyOf(row),
+    refusedRunId: RunId.make(row.refused_run_id),
+    releaseEventId: row.release_event_id!,
+    releaseSequence: row.release_sequence!,
+  });
   const armedBy = Effect.fn("StartRefusal.armedBy")(function* (stored: OrchestrationV2StoredEvent) {
     if (acceptedStartWitness(stored) === undefined || !(yield* holdsPresent)) return [];
     const rows = yield* sql<HoldRow>`SELECT * FROM jones_start_refusal_holds
       WHERE release_event_id = ${stored.event.id} AND release_sequence = ${stored.sequence} AND state = 'armed'`;
-    return rows.map((row): ArmedHold => ({
-      ...keyOf(row),
-      refusedRunId: RunId.make(row.refused_run_id),
-      releaseEventId: row.release_event_id!,
-      releaseSequence: row.release_sequence!,
-    }));
+    return rows.map(armedHold);
+  });
+  const listArmed = Effect.fn("StartRefusal.listArmed")(function* (
+    afterSequence: number,
+    limit: number,
+  ) {
+    if (!(yield* holdsPresent)) return [];
+    const rows = yield* sql<HoldRow>`SELECT * FROM jones_start_refusal_holds
+      WHERE state = 'armed' AND release_sequence > ${afterSequence}
+      ORDER BY release_sequence LIMIT ${limit}`;
+    return rows.map(armedHold);
   });
 
   const finishArming = Effect.fn("StartRefusal.finishArming")(function* (
@@ -623,6 +634,7 @@ const make = Effect.gen(function* () {
     admit,
     events,
     armedBy,
+    listArmed,
     finishArming,
   };
 });

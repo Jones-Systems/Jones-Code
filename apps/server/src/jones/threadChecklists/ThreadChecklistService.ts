@@ -58,6 +58,7 @@ interface ChecklistRow {
 interface ChecklistItemRow {
   readonly checklist_id: string;
   readonly item_id: string;
+  readonly parent_item_id: string | null;
   readonly text: string;
   readonly status: ThreadChecklistItemStatus;
   readonly section: string | null;
@@ -81,6 +82,7 @@ export interface ThreadChecklistItemPatch {
   readonly status?: ThreadChecklistItemStatus;
   readonly section?: string | null;
   readonly note?: string | null;
+  readonly parentId?: string | null;
   readonly details?: string | null;
 }
 
@@ -131,6 +133,7 @@ export class ThreadChecklistService extends Context.Service<
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
     readonly upsert: (
       input: ThreadChecklistUpsertInput,
+      options?: { readonly protectNesting: boolean },
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
     readonly addItem: (
       input: ThreadChecklistAddItemInput,
@@ -151,7 +154,10 @@ export class ThreadChecklistService extends Context.Service<
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
     readonly removeItems: (
       input: ThreadChecklistBatchRemoveInput,
-    ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
+    ) => Effect.Effect<
+      { checklist: ThreadChecklist; removedItemIds: readonly string[] },
+      ThreadChecklistError
+    >;
     readonly reorderItems: (
       input: ThreadChecklistReorderItemsInput,
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
@@ -184,6 +190,7 @@ const normalizeMatchText = (value: string): string => value.trim().toLowerCase()
 
 const rowToItem = (row: ChecklistItemRow): ThreadChecklistItem => ({
   id: row.item_id,
+  ...(row.parent_item_id !== null ? { parentId: row.parent_item_id } : {}),
   text: row.text,
   status: row.status,
   section: row.section,
@@ -273,7 +280,7 @@ const make = Effect.gen(function* () {
 
   const readItems = Effect.fnUntraced(function* (threadId: ThreadId, checklistId: string) {
     const rows = yield* sql<ChecklistItemRow>`
-      SELECT checklist_id, item_id, text, status, section, note, details, position,
+      SELECT checklist_id, item_id, parent_item_id, text, status, section, note, details, position,
         restore_after_item_id, restore_index, created_at, updated_at, completed_at
       FROM jones_thread_checklist_items
       WHERE thread_id = ${threadId} AND checklist_id = ${checklistId}
@@ -286,7 +293,7 @@ const make = Effect.gen(function* () {
     const headers = yield* readHeaders(threadId);
     if (headers.length === 0) return [];
     const rows = yield* sql<ChecklistItemRow>`
-      SELECT checklist_id, item_id, text, status, section, note, details, position,
+      SELECT checklist_id, item_id, parent_item_id, text, status, section, note, details, position,
         restore_after_item_id, restore_index, created_at, updated_at, completed_at
       FROM jones_thread_checklist_items
       WHERE thread_id = ${threadId}
@@ -352,6 +359,22 @@ const make = Effect.gen(function* () {
     if (input.items.length > THREAD_CHECKLIST_MAX_ITEMS) {
       return yield* new ThreadChecklistError({ code: "max_items_exceeded" });
     }
+    const members = byId(input.items);
+    if (members.size !== input.items.length)
+      return yield* new ThreadChecklistError({ code: "duplicate_item_id" });
+    if (input.items.some((item) => item.id === item.parentId)) {
+      return yield* new ThreadChecklistError({ code: "invalid_input", reason: "self_parent" });
+    }
+    for (const item of input.items) {
+      if (item.parentId == null) continue;
+      const parent = members.get(item.parentId);
+      if (!parent || parent.parentId != null) {
+        return yield* new ThreadChecklistError({
+          code: "invalid_input",
+          reason: !parent ? "missing_parent" : "nested_parent",
+        });
+      }
+    }
     const existingHeader = target.existingHeader;
     const revision = existingHeader === null ? 1 : existingHeader.revision + 1;
     const createdAt =
@@ -380,13 +403,8 @@ const make = Effect.gen(function* () {
       WHERE thread_id = ${threadId} AND checklist_id = ${target.checklistId}
     `;
     const normalizedItems: Array<ThreadChecklistItem> = [];
-    const seenIds = new Set<string>();
     for (let index = 0; index < input.items.length; index += 1) {
       const item = input.items[index]!;
-      if (seenIds.has(item.id)) {
-        return yield* new ThreadChecklistError({ code: "duplicate_item_id" });
-      }
-      seenIds.add(item.id);
       const restorePlacement = item.status === "done" ? (item.restorePlacement ?? null) : null;
       const normalized: ThreadChecklistItem = {
         ...item,
@@ -399,6 +417,7 @@ const make = Effect.gen(function* () {
           thread_id,
           checklist_id,
           item_id,
+          parent_item_id,
           text,
           status,
           section,
@@ -415,6 +434,7 @@ const make = Effect.gen(function* () {
           ${threadId},
           ${target.checklistId},
           ${normalized.id},
+          ${normalized.parentId ?? null},
           ${normalized.text},
           ${normalized.status},
           ${normalized.section},
@@ -485,23 +505,17 @@ const make = Effect.gen(function* () {
   };
 
   /** Update recovery state only after commit, before notifying subscribers. */
-  const runWrite = <E>(
-    write: Effect.Effect<
-      {
-        checklist: ThreadChecklist;
-        legacyRemoval: ThreadChecklistItem | undefined;
-      },
-      E
-    >,
-  ) =>
+  type WriteResult = { checklist: ThreadChecklist; legacyRemoval: ThreadChecklistItem | undefined };
+  const commitWrite = <A extends WriteResult, E>(write: Effect.Effect<A, E>) =>
     sql.withTransaction(write).pipe(
       Effect.mapError(mapStorageError),
       Effect.tap(({ checklist, legacyRemoval }) => {
         updateLegacyUndo(checklist, legacyRemoval);
         return publish(checklist.threadId);
       }),
-      Effect.map(({ checklist }) => checklist),
     );
+  const runWrite = <E>(write: Effect.Effect<WriteResult, E>) =>
+    commitWrite(write).pipe(Effect.map(({ checklist }) => checklist));
 
   const draftToItem = (
     draft: ThreadChecklistItemDraft,
@@ -512,6 +526,7 @@ const make = Effect.gen(function* () {
     return {
       id: itemId,
       text: draft.text.trim(),
+      ...(draft.parentId != null ? { parentId: draft.parentId } : {}),
       status,
       section: normalizeOptionalText(draft.section),
       note: normalizeOptionalText(draft.note),
@@ -662,6 +677,7 @@ const make = Effect.gen(function* () {
 
   const upsert = Effect.fn("ThreadChecklistService.upsert")(function* (
     input: ThreadChecklistUpsertInput,
+    options?: { readonly protectNesting: boolean },
   ) {
     return yield* runWrite(
       Effect.gen(function* () {
@@ -747,7 +763,14 @@ const make = Effect.gen(function* () {
                 : now
               : null;
 
+          const parentId =
+            draft.parentId !== undefined
+              ? draft.parentId
+              : preserveExistingState || options?.protectNesting
+                ? matched?.parentId
+                : null;
           nextItems.push({
+            ...(parentId != null ? { parentId } : {}),
             id: itemId,
             text,
             status,
@@ -767,6 +790,15 @@ const make = Effect.gen(function* () {
           });
         }
 
+        if (
+          options?.protectNesting &&
+          existingItems.some((item) => item.parentId != null && !seenDraftIds.has(item.id))
+        ) {
+          return yield* new ThreadChecklistError({
+            code: "invalid_input",
+            reason: "subtasks_changed",
+          });
+        }
         const title =
           input.title?.trim() || target.existingHeader?.title || DEFAULT_CHECKLIST_TITLE;
         return yield* writeChecklistInTx({
@@ -814,7 +846,10 @@ const make = Effect.gen(function* () {
           existingIds.add(itemId);
           const item = draftToItem(draft, itemId, now);
           const recovery =
-            input.legacyUndo && draft.id !== undefined && draft.details === undefined
+            input.legacyUndo &&
+            draft.id !== undefined &&
+            draft.details === undefined &&
+            draft.parentId === undefined
               ? recentlyRemoved.get(recoveryKey(input.threadId, target.checklistId))?.get(itemId)
               : undefined;
           if (
@@ -882,6 +917,7 @@ const make = Effect.gen(function* () {
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.section !== undefined ? { section: input.section } : {}),
           ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
           ...(input.details !== undefined ? { details: input.details } : {}),
         },
       ],
@@ -930,6 +966,7 @@ const make = Effect.gen(function* () {
               : null;
           nextItems = applyThreadChecklistItemChange(nextItems, {
             ...item,
+            ...(patch.parentId !== undefined ? { parentId: patch.parentId } : {}),
             text: patch.text !== undefined ? patch.text.trim() : item.text,
             status: nextStatus,
             section:
@@ -968,6 +1005,7 @@ const make = Effect.gen(function* () {
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.section !== undefined ? { section: input.section } : {}),
           ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
           ...(input.details !== undefined ? { details: input.details } : {}),
         },
       ],
@@ -976,9 +1014,12 @@ const make = Effect.gen(function* () {
 
   const removeItems = Effect.fn("ThreadChecklistService.removeItems")(function* (
     input: ThreadChecklistBatchRemoveInput,
-    legacyUndoItemId?: string,
+    single?: {
+      readonly expectedSubtaskIds?: readonly string[];
+      readonly legacyUndoItemId?: string;
+    },
   ) {
-    return yield* runWrite(
+    return yield* commitWrite(
       Effect.gen(function* () {
         const { target, header, items } = yield* readExistingForWrite(
           input.threadId,
@@ -991,16 +1032,36 @@ const make = Effect.gen(function* () {
             return yield* new ThreadChecklistError({ code: "item_not_found" });
           }
         }
-        const now = yield* nowIso();
-        return yield* writeChecklistInTx({
+        const children = items.filter(
+          (item) => item.parentId != null && removeSet.has(item.parentId),
+        );
+        if (single) {
+          const expected = new Set(single.expectedSubtaskIds);
+          if (
+            (single.expectedSubtaskIds === undefined &&
+              items.some((item) => removeSet.has(item.id) && item.parentId != null)) ||
+            children.length !== expected.size ||
+            children.some((child) => !expected.has(child.id))
+          ) {
+            return yield* new ThreadChecklistError({
+              code: "invalid_input",
+              reason: "subtasks_changed",
+            });
+          }
+        }
+        for (const child of children) removeSet.add(child.id);
+        const written = yield* writeChecklistInTx({
           threadId: input.threadId,
           target,
           title: header.title,
           items: items.filter((item) => !removeSet.has(item.id)),
           legacyRemoval:
-            legacyUndoItemId === undefined ? undefined : existing.get(legacyUndoItemId),
-          now,
+            single?.legacyUndoItemId === undefined
+              ? undefined
+              : existing.get(single.legacyUndoItemId),
+          now: yield* nowIso(),
         });
+        return { ...written, removedItemIds: [...removeSet] };
       }),
     );
   });
@@ -1009,14 +1070,22 @@ const make = Effect.gen(function* () {
     input: ThreadChecklistRemoveItemInput,
     options?: { readonly legacyUndo: boolean },
   ) {
-    return yield* removeItems(
+    const result = yield* removeItems(
       {
         threadId: input.threadId,
         ...(input.checklistId !== undefined ? { checklistId: input.checklistId } : {}),
         itemIds: [input.itemId],
       },
-      options?.legacyUndo ? input.itemId : undefined,
+      options || input.expectedSubtaskIds !== undefined
+        ? {
+            ...(input.expectedSubtaskIds !== undefined
+              ? { expectedSubtaskIds: input.expectedSubtaskIds }
+              : {}),
+            ...(options?.legacyUndo ? { legacyUndoItemId: input.itemId } : {}),
+          }
+        : undefined,
     );
+    return result.checklist;
   });
 
   const reorderItems = Effect.fn("ThreadChecklistService.reorderItems")(function* (
