@@ -34,6 +34,7 @@ import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/Codex
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
+import { captureExclusiveSource } from "../providerRetirement/exclusiveSource.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "./testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -256,6 +257,15 @@ it.live.each([
           Stream.runHead,
         );
         if (late) assert.isTrue(yield* Effect.promise(() => gate.waitForReached(HELD_OUTPUT)));
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const writer = (yield* thread.orchestrator.getThreadProjection(thread.threadId))
+          .providerThreads[0]!;
+        const binding = ProviderAdapter.runtimeBinding(
+          writer,
+          writer.runtimeIdentity!.runtimeGeneration!,
+        )!;
+        const source = yield* captureExclusiveSource(sessions, binding.providerSessionId);
+        assert.isFalse(yield* source!.exited(binding), "a live session is no proof");
         yield* Deferred.succeed(streamDied, undefined);
         const first = yield* thread.settled(1);
         assert.equal(first.run.status, "failed");
@@ -265,10 +275,13 @@ it.live.each([
         if (late) {
           yield* Deferred.await(teardownGaveUp);
           assert.lengthOf((yield* Ref.get(nextState)).opened, 0, "the old process may still run");
+          assert.isFalse(yield* source!.isLive);
+          assert.isFalse(yield* source!.exited(binding), "a failed finalizer is no proof");
           gate.release(HELD_OUTPUT);
         }
         const second = yield* thread.settled(2);
         assert.equal(second.run.status, "completed", second.errors.join("\n"));
+        assert.isTrue(yield* source!.exited(binding));
         const started = (yield* Ref.get(nextState)).started;
         assert.lengthOf(started, 1);
         assert.equal(started[0]!.instanceId, next.instanceId);

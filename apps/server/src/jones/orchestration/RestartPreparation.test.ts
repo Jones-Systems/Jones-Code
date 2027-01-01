@@ -807,6 +807,27 @@ it.effect.each([false, true])(
 const failedDetach = (threadId: ThreadId, cause: unknown = "synthetic detach failure") =>
   Effect.fail(new RestartPreparation.RestartPreparationError({ threadId, stage: "detach", cause }));
 
+/** A switch that stops at this stage; an ambiguous interrupt leaves the old turn running. */
+const failedAt = <E>(
+  stage: "interrupt" | "detach",
+  f: {
+    readonly target: { readonly threadId: ThreadId };
+    readonly completeOld: Effect.Effect<void, E>;
+  },
+) =>
+  stage === "detach"
+    ? { interrupt: f.completeOld, detach: failedDetach(f.target.threadId) }
+    : {
+        interrupt: Effect.fail(
+          new RestartPreparation.RestartPreparationError({
+            threadId: f.target.threadId,
+            stage,
+            cause: "ambiguous interrupt",
+          }),
+        ),
+        detach: Effect.die("nothing detaches after a failed interrupt"),
+      };
+
 const recordStopped = Effect.fn(function* (commandId: string, binding: ProviderRuntimeBinding) {
   const sql = yield* SqlClient.SqlClient;
   const identity = yield* encodeStopIdentity({ request: { target: { binding } } });
@@ -816,30 +837,43 @@ const recordStopped = Effect.fn(function* (commandId: string, binding: ProviderR
     VALUES (${commandId}, 'completed', 'stopped')`;
 });
 
-it.effect("a held detach opens once the stop of its exact runtime is recorded", () =>
-  Effect.gen(function* () {
-    const f = yield* fixture();
-    yield* f.preparation
-      .run({
-        effect: f.effect,
-        interrupt: f.completeOld,
-        detach: failedDetach(f.target.threadId),
-        start: Effect.die("the failed successor must not start"),
-      })
-      .pipe(Effect.exit);
-    yield* recordStopped("command:other", { ...f.binding, runtimeGeneration: "other" });
-    assert.isTrue(
-      Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
-      "another runtime's stop is no proof",
-    );
-    yield* recordStopped("command:held", f.binding);
-    yield* f.preparation.assertThreadOpen(f.target.threadId);
-  }).pipe(Effect.provide(testLayer)),
+it.effect.each([
+  ["detach", "after"],
+  ["interrupt", "after"],
+  ["interrupt", "before"],
+] as const)(
+  "a held %s opens once the stop of its exact runtime is recorded (%s the hold)",
+  ([stage, recorded]) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* recordStopped("command:other", { ...f.binding, runtimeGeneration: "other" });
+      if (recorded === "before") yield* recordStopped("command:held", f.binding);
+      yield* f.preparation
+        .run({
+          effect: f.effect,
+          ...failedAt(stage, f),
+          start: Effect.die("the failed successor must not start"),
+        })
+        .pipe(Effect.exit);
+      if (recorded === "after") {
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
+          "another runtime's stop is no proof",
+        );
+        yield* recordStopped("command:held", f.binding);
+      }
+      yield* f.preparation.assertThreadOpen(f.target.threadId);
+    }).pipe(Effect.provide(testLayer)),
 );
 
-it.effect.each([false, true])(
-  "a held detach observes a retirement published after it failed (wrong receipt=%s)",
-  (wrongReceipt) =>
+it.effect.each([
+  ["detach", false],
+  ["detach", true],
+  ["interrupt", false],
+  ["interrupt", true],
+] as const)(
+  "a held %s observes a retirement published after it failed (wrong receipt=%s)",
+  ([stage, wrongReceipt]) =>
     Effect.gen(function* () {
       const f = yield* fixture();
       const closed = yield* Deferred.make<RuntimeRetirementReceipt>();
@@ -848,8 +882,7 @@ it.effect.each([false, true])(
       yield* f.preparation
         .run({
           effect: f.effect,
-          interrupt: f.completeOld,
-          detach: failedDetach(f.target.threadId),
+          ...failedAt(stage, f),
           captureRetirement: () =>
             Effect.sync(() =>
               published

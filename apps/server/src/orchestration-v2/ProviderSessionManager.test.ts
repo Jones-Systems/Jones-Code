@@ -16685,6 +16685,41 @@ it.effect.each([true, false])(
     }),
 );
 
+it.effect.each(["can still be proved", "can never be proved"] as const)(
+  "a held switch never reads a failed session close as an exit: it %s",
+  (proof) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const ended = yield* Deferred.make<void>();
+      const provable = proof === "can still be proved";
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("held-failed-close");
+        const binding = fixtureBinding(fixture);
+        const source = yield* captureExclusiveSource(fixture.manager, fixture.providerSessionId);
+        yield* Effect.exit(fixture.manager.close(fixture.providerSessionId));
+        assert.isFalse(yield* source!.isLive, "the session itself is gone");
+        assert.isFalse(yield* source!.exited(binding));
+        yield* TestClock.adjust("1 hour");
+        assert.isFalse(yield* source!.exited(binding), "elapsed time is not proof");
+        yield* Deferred.succeed(ended, undefined);
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* source!.exited(binding), provable);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            // As Claude reports it: true, and valid only once its session finalizer succeeded.
+            closedProcessesExited: Effect.succeed(true),
+            ...(provable ? { runtime: { awaitLateRetirement: Deferred.await(ended) } } : {}),
+            beforeOpen: () => Effect.addFinalizer(() => Effect.die("unconfirmed close")),
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect("a detach that failed before it began can be repeated and proves the exit", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

@@ -274,10 +274,10 @@ const make = Effect.gen(function* () {
       Effect.forkIn(scope, { uninterruptible: false, startImmediately: true }),
     );
   };
-  // The proof can arrive after the detach gave up: a recorded stop, a late retirement, or the
-  // source's own session ending. Only a detach that began has a retirement, and then only its
-  // receipt counts.
-  const recheckDetached = Effect.fn("RestartPreparation.recheckDetached")(function* (
+  // The proof can arrive after the interrupt or detach gave up: a recorded stop, a late
+  // retirement, or the source's own session ending. Once a retirement exists, only its receipt
+  // counts.
+  const recheckRuntime = Effect.fn("RestartPreparation.recheckRuntime")(function* (
     id: string,
     hold: Hold,
     binding: ProviderRuntimeBinding,
@@ -306,7 +306,7 @@ const make = Effect.gen(function* () {
   ) {
     yield* Effect.sleep(HELD_SOURCE_STOP_DELAY);
     if (holds.get(id) !== hold) return;
-    yield* recheckDetached(id, hold, binding);
+    yield* recheckRuntime(id, hold, binding);
     if (holds.get(id) !== hold || hold.retirement !== null) return;
     const { thread } = yield* projections.getThreadRecords(hold.target.threadId, []);
     if (thread.archivedAt !== null || thread.deletedAt !== null) return;
@@ -316,7 +316,7 @@ const make = Effect.gen(function* () {
         Effect.logWarning("A held provider switch could not stop its previous agent", { cause }),
       ),
     );
-    yield* recheckDetached(id, hold, binding);
+    yield* recheckRuntime(id, hold, binding);
   });
   const assertThreadOpen = Effect.fn("RestartPreparation.assertThreadOpen")(function* (
     threadId: ThreadId,
@@ -337,8 +337,10 @@ const make = Effect.gen(function* () {
           release(id);
           continue;
         }
-      } else if (hold.binding !== undefined) {
-        yield* recheckDetached(id, hold, hold.binding);
+      }
+      // An agent that ended without settling its turn leaves that row running forever.
+      if (hold.binding !== undefined) {
+        yield* recheckRuntime(id, hold, hold.binding);
         if (!holds.has(id)) continue;
       }
       return yield* new RestartThreadHeld({ threadId, stage: hold.stage });
