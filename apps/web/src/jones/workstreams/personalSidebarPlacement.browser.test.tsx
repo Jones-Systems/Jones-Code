@@ -2362,7 +2362,9 @@ async function showNotice(ids: readonly string[], onOpen = vi.fn()) {
 
 /** The browser sends a click after a release over the pressed title. */
 const click = (element: HTMLElement) =>
-  act(() => element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+  act(() =>
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })),
+  );
 
 it.each([{ ids: ["s1"] }, { ids: ["s1", "s2"] }])(
   "drags a settled thread out of a notice listing $ids",

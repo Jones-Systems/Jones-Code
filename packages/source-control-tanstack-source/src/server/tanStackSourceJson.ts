@@ -501,13 +501,13 @@ export function toReviewComment(draft: PullRequestReviewCommentDraft, commitId: 
   };
 }
 
-/** The sections of a unified patch, by the path each one changes. */
+/** The sections of a unified patch, by the path each one changes. Git ends lines only at LF. */
 export function patchSections(patch: string): ReadonlyMap<string, string> {
   const sections = new Map<string, string>();
   // Git quotes a name that holds a quote, a control character or a letter outside ASCII.
   const starts = [
     ...patch.matchAll(
-      /^diff --git (?:a\/.*|"a\/(?:[^"\\]|\\.)*") (?:b\/(.*)|("b\/(?:[^"\\]|\\.)*"))$/gmu,
+      /(?<=^|\n)diff --git (?:a\/[^\n]*|"a\/(?:[^"\\]|\\.)*") (?:b\/([^\n]*?)|("b\/(?:[^"\\]|\\.)*"))\r?(?=\n|$)/gu,
     ),
   ];
   for (const [index, match] of starts.entries()) {

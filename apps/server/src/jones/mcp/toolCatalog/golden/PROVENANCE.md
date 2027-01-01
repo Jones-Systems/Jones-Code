@@ -23,9 +23,17 @@ one tool, sorted by name:
 
 ## Provenance
 
-Regenerated in write mode on 2026-12-28 EST from `d6d616edf3` plus checklist
-subtasks. Only `t3_thread_checklist_update` changes, adding nullable
-`parentId` to items and updates.
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`bc96fe2c3d` into checklist subtasks. Only `t3_thread_checklist_update`
+changes, adding nullable `parentId` to items and updates.
+
+Regenerated in write mode on 2026-12-31 EST while merging T3 `5a1954c53dde`
+into Jones `4ff1fa7d8e9d`. All 203 tools keep their visibility. Optional inputs
+identify a dialog (`preview_dialog`), choose settlement (`pull_request_merge`),
+target a single skill attempt (`t3_queue`), preserve message context and sender
+on a linked handoff (`t3_thread_import`), and filter out local subagents
+(`t3_thread_list`). The `t3_thread_launch` attachment description now specifies
+fresh upload IDs. The eight-attachment limit stays in place.
 
 Regenerated in write mode on 2026-12-27 EST while merging `main` at
 `fc9fcf9f3e` into `f0f41ba5c0`. The catalog contains 203 tools. The two

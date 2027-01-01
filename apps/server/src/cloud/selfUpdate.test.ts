@@ -6,7 +6,7 @@ import { expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
-import { ServerSelfUpdateError } from "@t3tools/contracts/server";
+import { ServerSelfUpdateError, type ServerUpdateRefusal } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -14,9 +14,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -38,13 +40,18 @@ import * as ServerSelfUpdate from "./selfUpdate.ts";
 interface HarnessOptions {
   readonly mode?: "web" | "desktop";
   readonly qualified?: boolean;
-  readonly archiveProvenance?: boolean;
+  readonly archiveProvenance?: boolean | (() => string);
   readonly qualifiedRecovery?: boolean;
   readonly qualifiedPrivateStaging?: boolean;
   readonly releaseBaseUrl?: string | null;
   readonly managed?: boolean;
   readonly launcherProtocol?: 3 | typeof SERVICE_LAUNCHER_PROTOCOL;
-  readonly preflight?: "ready" | "blocked";
+  /** What the staged release's preflight refuses with; null when it is ready. */
+  readonly blocked?: (command: string) => {
+    readonly version: string;
+    readonly reason: string;
+    readonly untilRestart?: boolean;
+  } | null;
   readonly preflightDuration?: Duration.Input;
   readonly preflightStarted?: Deferred.Deferred<void>;
   readonly beforeDownload?: Effect.Effect<void>;
@@ -74,7 +81,12 @@ const releaseChecksum = (bytes: Uint8Array) =>
 /** These cases fake `installQualified`, so staged verification is never reached. */
 const verifyStaged: ServerSelfUpdate.QualifiedStageVerifier = () =>
   Promise.reject(new Error("staged verification is faked by installQualified"));
-const releaseHttpClient = (order: string[], urls: string[], beforeDownload?: Effect.Effect<void>) =>
+const releaseHttpClient = (
+  order: string[],
+  urls: string[],
+  beforeDownload?: Effect.Effect<void>,
+  versions = ["1.1.0"],
+) =>
   HttpClient.make((request) =>
     Effect.gen(function* () {
       urls.push(request.url);
@@ -82,7 +94,9 @@ const releaseHttpClient = (order: string[], urls: string[], beforeDownload?: Eff
         const hex = yield* releaseChecksum(archiveBytes);
         return HttpClientResponse.fromWeb(
           request,
-          new Response(`${hex}  t3-1.1.0-linux-x64.tar.gz\n`),
+          new Response(
+            versions.map((version) => `${hex}  t3-${version}-linux-x64.tar.gz\n`).join(""),
+          ),
         );
       }
       if (beforeDownload) yield* beforeDownload;
@@ -124,6 +138,8 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           const entry = "#!/bin/sh\n";
           yield* fs.writeFileString(path.join(stagingDir, "t3"), entry).pipe(Effect.orDie);
           if (options.archiveProvenance) {
+            const version =
+              options.archiveProvenance === true ? "1.1.0" : options.archiveProvenance();
             yield* fs
               .writeFileString(
                 path.join(stagingDir, ".jones-provenance.json"),
@@ -131,10 +147,10 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
                   schema: 1,
                   repository: "Jones-Systems/Jones-Code",
                   source: "a".repeat(40),
-                  version: "1.1.0",
+                  version,
                   platform: "linux",
                   architecture: "x64",
-                  artifact: "t3-1.1.0-linux-x64.tar.gz",
+                  artifact: `t3-${version}-linux-x64.tar.gz`,
                   sha256: yield* releaseChecksum(archiveBytes),
                   entrySha256: yield* releaseChecksum(new TextEncoder().encode(entry)),
                 }),
@@ -172,9 +188,10 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
         // Like a release, report back the launcher protocol the server named.
         const named = input.args[input.args.indexOf("--launcher-protocol") + 1];
         preflightProtocols.push(named);
+        const blocked = options.blocked?.(input.command) ?? null;
         const result =
-          options.preflight === "blocked"
-            ? { status: "blocked", version: "1.1.0", reason: "local update required" }
+          blocked !== null
+            ? { status: "blocked", ...blocked }
             : {
                 status: "ready",
                 version: options.qualified ? "0.0.0-preview.20261002.101.1" : "1.1.0",
@@ -221,7 +238,9 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     Effect.provide(NodeCrypto.layer),
   );
   yield* secrets.set("environment-uptime", alwaysOnHistory);
+  const refusedUpdates = yield* SubscriptionRef.make<ReadonlyArray<ServerUpdateRefusal>>([]);
   const selfUpdate = yield* ServerSelfUpdate.make().pipe(
+    Effect.provideService(ServerSelfUpdate.RefusedUpdates, refusedUpdates),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ProcessRunner.ProcessRunner, runner),
     Effect.provideService(ServiceLauncherClient.ServiceLauncherClient, launcher),
@@ -258,6 +277,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   );
   return {
     selfUpdate,
+    refusedUpdates,
     order,
     urls,
     baseDir,
@@ -526,6 +546,92 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         expect(transfers).toEqual(["download"]);
         expect(order).toEqual(["extract", "preflight", "preflight", "accept"]);
       }),
+  );
+
+  const stagingFrom = (latest: () => string) => ({
+    archiveProvenance: latest,
+    policy: {
+      schemaVersion: 1,
+      organization: "Example Corp",
+      limits: { updates: { mode: "auto", feedUrl: "https://updates.example.com/" } },
+    } as const,
+    httpClient: releaseHttpClient([], [], undefined, ["1.1.0", "1.2.0"]).pipe(
+      HttpClient.transform((response, request) =>
+        request.url.startsWith("https://updates.example.com/latest")
+          ? Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response(`version: ${latest()}`)),
+            )
+          : response,
+      ),
+    ),
+  });
+
+  it.effect("reports every release staging refuses until a restart, and downloads each once", () =>
+    Effect.gen(function* () {
+      let latest = "1.1.0";
+      const { refusedUpdates, order } = yield* makeHarness({
+        ...stagingFrom(() => latest),
+        blocked: () => ({ version: latest, reason: "old launcher", untilRestart: true }),
+      });
+      const refusedCount = (count: number) =>
+        SubscriptionRef.changes(refusedUpdates).pipe(
+          Stream.filter((refusals) => refusals.length === count),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      yield* TestClock.adjust("1 minute");
+      yield* refusedCount(1);
+      yield* TestClock.adjust("1 hour");
+      latest = "1.2.0";
+      yield* TestClock.adjust("1 hour");
+      expect(yield* refusedCount(2)).toEqual([
+        { targetVersion: "1.1.0", reason: "old launcher" },
+        { targetVersion: "1.2.0", reason: "old launcher" },
+      ]);
+      expect(order).toEqual(["extract", "preflight", "extract", "preflight"]);
+    }),
+  );
+
+  // regression: #66309 the releases an old launcher refused were published without `untilRestart`
+  it.effect("asks its own preflight whether an unmarked refusal lasts", () =>
+    Effect.gen(function* () {
+      const { refusedUpdates } = yield* makeHarness({
+        ...stagingFrom(() => "1.1.0"),
+        blocked: (command) =>
+          command.includes(`/versions/${packageJson.version}/`)
+            ? { version: packageJson.version, reason: "own reason", untilRestart: true }
+            : { version: "1.1.0", reason: "old launcher" },
+      });
+      yield* TestClock.adjust("1 minute");
+      const refusals = yield* SubscriptionRef.changes(refusedUpdates).pipe(
+        Stream.filter((refusals) => refusals.length > 0),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(refusals)).toEqual([
+        { targetVersion: "1.1.0", reason: "old launcher" },
+      ]);
+    }),
+  );
+
+  it.effect("still installs a release that staging could not check", () =>
+    Effect.gen(function* () {
+      const checked = yield* Deferred.make<void>();
+      let readable = false;
+      const { selfUpdate, refusedUpdates } = yield* makeHarness({
+        ...stagingFrom(() => "1.1.0"),
+        blocked: () => {
+          if (readable) return null;
+          readable = true;
+          Deferred.doneUnsafe(checked, Effect.void);
+          return { version: "1.1.0", reason: "Could not read this database", untilRestart: false };
+        },
+      });
+      yield* TestClock.adjust("1 minute");
+      yield* Deferred.await(checked);
+      // Waits for staging to finish: both hold the runtime's install lock.
+      expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
+      expect(yield* SubscriptionRef.get(refusedUpdates)).toEqual([]);
+    }),
   );
 
   it.effect("keeps preparing after the progress stream closes", () =>

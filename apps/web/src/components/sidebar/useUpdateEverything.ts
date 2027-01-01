@@ -23,7 +23,7 @@ import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { ProviderUpdateRunOutcome } from "@t3tools/client-runtime/provider-update-all";
-import { useProviderUpdates } from "../ProviderUpdatesAction";
+import { useProviderUpdates, useUncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { canUpdateServer, type ServerUpdateOutcome, useServerUpdate } from "../ServerUpdateAction";
 import {
   type ChannelSwitchRelease,
@@ -114,9 +114,13 @@ export function useUpdateEverything(
     localUpdateVersion,
     desktopJonesTarget,
   );
-  const { targets: selectedServers, skipped } = channelSwitch
-    ? collectChannelSwitchTargets(jones.other, channelSwitch)
-    : collectServerUpdateTargets(jones.other, targetVersion);
+  const {
+    targets: selectedServers,
+    skipped,
+    hasRefusal,
+  } = channelSwitch
+    ? { ...collectChannelSwitchTargets(jones.other, channelSwitch, resolve), hasRefusal: false }
+    : collectServerUpdateTargets(jones.other, targetVersion, resolve);
   const servers = selectedServers.map((server) => {
     const config = machines.find(
       (machine) => machine.environmentId === server.environmentId,
@@ -137,6 +141,7 @@ export function useUpdateEverything(
   const providerUpdates = useProviderUpdates();
   // A track switch moves app and servers only; provider updates stay a separate choice.
   const providers = channelSwitch ? { machines: [], updateAll: async () => [] } : providerUpdates;
+  const uncheckedProvidersNote = useUncheckedProvidersNote();
   const updateServer = useServerUpdate();
   const stageServerUpdate = useAtomCommand(serverEnvironment.stageServerUpdate, {
     reportFailure: false,
@@ -156,11 +161,13 @@ export function useUpdateEverything(
 
   return {
     hasUpdates: servers.length > 0 || providers.machines.length > 0 || jones.hasUpdates,
+    hasRefusedServer: hasRefusal,
     machines,
     skipped,
     ...view,
     restarts,
     updateProvidersOnly: providers.machines.length > 0 ? () => providers.updateAll() : undefined,
+    uncheckedProvidersNote: channelSwitch ? null : uncheckedProvidersNote,
     run: async ({
       downloadLocal,
       resolveInstallVersion,

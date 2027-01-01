@@ -27,6 +27,7 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import * as Ref from "effect/Ref";
 import * as Option from "effect/Option";
 import { CurrentEffectClaim } from "../workspaceLifecycle/ActiveEffectClaim.ts";
 
@@ -79,6 +80,30 @@ export const CurrentClaudeStart = Context.Reference<ClaudeStart | undefined>(
 
 export const claudeStartCancelled = (start: ClaudeStart | undefined) =>
   start?.stopped === true || start?.claim?.lost() === true;
+
+// A resumed query can publish a new generation during start. If Stop wins,
+// ingestion may never adopt the running-thread update. Capture only the
+// binding published by this start, never a later projection's generation.
+export const CurrentStartThread = Context.Reference<
+  Ref.Ref<OrchestrationV2ProviderThread> | undefined
+>("jones/provider/CurrentStartThread", { defaultValue: () => undefined });
+
+export const captureClaudeBinding = Effect.fnUntraced(function* (
+  bound: OrchestrationV2ProviderThread,
+) {
+  if (bound.driver !== "claudeAgent") return;
+  const current = yield* CurrentStartThread;
+  if (current === undefined) return;
+  yield* Ref.update(current, (previous) =>
+    previous.id === bound.id &&
+    previous.appThreadId === bound.appThreadId &&
+    previous.providerSessionId === bound.providerSessionId &&
+    previous.providerInstanceId === bound.providerInstanceId &&
+    previous.nativeThreadRef?.nativeId === bound.nativeThreadRef?.nativeId
+      ? bound
+      : previous,
+  );
+});
 
 // A writer can yield between SQLite COMMIT and publication. Fence matching
 // attempts before COMMIT, and release the fence on either publication or rollback.
@@ -257,6 +282,17 @@ export const CurrentBindingPublication = Context.Reference<
     }
   | undefined
 >("jones/provider/CurrentBindingPublication", { defaultValue: () => undefined });
+
+// A same-thread restart commits the new session ID before it interrupts the old writer.
+// Only the interrupt for that exact turn may observe the projected replacement.
+export const CurrentRestartInterrupt = Context.Reference<
+  | {
+      readonly binding: ProviderRuntimeBinding;
+      readonly providerTurnId: ProviderTurnId;
+      readonly replacementProviderSessionId: ProviderRuntimeBinding["providerSessionId"];
+    }
+  | undefined
+>("jones/provider/CurrentRestartInterrupt", { defaultValue: () => undefined });
 
 // Scoped to the turn-start owner's explicit fresh load after native handoff recovery.
 export const CurrentHandoffReplacement = Context.Reference<

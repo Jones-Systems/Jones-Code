@@ -1,3 +1,4 @@
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -28,6 +29,29 @@ it("keeps the search query and results after opening a result", async () => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
   expect(useSearchQueryHistoryStore.getState().queries[0]).toBe("search-second");
+});
+
+it("finds threads by the project group's name their rows show", async () => {
+  const repositoryIdentity = {
+    canonicalKey: "github.com/acme/render",
+    locator: {
+      source: "git-remote" as const,
+      remoteName: "origin",
+      remoteUrl: "https://github.com/acme/render.git",
+    },
+    name: "render",
+    displayName: "acme/render",
+  };
+  // A group takes the repository's name only once it holds a second copy.
+  const { app, search, results } = await openSearchApp([], {
+    repositoryIdentity,
+    extraProjects: [
+      { id: ProjectId.make("project-render-copy"), title: "render-copy", repositoryIdentity },
+    ],
+  });
+  await using _app = app;
+  await userEvent.fill(search, "acme");
+  await expect.element(results.getByRole("option")).toHaveLength(2);
 });
 
 it("reopens and clears recent searches", async () => {

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   type EnvironmentCatalogState,
   enabledEnvironmentIds,
@@ -23,7 +24,7 @@ import {
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
 import { isBranchPullRequestLinkedElsewhere } from "@t3tools/client-runtime/thread-pull-requests";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { type AtomCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -52,11 +53,41 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
   connectionAtomRuntime,
   environmentShell.stateAtom,
 );
-export const threadEnvironment = createThreadEnvironmentAtoms(
+const threadCommands = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.commandHistoryAtom,
 );
+type Triage = "settle" | "unsettle" | "snooze" | "unsnooze" | "pin";
+/** The last one sent in each thread, until its reply. */
+const pendingTriages = new Map<string, { readonly action: Triage }>();
+/** False once another press came in between: settle, un-settle or pin, settle must all be sent. */
+export const isLatestPendingTriage = (thread: ScopedThreadRef, action: Triage) =>
+  pendingTriages.get(scopedThreadKey(thread))?.action === action;
+const triage = <Input extends { readonly threadId: ThreadId }, A, E>(
+  action: Triage,
+  command: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: Input }, A, E>,
+): typeof command => ({
+  ...command,
+  run: (registry, target) => {
+    const key = scopedThreadKey({ ...target, threadId: target.input.threadId });
+    const press = { action };
+    pendingTriages.set(key, press);
+    const clear = Effect.sync(() => {
+      if (pendingTriages.get(key) === press) pendingTriages.delete(key);
+    });
+    return command.run(registry, target).pipe(Effect.ensuring(clear));
+  },
+});
+export const threadEnvironment = {
+  ...threadCommands,
+  settle: triage("settle", threadCommands.settle),
+  unsettle: triage("unsettle", threadCommands.unsettle),
+  snooze: triage("snooze", threadCommands.snooze),
+  unsnooze: triage("unsnooze", threadCommands.unsnooze),
+  // Pinning un-settles and wakes the thread.
+  pin: triage("pin", threadCommands.pin),
+};
 const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadStateAtom = environmentThreads.stateAtom;
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
@@ -100,6 +131,7 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   snapshotAtom: threadEnvironment.snapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
+  subagentsSourceAtom: environmentThreadDetails.subagentsSourceAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
@@ -131,6 +163,15 @@ const EMPTY_BACKGROUND_WORK_FRESHNESS = {
   shell: null as OrchestrationV2ThreadShell | null,
 };
 const EMPTY_BACKGROUND_WORK_FRESHNESS_ATOM = Atom.make(EMPTY_BACKGROUND_WORK_FRESHNESS);
+// Only crossing the shell watermark changes which terminal rows can clear a shell task.
+// Publishing each tool item's sequence would render the entire chat for every status update.
+function isDetailCurrent(value: typeof EMPTY_BACKGROUND_WORK_FRESHNESS) {
+  return (
+    value.detailAppliedSequence !== null &&
+    value.shellSnapshotSequence !== null &&
+    value.detailAppliedSequence >= value.shellSnapshotSequence
+  );
+}
 const backgroundWorkFreshnessAtom = Atom.family((key: string) =>
   Atom.make((get) => {
     const ref = parseThreadKey(key);
@@ -143,7 +184,14 @@ const backgroundWorkFreshnessAtom = Atom.family((key: string) =>
       shellSnapshotSequence: snapshot?.snapshotSequence ?? null,
       shell: snapshot?.threads.find((thread) => thread.id === ref.threadId) ?? null,
     };
-  }),
+  }).pipe(
+    Atom.withEquality<typeof EMPTY_BACKGROUND_WORK_FRESHNESS>(
+      (previous, next) =>
+        previous.shell === next.shell &&
+        previous.shellSnapshotSequence === next.shellSnapshotSequence &&
+        isDetailCurrent(previous) === isDetailCurrent(next),
+    ),
+  ),
 );
 
 export function useThreadBackgroundWorkFreshness(

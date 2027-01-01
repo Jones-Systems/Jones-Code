@@ -16,6 +16,7 @@ NodeTest.test("the committed registry declares the supported scenes and titles",
   NodeAssert.deepEqual(
     registry.scenarios.map((scenario) => scenario.id),
     [
+      "pullRequestVersion",
       "threadDetailsSideChat",
       "chatThreadLinks",
       "sidebarWorkspace",
@@ -34,6 +35,7 @@ NodeTest.test("the committed registry declares the supported scenes and titles",
   NodeAssert.deepEqual(
     registry.scenarios.map((scenario) => scenario.title),
     [
+      "Running version in the chat pull request preview",
       "Thread Details & Side Chat",
       "Chat Thread & Link Chips",
       "Sidebar & Workspace Hierarchy",
@@ -174,7 +176,7 @@ NodeTest.test("an unknown explicit scenario id is an error that names it", () =>
       NodeAssert.ok(error instanceof PrVisualSelectionError);
       NodeAssert.equal(error.code, "unknown_scenario");
       NodeAssert.deepEqual(error.unknownScenarios, ["nopeScenario", "alsoNope"]);
-      NodeAssert.match(error.message, /Known scenarios: threadDetailsSideChat/);
+      NodeAssert.match(error.message, /Known scenarios:.*\bthreadDetailsSideChat\b/);
       return true;
     },
   );

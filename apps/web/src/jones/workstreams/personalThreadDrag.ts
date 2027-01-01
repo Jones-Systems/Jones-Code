@@ -7,7 +7,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 
-export function readThreadDragKeys(grabbedKey: string): readonly string[] {
+function readThreadDragKeys(grabbedKey: string): readonly string[] {
   const { selectedThreadKeys } = useThreadSelectionStore.getState();
   return selectedThreadKeys.has(grabbedKey) ? [...selectedThreadKeys] : [grabbedKey];
 }

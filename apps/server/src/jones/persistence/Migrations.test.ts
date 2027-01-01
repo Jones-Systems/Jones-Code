@@ -15,6 +15,7 @@ import {
 } from "./JonesMigrations.ts";
 import { runJonesMigrations } from "./JonesMigrationGuard.ts";
 import { insertTestEvent, pruneEventLogLikeUpstream } from "./prunedEventLog.testkit.ts";
+import { makeQuestionAnswerStore } from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import { readPreparedCheckout } from "../orchestration/PreparedCheckout.ts";
 import {
   immediateDelegatedStartBirth,
@@ -558,7 +559,9 @@ it.effect(
           [218, "UnofferedClaudePrompts"],
           [219, "BulletproofTimers"],
           [221, "SidebarProfileIcons"],
-          [222, "ThreadChecklistSubtasks"],
+          [222, "AnswerRecovery"],
+          [223, "RefusedStarts"],
+          [224, "ThreadChecklistSubtasks"],
         ],
       );
       assert.deepStrictEqual(
@@ -607,11 +610,49 @@ it.effect("adds sparse icons to a database with v1 sidebar profiles and membersh
       yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`,
       upstream,
     );
-    assert.deepStrictEqual(
-      (yield* readLedger).slice(-2).map((row) => row.name),
-      ["SidebarProfileIcons", "ThreadChecklistSubtasks"],
+    assert.equal(
+      (yield* readLedger).find((row) => row.migration_id === 221)?.name,
+      "SidebarProfileIcons",
     );
   }).pipe(Effect.provide(memory)),
+);
+
+it.effect(
+  "upgrades old answer receipts once and refuses an older build without changing either ledger",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+      const older = jonesMigrationEntries.filter(([id]) => id <= 221);
+      yield* runJonesMigrations(older);
+      const upstream = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+      yield* sql`INSERT INTO jones_remote_admission_question_answers VALUES ('old', 'digest', 'thread', 'request', 31)`;
+      yield* runMigrations();
+      const ledger = yield* readLedger;
+      const result = yield* Effect.exit(runJonesMigrations(older));
+      assert.ok(Exit.isFailure(result));
+      assert.include(
+        Cause.pretty(result.cause),
+        "Candidate older than this database (Jones migration 222)",
+      );
+      yield* runMigrations();
+      assert.deepEqual(yield* readLedger, ledger);
+      assert.deepEqual(
+        yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`,
+        upstream,
+      );
+      assert.deepEqual(
+        yield* makeQuestionAnswerStore(sql).response({
+          admissionId: "old",
+          bindingDigest: "digest",
+          threadId: ThreadId.make("thread"),
+          requestId: "request",
+        }),
+        { sequence: 31 },
+      );
+      assert.deepEqual(yield* sql`SELECT * FROM jones_pending_remote_answers`, []);
+      assert.deepEqual(yield* sql`SELECT * FROM jones_refused_starts`, []);
+    }).pipe(Effect.provide(memory)),
 );
 
 it.effect("rejects a future ledger gap instead of skipping a pending lower registered ID", () =>
@@ -887,7 +928,9 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [218, "UnofferedClaudePrompts"],
       [219, "BulletproofTimers"],
       [221, "SidebarProfileIcons"],
-      [222, "ThreadChecklistSubtasks"],
+      [222, "AnswerRecovery"],
+      [223, "RefusedStarts"],
+      [224, "ThreadChecklistSubtasks"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
@@ -1037,6 +1080,44 @@ it.effect(
       assert.deepStrictEqual(yield* readState, after);
       assert.deepStrictEqual(yield* sql`PRAGMA foreign_key_check`, []);
     }).pipe(Effect.provide(memory)),
+);
+
+it.effect("upgrades upstream 187–192 before running the remaining Jones migrations", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 186 });
+    yield* runJonesMigrations(jonesMigrationEntries.filter(([id]) => id <= 186));
+    yield* sql`CREATE TEMP TRIGGER require_upstream_head BEFORE INSERT ON jones_sql_migrations
+      WHEN (SELECT MAX(migration_id) FROM effect_sql_migrations) < 192
+      BEGIN SELECT RAISE(ABORT, 'Jones migration ran before upstream 192'); END`;
+    assert.deepEqual(
+      (yield* runMigrations()).map(([id]) => id),
+      [187, 188, 189, 190, 191, 192],
+    );
+    const columns = yield* sql<{ readonly name: string | null; readonly desc: number }>`
+      SELECT name, "desc" FROM pragma_index_xinfo('orchestration_v2_projection_runs_thread_instance_idx')
+      WHERE key = 1 ORDER BY seqno
+    `;
+    assert.deepEqual(
+      columns.map(({ name, desc }) => [name, desc]),
+      [
+        ["thread_id", 0],
+        ["provider_instance_id", 0],
+        [null, 1],
+        ["completed_at", 1],
+        ["ordinal", 1],
+        ["run_id", 1],
+      ],
+    );
+    const rows = yield* sql<{ readonly migration_id: number }>`
+      SELECT migration_id FROM jones_sql_migrations WHERE migration_id > 186 ORDER BY migration_id
+    `;
+    assert.deepEqual(
+      rows.map((row) => row.migration_id),
+      jonesMigrationEntries.filter(([id]) => id > 186).map(([id]) => id),
+    );
+    assert.deepEqual(yield* runMigrations(), []);
+  }).pipe(Effect.provide(memory)),
 );
 
 it.effect("current independent Jones history needs no migration write transaction", () =>
@@ -1391,28 +1472,28 @@ it.effect(
         resultSequence: 111,
       });
 
-      // 2. Upgrade through upstream 182–186 and re-verify Jones ledger separation.
+      // 2. Upgrade through upstream 182–192 and re-verify Jones ledger separation.
       const applied = yield* runMigrations();
       assert.deepEqual(
         applied.map(([id]) => id),
-        [182, 183, 184, 185, 186],
+        [182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192],
       );
 
       const upstreamLedger = yield* sql<{ readonly migration_id: number; readonly name: string }>`
         SELECT migration_id, name FROM effect_sql_migrations
-        WHERE migration_id BETWEEN 182 AND 186 ORDER BY migration_id
+        WHERE migration_id BETWEEN 182 AND 192 ORDER BY migration_id
       `;
       const jonesLedger = yield* sql<{ readonly migration_id: number; readonly name: string }>`
         SELECT migration_id, name FROM jones_sql_migrations
-        WHERE migration_id BETWEEN 182 AND 186 ORDER BY migration_id
+        WHERE migration_id BETWEEN 182 AND 192 ORDER BY migration_id
       `;
       assert.deepEqual(
         upstreamLedger.map((row) => row.migration_id),
-        [182, 183, 184, 185, 186],
+        [182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192],
       );
       assert.deepEqual(
         jonesLedger.map((row) => row.migration_id),
-        [182, 183, 184, 185, 186],
+        [182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192],
       );
       for (const row of upstreamLedger) {
         const jonesRow = jonesLedger.find(

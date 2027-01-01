@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // oxlint-disable effecttsgo/node-builtin-import -- Reads the pinned catalog; regeneration writes it.
 import * as NodeFS from "node:fs";
+import { LaunchNotices } from "../../../mcp/LaunchNotices.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -167,6 +168,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(PullRequestSyncReactor)({}),
   Layer.mock(HomeWidgetService)({}),
   Layer.mock(GitManager)({}),
+  Layer.mock(LaunchNotices)({}),
   Layer.mock(RemoteDelegation)({}),
   Layer.mock(ScheduledTaskService)({}),
   Layer.mock(SecretRequests)({}),

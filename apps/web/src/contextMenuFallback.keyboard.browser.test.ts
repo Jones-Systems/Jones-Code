@@ -1,4 +1,6 @@
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
+import { stubGlobal } from "../test/render";
+import { createLocalApi } from "./localApi";
 import {
   dismissContextMenu,
   isContextMenuOpen,
@@ -43,6 +45,24 @@ function press(key: string, shiftKey = false) {
 
 const label = () => document.activeElement?.textContent;
 
+it("passes the selection and source to a native menu, and falls back with an older preload", async () => {
+  using _fixture = setup();
+  const menu = createLocalApi().contextMenu;
+  const position = { x: 8, y: 12 };
+  const getClientPlatform = () => "win32";
+  {
+    const showContextMenu = vi.fn(async () => "rename");
+    using _bridge = stubGlobal("desktopBridge", { getClientPlatform, showContextMenu });
+    await expect(menu.show(items, position, "keyboard", undefined, true)).resolves.toBe("rename");
+    expect(showContextMenu).toHaveBeenCalledWith(items, position, "keyboard", true);
+  }
+  using _olderBridge = stubGlobal("desktopBridge", { getClientPlatform });
+  const result = menu.show(items, position, "keyboard");
+  await vi.waitFor(() => expect(isContextMenuOpen()).toBe(true));
+  press("Escape");
+  await expect(result).resolves.toBeNull();
+});
+
 it("opens and cancels one submenu level at a time, then returns to the thread", async () => {
   using fixture = setup();
   const result = showContextMenuFallback(items);
@@ -70,4 +90,12 @@ it("activates the focused action with Space or Enter", async () => {
   const second = showContextMenuFallback(items);
   press("Enter");
   await expect(second).resolves.toBe("rename");
+  // Chromium sends mouseenter without a mousemove when a menu opens under a still pointer.
+  const third = showContextMenuFallback([...items, { id: "delete", label: "Delete" }]);
+  press("Home");
+  [...document.querySelectorAll("button")]
+    .find((button) => button.textContent === "Delete")!
+    .dispatchEvent(new MouseEvent("mouseenter"));
+  press("Enter");
+  await expect(third).resolves.toBe("rename");
 });

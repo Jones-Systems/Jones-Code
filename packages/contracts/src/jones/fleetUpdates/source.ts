@@ -1,7 +1,16 @@
 import * as Schema from "effect/Schema";
 
+export const JONES_CODE_REPOSITORY = "Jones-Systems/Jones-Code";
+
+export function isJonesCodeGitHubRepository(repository: string, host: string): boolean {
+  return (
+    host.toLowerCase() === "github.com" &&
+    repository.toLowerCase() === JONES_CODE_REPOSITORY.toLowerCase()
+  );
+}
+
 export const JonesSourceIdentity = Schema.Struct({
-  repository: Schema.Literal("Jones-Systems/Jones-Code"),
+  repository: Schema.Literal(JONES_CODE_REPOSITORY),
   sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   tree: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
 });

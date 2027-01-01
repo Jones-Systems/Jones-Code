@@ -266,8 +266,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
             });
     const nextModelSelection = normalizeSelectionOptions(
       pickerSelection,
-      entry.driver,
-      entry.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
+      entry?.driver,
+      entry?.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
+      shownSelection,
     );
     const modelChangeBlockReason = getStartedThreadModelChangeBlockReason(
       {

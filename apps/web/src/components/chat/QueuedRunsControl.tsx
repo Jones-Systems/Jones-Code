@@ -18,7 +18,7 @@ import {
   resolveImportedHistoryReview,
 } from "@t3tools/client-runtime/jones/imported-history/continuation";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   deriveThreadQueueWorkflowState,
   queuedRunMoves,
@@ -65,6 +65,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useQuietThreadProjection } from "../../state/entities";
 import { useThreadTitle } from "../../state/threadTitles";
 import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
 import { cn } from "~/lib/utils";
@@ -74,6 +75,9 @@ import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { Button, InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Kbd, KbdGroup } from "../ui/kbd";
+import { useAtom } from "@effect/atom-react";
+import { queueBusyRunAtom, useSendQueuedRun } from "./useSendQueuedRun";
+
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
@@ -128,8 +132,8 @@ export function QueuedRunsControl({
   >;
   readonly editingRunId: RunId | null;
   readonly isSavingEdit?: boolean;
-  /** Set while something else holds the composer, such as an open question. */
   readonly workspaceMissing?: boolean;
+  /** Set while something else holds the composer, such as an open question or another edit. */
   readonly editBlockedReason: string | null;
   readonly onEditQueuedRun: (request: EditQueuedRunRequest) => void;
   readonly onCancelEdit: () => void;
@@ -168,11 +172,11 @@ export function QueuedRunsControl({
   } | null>(null);
   const dragArmedRunIdRef = useRef<RunId | null>(null);
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun);
-  const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
-  const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
   const [showAll, setShowAll] = useState(false);
   const queueListId = useId();
-  const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
+  const sendQueuedRun = useSendQueuedRun();
+  const threadKey = scopedThreadKey(props);
+  const [busyRunId, setBusyRunId] = useAtom(queueBusyRunAtom(threadKey));
   const steerInFlightRef = useRef(false);
   // Queue messages hand off through their projection; cancellation also retires local rows.
   const acknowledgedMessageIds = new Set([
@@ -384,6 +388,16 @@ export function QueuedRunsControl({
     void move(runId, queued[insertIndex]?.run.id ?? null);
   };
 
+  const retryBlocked = useStableCallback(
+    (key: string, runId: RunId) =>
+      key !== threadKey ||
+      !props.canOperateThread ||
+      liveQuestion ||
+      removals.isBusy() ||
+      steerInFlightRef.current ||
+      !queued.some(({ run }) => run.id === runId),
+  );
+
   const sendQueuedMessage = async (queuedRunId: RunId) => {
     const message = queued.find(({ run }) => run.id === queuedRunId);
     if (
@@ -394,22 +408,14 @@ export function QueuedRunsControl({
     )
       return;
     steerInFlightRef.current = true;
-    setBusyRunId(queuedRunId);
-    await (async () => {
-      if (workflow?.canSendNow) {
-        await resume({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId, runId: queuedRunId },
-        });
-      } else if (activeRun !== null) {
-        await promote({
-          environmentId: props.environmentId,
-          input: { threadId: props.threadId, queuedRunId, targetRunId: activeRun.id },
-        });
-      }
-    })().finally(() => {
+    await sendQueuedRun(
+      props.environmentId,
+      props.threadId,
+      queuedRunId,
+      workflow?.canSendNow ? null : activeRun,
+      () => retryBlocked(threadKey, queuedRunId),
+    ).finally(() => {
       steerInFlightRef.current = false;
-      setBusyRunId(null);
     });
   };
 
@@ -645,7 +651,10 @@ export function QueuedRunsControl({
                         <Button
                           size="xs"
                           variant="ghost-muted"
-                          disabled={item.runId === null || !canDispatchRun(item.startsOwnTurn)}
+                          disabled={
+                            item.runId === null ||
+                            !canDispatchRun(item.startsOwnTurn, item.stopBlocksPromotion)
+                          }
                           onClick={() => {
                             if (item.runId !== null) {
                               void sendQueuedMessage(item.runId);

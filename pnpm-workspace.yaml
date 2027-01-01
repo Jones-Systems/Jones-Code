@@ -26,7 +26,7 @@ allowBuilds:
   objc-js: false
   # Ships CPU prebuilds; its postinstall downloads CUDA providers on linux x64.
   onnxruntime-node: false
-  "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.21-cc403e25.tgz": true
+  "react-native-enriched-markdown@file:apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.21-1a94b2c9.tgz": true
   protobufjs: false
   sharp: true
   "@tsc-rs/typescript": true
@@ -57,6 +57,7 @@ catalog:
   "@effect/platform-bun": 4.2.0
   "@effect/platform-node": 4.2.0
   "@effect/platform-node-shared": 4.2.2
+  "@effect/sql-d1": 4.2.1
   "@effect/sql-pg": 4.2.0
   "@effect/sql-sqlite-do": 4.2.0
   "@effect/vitest": 4.2.0
@@ -100,8 +101,8 @@ catalog:
   tldts: 7.4.2
   typescript: npm:@tsc-rs/typescript@0.8.0
   undici: 8.12.4
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.0
-  vite-plus: 1.9.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vite-plus: 1.12.0
   ws: 8.22.0
   yaml: ^2.9.0
   # Markdown pipeline: the server counts find matches with the same parser the
@@ -138,6 +139,7 @@ overrides:
   alchemy: "catalog:"
   expo-audio: 58.0.12
   expo-camera: 58.0.14
+  expo-document-picker: 58.0.5
   expo-image-manipulator: 58.0.16
   expo-network: 58.0.5
   "@clerk/expo-native-components": 1.1.3
@@ -151,7 +153,10 @@ overrides:
   "@react-native-menu/menu": 2.0.0
   "@react-navigation/native-stack": 7.21.0
   dbus-next: 0.10.2
+  playwright-core: 1.64.1
   node-pty: 1.2.0-beta.15
+  prosemirror-view: 1.42.3
+  "@e2e-dev/core": 0.24.0
   "@vitest/browser": 5.1.2
   react-native-gesture-handler: 3.5.0
   react-native-reanimated: 4.8.0
@@ -181,6 +186,9 @@ overrides:
   # The dbus-next patch drops usocket from the package, but pnpm resolves from the
   # registry manifest, so the edge has to be cut here as well.
   "dbus-next>usocket": "-"
+  # gt-react-native pulls this in, and pnpm names its folder after every peer. Expo hashes that
+  # path, so with Vite in it each Vite upgrade changes the mobile fingerprint and stops OTAs.
+  "@generaltranslation/web>vite": "-"
   # The SDK always receives the user's Claude executable, so its bundled binaries are unused.
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-darwin-arm64": "-"
   "@anthropic-ai/claude-agent-sdk>@anthropic-ai/claude-agent-sdk-darwin-x64": "-"
@@ -264,6 +272,8 @@ overrides:
   "@voidzero-dev/vite-plus-core>typescript": "*"
   gt>typescript: "*"
   valibot>typescript: "*"
+  # Oxfmt 0.84 reformats every Astro page. Drop this to take it in a change of its own.
+  "vite-plus>oxfmt": 0.81.0
   yaml: "catalog:"
   # @vercel/routing-utils pins exactly 6.1.0, which has a ReDoS advisory (GHSA-9wv6-86v2-598j).
   "@vercel/routing-utils>path-to-regexp": 6.3.0
@@ -289,6 +299,7 @@ patchedDependencies:
   mdast-util-math@3.0.0: patches/mdast-util-math@3.0.0.patch
   micromark-extension-llm-math@3.1.0: patches/micromark-extension-llm-math@3.1.0.patch
   "@legendapp/list@3.9.0": patches/@legendapp__list@3.9.0.patch
+  micromark-extension-gfm-autolink-literal@2.1.0: patches/micromark-extension-gfm-autolink-literal@2.1.0.patch
   micromark-extension-gfm-table@2.1.1: patches/micromark-extension-gfm-table@2.1.1.patch
   micromark@4.0.2: patches/micromark@4.0.2.patch
   micromark-core-commonmark@2.0.3: patches/micromark-core-commonmark@2.0.3.patch
@@ -298,6 +309,7 @@ patchedDependencies:
   expo-camera@58.0.14: patches/expo-camera@58.0.14.patch
   expo-image-manipulator@58.0.16: patches/expo-image-manipulator@58.0.16.patch
   expo-video@58.0.14: patches/expo-video@58.0.14.patch
+  expo-document-picker@58.0.5: patches/expo-document-picker@58.0.5.patch
   expo-network@58.0.5: patches/expo-network@58.0.5.patch
   "@clerk/expo-native-components@1.1.3": patches/@clerk__expo-native-components@1.1.3.patch
   "@alchemy.run/test@2.0.0-beta.88": patches/@alchemy.run__test@2.0.0-beta.88.patch
@@ -318,6 +330,8 @@ patchedDependencies:
   "@react-native-menu/menu@2.0.0": patches/@react-native-menu__menu@2.0.0.patch
   "@react-navigation/native-stack@7.21.0": patches/@react-navigation%2Fnative-stack@7.21.0.patch
   dbus-next@0.10.2: patches/dbus-next@0.10.2.patch
+  # Bounds page snapshots inside the page, so a large one is not serialized and sent to be cut.
+  playwright-core@1.64.1: patches/playwright-core@1.64.1.patch
   node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
   react-native-gesture-handler@3.5.0: patches/react-native-gesture-handler@3.5.0.patch
   # Screens v5 stack, split and tab screens leave at once, like legacy screens. Exiting animations
@@ -356,6 +370,10 @@ patchedDependencies:
   # reconnect then opens but the tester keeps waiting on the dead attempt and fails after 60s.
   # https://github.com/vitest-dev/vitest/issues/10166
   "@vitest/browser@5.1.2": patches/@vitest__browser@5.1.2.patch
+  # Windows: stopping the app command killed only its first process, so every scenario run left the
+  # server and Vite running and the next one failed on their locked T3 home. Drop this once e2e ships
+  # https://github.com/e2e-inc/e2e/pull/4445
+  "@e2e-dev/core@0.24.0": patches/@e2e-dev__core@0.24.0.patch
   # Hermes cannot parse the computed import for optional external codecs. Built-in ZIP codecs still work.
   "@zip.js/zip.js@2.25.0": patches/@zip.js__zip.js@2.25.0.patch
   # Android: a color cache hit no longer deletes and re-adds its entry, which stalled renders of
@@ -379,9 +397,18 @@ patchedDependencies:
   nitro-ui-runtime@0.6.1: patches/nitro-ui-runtime@0.6.1.patch
   # The SDK spawns the CLI itself. The hook reports that process, so an agent scope can hold and reap it.
   "@microsoft/copilot-sdk@2.0.16": patches/@microsoft__copilot-sdk@2.0.16.patch
+  # Clamps the caret to the live DOM: dictation can shorten the text before ProseMirror reads the edit,
+  # and Selection.collapse then throws and takes down the app. 1.45.0 still throws.
+  prosemirror-view@1.42.3: patches/prosemirror-view@1.42.3.patch
   # Small compressed messages skip libuv's thread pool, so slow file reads no longer hold up
   # pings and other short RPC messages.
   ws@8.22.0: patches/ws@8.22.0.patch
+  # A hover trigger whose `render` switches element (a disabled button in a span, a row that becomes a
+  # button) moves its native hover listeners to the new node; its tooltip never opened again before.
+  "@base-ui/react@1.9.0": patches/@base-ui__react@1.9.0.patch
+  # GT reads message types through typescript/sync and typescript/ast. The @tsc-rs/typescript alias
+  # exports them under unstable/, so every translation check failed to load them.
+  gt@12.0.0: patches/gt@12.0.0.patch
 
 # Unmet peers fail resolution, so a pin outside a dependency's peer range is
 # caught when the lockfile changes instead of scrolling past as a warning.
@@ -432,16 +459,12 @@ minimumReleaseAgeExclude:
   - "@aws-sdk/middleware-websocket@3.972.73"
   - "@aws-sdk/nested-clients@3.998.10"
   - "@aws-sdk/token-providers@3.1194.0"
-  - "@aws-sdk/xml-builder@3.972.45"
-  - "@babel/parser@7.29.18"
-  - "@babel/traverse@7.29.18"
-  - "@babel/types@7.29.18"
-  - "@betteroffice/docx@0.7.1"
-  - "@betteroffice/fonts-cjk@0.6.0"
-  - "@betteroffice/fonts-latin@0.6.0"
-  - "@betteroffice/fonts@0.6.0"
-  - "@betteroffice/pptx@0.7.1"
-  - "@betteroffice/xlsx@0.7.1"
+  - "@betteroffice/docx@0.8.0"
+  - "@betteroffice/fonts-cjk@0.6.1"
+  - "@betteroffice/fonts-latin@0.6.1"
+  - "@betteroffice/fonts@0.6.1"
+  - "@betteroffice/pptx@0.8.0"
+  - "@betteroffice/xlsx@0.8.0"
   - "@clerk/clerk-js@6.50.4"
   - "@clerk/electron@0.1.28"
   - "@clerk/expo-native-components@1.1.3"
@@ -465,15 +488,14 @@ minimumReleaseAgeExclude:
   - "@earendil-works/pi-telemetry@1.10.0"
   - "@earendil-works/pi-tui@1.10.0"
   - "@effect/platform-node-shared@4.2.2"
-  - "@effect/sql-d1@4.2.1"
-  - "@effect/tsgo-darwin-arm64@0.76.2"
-  - "@effect/tsgo-darwin-x64@0.76.2"
-  - "@effect/tsgo-linux-arm64@0.76.2"
-  - "@effect/tsgo-linux-arm@0.76.2"
-  - "@effect/tsgo-linux-x64@0.76.2"
-  - "@effect/tsgo-win32-arm64@0.76.2"
-  - "@effect/tsgo-win32-x64@0.76.2"
-  - "@effect/tsgo@0.76.2"
+  - "@effect/tsgo-darwin-arm64@0.80.0"
+  - "@effect/tsgo-darwin-x64@0.80.0"
+  - "@effect/tsgo-linux-arm64@0.80.0"
+  - "@effect/tsgo-linux-arm@0.80.0"
+  - "@effect/tsgo-linux-x64@0.80.0"
+  - "@effect/tsgo-win32-arm64@0.80.0"
+  - "@effect/tsgo-win32-x64@0.80.0"
+  - "@effect/tsgo@0.80.0"
   - "@generaltranslation/api@12.0.0"
   - "@generaltranslation/auth@12.0.0"
   - "@generaltranslation/compiler@12.0.0"
@@ -485,8 +507,9 @@ minimumReleaseAgeExclude:
   - "@generaltranslation/svelte-extractor@12.0.0"
   - "@generaltranslation/vue-extractor@12.0.0"
   - "@generaltranslation/web@12.0.0"
-  - "@handy-computer/models@0.5.0"
   - "@microsoft/copilot-sdk@2.0.16"
+  - "@oxc-project/runtime@0.163.0"
+  - "@oxc-project/types@0.163.0"
   - "@oxc-transform-react/binding-android-arm-eabi@0.164.0"
   - "@oxc-transform-react/binding-android-arm64@0.164.0"
   - "@oxc-transform-react/binding-darwin-arm64@0.164.0"
@@ -506,17 +529,51 @@ minimumReleaseAgeExclude:
   - "@oxc-transform-react/binding-win32-arm64-msvc@0.164.0"
   - "@oxc-transform-react/binding-win32-ia32-msvc@0.164.0"
   - "@oxc-transform-react/binding-win32-x64-msvc@0.164.0"
-  - "@rolldown/pluginutils@1.1.2"
+  - "@oxlint/binding-android-arm-eabi@1.99.0"
+  - "@oxlint/binding-android-arm64@1.99.0"
+  - "@oxlint/binding-darwin-arm64@1.99.0"
+  - "@oxlint/binding-darwin-x64@1.99.0"
+  - "@oxlint/binding-freebsd-x64@1.99.0"
+  - "@oxlint/binding-linux-arm-gnueabihf@1.99.0"
+  - "@oxlint/binding-linux-arm-musleabihf@1.99.0"
+  - "@oxlint/binding-linux-arm64-gnu@1.99.0"
+  - "@oxlint/binding-linux-arm64-musl@1.99.0"
+  - "@oxlint/binding-linux-ppc64-gnu@1.99.0"
+  - "@oxlint/binding-linux-riscv64-gnu@1.99.0"
+  - "@oxlint/binding-linux-riscv64-musl@1.99.0"
+  - "@oxlint/binding-linux-s390x-gnu@1.99.0"
+  - "@oxlint/binding-linux-x64-gnu@1.99.0"
+  - "@oxlint/binding-linux-x64-musl@1.99.0"
+  - "@oxlint/binding-openharmony-arm64@1.99.0"
+  - "@oxlint/binding-win32-arm64-msvc@1.99.0"
+  - "@oxlint/binding-win32-ia32-msvc@1.99.0"
+  - "@oxlint/binding-win32-x64-msvc@1.99.0"
+  - "@oxlint/plugins@1.99.0"
   - "@smithy/core@3.43.3"
-  - "@transcribe-cpp/darwin-arm64-metal@0.6.0"
-  - "@transcribe-cpp/darwin-x64-cpu@0.6.0"
-  - "@transcribe-cpp/linux-arm64-cpu-vulkan@0.6.0"
-  - "@transcribe-cpp/linux-x64-cpu-vulkan@0.6.0"
-  - "@transcribe-cpp/win32-x64-cpu-vulkan@0.6.0"
-  - "@types/aws-lambda@8.10.165"
-  - "@types/babel__generator@7.27.1"
+  - "@tsrs/darwin-arm64@7.1.0"
+  - "@tsrs/darwin-x64@7.1.0"
+  - "@tsrs/linux-arm64-gnu@7.1.0"
+  - "@tsrs/linux-arm64-musl@7.1.0"
+  - "@tsrs/linux-x64-gnu@7.1.0"
+  - "@tsrs/linux-x64-musl@7.1.0"
+  - "@tsrs/win32-arm64@7.1.0"
+  - "@tsrs/win32-x64@7.1.0"
   - "@vitejs/plugin-react@6.4.0"
-  - "agent-device@0.22.0"
+  - "@voidzero-dev/vite-plus-core@8.4.5000"
+  - "@voidzero-dev/vite-plus-darwin-arm64@1.12.0"
+  - "@voidzero-dev/vite-plus-darwin-x64@1.12.0"
+  - "@voidzero-dev/vite-plus-linux-arm64-gnu@1.12.0"
+  - "@voidzero-dev/vite-plus-linux-arm64-musl@1.12.0"
+  - "@voidzero-dev/vite-plus-linux-x64-gnu@1.12.0"
+  - "@voidzero-dev/vite-plus-linux-x64-musl@1.12.0"
+  - "@voidzero-dev/vite-plus-win32-arm64-msvc@1.12.0"
+  - "@voidzero-dev/vite-plus-win32-x64-msvc@1.12.0"
+  - "@yuku-toolchain/darwin-arm64@0.30.2"
+  - "@yuku-toolchain/darwin-x64@0.30.2"
+  - "@yuku-toolchain/linux-arm64@0.30.2"
+  - "@yuku-toolchain/linux-x64@0.30.2"
+  - "@yuku-toolchain/win32-arm64@0.30.2"
+  - "@yuku-toolchain/win32-x64@0.30.2"
   - "effect@4.2.2"
   - "electron@44.13.3"
   - "generaltranslation@12.0.0"
@@ -525,8 +582,6 @@ minimumReleaseAgeExclude:
   - "gt-react@12.0.0"
   - "gt-remark@12.0.0"
   - "gt@12.0.0"
-  - "jose@6.3.1"
-  - "knip@6.53.0"
   - "nitro-hermes-darwin-arm64@0.0.0-g563b73fc868409b3b59ca77278b9fad963e507aa.bd8fa4c217e528a82"
   - "nitro-hermes-darwin-x64@0.0.0-g563b73fc868409b3b59ca77278b9fad963e507aa.bd8fa4c217e528a82"
   - "nitro-hermes-linux-x64@0.0.0-g563b73fc868409b3b59ca77278b9fad963e507aa.bd8fa4c217e528a82"
@@ -545,6 +600,8 @@ minimumReleaseAgeExclude:
   - "nitro-ui-renderer@0.6.1"
   - "nitro-ui-runtime@0.6.1"
   - "oxc-transform-react@0.164.0"
-  - "tabbable@6.5.3"
-  - "transcribe-cpp@0.6.0"
-  - "unbash@6.0.6"
+  - "oxlint@1.99.0"
+  - "postcss@8.5.35"
+  - "tsrs@7.1.0"
+  - "vite-plus@1.12.0"
+  - "yuku@0.30.2"

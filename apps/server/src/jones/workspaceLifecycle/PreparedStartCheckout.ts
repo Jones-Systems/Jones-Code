@@ -464,6 +464,9 @@ const make = Effect.gen(function* () {
         ("scheduledTaskId" in message && message.scheduledTaskId !== undefined) ||
         (message.createdBy === "agent" && message.creationSource === "mcp") ||
         (message.createdBy === "system" && message.creationSource === "server") ||
+        (message.createdBy === "agent" &&
+          message.creationSource === "server" &&
+          start.payload.usageLimitContinuationOfRunId !== undefined) ||
         // A planned restart can send a user's first message again. Later ones wait for the user.
         (message.createdBy === "user" && !promoted && start.payload.ordinal === 1)
       )
@@ -587,7 +590,7 @@ const make = Effect.gen(function* () {
         const runs = yield* sql<{ readonly run_id: RunId }>`
         SELECT run.run_id FROM orchestration_v2_projection_runs AS run
         JOIN jones_prepared_start_checkouts AS witness ON witness.run_id = run.run_id
-        WHERE run.thread_id = ${threadId} AND run.status = 'starting'
+        WHERE run.thread_id = ${threadId} AND run.status IN ('starting', 'preparing')
           AND json_type(run.payload_json, '$.startedAt') = 'null'
       `;
         for (const { run_id } of runs) {

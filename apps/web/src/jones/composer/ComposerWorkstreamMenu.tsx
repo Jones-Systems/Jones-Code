@@ -203,7 +203,6 @@ export function ComposerWorkstreamMenu({
     cancelHover();
     if (next) {
       measure();
-      // oxlint-disable-next-line react/purity -- This event handler samples the clock when the popup opens to omit snoozed Workstreams.
       setOpenedAt(Date.now());
       setQuery("");
       setBrowsedProfileId(null);
