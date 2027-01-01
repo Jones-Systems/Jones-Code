@@ -1,6 +1,7 @@
-import type {
-  SuperwhisperDeliveryPayload,
-  SuperwhisperQuestionTarget,
+import {
+  getSuperwhisperTargetKey,
+  type SuperwhisperDeliveryPayload,
+  type SuperwhisperQuestionTarget,
 } from "@t3tools/contracts/jones/superwhisper";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
@@ -12,6 +13,7 @@ import { m } from "../i18n/messages";
 import { carryDisplacedCustomAnswerIntoPrompt } from "../../pendingUserInput";
 import { usePendingUserInputAnswers } from "../../questionAttachments";
 import { setPendingUserInputCustomAnswer } from "../questionAnswer/pendingAnswers";
+import { unansweredQuestionIndexes } from "../questionAnswer/realAnswers";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
 import { recordDeliveryStep } from "./captureRecords";
 import {
@@ -20,8 +22,8 @@ import {
   withPendingQuestionRequest,
   type QuestionFill,
 } from "./finishQuestionFill";
-import { questionMarksForArm } from "./questionCaptures";
-import { settleQuestionCapture } from "./questionMarks";
+import { holdQuestionDraftForReview } from "./questionCaptures";
+import { settleQuestionCapture, useQuestionMarks } from "./questionMarks";
 import { splitTranscript } from "./splitTranscript";
 import {
   archivedThreadText,
@@ -51,8 +53,13 @@ export async function deliverQuestionTranscript(
 ): Promise<void> {
   const { target, armId, folderId, deliveryId } = delivery;
   const recorder = useSuperwhisperStore.getState();
-  const arm = recorder.armsById[armId];
-  const marks = questionMarksForArm({ armId, armedAt: arm?.armedAt ?? "", target });
+  const entry = useQuestionMarks.getState().entries[getSuperwhisperTargetKey(target)];
+  const verifiedMarks =
+    entry?.armId === armId &&
+    entry.marks[0]?.questionId === target.questionId &&
+    entry.marks.every((mark, i) => i === 0 || mark.pressedAt >= entry.marks[i - 1]!.pressedAt);
+  // Only the starting question is known when the capture's own marks are gone.
+  const marks = verifiedMarks ? entry.marks : [{ questionId: target.questionId, pressedAt: 0 }];
 
   const fill = await withPendingQuestionRequest(
     target,
@@ -115,6 +122,22 @@ export async function deliverQuestionTranscript(
             { notes },
           );
           answers[questionId] = answer;
+        }
+        const unansweredIds = new Set(
+          unansweredQuestionIndexes(request, shown).map((index) => request.questions[index]!.id),
+        );
+        // A question that was pressed but got no words may still hold an earlier answer.
+        const keptEarlierAnswer = marks.some(
+          ({ questionId }) => !textByQuestionId.has(questionId) && !unansweredIds.has(questionId),
+        );
+        if (
+          !verifiedMarks ||
+          mode === "shared" ||
+          mode === "unverified" ||
+          unplaced.size > 0 ||
+          keptEarlierAnswer
+        ) {
+          holdQuestionDraftForReview(key);
         }
         usePendingUserInputAnswers.setState({ [key]: stored });
       } else {
