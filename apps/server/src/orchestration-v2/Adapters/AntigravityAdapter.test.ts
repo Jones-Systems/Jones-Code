@@ -3870,6 +3870,34 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect.each([
+    { process: "shared", subagents: 1, mayLeaveWork: true },
+    { process: "shared", subagents: 0, mayLeaveWork: false },
+    { process: "private", subagents: 1, mayLeaveWork: false },
+  ])(
+    "on a $process process, closing with $subagents subagents at work may leave work: $mayLeaveWork",
+    ({ process, subagents, mayLeaveWork }) =>
+      Effect.gen(function* () {
+        const agy = yield* openAgyHarness({
+          runtime: process === "shared" ? { sessionsClosed: Effect.never } : {},
+          flavorOverrides: {
+            outlivingSubagentsAtWork: ({ sessionId }) => {
+              assert.equal(sessionId, SESSION_ID);
+              return Effect.succeed(
+                Array.from({ length: subagents }, () => ({
+                  nativeTaskId: "call_child",
+                  childSessionId: "child",
+                  title: "Child",
+                  prompt: "Work",
+                })),
+              );
+            },
+          },
+        });
+        assert.equal(yield* agy.harness.session.closeMayLeaveWork!, mayLeaveWork);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("still counts a replacement agent process that failed to start", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();

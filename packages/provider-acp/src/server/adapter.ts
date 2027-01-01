@@ -7,7 +7,7 @@ import {
   makePromptDeliveryEvidence,
   retireInactiveRuntime,
 } from "../jones/inactivityRetirement.ts";
-import { makeProcessExitProof } from "../jones/processExitProof.ts";
+import { makeProcessExitProof, subagentsMayOutliveClose } from "../jones/processExitProof.ts";
 import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import type {
   MessageId,
@@ -4991,7 +4991,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         /** Outlives the turn: a continuation run has no prompt of its own. */
         const turnPromptSentAt = new Map<string, number>();
         let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
-        const processExitProof = makeProcessExitProof();
+        const processExitProof = makeProcessExitProof(flavor.outlivingSubagentsAtWork);
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
         // The process environment carries this thread's identity and MCP access.
         let runtimeThreadId: ThreadId | null = null;
@@ -15883,6 +15883,18 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ? {
                 backgroundTasksEndWithProcess: true as const,
                 closedProcessesExited: processExitProof.allExited,
+                closeMayLeaveWork: Effect.gen(function* () {
+                  if (runtime.sessionsClosed === undefined) return false;
+                  const subagents = [
+                    ...((yield* Ref.get(activeTurn))?.subagents.values() ?? []),
+                    ...((yield* Ref.get(carryoverSubagents))?.subagents ?? []),
+                  ];
+                  if (subagents.some(acpSubagentHasPendingBackgroundWork)) return true;
+                  const sessionId = yield* Ref.get(activeSessionId);
+                  return sessionId === null
+                    ? false
+                    : yield* subagentsMayOutliveClose([sessionId], flavor.outlivingSubagentsAtWork);
+                }),
               }
             : {}),
           // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks

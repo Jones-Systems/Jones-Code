@@ -134,6 +134,8 @@ export interface AcpAgentProcess {
   readonly beginTeardown: () => void;
   /** A shared connection can end while the agent still owns the native session. */
   readonly processExitCode?: ChildProcessSpawner.ChildProcessHandle["exitCode"];
+  /** Jones: completes once the agent confirmed the end of every session this connection had. */
+  readonly sessionsClosed?: Effect.Effect<ReadonlyArray<string>>;
 }
 
 export interface AcpSessionRuntimeOptions {
@@ -1150,6 +1152,8 @@ export class AcpSessionRuntime extends Context.Service<
     readonly terminateProcessGroup?: Effect.Effect<void, AcpProcessGroupTerminationError>;
     /** Observes the captured child even when its protocol stream closed first. */
     readonly processExitConfirmed?: Effect.Effect<boolean>;
+    /** Jones: set only while other sessions may share the process; see `AcpAgentProcess`. */
+    readonly sessionsClosed?: Effect.Effect<ReadonlyArray<string>>;
     /** Read in the same synchronous step as a replacement commit, before callbacks can run. */
     readonly getTerminationError?: () => EffectAcpErrors.AcpError | undefined;
     readonly setMode: (
@@ -1865,9 +1869,17 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       linuxCgroupLease,
       terminateProcessGroup,
       processExitCode: child.exitCode,
+      sessionsClosed: undefined,
     };
   });
-  const { child, beginTeardown, linuxCgroupLease, terminateProcessGroup, processExitCode } =
+  const {
+    child,
+    beginTeardown,
+    linuxCgroupLease,
+    terminateProcessGroup,
+    processExitCode,
+    sessionsClosed,
+  } =
     options.connect === undefined
       ? yield* spawnOwnedAgent()
       : {
@@ -2941,6 +2953,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       observeExit(processExitCode ?? child.exitCode),
       (error) => error._tag === "AcpProcessExitedError",
     ),
+    ...(sessionsClosed === undefined ? {} : { sessionsClosed }),
     processContainment:
       linuxCgroupLease !== undefined
         ? "cgroup-v2"

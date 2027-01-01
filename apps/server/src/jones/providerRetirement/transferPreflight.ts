@@ -13,13 +13,18 @@ export class ProviderTransferRefused extends Schema.TaggedError<ProviderTransfer
   "ProviderTransferRefused",
   {
     providerSessionId: ProviderSessionId,
-    reason: Schema.Literals(["exit_unprovable", "source_replaced"]),
+    reason: Schema.Literals(["exit_unprovable", "work_may_continue", "source_replaced"]),
   },
 ) {
   override get message() {
-    return this.reason === "exit_unprovable"
-      ? "The previous provider cannot prove its agent exited, so the thread stays attached to it."
-      : "A newer agent took over the previous provider session, so it was left running.";
+    switch (this.reason) {
+      case "exit_unprovable":
+        return "The previous provider cannot prove its agent exited, so the thread stays attached to it.";
+      case "work_may_continue":
+        return "The previous provider's subagents could keep working after the switch, so the thread stays with that provider. Switch again once they finish.";
+      case "source_replaced":
+        return "A newer agent took over the previous provider session, so it was left running.";
+    }
   }
 }
 const isProviderTransferRefused = Schema.is(ProviderTransferRefused);
@@ -46,7 +51,10 @@ export function findTransferRefusal(value: unknown): ProviderTransferRefused | u
 interface TransferSource {
   readonly runtime: Pick<
     ProviderAdapterSessionRuntime,
-    "retireThreadForTransfer" | "closedProcessesExited" | "backgroundTasksEndWithProcess"
+    | "retireThreadForTransfer"
+    | "closedProcessesExited"
+    | "backgroundTasksEndWithProcess"
+    | "closeMayLeaveWork"
   >;
   readonly supportsMultipleProviderThreads: boolean;
 }
@@ -62,17 +70,18 @@ export function closeProvesTransfer(source: TransferSource, sessionWide: boolean
   );
 }
 
-/** Whether detaching this thread can ever yield the proof that admits its replacement. */
-export function canProveTransfer(
+/** Why detaching this thread now could not yield the proof that admits its replacement. */
+export const transferObstacle = Effect.fn("jones.transferObstacle")(function* (
   source: TransferSource & { readonly attachedThreadIds: ReadonlySet<ThreadId> },
   threadId: ThreadId,
-): boolean {
+) {
+  if (source.runtime.retireThreadForTransfer !== undefined) return undefined;
   const othersAttached = [...source.attachedThreadIds].some((attached) => attached !== threadId);
-  return (
-    source.runtime.retireThreadForTransfer !== undefined ||
-    closeProvesTransfer(source, !othersAttached)
-  );
-}
+  if (!closeProvesTransfer(source, !othersAttached)) return "exit_unprovable" as const;
+  return (yield* source.runtime.closeMayLeaveWork ?? Effect.succeed(false))
+    ? ("work_may_continue" as const)
+    : undefined;
+});
 
 /**
  * Sources that kept a thread after refusing to hand it over. While one stays attached, no other
