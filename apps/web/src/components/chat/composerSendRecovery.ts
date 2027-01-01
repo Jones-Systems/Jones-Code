@@ -4,6 +4,7 @@ import {
   type ComposerThreadTarget,
   type ComposerThreadDraftState,
 } from "../../composerDraftStore";
+import { noteComposerSentByHand } from "../../jones/superwhisper/lateTranscriptReview";
 import { cloneComposerImageForRetry } from "../ChatView.logic";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 
@@ -74,6 +75,7 @@ export function clearSubmittedComposer(
     input.currentRouteThreadKeyRef.current === input.routeThreadKey &&
     input.ownsEditor?.() !== false;
   if (isDisplayed) input.promptRef.current = "";
+  noteComposerSentByHand(input.composerDraftTarget);
   store.clearComposerContent(
     input.composerDraftTarget,
     input.keepSavedUntil === undefined ? undefined : { keepSavedUntil: input.keepSavedUntil },

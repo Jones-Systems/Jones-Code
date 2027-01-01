@@ -38,6 +38,14 @@
       "to": "apps/web/src/jones/superwhisper/composerEnterDraft.ts"
     },
     {
+      "from": "apps/web/src/components/chat/ChatComposer.tsx",
+      "to": "apps/web/src/jones/superwhisper/useLateTranscriptBanners.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/useComposerSend.ts",
+      "to": "apps/web/src/jones/superwhisper/lateTranscriptReview.ts"
+    },
+    {
       "from": "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx",
       "to": "apps/web/src/jones/superwhisper/questionCaptures.ts"
     },

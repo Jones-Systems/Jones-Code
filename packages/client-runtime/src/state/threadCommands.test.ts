@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ThreadFamily,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -27,6 +28,7 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
@@ -122,6 +124,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     reply: Deferred.Deferred<{ sequence: number }, Error>;
   }>();
   const cancelled: OrchestrationV2Command[] = [];
+  const launchCancelled: true[] = [];
   const reconciled = yield* Queue.unbounded<ThreadId>();
   const liveSession = Option.some({
     initialConfig: Effect.succeed({
@@ -136,6 +139,9 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
             Effect.onInterrupt(() => Effect.sync(() => cancelled.push(command))),
           );
         }),
+      [ORCHESTRATION_V2_WS_METHODS.launchThread]: () =>
+        Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => launchCancelled.push(true)))),
+      [WS_METHODS.assetsPersistChatAttachments]: () => Effect.never,
       [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input: { threadId: ThreadId }) =>
         options?.family?.(input) ?? Effect.die("unused"),
     },
@@ -269,6 +275,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     store,
     requests,
     cancelled,
+    launchCancelled,
     reconciled,
     historyController,
     connection,
@@ -277,6 +284,103 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
 });
 
 describe("prepared turn commands", () => {
+  it.effect.each(["preparation", "launch", "message"] as const)(
+    "lets Stop past a stalled %s, which then reports what it knows",
+    (stalled) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const environmentId = ENVIRONMENT_ID;
+        const input = {
+          threadId: THREAD_ID,
+          message: {
+            messageId: MessageId.make("stalled"),
+            role: "user" as const,
+            text: "Continue",
+            attachments: [],
+          },
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          dispatchMode: "start" as const,
+        };
+        const sending =
+          stalled === "preparation"
+            ? h.commands.prepareTurn
+                .run(h.registry, {
+                  environmentId,
+                  input: {
+                    ...input,
+                    message: {
+                      ...input.message,
+                      attachments: [
+                        {
+                          type: "image",
+                          name: "shot.png",
+                          mimeType: "image/png",
+                          sizeBytes: 1,
+                          dataUrl: "data:image/png;base64,AA==",
+                        },
+                      ],
+                    },
+                  },
+                })
+                .pipe(Effect.asVoid)
+            : h.commands.dispatchPreparedTurn
+                .run(h.registry, {
+                  environmentId,
+                  input: yield* h.commands.prepareTurn.run(h.registry, {
+                    environmentId,
+                    input:
+                      stalled === "message"
+                        ? input
+                        : {
+                            ...input,
+                            bootstrap: {
+                              createThread: {
+                                projectId: ProjectId.make("project"),
+                                title: "New thread",
+                                modelSelection: {
+                                  instanceId: ProviderInstanceId.make("codex"),
+                                  model: "gpt-5.4",
+                                },
+                                runtimeMode: "full-access",
+                                interactionMode: "default",
+                                branch: null,
+                                worktreePath: null,
+                                createdAt: DateTime.formatIso(NOW),
+                              },
+                            },
+                          },
+                  }),
+                })
+                .pipe(Effect.asVoid);
+        const send = yield* Effect.forkChild(Effect.exit(sending), { startImmediately: true });
+        if (stalled === "message") yield* Queue.take(h.requests);
+        const stop = yield* h.commands.interruptTurn
+          .run(h.registry, {
+            environmentId,
+            input: { threadId: THREAD_ID, runId: RunId.make("run") },
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("4 seconds");
+        expect(yield* Queue.poll(h.requests)).toEqual(Option.none());
+        yield* TestClock.adjust("1 second");
+        const stopRequest = yield* Queue.take(h.requests);
+        expect(stopRequest.command.type).toBe("run.interrupt");
+        yield* Deferred.succeed(stopRequest.reply, { sequence: 2 });
+        expect(yield* Fiber.join(stop)).toEqual({ sequence: 2 });
+
+        yield* TestClock.adjust("2 minutes");
+        const exit = yield* Fiber.join(send);
+        const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+        expect(error).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+        expect((error as { outcomeUnknown?: true }).outcomeUnknown).toBe(
+          stalled === "preparation" ? undefined : true,
+        );
+        // The host may be creating the thread, so its request is left to finish.
+        expect(h.launchCancelled).toEqual([]);
+      }),
+  );
+
   it.effect(
     "prepares without sending and shares the thread scheduler with lifecycle commands",
     () =>
@@ -310,6 +414,13 @@ describe("prepared turn commands", () => {
           })
           .pipe(Effect.forkChild);
         const first = yield* Queue.take(h.requests);
+        const issuing: string[] = [];
+        const waiting = yield* h.commands.dispatchPreparedTurn
+          .run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { ...prepared, onIssuing: () => void issuing.push("waited") },
+          })
+          .pipe(Effect.forkChild);
         const stop = yield* h.commands.interruptTurn
           .run(h.registry, {
             environmentId: ENVIRONMENT_ID,
@@ -321,8 +432,14 @@ describe("prepared turn commands", () => {
           })
           .pipe(Effect.forkChild);
         expect(yield* Queue.poll(h.requests)).toEqual(Option.none());
+        // A send behind another has not been issued, so a reload may still send it.
+        expect(issuing).toEqual([]);
         yield* Deferred.fail(first.reply, new Error("Response lost"));
         expect((yield* Fiber.await(send))._tag).toBe("Failure");
+        const waited = yield* Queue.take(h.requests);
+        expect(issuing).toEqual(["waited"]);
+        yield* Deferred.succeed(waited.reply, { sequence: 1 });
+        expect((yield* Fiber.await(waiting))._tag).toBe("Success");
         const stopRequest = yield* Queue.take(h.requests);
         expect(stopRequest.command.type).toBe("run.interrupt");
         yield* Deferred.succeed(stopRequest.reply, { sequence: 2 });

@@ -1,6 +1,7 @@
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { usePendingSends } from "./hooks";
+import { copyPendingMessage } from "./composerRecovery";
 import { pendingSends } from "./store";
 
 export function PendingSendStatus(props: {
@@ -9,6 +10,7 @@ export function PendingSendStatus(props: {
   messageId: MessageId;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const entry = usePendingSends().find(
     (entry) =>
       entry.environmentId === props.environmentId &&
@@ -16,6 +18,7 @@ export function PendingSendStatus(props: {
       entry.message.id === props.messageId,
   );
   if (!entry || entry.delivery === "accepted") return null;
+  const actionable = entry.delivery !== "sending" || entry.resume !== undefined;
   const label =
     entry.delivery === "sending"
       ? gt`Sending`
@@ -55,7 +58,12 @@ export function PendingSendStatus(props: {
           <T>Retry</T>
         </button>
       ) : null}
-      {entry.delivery !== "sending" && (!entry.durable || entry.delivery === "failed") ? (
+      {actionable && entry.savedKey ? (
+        <button type="button" className="underline" onClick={() => copyPendingMessage(entry, m)}>
+          <T>Copy</T>
+        </button>
+      ) : null}
+      {actionable && (!entry.durable || entry.savedKey || entry.delivery === "failed") ? (
         <button
           type="button"
           aria-label={gt`Dismiss unsent message`}

@@ -1,4 +1,5 @@
 import { usePendingSends } from "../../jones/pendingSends/hooks";
+import { awaitsRecoveredLaunch } from "../../jones/pendingSends/store";
 import { superwhisperArmLabel } from "../../jones/superwhisper/superwhisperPresentation";
 import {
   useActiveSuperwhisperDraftIds,
@@ -130,7 +131,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   draftId: DraftId;
   composer: ComposerThreadDraftState | null;
   retained: boolean;
-  pendingAutoLaunch: boolean;
+  pendingLaunch: "auto" | "recovered" | null;
   fallbackLabel: string | null;
   project: ProjectFaviconProject | null;
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
@@ -165,8 +166,10 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     composer.terminalContexts.length +
     composer.previewAnnotations.length +
     composer.reviewComments.length;
-  const preview = props.pendingAutoLaunch
-    ? gt`Auto launch pending`
+  const preview = props.pendingLaunch
+    ? props.pendingLaunch === "auto"
+      ? gt`Auto launch pending`
+      : gt`Waiting for confirmation`
     : promptPreview.length > 0
       ? promptPreview
       : attachmentCount === 0 && props.fallbackLabel !== null
@@ -184,7 +187,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
             )}`;
   const accessibility = resolveSidebarRowAccessibility({
     title: preview,
-    statusLabel: superwhisperLabel ?? (props.pendingAutoLaunch ? null : gt`Unsent draft`),
+    statusLabel: superwhisperLabel ?? (props.pendingLaunch ? null : gt`Unsent draft`),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -205,7 +208,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     }
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault();
-      if (props.pendingAutoLaunch) return;
+      if (props.pendingLaunch) return;
       const rect = event.currentTarget.getBoundingClientRect();
       onContextMenu(draftId, { x: rect.left, y: rect.bottom }, "keyboard");
     } else if (!event.shiftKey && (event.key === "Enter" || event.key === " ")) {
@@ -215,7 +218,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   };
   const handleContextMenu = (event: ReactMouseEvent) => {
     event.preventDefault();
-    if (props.pendingAutoLaunch) return;
+    if (props.pendingLaunch) return;
     onContextMenu(draftId, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event));
   };
   const [isFileDragOver, setIsFileDragOver] = useState(false);
@@ -287,7 +290,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
                 props.jumpLabel && JUMP_HINT_SLOT_CLASS_NAME,
               )}
             >
-              {props.pendingAutoLaunch ? null : (
+              {props.pendingLaunch ? null : (
                 <SharedTooltipTrigger
                   render={
                     <button
@@ -362,9 +365,12 @@ export function useSidebarDrafts(
     useShallow((store) => {
       const listed: [string, DraftSessionState][] = [];
       for (const [draftKey, session] of Object.entries(store.draftThreadsByThreadKey)) {
+        // Its thread may not exist yet, so the draft is the only way back to the message.
+        const recovered = session.promotedTo != null && awaitsRecoveredLaunch(session, pending);
         if (
           excludedEnvironmentIds?.has(session.environmentId) ||
           (!session.pendingAutoLaunch &&
+            !recovered &&
             (session.promotedTo != null ||
               pending.some(
                 (entry) =>
@@ -385,6 +391,7 @@ export function useSidebarDrafts(
         // Superwhisper update live.
         const isListed =
           session.pendingAutoLaunch !== undefined ||
+          recovered ||
           session.retained === true ||
           activeSuperwhisperDraftSet?.has(draftKey) === true ||
           pendingOwners.has(draftKey) ||
@@ -456,7 +463,13 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
             draftId={draftId}
             composer={composer}
             retained={session.retained === true}
-            pendingAutoLaunch={session.pendingAutoLaunch !== undefined}
+            pendingLaunch={
+              session.pendingAutoLaunch !== undefined
+                ? "auto"
+                : session.promotedTo != null
+                  ? "recovered"
+                  : null
+            }
             fallbackLabel={
               draftTerminalLabel(session, props.terminalLabels) ??
               (pendingOwners.has(draftId) ? gt`API key` : null)

@@ -3,11 +3,13 @@ import {
   OrchestrationV2Command,
   OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import type { PreparedThreadTurn } from "../operations/commands.ts";
 import { freezePreparedTurnRequest } from "../operations/jonesPreparedTurn.ts";
+import { currentSession } from "../rpc/client.ts";
 
 const PreparedThreadTurnSource = Schema.Union([
   Schema.Struct({
@@ -54,4 +56,20 @@ const decodePreparedThreadTurnJson = Schema.decodeUnknownSync(PreparedThreadTurn
 
 export function decodePreparedThreadTurn(value: unknown): PreparedThreadTurn {
   return decodePreparedThreadTurnJson(value);
+}
+
+export interface IssuingObserver {
+  /**
+   * Called with a connection in hand, right before the request can leave this device. A command
+   * that waits for its turn, or finds no connection, has not been issued.
+   */
+  readonly onIssuing?: () => void;
+}
+
+export function observeIssuing<A, E, R>(
+  { onIssuing }: IssuingObserver,
+  send: Effect.Effect<A, E, R>,
+) {
+  if (onIssuing === undefined) return send;
+  return currentSession().pipe(Effect.andThen(Effect.sync(onIssuing)), Effect.andThen(send));
 }

@@ -23,7 +23,7 @@ import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import { DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { pendingSends } from "../../jones/pendingSends/store";
+import { awaitsRecoveredLaunch, pendingSends } from "../../jones/pendingSends/store";
 import { usePendingTurn } from "../../jones/pendingSends/usePendingTurn";
 import {
   createPendingComposerRecovery,
@@ -42,6 +42,7 @@ import {
 } from "../../jones/threadConfiguration/composerSelection";
 import { useImportedHistoryComposer } from "../../jones/importedHistory/useImportedHistoryComposer";
 import { presentLaunchedThreadShell } from "../../jones/pendingSends/launchedThreadShell";
+import { noteComposerSentByHand } from "../../jones/superwhisper/lateTranscriptReview";
 import { clearSubmittedComposer } from "./composerSendRecovery";
 import {
   mergeDirectPreviewAnnotation,
@@ -560,6 +561,17 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
+    if (draftThread && awaitsRecoveredLaunch(draftThread)) {
+      setThreadError(
+        draftThread.threadId,
+        m(
+          msg(
+            "The first message here is waiting for confirmation. Check that message for recovery options.",
+          ),
+        ),
+      );
+      return;
+    }
     const liveDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
     if (
       activeThread &&
@@ -847,6 +859,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const wasFollowUpDraft = sendsDraft && isFollowUpDraft(composerDraftTarget);
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
+        noteComposerSentByHand(composerDraftTarget);
         clearComposerDraftContent(composerDraftTarget);
         writeToEditor("");
       }
@@ -1708,6 +1721,7 @@ export function useComposerSend(input: ComposerSendInput) {
             draftBeforeDecline
         ) {
           promptRef.current = "";
+          noteComposerSentByHand(composerDraftTarget);
           clearComposerDraftContent(composerDraftTarget);
           composerRef.current?.resetCursorState();
         }
@@ -2010,6 +2024,7 @@ export function useComposerSend(input: ComposerSendInput) {
         !backgroundDraftOpened && currentRouteThreadKeyRef.current === routeThreadKey;
       const recoverInForeground = draftInForeground && isCurrentComposerSend();
       const restored = savedAutoLaunch ? false : composerRecovery.rejected();
+      if (restored) pendingSends.forgetSaved(entry.key);
       if (draftId && savedAutoLaunch)
         settleAutoDraftLaunch(draftId, savedAutoLaunch, creationAccepted, savedEditableAutoDraft);
       if (
@@ -2320,6 +2335,7 @@ export function useComposerSend(input: ComposerSendInput) {
         environmentId,
         ...(accountRouting && draftId
           ? {
+              savedByCaller: true,
               beforeDispatch: async (prepared) => {
                 const captured = captureAutoLaunch(
                   prepared,
