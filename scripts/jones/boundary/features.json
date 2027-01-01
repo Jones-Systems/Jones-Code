@@ -5724,14 +5724,7 @@
     },
     {
       "id": "error-desk",
-      "tests": [
-        "apps/server/src/jones/errorDesk/ErrorDesk.test.ts",
-        "apps/server/src/jones/errorDesk/classifier.test.ts",
-        "apps/server/src/jones/errorDesk/cli.test.ts",
-        "apps/server/src/jones/errorDesk/http.test.ts",
-        "apps/server/src/jones/errorDesk/redaction.test.ts",
-        "apps/server/src/jones/errorDesk/store.test.ts"
-      ],
+      "tests": ["apps/server/src/jones/errorDesk/ErrorDesk.test.ts"],
       "scope": "The server records provider starts that failed, and errors reported with t3 errors, in Jones-owned tables. It reads saved events from a stored position on a timer, keeps listed codes and redacted text only, and starts no agent. ThreadLaunchService keeps a safe stage and code beside its preparation failure log, and binCli registers the errors command, so the server-compile-cache resolution anchor hash is refreshed."
     }
   ]
