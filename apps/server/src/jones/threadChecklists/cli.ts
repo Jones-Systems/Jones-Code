@@ -159,7 +159,9 @@ export function renderChecklistText(result: ThreadChecklistToolResult): string {
             ? `note: ${item.note}`
             : "";
       const suffix = statusDetail ? `   ${statusDetail}` : "";
-      lines.push(`${num}. ${marker} ${item.text} (${item.id})${suffix}`);
+      lines.push(
+        `${num}. ${item.parentId ? "  " : ""}${marker} ${item.text} (${item.id})${item.parentId ? ` under ${item.parentId}` : ""}${suffix}`,
+      );
       if (item.details)
         lines.push(`     Details: ${item.details.replaceAll("\n", "\n              ")}`);
     }
@@ -369,8 +371,13 @@ const showCommand = Command.make("show", sharedFlags).pipe(
   ),
 );
 
+const parentFlag = Flag.String("parent").pipe(
+  Flag.optional,
+  Flag.withDescription("Top-level parent item ID in this checklist."),
+);
 const addCommand = Command.make("add", {
   ...sharedFlags,
+  parent: parentFlag,
   texts: Argument.variadic(Argument.String("text")),
   id: Flag.String("id").pipe(
     Flag.optional,
@@ -419,10 +426,12 @@ const addCommand = Command.make("add", {
           Option.getOrUndefined,
         );
 
+        const parentId = Option.getOrUndefined(flags.parent)?.trim();
         const items = texts.map((text) => ({
           ...(id !== undefined ? { id } : {}),
           text,
           ...(status !== undefined ? { status } : {}),
+          ...(parentId !== undefined ? { parentId } : {}),
           ...(section !== undefined ? { section } : {}),
           ...(note !== undefined ? { note } : {}),
           ...(details !== undefined ? { details } : {}),
@@ -498,6 +507,11 @@ const makeCheckCommand = (name: "check" | "uncheck", checked: boolean) =>
   );
 
 const updateCommand = Command.make("update", {
+  parent: parentFlag,
+  clearParent: Flag.Boolean("clear-parent").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Move this subtask to the top level."),
+  ),
   ...sharedFlags,
   item: Argument.String("item"),
   text: Flag.String("text").pipe(Flag.optional, Flag.withDescription("Updated item text.")),
@@ -528,6 +542,9 @@ const updateCommand = Command.make("update", {
   Command.withHandler((flags) =>
     reportThreadErrors(
       Effect.gen(function* () {
+        if (Option.isSome(flags.parent) && flags.clearParent)
+          return yield* new ThreadUsageError({ detail: "Pass either --parent or --clear-parent." });
+        const parentId = flags.clearParent ? null : Option.getOrUndefined(flags.parent)?.trim();
         if (Option.isSome(flags.section) && flags.clearSection) {
           return yield* new ThreadUsageError({
             detail: "Pass either --section or --clear-section, not both.",
@@ -574,13 +591,14 @@ const updateCommand = Command.make("update", {
         if (
           text === undefined &&
           status === undefined &&
+          parentId === undefined &&
           section === undefined &&
           details === undefined &&
           note === undefined
         ) {
           return yield* new ThreadUsageError({
             detail:
-              "Specify at least one change (--text, --status, --section, --clear-section, --note, --clear-note, --details, or --clear-details).",
+              "Specify at least one change (--parent, --clear-parent, --text, --status, --section, --clear-section, --note, --clear-note, --details, or --clear-details).",
           });
         }
 
@@ -601,6 +619,7 @@ const updateCommand = Command.make("update", {
                     itemId: resolvedId!,
                     ...(text !== undefined ? { text } : {}),
                     ...(status !== undefined ? { status } : {}),
+                    ...(parentId !== undefined ? { parentId } : {}),
                     ...(section !== undefined ? { section } : {}),
                     ...(note !== undefined ? { note } : {}),
                     ...(details !== undefined ? { details } : {}),
@@ -653,7 +672,9 @@ const removeCommand = Command.make("remove", {
         if (flags.json) {
           yield* printJson(result);
         } else {
-          yield* Console.log(`Removed ${itemIds.join(", ")}. ${progressSuffix(result)}`);
+          yield* Console.log(
+            `Removed ${(result.removedItemIds ?? itemIds).join(", ")}. ${progressSuffix(result)}`,
+          );
         }
       }),
     ),

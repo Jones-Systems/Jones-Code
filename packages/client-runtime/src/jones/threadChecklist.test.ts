@@ -27,6 +27,7 @@ import {
   filterThreadChecklistItems,
   groupChecklistByStatus,
   supportsEnhancedThreadChecklists,
+  supportsThreadChecklistSubtasks,
   applyOptimisticThreadChecklistStatuses,
   createChecklistRowPresses,
   groupThreadChecklistItems,
@@ -120,6 +121,11 @@ describe("threadChecklist client-runtime helpers", () => {
       supportsThreadChecklists: true,
       supportsMultipleThreadChecklists: true,
     };
+    expect(
+      supportsThreadChecklistSubtasks({
+        capabilities: { ...capabilities, supportsEnhancedThreadChecklists: true },
+      }),
+    ).toBe(false);
     expect(supportsEnhancedThreadChecklists(null)).toBe(false);
     expect(supportsEnhancedThreadChecklists({ capabilities })).toBe(false);
     expect(
@@ -181,6 +187,44 @@ describe("threadChecklist client-runtime helpers", () => {
     // Dragging a done item above unfinished ones settles back to the same order.
     expect(planThreadChecklistDrop(items, "c", "a")).toBeNull();
     expect(planThreadChecklistDrop(items, "a", "a")).toBeNull();
+  });
+
+  it("moves whole blocks and checks, reopens and reorders only among siblings", () => {
+    const items = [
+      makeItem("a", "open", "Work", 0),
+      { ...makeItem("c", "open", "Work", 1), parentId: "a" },
+      { ...makeItem("d", "open", "Work", 2), parentId: "a" },
+      makeItem("b", "open", "Work", 3),
+      makeItem("x", "open", "Next", 4),
+    ];
+    const ids = (list: readonly ThreadChecklistItem[] | null) => list?.map((item) => item.id);
+    const checked = applyOptimisticThreadChecklistStatuses(
+      items,
+      new Map([
+        ["a", "done"],
+        ["c", "done"],
+      ]),
+    );
+    expect(ids(checked)).toEqual(["b", "a", "d", "c", "x"]);
+    expect(checked[2]?.status).toBe("open");
+    expect(
+      ids(
+        applyOptimisticThreadChecklistStatuses(
+          checked,
+          new Map([
+            ["c", "open"],
+            ["a", "open"],
+          ]),
+        ),
+      ),
+    ).toEqual(ids(items));
+    expect(ids(moveThreadChecklistItem(items, "a", 1))).toEqual(["b", "a", "c", "d", "x"]);
+    expect(ids(moveThreadChecklistItem(items, "c", 1))).toEqual(["a", "d", "c", "b", "x"]);
+    expect(moveThreadChecklistItem(items, "d", 1)).toBeNull();
+    const dropped = planThreadChecklistDrop(items, "a", "x");
+    expect(ids(dropped)).toEqual(["b", "x", "a", "c", "d"]);
+    expect(dropped?.slice(2).map((item) => item.section)).toEqual(["Next", "Next", "Next"]);
+    expect(planThreadChecklistDrop(items, "c", "b")).toBeNull();
   });
 
   it("applies pending check-offs with the server's ordering rules", () => {
@@ -307,7 +351,11 @@ describe("repeated checklist writes", () => {
     Effect.gen(function* () {
       const server = yield* makeChecklistServer([]);
       const add = makeThreadChecklistAddItem();
-      for (const fields of [{ status: "needs_you" as const }, { details: "- Check proof" }]) {
+      for (const fields of [
+        { parentId: "root" },
+        { status: "needs_you" as const },
+        { details: "- Check proof" },
+      ]) {
         const error = yield* Effect.flip(
           add({ threadId, text: "Review", ...fields }).pipe(server.provide),
         );

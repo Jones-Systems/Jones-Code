@@ -70,7 +70,9 @@ export const threadChecklistRpcHandlers = Effect.fn("threadChecklistRpcHandlers"
         ? Stream.fromEffect(unavailable)
         : service.subscribe(input.threadId).pipe(Stream.map(snapshotForClient(input))),
     [THREAD_CHECKLIST_RPC_METHODS.upsert]: (input: ThreadChecklistUpsertInput) =>
-      service?.upsert(input).pipe(Effect.map(checklistForClient(input))) ?? unavailable,
+      service
+        ?.upsert(input, { protectNesting: true })
+        .pipe(Effect.map(checklistForClient(input))) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.addItem]: (input: ThreadChecklistAddItemInput) =>
       service
         ?.addItem(input, { legacyUndo: !input.acceptsEnhancedChecklist })
