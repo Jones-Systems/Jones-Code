@@ -1508,6 +1508,10 @@ it.effect("a restart between a linked answer and the original result records one
       const pending = sql`SELECT * FROM jones_pending_remote_answers`;
       expect(sends).toBe(1);
       expect(yield* pending).toHaveLength(1);
+      // An unreadable row is kept, but must not stop the readable answer from recovering.
+      yield* sql`INSERT INTO jones_pending_remote_answers
+        SELECT parent_thread_id, environment_id, remote_thread_id, 'run:unreadable', request_id,
+          message, queued, 'not json' FROM jones_pending_remote_answers`;
       yield* Effect.scoped(
         Effect.gen(function* () {
           const a = yield* startLaptop();
@@ -1547,7 +1551,9 @@ it.effect("a restart between a linked answer and the original result records one
               ),
               Stream.runHead,
             );
-          expect(yield* pending).toHaveLength(0);
+          expect(yield* pending).toEqual([
+            expect.objectContaining({ remote_run_id: "run:unreadable" }),
+          ]);
         }),
       );
       const after = yield* startLaptop();

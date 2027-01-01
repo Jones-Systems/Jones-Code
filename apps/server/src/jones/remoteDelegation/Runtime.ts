@@ -1553,16 +1553,23 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* durableFollowUps.start;
         yield* FollowerSupervision.retry(lifecycle.start, { operation: "startup" });
-        const pending = yield* FollowerSupervision.retry(pendingAnswers.list, {
-          operation: "startup",
-        });
-        for (const answer of pending)
-          yield* resumeAnswer(answer).pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("Unable to recover a pending remote answer", { cause }),
+        // A failed answer read keeps retrying here without delaying the other remote tasks.
+        yield* FollowerSupervision.retry(pendingAnswers.list, { operation: "answers" }).pipe(
+          Effect.flatMap((pending) =>
+            Effect.forEach(
+              pending,
+              (answer) =>
+                resumeAnswer(answer).pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Unable to recover a pending remote answer", { cause }),
+                  ),
+                  Effect.forkIn(followers),
+                ),
+              { discard: true },
             ),
-            Effect.forkIn(followers),
-          );
+          ),
+          Effect.forkIn(followers),
+        );
         // Recover saved acceptances and missing SEND responses while this server stays up.
         yield* Effect.sleep(UNCERTAIN_SEND_RECONCILE_MS).pipe(
           Effect.andThen(durableFollowUps.reconcileUncertain(UNCERTAIN_SEND_RECONCILE_MS)),
