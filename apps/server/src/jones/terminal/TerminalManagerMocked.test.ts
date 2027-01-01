@@ -423,11 +423,9 @@ it("stops holding a control sequence that outgrows its limit", () => {
     },
   ]) {
     let held: TerminalManager.PendingHistorySequence = "";
-    let visible = "";
     const feed = (data: string) => {
       const sanitized = TerminalManager.sanitizeTerminalHistoryChunk(held, data);
       held = sanitized.pendingControlSequence;
-      visible += sanitized.visibleText;
     };
 
     feed("before\n");
@@ -688,6 +686,7 @@ it.layer(
                 }),
                 layerNoTaskFolders,
                 Layer.mock(GitWorkflowService.GitWorkflowService)({
+                  findSavedWorktreeHead: () => Effect.succeed(null),
                   pruneWorktrees: () => Effect.void,
                   listLocalBranchNames: () => Effect.succeed(["feature"]),
                   createWorktree: () =>

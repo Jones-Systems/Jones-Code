@@ -137,6 +137,7 @@ function LinkedIssueRow({
     ) : null;
   const trackerIcon = (
     <trackerPresentation.Icon
+      aria-hidden={false}
       role="img"
       aria-label={trackerPresentation.providerName}
       className="size-3 shrink-0"

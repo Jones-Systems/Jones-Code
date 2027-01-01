@@ -3434,6 +3434,16 @@
       ]
     },
     {
+      "id": "jones-lost-query-tasks",
+      "tests": [
+        "apps/server/src/jones/provider/LostQueryTasks.integration.test.ts",
+        "apps/server/src/jones/orchestration/DelegatedWakeDelivery.integration.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/LostQueryTasks.integration.test.ts apps/server/src/jones/orchestration/DelegatedWakeDelivery.integration.test.ts --maxWorkers=1"
+      ]
+    },
+    {
       "id": "jones-queue-hold-isolation",
       "tests": [
         "apps/server/src/jones/orchestration/QueueHold.test.ts",

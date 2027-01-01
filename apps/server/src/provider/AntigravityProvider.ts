@@ -92,6 +92,33 @@ function thinkingCapabilities(config: ThinkingConfig | null | undefined) {
   return createModelCapabilities({ optionDescriptors: [descriptor] });
 }
 
+/** Levels the last run published, so a restart keeps the defaults the picker still shows. */
+function rememberedThinkingLevels(
+  models: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<readonly [string, ThinkingConfig]> {
+  return models.flatMap((model) => {
+    const descriptor = model.capabilities?.optionDescriptors?.find(
+      (option) => option.type === "select" && option.role === "reasoning",
+    );
+    if (descriptor?.type !== "select") return [];
+    const { id, label, description, currentValue, options } = descriptor;
+    const config: ThinkingConfig = {
+      id,
+      name: label,
+      description: description ?? null,
+      category: "thought_level",
+      type: "select",
+      currentValue,
+      options: options.map((option) => ({
+        value: option.id,
+        name: option.label,
+        description: option.description ?? null,
+      })),
+    };
+    return [[model.slug, config] as const];
+  });
+}
+
 function selectOptionValues(config: ThinkingConfig): ReadonlyArray<string> {
   return config.options.flatMap((entry) =>
     "value" in entry ? [entry.value] : entry.options.map((option) => option.value),
@@ -269,8 +296,8 @@ interface AntigravityProviderOptions {
   /** Modes the last session advertised, saved because initialize alone does not report them. */
   readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   readonly rememberRuntimeModes?: (modes: ReadonlyArray<RuntimeMode>) => Effect.Effect<void>;
-  /** Last saved values, because passive health checks do not open an ACP session to observe slash commands or unversioned overrides. */
-  readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands">;
+  /** Last saved values, because passive health checks do not open an ACP session to observe slash commands, thinking levels, or unversioned overrides. */
+  readonly rememberedMetadata?: Pick<ServerProvider, "version" | "slashCommands" | "models">;
 }
 
 const RUNTIME_MODES_WITHOUT_AUTO = [
@@ -339,7 +366,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const discoveredSkills = new Map<string, ServerProvider["skills"]>();
   // Commands of folders whose draft entry a skill scan dropped, so later scans still report them.
   const workspaceCommands = new Map<string, ServerProvider["slashCommands"]>();
-  const thinkingLevels = new Map<string, ThinkingConfig | null>();
+  const thinkingLevels = new Map<string, ThinkingConfig | null>(
+    rememberedThinkingLevels(options.rememberedMetadata?.models ?? []),
+  );
   let defaultModelSlug: string | undefined;
   const observeThinkingLevels = (
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
@@ -552,6 +581,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
               : `Antigravity did not respond to its local health check within ${timeoutMs / 1_000} seconds.`;
     const supportsTextGeneration =
       initialized !== undefined ? yield* options.supportsTextGeneration : false;
+    // Revoking access changes the usage generation. Capture the health result only
+    // after that change, or the commit fence rejects our own first check.
+    const usageDenied =
+      initialized !== undefined && options.probeUsage !== undefined && !(yield* usageAccess);
+    if (usageDenied) yield* denyUsage;
     const email = yield* readAccountEmail;
     const accountChanged = isOtherAccount(before.draft, email);
     // A read already running belongs to the previous account; stop it before the address changes.
@@ -624,7 +658,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       accountChanged &&
       before.draft.usageLimits?.windows.length &&
       next.draft.auth.status !== "unauthenticated";
-    if (initialized !== undefined && (discarded || !(yield* PublishingUsage))) {
+    if (initialized !== undefined && !usageDenied && (discarded || !(yield* PublishingUsage))) {
       yield* refreshUsage(!accountChanged);
     }
     return {
@@ -694,13 +728,17 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     session?: { readonly resumed?: boolean },
   ) {
     if (!settings.enabled) return;
-    const authoritative = session?.resumed !== true;
+    const fresh = session?.resumed !== true;
+    const modelSlug = sessionModelSlug(started.sessionSetupResult);
+    // A new chat can start at another level than the one the catalog probe recorded for the model.
+    const authoritative =
+      fresh &&
+      (session === undefined ||
+        modelSlug === undefined ||
+        thinkingLevels.get(modelSlug)?.currentValue === undefined);
     const supportsAudioInput =
       started.initializeResult.agentCapabilities?.promptCapabilities?.audio === true;
-    if (authoritative) {
-      const modelSlug = sessionModelSlug(started.sessionSetupResult);
-      if (modelSlug) defaultModelSlug = modelSlug;
-    }
+    if (fresh && modelSlug) defaultModelSlug = modelSlug;
     observeThinkingLevels(started.sessionSetupResult.configOptions, authoritative);
     const before = yield* SubscriptionRef.get(metadata);
     const supportsTextGeneration = yield* options.supportsTextGeneration;

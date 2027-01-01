@@ -217,7 +217,10 @@ async function commentOnChange(repository: string | null) {
     repositoryIdentity: null,
     ...(repository === null ? {} : { trackedFolders: [{}] }),
   };
-  const repositories = [{ repositoryPath: repository, name: "api", worktreePath: repository }];
+  const repositories =
+    repository === null
+      ? []
+      : [{ repositoryPath: repository, name: "api", worktreePath: repository }];
   review.taskFolder = success({ taskFolder: { root: cwd, repositories } });
   const drafts = useComposerDraftStore.getState();
   const showRepository = (path: string | null) =>

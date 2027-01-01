@@ -41,6 +41,7 @@ const connected = {
   origin: null,
   protocol: "quic",
   connectedOrConfiguredAt: Effect.succeed(0),
+  tunnelChanged: Effect.succeed(false),
 };
 const notConnected = {
   pid: 1,
@@ -49,12 +50,14 @@ const notConnected = {
   origin: null,
   protocol: null,
   connectedOrConfiguredAt: Effect.succeed(0),
+  tunnelChanged: Effect.succeed(false),
 };
 const facts = (overrides: Partial<ReachabilityFacts>): ReachabilityFacts => ({
   managedTunnelConfigured: true,
   connector: connected,
   endpoint: null,
   edgeReachable: null,
+  edgeErrors: [],
   exitNode: null,
   connectorStalled: false,
   ...overrides,
@@ -96,6 +99,7 @@ const reachabilityLayer = (
     readonly edgeReachable?: boolean;
     /** Jones: observes each edge TCP probe the check opens. */
     readonly onEdgeProbe?: () => void;
+    readonly probe?: (host: string) => true | ReadonlyArray<string>;
     readonly runtimeConfig?: string;
     readonly requestRecovery?: ManagedEndpointRuntime.CloudManagedEndpointRuntime["Service"]["requestRecovery"];
   } = {},
@@ -129,10 +133,12 @@ const reachabilityLayer = (
           ),
           Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
-        Layer.succeed(ConnectReachability.TcpConnector, () =>
+        Layer.succeed(ConnectReachability.TcpConnector, (host) =>
           Effect.sync(() => {
             options.onEdgeProbe?.();
-            return options.edgeReachable ?? true;
+            return (
+              options.probe?.(host) ?? (options.edgeReachable === false ? ["ECONNREFUSED"] : true)
+            );
           }),
         ),
         // Jones: the loopback probe reads the server's own address and environment.
@@ -272,6 +278,33 @@ describe("ConnectReachability latest result", () => {
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  it.effect("keeps a failure across cloudflared restarts until the tunnel changes", () => {
+    let changed = false;
+    const layer = reachabilityLayer(
+      Effect.die("unexpected HTTP request"),
+      () => Effect.succeed(false),
+      {
+        connector: {
+          ...notConnected,
+          tunnelChanged: Effect.sync(() => changed),
+        },
+        probe: () => ["ECONNREFUSED"],
+      },
+    );
+    return Effect.gen(function* () {
+      const reachability = yield* ConnectReachability.ConnectReachability;
+      const failed = yield* reachability.check;
+      expect(failed).toMatchObject({ cause: "edge_unreachable" });
+      const restarted = { configured: true, connectorPid: notConnected.pid + 1 };
+      expect(Option.getOrNull(yield* reachability.latest(restarted))).toEqual(failed);
+      expect(
+        Option.getOrNull(yield* reachability.latest({ configured: true, connectorPid: null })),
+      ).toEqual(failed);
+      changed = true;
+      expect(Option.isNone(yield* reachability.latest(restarted))).toBe(true);
+    }).pipe(Effect.provide(layer));
+  });
 });
 
 // undici wraps getaddrinfo's error in `TypeError: fetch failed`. glibc behind
@@ -586,7 +619,19 @@ describe("ConnectReachability tailscale and edge probes", () => {
     );
   const noRestart = () => Effect.succeed(false);
 
-  it.effect("names the exit node when the edge is unreachable", () =>
+  it.effect("accepts a connection to either region despite errors from the other", () =>
+    Effect.gen(function* () {
+      const result = yield* runCheck(
+        reachabilityLayer(Effect.die("unexpected HTTP request"), noRestart, {
+          connector: notConnected,
+          probe: (host) => host.startsWith("region2.") || ["ECONNREFUSED"],
+        }),
+      );
+      expect(result).toMatchObject({ cause: "connector_not_ready" });
+    }),
+  );
+
+  it.effect("reports both regions' errors once and names the exit node", () =>
     Effect.gen(function* () {
       const { counter, spawner } = countingSpawner();
       const result = yield* runCheck(
@@ -594,10 +639,15 @@ describe("ConnectReachability tailscale and edge probes", () => {
           connector: notConnected,
           spawner,
           resolveExecutable: tailscaleOnPath,
-          edgeReachable: false,
+          probe: (host) =>
+            host.startsWith("region1.") ? ["ENETUNREACH", "EACCES"] : ["EACCES", "ECONNREFUSED"],
         }),
       );
-      expect(result).toMatchObject({ cause: "edge_unreachable", hint: exitNodeHint });
+      expect(result).toMatchObject({
+        cause: "edge_unreachable",
+        reason: expect.stringContaining("(EACCES, ECONNREFUSED, ENETUNREACH)"),
+        hint: exitNodeHint,
+      });
       expect(counter.spawns).toBe(1);
     }),
   );

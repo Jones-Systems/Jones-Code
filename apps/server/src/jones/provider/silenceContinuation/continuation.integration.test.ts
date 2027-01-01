@@ -321,12 +321,27 @@ it.effect("a pre-prompt start retry keeps the silence override when restarts are
     Story.runningTurn(thread, "retry"),
     Story.emit(silent("codex_silence_stop_confirmed")),
     Story.call(Provider.startTurn, { threadId: thread }),
-    Story.fail(Provider.startTurn, Provider.startError("transport unavailable")),
+    Story.fail(
+      Provider.startTurn,
+      Provider.startError("Prompt refused", { refusedBeforePrompt: true }),
+    ),
     Story.runs(thread, ["failed", "failed"]),
     Story.advance("1 minute"),
     Story.turnStarts(thread, /Before you repeat/),
     Story.emit(Provider.turnCompleted(thread)),
     Story.runs(thread, ["failed", "failed", "completed"]),
+  ),
+);
+
+it.effect("does not repeat a silence continuation when delivery is unknown", () =>
+  story(
+    Story.runningTurn(thread, "retry"),
+    Story.emit(silent("codex_silence_stop_confirmed")),
+    Story.call(Provider.startTurn, { threadId: thread, text: /Before you repeat/ }),
+    Story.fail(Provider.startTurn, Provider.startError("transport unavailable")),
+    Story.runs(thread, ["failed", "failed"]),
+    Story.advance("1 day"),
+    Story.runs(thread, ["failed", "failed"]),
   ),
 );
 

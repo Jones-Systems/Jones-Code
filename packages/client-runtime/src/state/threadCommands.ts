@@ -1,11 +1,11 @@
 import {
-  type StartThreadTurnInput,
   type PreparedThreadTurn,
   promoteQueuedBatch,
   type PromoteQueuedBatchInput,
 } from "../operations/commands.ts";
 import {
   CommandId,
+  type MessageId,
   type RunId,
   type ThreadId,
   type EnvironmentId,
@@ -17,7 +17,11 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -39,6 +43,7 @@ import {
 import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
 import {
   type InterruptThreadTurnInput,
+  type StartThreadTurnInput,
   type UpdateThreadMetadataInput,
   archiveThread,
   closeGuestShare,
@@ -164,6 +169,93 @@ export function createThreadEnvironmentAtoms<R, E>(
       threadOf,
     );
   }
+
+  const dispatchUntilQueued = Effect.fn("ThreadCommands.dispatchUntilQueued")(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+    explicitQueue: boolean,
+    send: ReturnType<typeof startThreadTurn>,
+    sent: Effect.Effect<void>,
+  ) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const threads = yield* EnvironmentThreads.EnvironmentThreads;
+    const ref = { environmentId: supervisor.target.environmentId, threadId };
+    // The run can arrive before its message. The mobile outbox drops its copy of the text on
+    // release, so wait for both.
+    const accepted = threads.changes(ref, { onlyIfOpen: true }).pipe(
+      Stream.filter(
+        (state) =>
+          state.status === "live" &&
+          Option.exists(state.data, (thread) => {
+            // An explicit Queue send may have started already. Auto and Steer can restart a turn,
+            // so only a queued run confirms them.
+            const run = thread.runs.findLast(
+              (run) =>
+                run.userMessageId === messageId && (explicitQueue || run.status === "queued"),
+            );
+            return (
+              run !== undefined &&
+              thread.messages.some(
+                (message) => message.id === run.userMessageId && message.runId === run.id,
+              )
+            );
+          }),
+      ),
+      Stream.runHead,
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.never,
+          onSome: ({ sequence }) => Effect.succeed({ sequence }),
+        }),
+      ),
+    );
+    // Interrupting the request would cancel the host's work after the commit. Its own
+    // timeout, or the environment closing, ends it.
+    const dispatch = yield* send.pipe(Effect.forkDetach);
+    return yield* Effect.raceFirst(Fiber.join(dispatch), sent.pipe(Effect.andThen(accepted))).pipe(
+      Effect.onInterrupt(() => Fiber.interrupt(dispatch)),
+    );
+  });
+
+  const startTurn = Effect.fn("ThreadCommands.startTurn")(function* (input: StartThreadTurnInput) {
+    if (input.bootstrap || input.dispatchMode === "restart" || input.dispatchMode === "start")
+      return yield* startThreadTurn(input);
+    // Session setup and attachment uploads finish before the thread can show the message.
+    const sent = yield* Deferred.make<void>();
+    const send = startThreadTurn({
+      ...input,
+      onSent: () => {
+        input.onSent?.();
+        Deferred.doneUnsafe(sent, Effect.void);
+      },
+    });
+    return yield* dispatchUntilQueued(
+      input.threadId,
+      input.message.messageId,
+      input.dispatchMode === "queue",
+      send,
+      Deferred.await(sent),
+    );
+  });
+
+  const dispatchPreparedTurn = Effect.fn("ThreadCommands.dispatchPreparedTurn")((
+    input: PreparedThreadTurn,
+  ) => {
+    const send = dispatchPreparedThreadTurn(input);
+    if (
+      input.method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
+      input.payload.type !== "message.dispatch"
+    )
+      return send;
+    const { threadId, messageId, dispatchMode } = input.payload;
+    const deliveryIntent =
+      "deliveryIntent" in input.payload ? input.payload.deliveryIntent : undefined;
+    const explicitQueue = dispatchMode.type === "queue_after_active";
+    if (!explicitQueue && deliveryIntent !== "auto" && deliveryIntent !== "steer") return send;
+    // Jones sends have already completed setup and uploads in prepareTurn.
+    return dispatchUntilQueued(threadId, messageId, explicitQueue, send, Effect.void);
+  });
+
   const loadEarlierHistory = Effect.fn("ThreadCommands.loadEarlierHistory")(function* (
     input: LoadEarlierThreadHistoryInput,
   ) {
@@ -314,11 +406,11 @@ export function createThreadEnvironmentAtoms<R, E>(
     ),
     dispatchPreparedTurn: threadCommand(
       "dispatch-prepared-turn",
-      (input: PreparedThreadTurn) => dispatchPreparedThreadTurn(input),
+      dispatchPreparedTurn,
       (input) => input.payload.threadId,
     ),
     confirmSideChatTurn: threadCommand("confirm-side-chat-turn", confirmSideChatTurn),
-    startTurn: threadCommand("start-turn", startThreadTurn),
+    startTurn: threadCommand("start-turn", startTurn),
     interruptTurn: threadCommand("interrupt-turn", interruptTurn),
     respondToApproval: threadCommand("respond-to-approval", respondToThreadApproval),
     respondToUserInput: threadCommand("respond-to-user-input", respondToThreadUserInput),

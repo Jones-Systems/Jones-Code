@@ -110,7 +110,8 @@ export function useCommandPaletteThreadActions(input: {
         groups: [{ value: shared.value, label: item.label, items: children }],
       };
     }
-    const shortcutCommand = SHORTCUTS[item.id];
+    const shortcutCommand =
+      item.id === "mark-unread" && menu.canToggleUnread === false ? undefined : SHORTCUTS[item.id];
     return {
       ...shared,
       kind: "action",

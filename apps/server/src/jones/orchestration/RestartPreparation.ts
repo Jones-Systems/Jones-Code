@@ -34,6 +34,7 @@ import type {
   ProviderTurnStartRunStateMissingError,
 } from "../../orchestration-v2/ProviderTurnStartService.ts";
 import type { ProviderSessionManagerV2Error } from "../../orchestration-v2/ProviderSessionManager.ts";
+import { CurrentRestartInterrupt } from "../provider/StartAdmission.ts";
 import { findSteerFailure } from "./LateSteer.ts";
 
 type RestartStartError = ProviderTurnStartError | ProviderTurnStartRunStateMissingError;
@@ -424,7 +425,18 @@ const make = Effect.gen(function* () {
       const preparation = Effect.gen(function* () {
         yield* assertThreadOpen(threadId);
         stage = "interrupt";
-        yield* interrupt;
+        yield* interrupt.pipe(
+          Effect.provideService(
+            CurrentRestartInterrupt,
+            replacement?.type === "replace" && !separateAccount && binding !== undefined
+              ? {
+                  binding,
+                  providerTurnId: request.providerTurnId,
+                  replacementProviderSessionId: replacement.replacementProviderSessionId,
+                }
+              : undefined,
+          ),
+        );
         stage = "detach";
         retirement = yield* readRetirement;
         yield* detach.pipe(

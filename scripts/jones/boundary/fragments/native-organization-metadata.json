@@ -16,10 +16,6 @@
       "to": "apps/server/src/jones/mcp/organizationMetadata/handlers.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/organizationMetadata.ts"
-    },
-    {
       "from": "apps/server/src/mcp/McpHttpServer.ts",
       "to": "apps/server/src/jones/mcp/organizationMetadata/tools.ts"
     },

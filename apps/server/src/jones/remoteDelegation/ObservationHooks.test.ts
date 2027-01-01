@@ -573,7 +573,10 @@ it.effect(
         expect(notices).toHaveLength(2);
         expect(notices[0]?.commandId).toBe(notices[1]?.commandId);
         expect(notices[0]?.text).toContain("asked a question");
-        expect(notices[0]?.text).toContain("its result waits for the answer");
+        expect(notices[0]?.text).toContain(
+          "The task can finish before you answer. Answering can start a follow-up task.",
+        );
+        expect(notices[0]?.text).not.toContain("its result waits for the answer");
         expect(notices[0]?.text).toContain(
           `environmentId ${observation.environmentId}, threadId ${observation.threadId}, requestId request:asked`,
         );

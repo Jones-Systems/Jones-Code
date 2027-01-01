@@ -12,9 +12,10 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { UpdateAllServersSection } from "../../features/settings/UpdateAllServersSection";
 import { SettingsEnvironmentDetailRouteScreen } from "../../features/settings/SettingsEnvironmentDetailRouteScreen";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { jonesUpdates } from "./jonesUpdates";
+import { jonesUpdates } from "./JonesUpdateControls";
 
 const { Children, alert, updateServer } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
@@ -27,7 +28,52 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
-vi.mock("../../components/ui/Dialog", () => ({ alert }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert,
+  confirm: ({
+    title,
+    message,
+    confirmText,
+    onConfirm,
+  }: {
+    title: string;
+    message: string;
+    confirmText: string;
+    onConfirm: () => void;
+  }) => alert(title, message, [{ text: "Cancel" }, { text: confirmText, onPress: onConfirm }]),
+}));
+vi.mock("../../components/ui/ListRowLayout", () => ({
+  ListRowLayout: ({ accessory }: { accessory: ReactNode }) => accessory,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
+vi.mock("../../connection/catalog", () => ({
+  environmentCatalog: {
+    get catalogValueAtom() {
+      return catalogAtom;
+    },
+  },
+}));
+vi.mock("../../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
+vi.mock("../../state/peerLinks", () => ({ peerLinkEnvironment: { names: vi.fn() } }));
+vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({}) }));
+vi.mock("../../features/settings/components/ProblemRow", () => ({ useReasonAlert: () => vi.fn() }));
+vi.mock("../../features/settings/EnvironmentHeader", () => ({ EnvironmentHeader: () => null }));
+vi.mock("../../features/settings/EnvironmentIconPicker", () => ({
+  EnvironmentIconPicker: () => null,
+}));
+vi.mock("../../features/connection/ConnectionDiagnosisDetails", () => ({
+  useConnectionDiagnosis: () => ({ state: {}, diagnosis: null }),
+}));
+vi.mock("../../features/settings/environmentActions", () => ({
+  useEnvironmentActions: () => vi.fn(),
+  useEnvironmentAccess: () => ({ connected: true, actions: { enabled: true } }),
+  useEnvironmentMcpUrl: () => null,
+  useSaveEnvironmentIdentity: () => vi.fn(),
+}));
 vi.mock("../../components/ui/ListActionRow", () => ({
   ListActionRow: ({
     label,
@@ -52,9 +98,6 @@ vi.mock("../../features/connection/ConnectionEnvironmentRow", () => ({
 vi.mock("../../features/settings/EnvironmentRoutesSection", () => ({
   EnvironmentRoutesSection: () => null,
 }));
-vi.mock("../../features/settings/OutdatedServerUpdateSection", () => ({
-  OutdatedServerUpdateSection: () => null,
-}));
 vi.mock("../../features/settings/components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("../../features/settings/components/SettingsSection", () => ({
   SettingsSection: Children,
@@ -65,6 +108,8 @@ vi.mock("../../features/settings/components/SettingsSwitchRow", () => ({
 vi.mock("../workMode/WorkModeSettings", () => ({ WorkModeSettings: () => null }));
 
 vi.mock("../../state/server", () => ({
+  describeOutdatedServer: "describe",
+  updateOutdatedServer: "outdated",
   serverEnvironment: {
     configValueAtom: () => configAtom,
     updateStateAtom: () => updateStateAtom,
@@ -74,6 +119,10 @@ vi.mock("../../state/server", () => ({
   },
 }));
 vi.mock("../../state/session", () => ({
+  sessionHasScope: (result: AsyncResult.AsyncResult<AuthSessionState>) =>
+    AsyncResult.isSuccess(result) &&
+    result.value.authenticated &&
+    result.value.permissions?.includes(AuthEnvironmentMaintainScope) === true,
   environmentSession: {
     sessionStateValueAtom: () => sessionAtom,
     sessionStateAtom: () => sessionResultAtom,
@@ -82,7 +131,12 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
 }));
 vi.mock("../../state/presentation", () => ({
-  environmentPresentations: { presentationAtom: () => presentationAtom },
+  environmentPresentations: {
+    presentationAtom: () => presentationAtom,
+    get presentationsAtom() {
+      return presentationsAtom;
+    },
+  },
 }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnections: () => ({
@@ -111,7 +165,7 @@ vi.mock("./actionJournal", async () => {
 vi.mock("@t3tools/client-runtime/jones/updates", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/jones/updates")>()),
   createJonesUpdateAtoms: () => ({
-    observation: () => observationAtom,
+    observation: (id: EnvironmentId) => (id === otherId ? otherObservationAtom : observationAtom),
     value: () => jonesStateAtom,
     action: "action",
     operation: "operation",
@@ -159,9 +213,42 @@ const session: AuthSessionState = {
 const configAtom = Atom.make(config);
 const sessionAtom = Atom.make(session);
 const sessionResultAtom = Atom.make(AsyncResult.success(session));
-const presentationAtom = Atom.make(null);
+const presentationAtom = Atom.make((get) => ({
+  entry: {
+    enabled: true,
+    target: { _tag: "BearerConnectionTarget", environmentId, label: "Test server" },
+  },
+  connection: { phase: "connected" },
+  serverConfig: get(configAtom),
+}));
+const otherId = EnvironmentId.make("another-computer");
+const otherObservationAtom = Atom.make<JonesUpdateObservation>({
+  state: null,
+  freshness: "unsupported",
+});
+const presentationsAtom = Atom.make((get) => {
+  const first = get(presentationAtom);
+  return new Map([
+    [environmentId, first],
+    [
+      otherId,
+      {
+        ...first,
+        entry: {
+          enabled: true,
+          target: { ...first.entry.target, environmentId: otherId, label: "Other server" },
+        },
+        serverConfig: config,
+      },
+    ],
+  ]);
+});
+const catalogAtom = Atom.make((get) => ({ entries: get(presentationsAtom) }));
 const updateStateAtom = Atom.make({ status: "idle" });
-const observationAtom = Atom.make<JonesUpdateObservation>({ state: null, freshness: "loading" });
+const observationAtom = Atom.make<JonesUpdateObservation>({
+  state: null,
+  freshness: "unsupported",
+});
 const jonesStateAtom = Atom.make((get) => get(observationAtom).state);
 let container: HTMLDivElement;
 let root: Root;
@@ -246,12 +333,12 @@ describe("environment update actions in mobile Settings", () => {
 
   it("checks upstream releases and dispatches only after confirmation for a T3 server", async () => {
     await render();
-    await click("Check for updates");
+    await vi.waitFor(() => expect(button(`Update to ${targetVersion}`)).toBeDefined());
     expect(fetchRelease).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/\/releases\/latest$/),
       expect.objectContaining({ headers: { Accept: "application/json" } }),
     );
-    expect(container.textContent).toContain(`Version ${targetVersion} is available.`);
+    expect(container.textContent).toContain(`Update to ${targetVersion}`);
     await click(`Update to ${targetVersion}`);
     expect(alert.mock.lastCall?.[0]).toBe("Update Test server?");
     expect(updateServer).not.toHaveBeenCalled();
@@ -269,7 +356,7 @@ describe("environment update actions in mobile Settings", () => {
     "revokes an open upstream confirmation and clears the cached release when Jones %s arrives",
     async (signal) => {
       await render();
-      await click("Check for updates");
+      await vi.waitFor(() => expect(button(`Update to ${targetVersion}`)).toBeDefined());
       await click(`Update to ${targetVersion}`);
       expect(updateServer).not.toHaveBeenCalled();
       const confirm = dialogButton("Update")?.onPress;
@@ -285,4 +372,61 @@ describe("environment update actions in mobile Settings", () => {
       expect(updateServer).not.toHaveBeenCalled();
     },
   );
+});
+
+it("offers a Jones build for individual review alongside a T3 batch and checks identity again at confirmation", async () => {
+  const open = vi.fn();
+  appAtomRegistry.set(observationAtom, {
+    freshness: "fresh",
+    state: {
+      ...jonesState,
+      phase: "available",
+      provenance: {
+        repository: "Jones-Systems/Jones-Code",
+        sourceSha: jonesSource.sha,
+        sourceTree: jonesSource.tree,
+        workflow: "linux",
+        runId: 1,
+        runAttempt: 1,
+        artifactId: 2,
+        artifactDigest: "d".repeat(64),
+        platform: "linux",
+        architecture: "x64",
+        version: "build",
+      },
+    },
+  });
+  await act(async () =>
+    root.render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <UpdateAllServersSection onOpenJones={open} />
+      </RegistryContext.Provider>,
+    ),
+  );
+  await click("Test server");
+  expect(open).toHaveBeenCalledExactlyOnceWith(environmentId);
+  expect(updateServer).not.toHaveBeenCalled();
+  await click("Update all · T3 Code");
+  expect(alert.mock.lastCall?.[1]).toContain("Other server");
+  expect(alert.mock.lastCall?.[1]).not.toContain("Test server");
+  const confirm = dialogButton("Update")?.onPress;
+  await act(async () => {
+    appAtomRegistry.set(otherObservationAtom, {
+      freshness: "fresh",
+      state: { ...jonesState, environmentId: otherId },
+    });
+    confirm?.();
+  });
+  expect(updateServer).not.toHaveBeenCalled();
+});
+
+it("does not update after permission is withdrawn with the confirmation open", async () => {
+  await render();
+  await click(`Update to ${targetVersion}`);
+  const confirm = dialogButton("Update")?.onPress;
+  await act(async () => {
+    appAtomRegistry.set(sessionResultAtom, AsyncResult.success({ ...session, permissions: [] }));
+    confirm?.();
+  });
+  expect(updateServer).not.toHaveBeenCalled();
 });

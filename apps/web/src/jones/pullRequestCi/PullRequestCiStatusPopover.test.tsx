@@ -80,7 +80,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   page = Object.assign(new EventTarget(), { visibilityState: "visible" });
   vi.stubGlobal("document", page);
-  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("window", Object.assign(new EventTarget(), { document: page }));
   host.read.mockClear();
   host.refresh.mockClear();
   host.data = null;

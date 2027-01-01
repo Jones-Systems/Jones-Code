@@ -9080,11 +9080,26 @@ describe("ClaudeAdapter background wake turns", () => {
                 };
               }),
             forkSession: (input) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 chronology.push(`fork:${input.sessionId}`);
                 forks.push(input);
-                return { sessionId: `retirement-fork-${forks.length}` };
-              }),
+                const sessionId = `retirement-fork-${forks.length}`;
+                // The SDK writes its copy beside the linked source in a per-fork home.
+                const home = input.environment.CLAUDE_CONFIG_DIR!;
+                assert.equal(path.dirname(home), claudeProjectDir);
+                assert.match(path.basename(home), /^t3-copy-[0-9a-f-]+$/);
+                const project = path.join(home, "projects", "c");
+                const source = yield* fileSystem.readFileString(
+                  path.join(project, `${input.sessionId}.jsonl`),
+                );
+                assert.include(source, `"sessionId":"${input.sessionId}"`);
+                yield* fileSystem.writeFileString(
+                  path.join(project, `${sessionId}.jsonl`),
+                  source.replace(input.sessionId, sessionId),
+                  { flag: "wx" },
+                );
+                return { sessionId };
+              }).pipe(Effect.orDie),
             subagentLaunchToolUseId: () => Effect.succeed(null),
             subagentModel: () => Effect.succeed(null),
             assertComplete: Effect.void,
@@ -9235,7 +9250,7 @@ describe("ClaudeAdapter background wake turns", () => {
       return {
         runtime,
         source,
-        claudeHome: path.join(attachmentsDir, "claude-home"),
+        claudeProjectDir,
         queries,
         forks,
         events,
@@ -9658,10 +9673,19 @@ describe("ClaudeAdapter background wake turns", () => {
               { owner: "other-source", method: "abandon", generation: "retirement-generation-2" },
             ],
           );
+          const copyHome = h.forks[1]!.environment.CLAUDE_CONFIG_DIR!;
+          assert.notEqual(copyHome, h.forks[0]!.environment.CLAUDE_CONFIG_DIR);
+          const fs = yield* FileSystem.FileSystem;
+          assert.isFalse(yield* fs.exists(copyHome));
+          assert.include(
+            yield* fs.readFileString(NodePath.join(h.claudeProjectDir, "retirement-fork-2.jsonl")),
+            '"sessionId":"retirement-fork-2"',
+          );
           assert.deepEqual(h.forks[1], {
             sessionId: WAKE_NATIVE_SESSION,
             options: { upToMessageId: "retirement-cursor-2" },
-            environment: { CLAUDE_CONFIG_DIR: h.claudeHome },
+            environment: { CLAUDE_CONFIG_DIR: copyHome },
+            timeout: "20 minutes",
             threadId: ThreadId.make("claude-other-source-fork"),
             providerSessionId: ProviderSessionId.make("claude-retirement-session-target"),
           });
@@ -10150,6 +10174,7 @@ describe("ClaudeAdapter background wake turns", () => {
   const workflowToolUse = claudeSdkFrame({
     type: "assistant",
     message: {
+      id: "msg_workflow_launch",
       model: "claude-sonnet-4-6",
       content: [
         {
@@ -10827,6 +10852,7 @@ describe("ClaudeAdapter background wake turns", () => {
                 type: "assistant",
                 message: {
                   model: "claude-sonnet-4-6",
+                  id: "msg_live_workflow_launch",
                   content: [{ type: "tool_use", id: liveToolUseId, name: "Workflow", input: {} }],
                 },
                 parent_tool_use_id: null,

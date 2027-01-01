@@ -15,10 +15,12 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { HistorySwipeNavigation } from "~/components/HistorySwipeNavigation";
+import { startKeybindingsUpdateToasts } from "~/components/KeybindingsUpdateToast";
 import "~/index.css";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "~/components/Sidebar.logic";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { navigateHistory } from "~/navigationHistory";
 import { writeLocalStorageValue } from "~/hooks/useLocalStorage";
 import { getRouter } from "~/router";
 import {
@@ -86,6 +88,11 @@ vi.mock(
 vi.mock(import("~/jones/hostStatus/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
+}));
+
+vi.mock(import("~/navigationHistory"), async (original) => ({
+  ...(await original()),
+  navigateHistory: vi.fn(),
 }));
 
 vi.mock(import("~/state/server"), async (original) => {
@@ -267,6 +274,43 @@ async function openApp(options: {
   };
 }
 
+it("opens the reporting environment's keybinding issue from its toast", async () => {
+  await using app = await openApp({
+    server: fakeProfileServer(ENVIRONMENT_ID, SEED),
+    threads: [OPEN],
+  });
+  using _toasts = { [Symbol.dispose]: startKeybindingsUpdateToasts(app.router) };
+  await expect.element(page.getByText(OPEN.title, { exact: true }).first()).toBeVisible();
+
+  await updateFakeServerConfig((config) => ({
+    ...config,
+    issues: [
+      { kind: "settings.unreadable", message: "Settings read failed." },
+      {
+        kind: "keybindings.invalid-entry",
+        index: 2,
+        message: "Invalid entry from an older server.",
+      },
+    ],
+  }));
+
+  await expect.element(page.getByText("Some keybindings were ignored")).toBeVisible();
+  await expect.element(page.getByText("Entry 3", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Show in Settings" }).click();
+
+  await vi.waitFor(() =>
+    expect(app.router.state.location).toMatchObject({
+      pathname: "/settings/keybindings",
+      search: { machine: ENVIRONMENT_ID },
+      hash: "keybindings-issues",
+    }),
+  );
+  await expect
+    .element(page.getByText("This entry is not a valid keybinding.").first())
+    .toBeVisible();
+  await expect.element(page.getByText("Settings read failed.")).not.toBeInTheDocument();
+});
+
 const sidebar = () => document.querySelector<HTMLElement>('[data-slot="sidebar"]');
 const bar = () => document.querySelector<HTMLElement>("[data-sidebar-profile-bar]");
 const circle = (name: string) =>
@@ -352,15 +396,18 @@ async function renderSwipes(bridge: unknown) {
   const spies = new DisposableStack();
   spies.use(vi.spyOn(Navigation.prototype, "canGoBack", "get").mockReturnValue(true));
   spies.use(vi.spyOn(Navigation.prototype, "canGoForward", "get").mockReturnValue(true));
-  const back = spies.use(vi.spyOn(window.history, "back").mockImplementation(() => {}));
-  const forward = spies.use(vi.spyOn(window.history, "forward").mockImplementation(() => {}));
+  const history = vi.mocked(navigateHistory);
+  history.mockClear();
   const host = window as { desktopBridge?: unknown };
   host.desktopBridge = bridge;
   const swipes = await render(<HistorySwipeNavigation />, { router: false }).finally(() => {
     delete host.desktopBridge;
   });
   return {
-    history: () => ({ back: back.mock.calls.length, forward: forward.mock.calls.length }),
+    history: () => ({
+      back: history.mock.calls.filter(([direction]) => direction === "back").length,
+      forward: history.mock.calls.filter(([direction]) => direction === "forward").length,
+    }),
     [Symbol.asyncDispose]: async () => {
       await swipes[Symbol.asyncDispose]();
       spies.dispose();

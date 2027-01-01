@@ -145,7 +145,7 @@ export function RemoteSubagentRow(props: {
             <span className="shrink-0 tabular-nums">
               {machine ? " · " : ""}
               {showElapsed ? (
-                <AgentElapsed agent={timing} compact />
+                <AgentElapsed environmentId={viaEnvironmentId} agent={timing} compact />
               ) : (
                 threadRelationshipStatusLabel(status)
               )}
@@ -163,7 +163,11 @@ export function RemoteSubagentRow(props: {
             provider={provider}
             providers={props.providers}
             status={status}
-            elapsed={showElapsed ? <AgentElapsed agent={timing} /> : undefined}
+            elapsed={
+              showElapsed ? (
+                <AgentElapsed environmentId={viaEnvironmentId} agent={timing} />
+              ) : undefined
+            }
             hint={hint}
           />
         </ThreadHoverCardPopup>

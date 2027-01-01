@@ -108,6 +108,11 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
   const released: Array<PreparedConnection> = [];
   const closures: Array<Deferred.Deferred<never, ConnectionTransientError>> = [];
   const driver = yield* ConnectionDriver.make.pipe(
+    Effect.provideService(Connectivity.Connectivity, {
+      status: Effect.succeed("online" as const),
+      changes: Stream.never,
+    }),
+    Effect.provideService(ConnectionWakeups.ConnectionWakeups, { changes: Stream.never }),
     Effect.provideService(RemoteEnvironmentAuthorization, unusedAuthorization),
     Effect.provideService(ConnectionResolver.ConnectionResolver, {
       prepare: (catalog) =>
@@ -155,6 +160,7 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
                     } as ServerConfig)
                   : Effect.die("No learning in this test."),
                 subscribeServerConfig: () => Stream.die("No config stream in this test."),
+                socketOpened: Effect.void,
                 ready: Effect.void,
                 probe: options?.probe ?? Effect.void,
                 inboundFrames: Effect.succeed(0),
@@ -880,6 +886,7 @@ describe("live supervisor acquisition and shared connection state", () => {
                   client: {} as WsRpcProtocolClient,
                   initialConfig: Effect.succeed(EMPTY_CONFIG),
                   subscribeServerConfig: () => Stream.never,
+                  socketOpened: Effect.void,
                   ready: Effect.void,
                   probe: Effect.void,
                   inboundFrames: Effect.succeed(0),

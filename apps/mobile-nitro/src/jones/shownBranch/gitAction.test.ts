@@ -50,7 +50,7 @@ vi.mock("../../state/vcs.ts", () => ({
 vi.mock("../../ui/uikit.ts", () => ({
   hideToast: () => {},
   showAlert: () => {},
-  showToast: () => {},
+  showToast: () => () => {},
 }));
 
 import {

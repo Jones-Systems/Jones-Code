@@ -48,10 +48,6 @@
       "to": "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/clientLaunch.ts"
-    },
-    {
       "from": "apps/server/src/mcp/toolkits/project/tools.ts",
       "to": "packages/contracts/src/jones/clientLaunch.ts"
     },

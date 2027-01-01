@@ -140,6 +140,10 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
           NodeAssert.deepEqual(proposal.preservationTips, [orphan]);
           await command(worktree, ["update-ref", "-d", ref]);
         }
+        const autostash = NodePath.join(input.expected.git_dir, "MERGE_AUTOSTASH");
+        await NodeFSP.writeFile(autostash, `${orphan}\n`);
+        NodeAssert.ok((await qualify(input)).reasons.includes("operation_in_progress"));
+        await NodeFSP.unlink(autostash);
         await NodeFSP.writeFile(
           NodePath.join(input.expected.git_dir, "FETCH_HEAD"),
           `${orphan}\t\tfixture\n`,
@@ -881,6 +885,10 @@ export const reftableCases: Record<string, () => Promise<void>> = {
           NodeAssert.deepEqual(proposal.preservationTips, [orphan]);
           await command(worktree, ["update-ref", "-d", ref]);
         }
+        const autostash = NodePath.join(input.expected.git_dir, "MERGE_AUTOSTASH");
+        await NodeFSP.writeFile(autostash, `${orphan}\n`);
+        NodeAssert.ok((await qualify(input)).reasons.includes("operation_in_progress"));
+        await NodeFSP.unlink(autostash);
         await NodeFSP.writeFile(
           NodePath.join(input.expected.git_dir, "FETCH_HEAD"),
           `${orphan}\t\tfixture\n`,

@@ -92,29 +92,6 @@ export function matchesTestPath(file: string, filters: Array<string>) {
   );
 }
 
-// Their `test` task is in their vite.config.ts, not package.json, and runs with the root config.
-const rootConfigTestPackages = new Set([
-  "evals",
-  "infra/relay",
-  "oxlint-plugin-t3code",
-  "packages/contracts",
-  "packages/effect-acp",
-  "packages/provider-acp",
-  "packages/provider-copilot",
-  "packages/provider-core",
-  "packages/provider-cursor",
-  "packages/provider-fx",
-  "packages/provider-kiro",
-  "packages/provider-muse",
-  "packages/provider-opencode",
-  "packages/provider-pi",
-  "packages/provider-testing",
-  "packages/shared",
-  "packages/source-control-github",
-  "packages/source-control-gitlab",
-  "packages/source-control-tanstack-source",
-]);
-
 // The request arrives as a file because Linux caps one environment string at 128 KiB, which the
 // checkout's full test list nearly fills.
 export function cachedTestTasks(
@@ -147,7 +124,10 @@ export function cachedTestTasks(
   if (!Array.isArray(uncached) || !uncached.every((file) => typeof file === "string")) {
     throw new Error("Invalid uncached test files");
   }
-  const files: Array<string> = [];
+  // Vite+ takes ready tasks in descending name order. Rank before grouping so
+  // the server sequencer's longest files keep priority throughout the shard.
+  const ranks = new Map<string, number>();
+  const rankWidth = String(request.files.length).length;
   for (const file of request.files) {
     if (
       typeof file !== "string" ||
@@ -157,10 +137,10 @@ export function cachedTestTasks(
     ) {
       throw new Error("Cached tests must be test files inside the checkout");
     }
-    files.push(file);
+    if (!ranks.has(file)) ranks.set(file, request.files.length - ranks.size);
   }
   const tasks: Record<string, CachedTestTask> = {};
-  const sorted = [...new Set(files)].sort();
+  const sorted = [...ranks.keys()].sort();
   const packages = new Map<string, Array<string>>();
   const owners = new Map<string, string>();
   for (const file of sorted) {
@@ -178,7 +158,6 @@ export function cachedTestTasks(
     packages.set(directory, entries);
   }
   for (const [directory, entries] of packages) {
-    const name = NodePath.relative(root, directory).replaceAll("\\", "/");
     const manifest: unknown = JSON.parse(
       NodeFS.readFileSync(NodePath.join(directory, "package.json"), "utf8"),
     );
@@ -192,9 +171,7 @@ export function cachedTestTasks(
       "test" in manifest.scripts &&
       typeof manifest.scripts.test === "string"
         ? manifest.scripts.test
-        : rootConfigTestPackages.has(name)
-          ? `vp test run --config ${NodePath.posix.relative(name, "vite.config.ts")} --dir .`
-          : "vp test run";
+        : "vp test run";
     if (!command.startsWith("vp test run")) {
       throw new Error(`Unsupported test command in ${directory}`);
     }
@@ -212,7 +189,13 @@ export function cachedTestTasks(
         (file) =>
           `'${NodePath.relative(directory, NodePath.join(root, file)).replaceAll("'", "'\"'\"'")}'`,
       );
-      tasks[name] = {
+      const rank = group.reduce((best, file) => Math.max(best, ranks.get(file)!), 0);
+      // Jones result reports and inline requests use stable, content-keyed task names.
+      const task =
+        reportResults || requestFile.trimStart().startsWith("{")
+          ? name
+          : name.replace("test-cache:", `test-cache:${String(rank).padStart(rankWidth, "0")}-`);
+      tasks[task] = {
         dependsOn: [runTask],
         command: [
           `${cached ? `${includeMarker}=1 ` : ""}${command}`,
