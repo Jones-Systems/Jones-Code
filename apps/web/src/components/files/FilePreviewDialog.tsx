@@ -6,7 +6,7 @@ import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import * as Schema from "effect/Schema";
 import { T } from "gt-react";
 import { PanelRightIcon } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, Suspense, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, Suspense, useRef, useState } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
 import { readLocalStorageValue, writeLocalStorageValue } from "../../hooks/useLocalStorage";
@@ -31,6 +31,7 @@ import {
 } from "../chat/ChatOverlayHosts";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { isCodeSearchEscape } from "./fileEditorDismissal";
 import { FileLinkOpenerContext } from "./fileLinkOpener";
 import {
   isMarkdownPreviewFile,
@@ -77,7 +78,7 @@ function refocusOpener({ element, focusVisible }: Opener): false {
 }
 
 /** Focus starts on the header, and only a key press opens the code's search, so pass it on. */
-function passFindToCode(
+export function passFindToCode(
   { target, currentTarget, nativeEvent }: ReactKeyboardEvent<HTMLElement>,
   keybindings: ResolvedKeybindingsConfig,
 ) {
@@ -186,9 +187,14 @@ export function FilePreviewDialogHost(props: {
   const openPanelFile = (relativePath: string, line?: number) => {
     openFileLinkInPanel(threadRef, relativePath, line);
   };
-  const openInPanel = (relativePath: string, line: number | undefined) => {
+  const savePosition = useRef<(() => void) | null>(null);
+  const openInPanel = () => {
+    if (!file) return;
+    const { relativePath, line, revealRequestId } = file;
+    // A remote URI must stay bound to the computer that owns the file.
+    if (remoteFile) return openPanelFile(relativePath, line);
     // The panel remembers its own Markdown view; keep the one being read.
-    if (!remoteFile && line === undefined && isMarkdownPreviewFile(relativePath)) {
+    if (line === undefined && isMarkdownPreviewFile(relativePath)) {
       writeLocalStorageValue(
         RENDER_MARKDOWN_STORAGE_KEY,
         readLocalStorageValue(RENDER_MARKDOWN_IN_DIALOG_STORAGE_KEY, true, Schema.Boolean),
@@ -196,19 +202,18 @@ export function FilePreviewDialogHost(props: {
         Schema.Boolean,
       );
     }
-    openPanelFile(relativePath, line);
+    // The panel can mount before the dialog unmounts. Move the same reveal with its position.
+    savePosition.current?.();
+    useRightPanelStore.getState().openFile(threadRef, relativePath, line, "kept", revealRequestId);
   };
   return (
     <Dialog
       open={open}
       onOpenChange={(nextOpen, eventDetails) => {
         if (nextOpen) return;
-        // An Escape used in the code's search box closed the search. The code text marks every
-        // Escape as used, even with nothing to close, so that alone must not keep the file open.
-        const [source = null] = eventDetails.event.composedPath();
-        const inSearch = isElementOfAnyWindow(source) && source.closest("[data-search-panel]");
-        if (eventDetails.reason === "escape-key" && eventDetails.event.defaultPrevented && inSearch)
+        if (eventDetails.reason === "escape-key" && isCodeSearchEscape(eventDetails.event))
           return eventDetails.cancel();
+        savePosition.current?.();
         // A link clicked in the dialog may still be looking up its file; it must not reopen this.
         useRightPanelStore.getState().markUserAction(threadRef);
         closeThreadOverlay(filePreviewDialogAtom);
@@ -227,11 +232,7 @@ export function FilePreviewDialogHost(props: {
               {remoteFile?.absolutePath ?? file.relativePath}
             </DialogTitle>
             <div className="flex shrink-0 justify-end py-2 pe-10">
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => openInPanel(file.relativePath, file.line)}
-              >
+              <Button variant="ghost" size="xs" onClick={openInPanel}>
                 <PanelRightIcon />
                 <T>Open in panel</T>
               </Button>
@@ -243,6 +244,7 @@ export function FilePreviewDialogHost(props: {
                 ) : workspaceRoot !== undefined && projectName !== null ? (
                   <FilePreviewPanel
                     dialog
+                    savePosition={savePosition}
                     environmentId={threadRef.environmentId}
                     cwd={workspaceRoot}
                     projectName={projectName}

@@ -426,6 +426,8 @@ it.live(
           ),
         ),
       );
+      const projectionError = (cause: unknown) =>
+        new Orchestrator.OrchestratorProjectionError({ threadId: first.id, cause });
       const threadServices = ThreadManagement.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -435,31 +437,15 @@ it.live(
             Layer.mock(Orchestrator.OrchestratorV2)({
               ...unusedCorePorts(),
               listActiveThreadPage: (query) =>
-                projections
-                  .listActiveThreadPage(query)
-                  .pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new Orchestrator.OrchestratorProjectionError({ threadId: first.id, cause }),
-                    ),
-                  ),
+                projections.listActiveThreadPage(query).pipe(Effect.mapError(projectionError)),
               listActiveThreads: (projectId) =>
+                projections.listActiveThreads(projectId).pipe(Effect.mapError(projectionError)),
+              readShellSnapshot: (query) =>
                 projections
-                  .listActiveThreads(projectId)
+                  .readShellSnapshot(query)
                   .pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new Orchestrator.OrchestratorProjectionError({ threadId: first.id, cause }),
-                    ),
-                  ),
-              getShellSnapshot: (query) =>
-                projections
-                  .getShellSnapshot(query)
-                  .pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new Orchestrator.OrchestratorProjectionError({ threadId: first.id, cause }),
-                    ),
+                    Effect.mapError(projectionError),
+                    Effect.map(Effect.mapError(projectionError)),
                   ),
             }),
           ),
@@ -477,7 +463,7 @@ it.live(
             return Layer.mock(ThreadManagement.ThreadManagementService)({
               listActiveThreadPage: threads.listActiveThreadPage,
               listProjectThreads: threads.listProjectThreads,
-              getShellSnapshot: threads.getShellSnapshot,
+              readShellSnapshot: threads.readShellSnapshot,
             });
           }),
         ).pipe(Layer.provide(threadServices)),

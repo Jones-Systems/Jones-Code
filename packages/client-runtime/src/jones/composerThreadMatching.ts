@@ -2,6 +2,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
+import { filterWithoutMovedCopies } from "../state/threadSearch.ts";
 import type { ComposerThreadItem } from "../composerThreadItems.ts";
 
 export interface JonesComposerThreadCandidate {
@@ -68,7 +69,8 @@ export function matchJonesComposerThreadItems(
 ): ComposerThreadItem[] {
   const referenceEnvironments = input.referenceEnvironments ?? input.linkedEnvironments;
   return rankComposerThreadCandidates(
-    input.shells.filter(
+    filterWithoutMovedCopies(
+      input.shells,
       (shell) =>
         (shell.environmentId === input.environmentId ||
           referenceEnvironments?.has(shell.environmentId) === true) &&
@@ -87,6 +89,7 @@ export function matchJonesComposerThreadItems(
       return {
         id: `thread:${shell.environmentId}:${shell.id}`,
         type: "thread",
+        matchedByTypo: false,
         thread: { environmentId: shell.environmentId, threadId: shell.id },
         label: shell.title,
         description:

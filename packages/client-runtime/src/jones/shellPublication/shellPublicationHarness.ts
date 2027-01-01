@@ -104,6 +104,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
           } as never;
         }),
         subscribeServerConfig: () => Stream.empty,
+        socketOpened: Effect.void,
         ready: Effect.void,
         probe: Effect.void,
         inboundFrames: Effect.succeed(0),
@@ -165,6 +166,8 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       ),
       networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
       relayGeneration: Effect.succeed(0),
+      unlisted: Effect.succeed([]),
+      dropUnlisted: Effect.fn("Fixture.dropUnlisted")(() => Effect.die("Unexpected removal")),
       start: Effect.void,
       register: Effect.fn("Fixture.register")(() => Effect.die("Unexpected registration")),
       assertKnownAddress: Effect.fn("Fixture.assertKnownAddress")(() =>

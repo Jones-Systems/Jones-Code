@@ -30,7 +30,12 @@ describe("visible monitor publisher throttle lease", () => {
 
   it("keeps a visible publisher unthrottled when preview frame capture releases its hold", () => {
     let actual = true;
+    const notices: Array<[string, boolean]> = [];
     const publisher = {
+      mainFrame: { isDestroyed: () => false, visibilityState: "hidden" },
+      send: (channel: string, hidden: boolean) => {
+        notices.push([channel, hidden]);
+      },
       getBackgroundThrottling: () => actual,
       setBackgroundThrottling: (enabled: boolean) => {
         actual = enabled;
@@ -38,13 +43,16 @@ describe("visible monitor publisher throttle lease", () => {
     };
     const lease = monitorThrottleLease(publisher);
     lease.visible(true);
+    publisher.mainFrame.visibilityState = "visible";
     const contents = publisher as unknown as Parameters<typeof holdBackgroundThrottlingOff>[0];
     holdBackgroundThrottlingOff(contents, "frame-capture", true);
     expect(actual).toBe(false);
     holdBackgroundThrottlingOff(contents, "frame-capture", false);
     expect(actual).toBe(false);
+    expect(notices).toEqual([["desktop:window-hidden-state", true]]);
     lease.visible(false);
     expect(actual).toBe(true);
+    expect(notices.at(-1)).toEqual(["desktop:window-hidden-state", false]);
     lease.dispose();
   });
 });

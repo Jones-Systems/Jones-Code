@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import {
   REPOSITORY,
   buildManualPlan,
+  defaultInstallManifest,
   helperCommands,
   helperSupportsDiscovery,
   materializeHelper,
@@ -152,6 +153,15 @@ print(json.dumps(scope['manual_install'](plan, plan_sha, clone_required=recovery
 `;
 
 describe("stage-laptop-manual-install", () => {
+  it("looks for the active manifest under the desktop's expanded home", () => {
+    const home = NodePath.resolve("fixture-home");
+    const manifest = "runtime/jones-active-install.json";
+    expect(defaultInstallManifest(" ~/Jones ", home)).toBe(NodePath.join(home, "Jones", manifest));
+    for (const unset of [undefined, "", "  "]) {
+      expect(defaultInstallManifest(unset, home)).toBe(NodePath.join(home, ".t3", manifest));
+    }
+  });
+
   it("builds a plan the exact helper revision's manual-install inspect accepts", async () => {
     const root = await fixtureRoot();
     const helper = await committedHelper(root);

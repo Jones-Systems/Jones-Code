@@ -1,3 +1,4 @@
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -583,6 +584,10 @@ const forwardingFixture = Effect.gen(function* () {
       return yield* f.peerService.call(input);
     });
   const ports = Layer.mergeAll(
+    Layer.succeed(ServerEnvironment.ServerEnvironment, {
+      getEnvironmentId: Effect.succeed(f.input.scope.environmentId),
+      getDescriptor: Effect.die("The follow-up fixture does not list links."),
+    }),
     Layer.succeed(SqlClient.SqlClient, f.sql),
     Layer.succeed(Threads.ThreadManagementService, {
       ...f.threadService,

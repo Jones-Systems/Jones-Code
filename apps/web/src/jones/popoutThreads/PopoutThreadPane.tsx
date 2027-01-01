@@ -85,8 +85,8 @@ export interface PopoutDropScope {
 }
 
 /**
- * A drop on the pane's header or transcript swaps its thread, or opens a dragged Workstream in its
- * place. The composer is not part of either, so a thread or a Workstream dropped on it is added to
+ * A drop on the pane's header or transcript swaps its thread, or opens a dragged Workstream or
+ * profile in its place. The composer is not part of either, so a thread or a Workstream dropped on it is added to
  * the draft as everywhere else.
  */
 function usePopoutSwapDrop<Element extends HTMLElement>(
@@ -103,6 +103,7 @@ function usePopoutSwapDrop<Element extends HTMLElement>(
     label: gt`Drop to swap thread`,
     onDrop: drop.dropThread,
     workstream: { label: gt`Drop to switch Workstream`, onDrop: drop.dropWorkstream },
+    profile: { label: gt`Drop to switch profile`, onDrop: drop.dropProfile },
   });
 }
 
@@ -267,8 +268,8 @@ export function PopoutPaneHeader({
 export function PopoutPaneFrame(props: {
   readonly slot: PopoutSlotName;
   readonly state: "live" | "parked";
-  /** What the pane holds, where a pane that is neither a thread's nor a Workstream's matters. */
-  readonly kind?: "thread" | "workstream";
+  /** What the pane holds, for styles and tests that tell panes apart. */
+  readonly kind?: "thread" | "workstream" | "profile";
   readonly children: ReactNode;
 }) {
   return (
@@ -620,6 +621,8 @@ export function PopoutParkedNotice(props: {
   readonly threadRef: ScopedThreadRef;
   readonly drop: PopoutPaneDrop;
   readonly hint?: string | undefined;
+  /** The other gutter shows the thread, not the main view. */
+  readonly inOtherGutter?: boolean;
 }) {
   const gt = useGT();
   return (
@@ -628,8 +631,12 @@ export function PopoutParkedNotice(props: {
       dropScope={threadDropScope(props.threadRef)}
       drop={props.drop}
       hint={props.hint}
-      title={gt`Showing in the main view`}
-      description={gt`This thread is open in the main view. It returns here when you open another thread.`}
+      title={props.inOtherGutter ? gt`Showing in the other gutter` : gt`Showing in the main view`}
+      description={
+        props.inOtherGutter
+          ? gt`This thread is open in the other gutter. Pick another thread to show it here.`
+          : gt`This thread is open in the main view. It returns here when you open another thread.`
+      }
     />
   );
 }

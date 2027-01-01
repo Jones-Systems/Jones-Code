@@ -8,6 +8,7 @@ import { composerWorkstreamPicker } from "./composerWorkstreamPicker";
 import { dispatcherMains } from "./dispatcherMains";
 import { installChange } from "./installChange";
 import { linkedRequests } from "./linkedRequests";
+import { pullRequestVersion } from "./pullRequestVersion";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { settingsAppearance } from "./settingsAppearance";
 import { settingsStorage } from "./settingsStorage";
@@ -32,6 +33,7 @@ export const SCENE_IDS = [
   "sidebarProfileIcons",
   "composerWorkstreamPicker",
   "installChange",
+  "pullRequestVersion",
 ] as const;
 
 export type SceneId = (typeof SCENE_IDS)[number];
@@ -51,6 +53,7 @@ export const SCENES = {
   sidebarProfileIcons,
   composerWorkstreamPicker,
   installChange,
+  pullRequestVersion,
 } satisfies Record<SceneId, VisualScene>;
 
 export function isSceneId(value: string): value is SceneId {

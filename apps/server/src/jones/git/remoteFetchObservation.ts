@@ -241,6 +241,10 @@ export function makeRemoteFetchBinding(input: {
                             /^GIT_SSH(_COMMAND|_VARIANT)?$/i.test(key),
                           ),
                         ),
+                        // The shared reference-transaction hook reads only this fetch's binding.
+                        T3CODE_FETCH_REMOTE: objects.T3CODE_FETCH_REMOTE,
+                        T3CODE_FETCHED_OBJECTS: objects.T3CODE_FETCHED_OBJECTS,
+                        T3CODE_REPOSITORY_OBJECTS: objects.T3CODE_REPOSITORY_OBJECTS,
                         GIT_OBJECT_DIRECTORY: objects.GIT_OBJECT_DIRECTORY,
                         GIT_ALTERNATE_OBJECT_DIRECTORIES: objects.GIT_ALTERNATE_OBJECT_DIRECTORIES,
                       }),

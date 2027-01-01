@@ -61,10 +61,6 @@
       "to": "apps/server/src/jones/taskContinuation/claudeNativeSessionProof.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/taskContinuation.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/taskContinuation/requiredNativeSession.ts"
     },
@@ -74,10 +70,6 @@
     },
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",
-      "to": "packages/contracts/src/jones/delegatedTaskNativeSession.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/delegatedTaskNativeSession.ts"
     },
     {

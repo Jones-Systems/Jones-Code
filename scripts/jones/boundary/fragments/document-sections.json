@@ -10,10 +10,6 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/documentSections.ts"
-    },
-    {
       "from": "apps/server/src/mcp/McpHttpServer.ts",
       "to": "apps/server/src/jones/documentSections/DocumentSections.ts"
     },

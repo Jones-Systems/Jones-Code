@@ -27,6 +27,7 @@ import { preferencesAtom, readPreferences, savePreferences } from "../../state/p
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
   dictationEnabledAtom,
+  disconnectedVoiceDestinationAtom,
   getNativeVoice,
   voiceGrantAtom,
   voiceRouteAtom,
@@ -530,6 +531,7 @@ export function useLocalSpeechAvailable(): boolean {
 export function useGlobalVoiceInput() {
   const enabled = useAtomValue(dictationEnabledAtom);
   const route = useAtomValue(voiceRouteAtom);
+  const disconnectedDestination = useAtomValue(disconnectedVoiceDestinationAtom);
   const snapshot = useSyncExternalStore(
     globalVoiceSession.subscribe,
     globalVoiceSession.getSnapshot,
@@ -542,6 +544,7 @@ export function useGlobalVoiceInput() {
     ...snapshot,
     state: resolveVoiceInputState(snapshot.state, m),
     isAvailable,
+    disconnectedDestination,
     canRetry: !snapshot.rawAudio && isAvailable,
     isBusy: voiceInputBlocksSubmission(snapshot.state),
     session: globalVoiceSession,

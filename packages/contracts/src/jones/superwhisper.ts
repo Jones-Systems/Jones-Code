@@ -127,9 +127,16 @@ export const SuperwhisperStatusSchema = Schema.Struct({
 });
 export type SuperwhisperStatus = typeof SuperwhisperStatusSchema.Type;
 
+const SuperwhisperRecordingIdentitySchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(128),
+);
+
 export const SuperwhisperArmRequestSchema = Schema.Struct({
   target: SuperwhisperTargetSchema,
   modeProfile: Schema.optional(SuperwhisperModeProfileSchema),
+  /** When supplied, this arm can only take the recording returned by the desktop check. */
+  recordingIdentity: Schema.optional(SuperwhisperRecordingIdentitySchema),
 });
 export type SuperwhisperArmRequest = typeof SuperwhisperArmRequestSchema.Type;
 
@@ -175,6 +182,8 @@ export const SuperwhisperRecordingCheckSchema = Schema.Struct({
   stopped: Schema.optional(Schema.Boolean),
   /** An earlier capture has it or gets it first. Absent on older desktops. */
   taken: Schema.optional(Schema.Boolean),
+  /** A desktop-issued reference to the observed recording, valid only on that desktop. */
+  recordingIdentity: Schema.optional(SuperwhisperRecordingIdentitySchema),
 });
 export type SuperwhisperRecordingCheck = typeof SuperwhisperRecordingCheckSchema.Type;
 

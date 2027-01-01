@@ -1619,17 +1619,13 @@ process.exit(0);
       const previous = names.map((name) => [name, process.env[name]] as const);
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           process.env.T3_WORKSTREAM_CONTROL_PLANE_URL = "http://127.0.0.1:8787/";
-          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
           process.env.T3_SERVICE_LAUNCHER_CONTEXT = "stale-inherited-context";
         }),
         () =>
           Effect.sync(() => {
             for (const [name, value] of previous) {
-              // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
               if (value === undefined) delete process.env[name];
-              // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
               else process.env[name] = value;
             }
           }),
@@ -2846,13 +2842,14 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: paths.dat
       const databasePath = path.join(root, "userdata", "statev2.sqlite");
       const backupRoot = path.join(root, "runtime", "db-backup");
       yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+      const databaseBytes = 5 * 1024 ** 2;
       const childSource = `
 const { DatabaseSync } = require("node:sqlite");
 const databasePath = ${JSON.stringify(databasePath)};
 const db = new DatabaseSync(databasePath);
 db.exec("PRAGMA journal_mode = WAL; CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY);");
 // The checkpointed database spans more than one copy chunk.
-db.exec("CREATE TABLE filler (payload BLOB); INSERT INTO filler VALUES (zeroblob(5 * 1024 * 1024));");
+db.exec("CREATE TABLE filler (payload BLOB); INSERT INTO filler VALUES (zeroblob(${databaseBytes}));");
 db.exec("PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO orchestration_events DEFAULT VALUES;");
 process.on("message", (message) => { if (message.type === "stop") process.exit(0); });
 process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databasePath });
@@ -2875,6 +2872,7 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
       const copying = Promise.withResolvers<void>();
       const releaseCopy = Promise.withResolvers<void>();
       let writtenChunks = 0;
+      let copied = 0;
       const open = NodeFSP.open;
       const openSpy = vi
         .spyOn(NodeFSP, "open")
@@ -2891,6 +2889,7 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
             file.writeFile = async (...args) => {
               await writeFile(...args);
               writtenChunks += 1;
+              copied = (await file.stat()).size;
               // Pause after the first write until Stop has requested cancellation.
               if (writtenChunks === 1) {
                 copying.resolve();
@@ -2914,7 +2913,7 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
           backupSpaceProbe: {
             readFreeBytes: () => Promise.resolve(1024 ** 4),
             readCloneMetadataSpace: () => Promise.resolve(undefined),
-            // The active runtime has started by the time the update probes backup space.
+            // Runs just before the copy; the fake runtimes only start on the real platform.
             canClone: async () => {
               Object.defineProperty(process, "platform", { ...platform, value: "win32" });
               return false;
@@ -2933,6 +2932,8 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
       yield* Effect.promise(stop);
       yield* Effect.promise(() => running);
 
+      assert.isAbove(copied, 0);
+      assert.isBelow(copied, databaseBytes);
       assert.equal(writtenChunks, 1, "Stop aborts the copy before the next chunk");
       const state = yield* Effect.promise(() => readServiceState(statePath));
       assert.equal(state.activeVersion, "1.0.0");
@@ -3414,17 +3415,24 @@ setInterval(() => {}, 1_000);
       const check = (
         metadata: { readonly free: number; readonly needed: number } | undefined,
         cloneable = true,
+        signal?: AbortSignal,
       ) =>
         Effect.promise(() =>
-          databaseBackupBlocker(root, databasePath, {
-            readFreeBytes: () => Promise.resolve(1024 ** 4),
-            canClone: () => Promise.resolve(cloneable),
-            readCloneMetadataSpace: () => Promise.resolve(metadata),
-          }),
+          databaseBackupBlocker(
+            root,
+            databasePath,
+            {
+              readFreeBytes: () => Promise.resolve(1024 ** 4),
+              canClone: () => Promise.resolve(cloneable),
+              readCloneMetadataSpace: () => Promise.resolve(metadata),
+            },
+            signal,
+          ),
         );
 
       const tight = { free: 256 * 1024 ** 2, needed: 512 * 1024 ** 2 };
       assert.isUndefined(yield* check(undefined));
+      assert.include((yield* check(undefined, true, AbortSignal.abort())) ?? "", "took too long");
       assert.isUndefined(yield* check({ free: 1024 ** 3, needed: 512 * 1024 ** 2 }));
       assert.isUndefined(yield* check(tight, false));
       const blocker = yield* check(tight);

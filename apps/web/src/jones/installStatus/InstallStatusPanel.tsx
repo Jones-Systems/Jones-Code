@@ -13,7 +13,6 @@ import type {
 import {
   ArrowLeftIcon,
   ChevronDownIcon,
-  ChevronLeftIcon,
   ChevronRightIcon,
   Clock3Icon,
   LaptopIcon,
@@ -1712,7 +1711,7 @@ function InstallStatusPlan({
           {!overview ? (
             <div className="px-1">
               <Button variant="ghost-muted" size="micro" onClick={returnToOverview}>
-                <ChevronLeftIcon aria-hidden className="size-3" />
+                <ChevronRightIcon aria-hidden className="size-3 rotate-180" />
                 Back to all devices
               </Button>
             </div>

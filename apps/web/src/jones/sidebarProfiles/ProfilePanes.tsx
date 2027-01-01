@@ -12,7 +12,7 @@ import {
 import { registerSidebarSwipe } from "./swipe";
 
 type ProfileId = string | null;
-type Position = { top: number; key?: string; offset?: number };
+type Position = { top: number; rows: { selector: string; offset: number }[] };
 const positions = new WeakMap<Window, Map<ProfileId, Position>>();
 // The common four profiles plus All fit without evictions. Larger sets keep
 // the next two targets in each direction, including the wrap from All.
@@ -25,11 +25,11 @@ function remember(id: ProfileId, viewport: HTMLElement) {
   const saved = positions.get(owner) ?? new Map<ProfileId, Position>();
   positions.set(owner, saved);
   const top = viewport.scrollTop;
-  const position: Position = { top };
+  const position: Position = { top, rows: [] };
   if (top > 0) {
     const bounds = viewport.getBoundingClientRect();
     // Reading inside every skipped Workstream would materialize the whole
-    // list on a deep switch. Only descend into the group at the top edge.
+    // list on a deep switch. Only descend into groups that reach the view.
     let skipped: HTMLElement | undefined;
     for (const row of viewport.querySelectorAll<HTMLElement>(
       "[data-thread-item], [data-workstream-group-slot]",
@@ -44,10 +44,11 @@ function remember(id: ProfileId, viewport: HTMLElement) {
         continue;
       }
       if (!row.dataset.threadItem && rect.top < bounds.top) continue;
-      position.key = row.dataset.threadItem ? "data-thread-item" : "data-workstream-group-slot";
-      position.key = `[${position.key}="${CSS.escape(key)}"]`;
-      position.offset = rect.top - bounds.top;
-      break;
+      const attribute = row.dataset.threadItem ? "data-thread-item" : "data-workstream-group-slot";
+      position.rows.push({
+        selector: `[${attribute}="${CSS.escape(key)}"]`,
+        offset: rect.top - bounds.top,
+      });
     }
   }
   saved.set(id, position);
@@ -58,11 +59,19 @@ function restore(id: ProfileId, viewport: HTMLElement) {
   const saved = owner && positions.get(owner)?.get(id);
   if (!saved) return;
   if (viewport.scrollTop !== saved.top) viewport.scrollTop = saved.top;
-  if (!saved.key) return;
-  const row = viewport.querySelector(saved.key);
-  if (row && row.getClientRects().length)
-    viewport.scrollTop +=
-      row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - (saved.offset ?? 0);
+  const top = viewport.getBoundingClientRect().top;
+  const shifts = saved.rows
+    .flatMap(({ selector, offset }) => {
+      const row = viewport.querySelector(selector);
+      return row?.getClientRects().length ? [row.getBoundingClientRect().top - top - offset] : [];
+    })
+    .sort((a, b) => a - b);
+  if (shifts.length === 0) return;
+  // A thread that starts, finishes or is pinned while its list is parked can move to the other end
+  // of it. The median follows the rows that stayed together instead of any one that left.
+  const low = shifts[(shifts.length - 1) >> 1]!;
+  const high = shifts[shifts.length >> 1]!;
+  viewport.scrollTop += Math.abs(low) <= Math.abs(high) ? low : high;
 }
 
 const viewportOf = (host: HTMLElement) =>
@@ -222,6 +231,8 @@ function createDeck() {
       if (old && !old.host.hasAttribute("data-profile-search"))
         remember(old.id, viewportOf(old.host));
       if (adjacent === next && settling.length === 0) {
+        // The shell can reorder the incoming list after it first follows the swipe.
+        if (!searching) restore(next.id, viewportOf(next.host));
         settle(true);
       } else {
         clear();
