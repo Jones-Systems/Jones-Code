@@ -346,6 +346,7 @@ import * as NativeRepository from "../jones/nativeCreation/NativeCreationReposit
 import * as NativeAuthority from "../jones/nativeCreation/NativeCreationAuthority.ts";
 import * as StartRefusal from "../jones/startRefusal/Store.ts";
 import * as StartRefusalProbe from "../jones/startRefusal/Probe.ts";
+import { makeUnclaimedRestartProof } from "../jones/provider/InterruptedPrompt.ts";
 import { makeUnsentStartProof } from "../jones/provider/UnsentStartProof.ts";
 import {
   isCurrentReplayOwner,
@@ -5907,6 +5908,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.orElseSucceed(() => undefined),
   );
 
+  const provesUnclaimedRestart = makeUnclaimedRestartProof({
+    outbox: effectOutbox,
+    receipts: commandReceipts,
+    sink: eventSink,
+  });
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -6105,7 +6112,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // No outbox history is normal for older projections. Only a successful lookup
       // can put that input back on hold. A retained claim still requires journal proof.
-      const legacyUnread = read === false && attempts.length === 0;
+      const legacyUnread =
+        attempts.length === 0 &&
+        (read === false ||
+          // Jones: recovery reopens the prompt of a steering restart no worker ever claimed.
+          (recovering &&
+            item.status === "pending" &&
+            run.status === "cancelled" &&
+            (yield* provesUnclaimedRestart(run, message))));
       const provedUnsent = proof !== undefined || legacyUnread;
       if (item.status !== "pending" && !provedUnsent) continue;
       const stopped = yield* hasRunStop(threadId, run.id);

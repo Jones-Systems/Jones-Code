@@ -32,6 +32,7 @@ import {
   type ReactElement,
 } from "react";
 import { createPortal } from "react-dom";
+import { UNCONFIRMED_PROMPT_TITLE } from "@t3tools/contracts/jones/interruptedPrompt";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -2664,6 +2665,46 @@ describe("MessagesTimeline attachments", () => {
     await vi.waitFor(() =>
       expect(dialog.element().textContent).toContain("-const retries = 1;\n+const retries = 3;"),
     );
+  });
+});
+
+describe("MessagesTimeline unconfirmed prompts", () => {
+  it("marks only the prompt a crash cut, and offers Copy beside the mark", async () => {
+    setup();
+    const entries = (
+      [
+        { id: "cut-prompt", ordinal: 1, title: UNCONFIRMED_PROMPT_TITLE, status: "cancelled" },
+        { id: "sent-prompt", ordinal: 2, title: null, status: "completed" },
+      ] as const
+    ).map(({ id, ordinal, title, status }) =>
+      v2Item("user_message", {
+        id,
+        messageId: MessageId.make(id),
+        ordinal,
+        title,
+        status,
+        text: `Text of ${id}`,
+        startedAt: DateTime.makeUnsafe(CREATED_AT),
+        updatedAt: DateTime.makeUnsafe(CREATED_AT),
+        createdBy: "user",
+        inputIntent: "turn_start",
+      }),
+    );
+    await using screen = await renderElement(
+      <MessagesTimeline
+        {...baseProps()}
+        timelineEntries={deriveTimelineEntriesFromVisibleTurnItems({
+          visibleTurnItems: entries,
+          optimisticMessages: [],
+        })}
+      />,
+    );
+    await expect.element(screen.getByText("Text of cut-prompt")).toBeVisible();
+    await expect.element(screen.getByText("Text of sent-prompt")).toBeVisible();
+    const mark = screen.getByText("Not confirmed sent", { exact: true });
+    expect(mark.elements()).toHaveLength(1);
+    const copy = mark.element().parentElement?.querySelector("button");
+    expect(copy?.getAttribute("aria-label")).toBe("Copy message");
   });
 });
 

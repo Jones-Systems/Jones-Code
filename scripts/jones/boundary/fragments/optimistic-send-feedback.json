@@ -12,6 +12,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/web/src/components/chat/MessagesTimeline.browser.test.tsx",
+      "to": "packages/contracts/src/jones/interruptedPrompt.ts"
+    },
+    {
       "from": "apps/web/src/components/ChatView.tsx",
       "to": "apps/web/src/jones/pendingSends/hooks.ts"
     },
@@ -34,6 +38,10 @@
     {
       "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
       "to": "apps/web/src/jones/pendingSends/PendingSendStatus.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
+      "to": "apps/web/src/jones/pendingSends/UnconfirmedPrompt.tsx"
     },
     {
       "from": "apps/web/src/components/chat/useAttachmentPreviewHandoff.ts",

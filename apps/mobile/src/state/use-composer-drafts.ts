@@ -132,6 +132,7 @@ import {
   type ArchivedOutboxRow,
 } from "../jones/accountRouting/cloudOutboxFence";
 import { AnswerReplyDraftSchema, type AnswerReply } from "../jones/mobileOrchestrator/draft";
+import { SubmittedDraft, submittedDrafts } from "../jones/outboxDurability/submittedDrafts";
 
 export { cloudOutboxArchiveFencesAtom } from "../jones/accountRouting/cloudOutboxFence";
 
@@ -577,6 +578,8 @@ export interface ComposerDraft {
     readonly reason: string;
     readonly attachmentIds?: ReadonlyArray<string>;
   };
+  /** Jones: sends whose outbox file is not known to be written yet. */
+  readonly submissions?: ReadonlyArray<SubmittedDraft> | undefined;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -680,6 +683,7 @@ const ComposerDraftSchema = Schema.Struct({
       attachmentIds: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
+  submissions: Schema.optional(Schema.Array(SubmittedDraft)),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -954,7 +958,8 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.orchestratorAnswerReply === undefined &&
     draft.orchestratorSubmission === undefined &&
     draft.lastOrchestratorRecoveryId === undefined &&
-    draft.orchestratorFailure === undefined
+    draft.orchestratorFailure === undefined &&
+    draft.submissions === undefined
   );
 }
 
@@ -1382,7 +1387,8 @@ function isComposerAttachmentFileReferenced(fileUri: string): boolean {
     return true;
   }
   const referenceKey = composerAttachmentFileReferenceKey(fileUri);
-  const drafts = Object.values(appAtomRegistry.get(composerDraftsAtom));
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const drafts = [...Object.values(current), ...submittedDrafts(current)];
   const queuedMessages = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   ).flat();
@@ -1399,7 +1405,8 @@ function isComposerAttachmentUploadReferenced(
   environmentId: EnvironmentId,
   attachmentId: string,
 ): boolean {
-  const drafts = Object.values(appAtomRegistry.get(composerDraftsAtom));
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const drafts = [...Object.values(current), ...submittedDrafts(current)];
   const queuedMessages = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   ).flat();
@@ -2745,7 +2752,11 @@ export function undoComposerDraftMergeState(
 ): Record<string, ComposerDraft> {
   const existing = normalizeDraft(current[draftKey]);
   const modelSelectionUntouched = composerModelSelectionSnapshotIsCurrent(draftKey, merged);
-  if (modelSelectionUntouched && sameComposerDraftState(existing, merged)) {
+  if (
+    modelSelectionUntouched &&
+    existing.submissions === snapshot.submissions &&
+    sameComposerDraftState(existing, merged)
+  ) {
     return restoreComposerDraftSnapshotState(current, draftKey, snapshot);
   }
   const insertedText = merged.text.startsWith(snapshot.text)

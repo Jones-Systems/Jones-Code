@@ -16,6 +16,8 @@ import {
   reconcileOrchestratorDraftSubmissions,
   recoverRejectedOrchestratorRequest,
 } from "../jones/mobileOrchestrator/draftSubmission";
+import { moveDeletedThreadMessageToDraft } from "../jones/outboxDurability/deletedThreadMessage";
+import { recoverThreadDrafts, releaseThreadDraft } from "../jones/outboxDurability/draftHandoff";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -2053,13 +2055,12 @@ export function createThreadOutboxDelivery(
       }
     }
 
-    const removeQueuedMessage = (warning: string) =>
+    const removeQueuedMessage = (
+      warning: string,
+      remove: typeof moveDeletedThreadMessageToDraft = removeThreadOutboxMessage,
+    ) =>
       storage("remove-unsendable", messageId, () =>
-        removeThreadOutboxMessage(
-          nextQueuedMessage,
-          revision,
-          () => !isEditingQueuedMessage(messageId),
-        ),
+        remove(nextQueuedMessage, revision, () => !isEditingQueuedMessage(messageId)),
       ).pipe(
         Effect.catch((error) =>
           Effect.logWarning(warning, {
@@ -2106,7 +2107,8 @@ export function createThreadOutboxDelivery(
           );
         }
         return yield* removeQueuedMessage(
-          "[thread-outbox] failed to remove message for a missing thread",
+          "[thread-outbox] failed to keep the message of a deleted thread as a draft",
+          moveDeletedThreadMessageToDraft,
         );
       }
       if (creation !== undefined) {
@@ -2181,7 +2183,12 @@ export function createThreadOutboxDelivery(
               }
               return yield* step.run;
             })
-          : step.run;
+          : Effect.gen(function* () {
+              if (head && (yield* confirmQueued(head))) {
+                yield* Effect.promise(() => releaseThreadDraft(head.messageId));
+              }
+              return yield* step.run;
+            });
         const sent = yield* run.pipe(
           Effect.as(true),
           Effect.catchTags({ DeliveryRetry: () => Effect.succeed(false) }),
@@ -2355,6 +2362,9 @@ function loadThreadOutbox(isActive: () => boolean): void {
     });
     void discardSentNewTaskDrafts().catch((error) => {
       console.warn("[thread-outbox] could not discard sent drafts", error);
+    });
+    void recoverThreadDrafts().catch((error) => {
+      console.warn("[thread-outbox] could not recover interrupted sends", error);
     });
     if (loaded) return;
     const m = await getMessages();

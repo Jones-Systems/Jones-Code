@@ -35,7 +35,9 @@ Find queued messages below the conversation or above the mobile composer. **Edit
 
 Drag queued messages to reorder them. On supported servers, **Steer all** sends compatible queued messages together to the running agent, keeping their order and individual history entries. Messages beyond the batch limit stay queued. Use `Cmd/Ctrl+Shift+Enter` to steer the oldest queued message. Move focus outside the composer first if that shortcut sends your draft.
 
-After a stop or restart, choose **Resume** in an empty composer to release paused messages. Mobile queues offline and resumes uploads on reconnect.
+On the web and desktop, a sent message stays on this device until its server confirms it, even if the app reloads. **Waiting for confirmation** means it may have arrived: open its thread to check, then **Retry**, **Copy** or **Dismiss** it. Retry sends the same message, never a second one.
+
+After a stop or restart, choose **Resume** in an empty composer to release paused messages. Mobile queues offline and resumes uploads on reconnect. If another device deleted the thread in the meantime, the unsent message stays in the thread list as a draft.
 
 ## Review external voice prompts
 

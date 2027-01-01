@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, PositiveInt } from "../baseSchemas.ts";
+import { IsoDateTime, NonNegativeInt, PositiveInt, RunId } from "../baseSchemas.ts";
 
 export const HostStartAdmissionProfile = Schema.Literals(["macos_laptop", "macos_mini", "linux"]);
 export type HostStartAdmissionProfile = typeof HostStartAdmissionProfile.Type;
@@ -185,5 +185,13 @@ export const HostStartAdmissionSnapshot = Schema.Struct({
   swapAverageMiBPerSec: Schema.optional(Schema.NullOr(Schema.Number)),
   /** Present when this server can measure host load, whatever the hold mode is. */
   hostLoad: Schema.optional(HostStartLoad),
+  /** The hold on the run the client asked about; null when that run is not held. */
+  runHold: Schema.optional(Schema.NullOr(HostStartAdmissionStatus)),
 });
 export type HostStartAdmissionSnapshot = typeof HostStartAdmissionSnapshot.Type;
+
+/** Servers without the `runStartHold` capability ignore `runId` and answer without `runHold`. */
+export const HostStartAdmissionReadInput = Schema.Struct({
+  runId: Schema.optional(RunId),
+});
+export type HostStartAdmissionReadInput = typeof HostStartAdmissionReadInput.Type;

@@ -5463,6 +5463,34 @@ describe("ClaudeAdapter background wake turns", () => {
       );
       yield* harness.awaitContinuation(1);
     });
+  it.effect.each(["same session", "adopted session"] as const)(
+    "rechecks a Claude wake before dispatch without holding the SDK lock (%s)",
+    (session) =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* _parkWakeOnOpus(harness, "guard");
+        yield* harness.offerAndWait(wakeResult);
+        const wake = yield* Queue.take(harness.continuationReceipts);
+        if (session === "adopted session") {
+          // The latch moves to the new native ID; the request still names the old one.
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "init",
+              uuid: "00000000-0000-4000-8000-000000000282",
+              session_id: "native-thread-claude-wake-adopted",
+            }),
+          );
+        }
+        assert.isFunction(wake.dispatchIfCurrent);
+        // Retirement itself needs the SDK lock. It must be able to run during dispatch.
+        const first = yield* wake.dispatchIfCurrent!(wake.clearIfCurrent!());
+        assert.equal(first._tag, "Some");
+        const stale = yield* wake.dispatchIfCurrent!(Effect.die("stale dispatch"));
+        assert.equal(stale._tag, "None");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   const _lastReportedTurnModel = (harness: Effect.Success<typeof makeWakeHarness>) =>
     harness.events.findLast((event) => event.type === "provider_turn.updated")?.providerTurn.model;
 

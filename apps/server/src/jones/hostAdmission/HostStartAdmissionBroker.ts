@@ -19,12 +19,14 @@ import {
   type HostStartAdmissionMode,
   type HostStartAdmissionModeUpdateInput,
   type HostStartAdmissionProfile,
+  type HostStartAdmissionReadInput,
   type HostStartAdmissionSnapshot,
   type HostStartAdmissionStatus,
   type HostStartLoad,
   type HostStartLoadHoldMode,
 } from "@t3tools/contracts/jones/hostStartAdmission";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -61,7 +63,6 @@ const HOST_ADMISSION_CAPACITY_RECHECK_MS = 30_000;
 
 const ADMITTED_KEY_TTL_MS = 10 * 60_000;
 const ADMITTED_KEY_MAX_ENTRIES = 2_000;
-const SWAP_SAMPLE_MAX_FUTURE_SKEW_MS = 5_000;
 const HELD_ENTRY_STALE_GRACE_MS = 60_000;
 
 /**
@@ -484,6 +485,8 @@ export interface HostStartAdmissionBrokerService {
     readonly threadId: ThreadId;
     readonly runId?: RunId | null | undefined;
   }) => Effect.Effect<HostStartAdmissionStatus | undefined>;
+  /** The hold on exactly this run. Never another run's, a pool's or the host's. */
+  readonly heldRunStatus: (runId: RunId) => Effect.Effect<HostStartAdmissionStatus | undefined>;
   readonly snapshot: Effect.Effect<HostStartAdmissionSnapshot | undefined>;
   readonly setMode: (
     input: HostStartAdmissionModeUpdateInput,
@@ -502,6 +505,7 @@ const permissiveBroker: HostStartAdmissionBrokerService = {
   cancelHeld: () => Effect.void,
   recordSwapSample: () => Effect.void,
   getHoldStatus: () => Effect.undefined,
+  heldRunStatus: () => Effect.undefined,
   snapshot: Effect.undefined,
   setMode: () =>
     Effect.fail(
@@ -524,6 +528,14 @@ export interface HostStartAdmissionBrokerOptions {
   readonly swapSampleIntervalMs?: number | undefined;
   readonly sampleHostLoad?: Effect.Effect<HostLoad.HostLoadSample | null> | undefined;
 }
+
+/**
+ * Holds last for elapsed time, so the broker keeps every internal time on this clock: setting the
+ * wall clock neither extends nor ends a hold.
+ */
+const monotonicMs = Clock.monotonicTimeNanos.pipe(
+  Effect.map((nanos) => Number(nanos / 1_000_000n)),
+);
 
 interface HeldStartEntry {
   readonly key: string;
@@ -554,7 +566,7 @@ const makeMacosVmStatSampler = (processRunner: ProcessRunner.ProcessRunner["Serv
   let previous: { readonly snapshot: MacosVmStatSnapshot; readonly sampledAtMs: number } | null =
     null;
   return Effect.gen(function* () {
-    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const nowMs = yield* monotonicMs;
     const stdout = yield* processRunner
       .run({
         command: "vm_stat",
@@ -627,6 +639,15 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     (options.policy === undefined ? yield* HostLoad.makeSampler(hostPlatform) : undefined)
   )?.pipe(Effect.catchCause(() => Effect.succeed(null)));
 
+  // Callers and clients compare the next check with the wall clock, so it leaves as wall time.
+  let wallOffsetMs = 0;
+  const readClock = Effect.gen(function* () {
+    const nowMs = yield* monotonicMs;
+    wallOffsetMs = (yield* Clock.currentTimeMillis) - nowMs;
+    return nowMs;
+  });
+  const toWallMs = (ms: number) => ms + wallOffsetMs;
+
   const mutex = yield* Semaphore.make(1);
   let policyChanged = yield* Deferred.make<void>();
   let capacityChanged = yield* Deferred.make<void>();
@@ -646,10 +667,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     let removeCount = 0;
     while (removeCount < swapSamples.length) {
       const sample = swapSamples[removeCount]!;
-      if (
-        nowMs - sample.sampledAtMs > policy.swapWindowMs ||
-        sample.sampledAtMs > nowMs + SWAP_SAMPLE_MAX_FUTURE_SKEW_MS
-      ) {
+      if (nowMs - sample.sampledAtMs > policy.swapWindowMs) {
         removeCount += 1;
       } else {
         break;
@@ -736,7 +754,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
       return;
     }
     const previous = load;
-    const ageMs = previous === null ? Number.POSITIVE_INFINITY : Math.abs(nowMs - previous.atMs);
+    const ageMs = previous === null ? Number.POSITIVE_INFINITY : nowMs - previous.atMs;
     const reading =
       previous !== null && ageMs < HOST_LOAD_SAMPLE_TTL_MS
         ? { sample: previous.sample, atMs: previous.atMs }
@@ -814,7 +832,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         ? 0
         : Math.floor(Math.max(0, queuePosition - 1) / policy.batchCap);
     const estimatedEligibleAtMs = entry.wakeAtMs + wave * policy.cooldownMs;
-    const nextEligibleAt = DateTime.formatIso(DateTime.makeUnsafe(estimatedEligibleAtMs));
+    const nextEligibleAt = DateTime.formatIso(DateTime.makeUnsafe(toWallMs(estimatedEligibleAtMs)));
     return {
       state: "held",
       mode: activeMode,
@@ -873,14 +891,14 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     }
     return {
       admitted: false,
-      wakeAtMs,
+      wakeAtMs: toWallMs(wakeAtMs),
       status: buildHeldStatus(entry, queuePosition, nowMs),
       ...(entry.capacity === undefined
         ? {}
         : {
             capacityHold: {
               blocked: () => heldQueue.get(entry.key) === entry && capacityBlocked(entry),
-              recheckAt: DateTime.makeUnsafe(wakeAtMs),
+              recheckAt: DateTime.makeUnsafe(toWallMs(wakeAtMs)),
               cancel: mutex.withPermits(1)(
                 Effect.sync(() => {
                   if (heldQueue.get(entry.key) === entry) heldQueue.delete(entry.key);
@@ -899,7 +917,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     const sampleTick = Effect.gen(function* () {
       const reading = yield* sampleSwap;
       if (reading === null) return;
-      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const nowMs = yield* readClock;
       yield* mutex.withPermits(1)(
         Effect.sync(() => {
           pushSwapSample(nowMs, reading);
@@ -941,7 +959,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
 
     return yield* mutex.withPermits(1)(
       Effect.gen(function* () {
-        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const nowMs = yield* readClock;
         yield* advanceState(nowMs, true);
 
         const alreadyAdmitted = admittedKeys.has(request.key);
@@ -1122,7 +1140,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   const recordSwapSample = Effect.fn("HostStartAdmissionBroker.recordSwapSample")(function* (
     swapMiBPerSec: number,
   ) {
-    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const nowMs = yield* readClock;
     yield* mutex.withPermits(1)(
       Effect.sync(() => {
         pushSwapSample(nowMs, swapMiBPerSec);
@@ -1130,23 +1148,18 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     );
   });
 
-  const getHoldStatus = Effect.fn("HostStartAdmissionBroker.getHoldStatus")(function* (target: {
-    readonly threadId: ThreadId;
-    readonly runId?: RunId | null | undefined;
-  }): Effect.fn.Return<HostStartAdmissionStatus | undefined> {
+  // Untraced inside the two status spans.
+  const findHoldStatus = Effect.fnUntraced(function* (
+    matches: (entry: HeldStartEntry) => boolean,
+  ): Effect.fn.Return<HostStartAdmissionStatus | undefined> {
     return yield* mutex.withPermits(1)(
       Effect.gen(function* () {
-        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const nowMs = yield* readClock;
         yield* advanceState(nowMs, false);
         let index = 0;
         for (const entry of heldQueue.values()) {
           index += 1;
-          const matches =
-            target.runId !== undefined && target.runId !== null
-              ? entry.runId === target.runId ||
-                (entry.runId === null && entry.threadId === target.threadId)
-              : entry.threadId === target.threadId;
-          if (matches && (entry.capacity === undefined || capacityBlocked(entry))) {
+          if (matches(entry) && (entry.capacity === undefined || capacityBlocked(entry))) {
             // Show the load as it is now, not as it was at the entry's last check.
             if (entry.reason === "host_load_hold") yield* refreshLoad(nowMs);
             return buildHeldStatus(entry, index, nowMs);
@@ -1156,6 +1169,20 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
       }),
     );
   });
+
+  const getHoldStatus = Effect.fn("HostStartAdmissionBroker.getHoldStatus")(
+    (target: { readonly threadId: ThreadId; readonly runId?: RunId | null | undefined }) =>
+      findHoldStatus((entry) =>
+        target.runId !== undefined && target.runId !== null
+          ? entry.runId === target.runId ||
+            (entry.runId === null && entry.threadId === target.threadId)
+          : entry.threadId === target.threadId,
+      ),
+  );
+
+  const heldRunStatus = Effect.fn("HostStartAdmissionBroker.heldRunStatus")((runId: RunId) =>
+    findHoldStatus((entry) => entry.runId === runId),
+  );
 
   // Untraced: called inside already-traced snapshot and setMode operations while holding mutex.
   const buildSnapshotLocked = Effect.fnUntraced(function* (nowMs: number) {
@@ -1193,7 +1220,9 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     }
 
     const nextEligibleAt =
-      nextEligibleAtMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(nextEligibleAtMs));
+      nextEligibleAtMs === null
+        ? null
+        : DateTime.formatIso(DateTime.makeUnsafe(toWallMs(nextEligibleAtMs)));
 
     return {
       profile: policy.profile,
@@ -1236,7 +1265,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
 
   const snapshot = mutex.withPermits(1)(
     Effect.gen(function* () {
-      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const nowMs = yield* readClock;
       return yield* buildSnapshotLocked(nowMs);
     }),
   );
@@ -1251,7 +1280,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     });
     return yield* mutex.withPermits(1)(
       Effect.gen(function* () {
-        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const nowMs = yield* readClock;
         yield* advanceState(nowMs, false);
 
         activeMode = input.mode;
@@ -1324,9 +1353,21 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     cancelHeld,
     recordSwapSample,
     getHoldStatus,
+    heldRunStatus,
     snapshot,
     setMode,
   } satisfies HostStartAdmissionBrokerService;
+});
+
+/** The host-wide state, with the hold on `runId` beside it when the client asks about one run. */
+export const readHostStartAdmission = Effect.fnUntraced(function* (
+  broker: HostStartAdmissionBrokerService,
+  input: HostStartAdmissionReadInput,
+) {
+  const snapshot = yield* broker.snapshot;
+  if (snapshot === undefined) return null;
+  if (input.runId === undefined) return snapshot;
+  return { ...snapshot, runHold: (yield* broker.heldRunStatus(input.runId)) ?? null };
 });
 
 export const layerWithOptions = (options: HostStartAdmissionBrokerOptions = {}) =>
