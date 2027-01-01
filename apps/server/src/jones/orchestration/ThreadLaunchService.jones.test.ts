@@ -1024,15 +1024,32 @@ it.effect(
         const failed = yield* threads.getThreadProjection(launched.threadId);
         assert.equal(failed.thread.worktreePath, "/repo-worktrees/feature");
 
+        const afterSequence = yield* threads.getThreadEventSequence(launched.threadId);
         yield* launches.retryPreparation({
           commandId: CommandId.make("command:launch:reuse:retry"),
           threadId: launched.threadId,
           runId: failed.runs[0]!.id,
         });
-        yield* waitUntil(launched.threadId, () =>
-          outbox
-            .listByCommandId(CommandId.make("command:launch:reuse:retry:release"))
-            .pipe(Effect.map((effects) => effects.length === 1)),
+        const released = yield* threads
+          .streamStoredEventsFrom({ threadId: launched.threadId, afterSequence })
+          .pipe(
+            Stream.filter(
+              ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+        // Each preparation attempt gets a fresh id, including a retry after setup failed.
+        assert.match(
+          released.commandId ?? "",
+          /^command:launch:reuse:retry:prepare:[0-9a-f-]+:release$/,
+        );
+        const starts = (yield* outbox.listByThreadId(launched.threadId)).filter(
+          (effect) => effect.request.type === "provider-turn.start",
+        );
+        assert.deepEqual(
+          starts.map((effect) => effect.commandId),
+          [released.commandId],
         );
         const retried = yield* threads.getThreadProjection(launched.threadId);
         assert.equal(retried.runs[0]?.status, "starting");

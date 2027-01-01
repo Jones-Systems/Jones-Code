@@ -1028,22 +1028,6 @@
       "to": "packages/contracts/src/threadCorpusProtocol.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/legacyOrchestrationCompatibility.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/queueProtocol.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/threadCorpusProtocol.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/threadRegistry.ts"
-    },
-    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/workstreamsPersonalRpc.ts"
     },

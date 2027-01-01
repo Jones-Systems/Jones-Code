@@ -93,7 +93,12 @@ function terminalRunStatus(status: OrchestrationV2RunStatus): boolean {
 export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
   const parkAtIdle =
     backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
-    thread.status !== "failed";
+    thread.status !== "failed" &&
+    (thread.latestRunPermissionDenied !== true ||
+      (thread.lastVisitedAt != null &&
+        thread.latestRunCompletedAt != null &&
+        DateTime.toEpochMillis(thread.lastVisitedAt) >=
+          DateTime.toEpochMillis(thread.latestRunCompletedAt)));
   // A provider-native subagent's work has no run; the server reports it as activity alone.
   if (thread.latestRunId === null && !parkAtIdle && thread.activityRunStatus == null) {
     return null;

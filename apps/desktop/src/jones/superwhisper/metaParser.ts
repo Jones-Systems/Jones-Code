@@ -58,8 +58,17 @@ export async function readPathStats(filePath: string): Promise<SafeStats> {
   }
 }
 
+/**
+ * Birth times tell a reused inode apart, but are never exact: a few seconds after a folder in an
+ * iCloud-managed place such as Documents changes, macOS rewrites its birth time up to about 100 ns
+ * earlier or later.
+ */
 export function sameFile(left: NodeFS.Stats, right: NodeFS.Stats): boolean {
-  return left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs;
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    Math.abs(left.birthtimeMs - right.birthtimeMs) < 1
+  );
 }
 
 export function statTuple(stats: NodeFS.Stats): StatTuple {

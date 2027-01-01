@@ -1,3 +1,8 @@
+import { Alert } from "react-native";
+import { createJonesUpdateAtoms } from "@t3tools/client-runtime/jones/updates";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { uuidv4 } from "../../lib/uuid";
+import { mobileJonesJournal } from "./actionJournal";
 import { jonesBuildLabels, type JonesBuildRef } from "@t3tools/shared/jones/buildTime";
 import { JonesBuildVersion } from "./JonesBuildVersion";
 import {
@@ -34,15 +39,14 @@ import {
 } from "@t3tools/client-runtime/jones/updates/target-status";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
-import {
-  createMobileJonesActions,
-  jonesUpdates,
-  mobileJonesObservation,
-  mobileJonesUpdateSession,
-} from "./jonesUpdates";
+import { createMobileJonesRuntime, mobileJonesObservation } from "./jonesUpdates";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../../features/settings/components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+
+export const jonesUpdates = createJonesUpdateAtoms(connectionAtomRuntime);
+const { session: mobileJonesUpdateSession, actions: createMobileJonesActions } =
+  createMobileJonesRuntime(mobileJonesJournal, { uuidv4, alert: Alert.alert });
 
 const decodeOperationReceipt = Schema.decodeUnknownSync(JonesOperationReceipt);
 const decodeRecoveryPreflight = Schema.decodeUnknownSync(JonesRecoveryPreflight);

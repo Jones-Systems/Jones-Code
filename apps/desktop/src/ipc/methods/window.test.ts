@@ -473,6 +473,7 @@ describe("showContextMenu", () => {
       );
       assert.strictEqual(template[1]?.enabled, true);
       assert.strictEqual(popup.mock.lastCall?.[0].frame, frame);
+      assert.strictEqual(popup.mock.lastCall?.[0].sourceType, "mouse");
     }),
   );
 

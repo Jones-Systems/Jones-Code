@@ -28,10 +28,13 @@ vi.mock("../../lib/uuid", () => {
   return { uuidv4: () => `${String(next++).padStart(8, "0")}-1111-4111-8111-111111111111` };
 });
 import {
-  createMobileJonesRuntime,
+  createMobileJonesRuntime as createRuntime,
   mobileJonesObservation,
   type MobileJonesTransport,
 } from "./jonesUpdates";
+import { uuidv4 } from "../../lib/uuid";
+const createMobileJonesRuntime = (journal: Parameters<typeof createRuntime>[0]) =>
+  createRuntime(journal, { uuidv4, alert: vi.fn() });
 
 const environmentId = EnvironmentId.make("mobile-process-journal"),
   targetSource = "a".repeat(40);

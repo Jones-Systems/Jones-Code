@@ -366,23 +366,23 @@ const make = Effect.gen(function* () {
         const now = yield* nowIso;
         const { params, invocation } = unpack(record);
         const question = questionAnswerBinding(record, params, invocation);
-        const sequence =
+        const response =
           question !== undefined && record.commandId === dispatchCommandId(record.id)
-            ? yield* questionAnswers.sequence(question)
+            ? yield* questionAnswers.response(question)
             : undefined;
         const receipt =
-          question !== undefined && sequence !== undefined
+          question !== undefined && response !== undefined
             ? yield* receipts.getByCommandId(questionAnswerCommandId(question))
             : Option.none();
         const answered =
           question !== undefined &&
-          sequence !== undefined &&
+          response !== undefined &&
           Option.isSome(receipt) &&
           receipt.value.status === "accepted" &&
           receipt.value.threadId === question.threadId &&
           receipt.value.commandType === "runtime-request.respond" &&
-          receipt.value.resultSequence === sequence
-            ? { sequence }
+          receipt.value.resultSequence === response.sequence
+            ? response
             : null;
         const launchResult =
           record.envelope.operation === "t3_thread_launch"

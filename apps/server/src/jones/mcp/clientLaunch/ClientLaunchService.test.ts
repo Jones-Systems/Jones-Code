@@ -1,3 +1,4 @@
+import * as LaunchNotices from "../../../mcp/LaunchNotices.ts";
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import {
   clientLaunchTestAdapter,
@@ -136,6 +137,7 @@ it.effect("routes legacy Claude effort through both launch handlers and delegate
       serverConfigLayer,
     });
     const dependencies = Layer.mergeAll(
+      Layer.mock(LaunchNotices.LaunchNotices)({}),
       h.layer,
       fixture.layer,
       ProviderAdapterRegistry.layerFromAdapters(adapters),
@@ -434,6 +436,7 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
       serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
     });
     const dependencies = Layer.mergeAll(
+      Layer.mock(LaunchNotices.LaunchNotices)({}),
       h.layer,
       Layer.mock(ProviderInstances.ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
       Layer.mock(ProjectStore.ProjectStoreV2)({}),
@@ -1698,7 +1701,12 @@ it.effect.each([
         }).pipe(
           Effect.provide(h.layer),
           Effect.provideService(ServerConfig.ServerConfig, { ...config, cwd: root }),
-          Effect.provide(DocumentText.layer.pipe(Layer.provide(NodeServices.layer))),
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(LaunchNotices.LaunchNotices)({}),
+              DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+            ),
+          ),
         );
       }),
     ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
@@ -1746,7 +1754,12 @@ it.effect("keyed external launch clamps an omitted runtime default to the caller
       }).pipe(
         Effect.provide(h.layer),
         Effect.provideService(ServerConfig.ServerConfig, { ...config, cwd: root }),
-        Effect.provide(DocumentText.layer.pipe(Layer.provide(NodeServices.layer))),
+        Effect.provide(
+          Layer.merge(
+            Layer.mock(LaunchNotices.LaunchNotices)({}),
+            DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+          ),
+        ),
       );
     }),
   ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
@@ -2079,6 +2092,9 @@ it.effect("a threadless OAuth client's explicit fence blocks a later linked laun
     const calls: string[] = [];
     const services = Layer.mergeAll(
       NodeCrypto.layer,
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(oauth.scope.environmentId),
+      }),
       Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true), disabled: undefined }),
       Layer.mock(PeerMcpClient.PeerMcpClient)({
         call: ({ tool }) => {
@@ -2091,6 +2107,7 @@ it.effect("a threadless OAuth client's explicit fence blocks a later linked laun
       Layer.mock(OriginBindings.OriginPeerBindings)({}),
     );
     const forwarding = PeerForwarding.layer.pipe(
+      Layer.provide(Layer.mock(LaunchNotices.LaunchNotices)({})),
       Layer.provide(OriginDelivery.layer),
       Layer.provide(services),
     );

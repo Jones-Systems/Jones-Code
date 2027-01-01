@@ -16,6 +16,8 @@
         // scripts/i18n-untranslated.ts passes it to `vp lint --config`.
         "vite.i18n-audit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
+        // Standalone upstream archive verifier. Jones defers the T3 CI job that invokes it.
+        ".github/scripts/fork-archives.cjs",
         // Retained upstream helper; its publishing workflow stays disabled in Jones.
         ".github/scripts/mirror-play-apk.cjs",
         // Retained upstream helpers; their mobile preview workflows are deleted in Jones.
@@ -303,11 +305,14 @@
         "@t3tools/mobile-device-stream": [".generated/device-stream/index.js"],
         "@t3tools/mobile-third-party-licenses": [".generated/third-party-licenses/index.js"],
       },
+      // Read the resolver and transformer without bundling WebViews or generating licenses.
+      "metro": { "config": ["metro.base.js", "package.json"] },
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
         "index.ts!",
         "src/jones/performance/*.bench.ts",
         "fingerprint.config.js",
+        "metro.config.js!",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",
         "src/features/devices/device-stream.browser.ts!",
@@ -352,6 +357,10 @@
     },
     "infra/state-key": {
       "entry": ["alchemy.run.ts!"],
+    },
+    "infra/status": {
+      // Alchemy bundles each Worker from the module that defines it.
+      "entry": ["alchemy.run.ts!", "src/adminWorker.ts!", "src/publicWorker.ts!"],
     },
     "infra/relay": {
       // Alchemy loads src/worker.ts as the Worker entry and reads its default export.

@@ -2194,6 +2194,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
 
+      const error = yield* Effect.flip(
+        serverSettings.withSettingsSnapshot(() => Effect.void, { requireDecoded: true }),
+      );
+      assert.equal(error.operation, "read-file");
+      assert.match(String(error.cause), /settings.json is unusable/);
+      assert.notInclude(String(error.cause), broken);
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), broken);
     }).pipe(Effect.provide(layerServerSettings())),
   );

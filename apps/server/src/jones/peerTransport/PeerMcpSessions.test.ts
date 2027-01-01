@@ -1184,11 +1184,11 @@ it.effect(
   () => {
     const peer = makeBox();
     const dispatcherGet = Tool.make("t3_dispatcher_get", {
-      parameters: Schema.Struct({}),
+      parameters: Tool.EmptyParams,
       success: Schema.Struct({ status: Schema.String }),
     }).annotate(Tool.Readonly, true);
     const agentCapabilities = Tool.make("orchestrator_capabilities", {
-      parameters: Schema.Struct({}),
+      parameters: Tool.EmptyParams,
       success: Schema.Unknown,
     }).annotate(Tool.Readonly, true);
     return Effect.gen(function* () {
@@ -1222,7 +1222,7 @@ it.effect(
       originDelivery,
     });
     const dispatcherGet = Tool.make("t3_dispatcher_get", {
-      parameters: Schema.Struct({}),
+      parameters: Tool.EmptyParams,
       success: Schema.Struct({ status: Schema.String }),
     }).annotate(Tool.Readonly, true);
     const threadLaunch = Tool.make("t3_thread_launch", {
@@ -1292,7 +1292,7 @@ it.effect(
       scheduledTaskGateScripts: false,
     });
     const dispatcherGet = Tool.make("t3_dispatcher_get", {
-      parameters: Schema.Struct({}),
+      parameters: Tool.EmptyParams,
       success: Schema.Struct({ status: Schema.String }),
     }).annotate(Tool.Readonly, true);
     const scheduleTask = Tool.make("schedule_task", {

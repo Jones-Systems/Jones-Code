@@ -64,7 +64,7 @@ vi.mock("electron", async () => {
   class Contents extends EventEmitter {
     session: object;
     url = "t3code://app/";
-    mainFrame = { url: this.url };
+    mainFrame = { url: this.url, isDestroyed: () => false, visibilityState: "visible" };
     throttled = false;
     send = vi.fn();
     constructor(session: object) {

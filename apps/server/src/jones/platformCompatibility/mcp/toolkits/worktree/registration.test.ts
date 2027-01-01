@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import { LaunchNotices } from "../../../../../mcp/LaunchNotices.ts";
 import * as ProjectCloneTracker from "../../../../../project/ProjectCloneTracker.ts";
 import * as PeerLinks from "../../../../../peer/PeerLinks.ts";
 import * as PeerLinkRequests from "../../../../../peer/PeerLinkRequests.ts";
@@ -123,6 +124,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
     Layer.mock(PeerForwarding.PeerForwarding)({}),
     Layer.mock(SecretRequests.SecretRequests)({}),
+    Layer.mock(LaunchNotices)({}),
     Layer.mock(RemoteDelegation.RemoteDelegation)({}),
     Layer.mock(RemoteAdmissionIntake.RemoteAdmissionIntake)({
       isLiveClaim: () => false,

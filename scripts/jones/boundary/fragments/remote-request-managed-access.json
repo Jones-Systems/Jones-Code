@@ -29,10 +29,6 @@
       "to": "apps/web/src/jones/remoteAdmission/ReviewClientsCoordinator.tsx"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/remoteAdmissionReview.ts"
-    },
-    {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/remoteAdmissionOrigin/registration.ts"
     },

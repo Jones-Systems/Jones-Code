@@ -84,6 +84,7 @@ async function setupTest(): Promise<AsyncDisposable> {
       "ResizeObserver",
       class {
         observe() {}
+        unobserve() {}
         disconnect() {}
       },
     );

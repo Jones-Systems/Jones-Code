@@ -5,7 +5,8 @@
     "apps/server/src/jones/usageLimitRecovery/Recovery.integration.test.ts",
     "apps/server/src/jones/usageLimitRecovery/Store.test.ts",
     "apps/server/src/jones/usageLimitRecovery/Store.ts",
-    "apps/server/src/jones/usageLimitRecovery/Transaction.ts"
+    "apps/server/src/jones/usageLimitRecovery/Transaction.ts",
+    "apps/server/src/jones/usageLimitRecovery/RecoveryExit.testkit.ts"
   ],
   "hookPaths": ["apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts"],
   "tombstones": [],
@@ -49,6 +50,10 @@
     {
       "from": "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts",
       "to": "apps/server/src/jones/orchestration/LimitResumeOutcome.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+      "to": "apps/server/src/jones/usageLimitRecovery/RecoveryExit.testkit.ts"
     }
   ]
 }
