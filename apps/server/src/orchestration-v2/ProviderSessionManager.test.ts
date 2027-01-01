@@ -128,6 +128,7 @@ import {
   readTransferSource,
 } from "../jones/providerRetirement/transferSource.ts";
 import { SELECTION_CHANGED } from "../jones/providerRetirement/accountTransferRetirement.ts";
+import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../jones/persistence/EventLogPruneBoundary.ts";
 import * as StartAdmission from "../jones/provider/StartAdmission.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Schema from "effect/Schema";
@@ -16895,6 +16896,22 @@ it.effect("a delayed switch names the agent its command saw, not the one there n
         yield* read({ detail: "Thread archived.", revokeMcpCredential: true }),
         "an archive ends whatever agent is there",
       );
+      // A pruning pass publishes its boundary, then deletes: the newest writer can go first.
+      yield* sql`INSERT INTO orchestration_v2_projection_metadata
+          (projection_name, schema_version, last_sequence, updated_at)
+        VALUES (${EVENT_LOG_PRUNED_THROUGH_PROJECTION}, 1, ${resultSequence}, ${DateTime.formatIso(fixture.now)})`;
+      assert.deepEqual(
+        yield* read({}, resultSequence + 1),
+        [fixtureBinding(fixture, "newer-generation")],
+        "a writer recorded after the pruned history is still the latest",
+      );
+      yield* sql`UPDATE orchestration_v2_projection_metadata SET last_sequence = ${resultSequence + 1}
+        WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}`;
+      yield* sql`DELETE FROM orchestration_events WHERE sequence = ${resultSequence + 1}`;
+      assert.isUndefined(
+        yield* read({}, resultSequence + 1),
+        "an older writer never stands in for a pruned one",
+      );
     }).pipe(
       Effect.provide(Layer.merge(layerTest({ state, idleTimeoutMs: 60_000 }), layerTestDatabase)),
     );
@@ -16926,6 +16943,41 @@ it.effect.each([true, false])(
             idleTimeoutMs: 60_000,
             capabilities: ExclusiveCapabilities,
             closedProcessesExited: Effect.succeed(processesExited),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["can still be proved", "can never be proved"] as const)(
+  "a held switch never reads a failed session close as an exit: it %s",
+  (proof) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const ended = yield* Deferred.make<void>();
+      const provable = proof === "can still be proved";
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("held-failed-close");
+        const binding = fixtureBinding(fixture);
+        const source = yield* captureExclusiveSource(fixture.manager, fixture.providerSessionId);
+        yield* Effect.exit(fixture.manager.close(fixture.providerSessionId));
+        assert.isFalse(yield* source!.isLive, "the session itself is gone");
+        assert.isFalse(yield* source!.exited(binding));
+        yield* TestClock.adjust("1 hour");
+        assert.isFalse(yield* source!.exited(binding), "elapsed time is not proof");
+        yield* Deferred.succeed(ended, undefined);
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* source!.exited(binding), provable);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            // As Claude reports it: true, and valid only once its session finalizer succeeded.
+            closedProcessesExited: Effect.succeed(true),
+            ...(provable ? { runtime: { awaitLateRetirement: Deferred.await(ended) } } : {}),
+            beforeOpen: () => Effect.addFinalizer(() => Effect.die("unconfirmed close")),
           }),
         ),
       );
