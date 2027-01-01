@@ -36,6 +36,10 @@ import type {
 } from "../../orchestration-v2/ProviderTurnStartService.ts";
 import type { ProviderSessionManagerV2Error } from "../../orchestration-v2/ProviderSessionManager.ts";
 import { CurrentRestartInterrupt } from "../provider/StartAdmission.ts";
+import {
+  HELD_SOURCE_STOP_DELAY,
+  type ExclusiveSource,
+} from "../providerRetirement/exclusiveSource.ts";
 import { findTransferRefusal } from "../providerRetirement/transferPreflight.ts";
 import { CurrentTransferSource } from "../providerRetirement/transferSource.ts";
 import { findSteerFailure } from "./LateSteer.ts";
@@ -186,6 +190,7 @@ export class RestartPreparation extends Context.Service<
       readonly captureRetirement?: (
         binding: ProviderRuntimeBinding,
       ) => Effect.Effect<CapturedRuntimeRetirement | null, ProviderSessionManagerV2Error>;
+      readonly captureSource?: Effect.Effect<ExclusiveSource | null>;
     }) => Effect.Effect<
       void,
       | RestartPreparationError
@@ -222,17 +227,16 @@ const make = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   const events = yield* EventStore.EventStoreV2;
   const scope = yield* Effect.scope;
-  const holds = new Map<
-    string,
-    {
-      target: OldTarget;
-      binding: ProviderRuntimeBinding | undefined;
-      capture: CapturedRuntimeStop | null;
-      retirement: CapturedRuntimeRetirement | null;
-      readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
-      stage: "interrupt" | "detach";
-    }
-  >();
+  interface Hold {
+    readonly target: OldTarget;
+    readonly binding: ProviderRuntimeBinding | undefined;
+    readonly capture: CapturedRuntimeStop | null;
+    readonly source: ExclusiveSource | null;
+    retirement: CapturedRuntimeRetirement | null;
+    readonly readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
+    readonly stage: "interrupt" | "detach";
+  }
+  const holds = new Map<string, Hold>();
   const releaseListeners = new Set<(threadId: ThreadId) => void>();
   const release = (id: string) => {
     const hold = holds.get(id);
@@ -270,6 +274,50 @@ const make = Effect.gen(function* () {
       Effect.forkIn(scope, { uninterruptible: false, startImmediately: true }),
     );
   };
+  // The proof can arrive after the detach gave up: a recorded stop, a late retirement, or the
+  // source's own session ending. Only a detach that began has a retirement, and then only its
+  // receipt counts.
+  const recheckDetached = Effect.fn("RestartPreparation.recheckDetached")(function* (
+    id: string,
+    hold: Hold,
+    binding: ProviderRuntimeBinding,
+  ) {
+    if (yield* sink.hasStoppedRuntime(binding).pipe(Effect.orElseSucceed(() => false)))
+      return release(id);
+    if (hold.retirement !== null) return;
+    const retirement = yield* hold.readRetirement;
+    if (hold.retirement !== null) return;
+    if (retirement !== null) {
+      hold.retirement = retirement;
+      yield* observeRetirement(id, retirement);
+    } else if (hold.source !== null && (yield* hold.source.exited(binding))) release(id);
+  });
+  /**
+   * A detach that failed before it began leaves the agent the user switched away from running.
+   * Repeat that exact detach once: closing an exclusive session ends its agent and yields the
+   * receipt the hold waits for. It touches no queued message, and a failure keeps the hold.
+   */
+  const stopHeldSource = Effect.fn("RestartPreparation.stopHeldSource")(function* (
+    id: string,
+    hold: Hold,
+    binding: ProviderRuntimeBinding,
+    source: ExclusiveSource,
+    detach: Effect.Effect<void, ProviderSessionManagerV2Error | RestartPreparationError>,
+  ) {
+    yield* Effect.sleep(HELD_SOURCE_STOP_DELAY);
+    if (holds.get(id) !== hold) return;
+    yield* recheckDetached(id, hold, binding);
+    if (holds.get(id) !== hold || hold.retirement !== null) return;
+    const { thread } = yield* projections.getThreadRecords(hold.target.threadId, []);
+    if (thread.archivedAt !== null || thread.deletedAt !== null) return;
+    if (!(yield* source.isLive)) return;
+    yield* detach.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("A held provider switch could not stop its previous agent", { cause }),
+      ),
+    );
+    yield* recheckDetached(id, hold, binding);
+  });
   const assertThreadOpen = Effect.fn("RestartPreparation.assertThreadOpen")(function* (
     threadId: ThreadId,
   ) {
@@ -290,16 +338,7 @@ const make = Effect.gen(function* () {
           continue;
         }
       } else if (hold.binding !== undefined) {
-        // The proof can arrive after the detach gave up: a recorded stop, or a late retirement.
-        if (yield* sink.hasStoppedRuntime(hold.binding).pipe(Effect.orElseSucceed(() => false)))
-          release(id);
-        else if (hold.retirement === null) {
-          const retirement = yield* hold.readRetirement;
-          if (retirement !== null && hold.retirement === null) {
-            hold.retirement = retirement;
-            yield* observeRetirement(id, retirement);
-          }
-        }
+        yield* recheckDetached(id, hold, hold.binding);
         if (!holds.has(id)) continue;
       }
       return yield* new RestartThreadHeld({ threadId, stage: hold.stage });
@@ -350,6 +389,7 @@ const make = Effect.gen(function* () {
       start,
       captureStop,
       captureRetirement,
+      captureSource,
     }: Parameters<RestartPreparation["Service"]["run"]>[0]) {
       const { request, threadId } = effect;
       const committed = yield* events
@@ -494,6 +534,10 @@ const make = Effect.gen(function* () {
                   : Effect.succeed(null),
               ),
             );
+      const source = captureSource === undefined ? null : yield* captureSource;
+      const detachSource = detach.pipe(
+        Effect.provideService(CurrentTransferSource, binding === undefined ? undefined : [binding]),
+      );
       let retirement: CapturedRuntimeRetirement | null = null;
       let stage: "interrupt" | "detach" | "admission" = "admission";
       const preparation = Effect.gen(function* () {
@@ -513,11 +557,7 @@ const make = Effect.gen(function* () {
         );
         stage = "detach";
         retirement = yield* readRetirement;
-        yield* detach.pipe(
-          Effect.provideService(
-            CurrentTransferSource,
-            binding === undefined ? undefined : [binding],
-          ),
+        yield* detachSource.pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               if (Cause.hasInterruptsOnly(cause) || findTransferRefusal(cause) !== undefined)
@@ -666,16 +706,23 @@ const make = Effect.gen(function* () {
               retirement = yield* readRetirement.pipe(
                 Effect.catchCause(() => Effect.succeed(null)),
               );
-            holds.set(effect.id, {
+            const hold: Hold = {
               target: { threadId, ...request },
               binding,
               capture,
+              source,
               retirement,
               readRetirement: readRetirement.pipe(Effect.catchCause(() => Effect.succeed(null))),
               stage,
-            });
+            };
+            holds.set(effect.id, hold);
             if (stage === "detach" && retirement !== null)
               yield* observeRetirement(effect.id, retirement);
+            else if (stage === "detach" && binding !== undefined && source !== null)
+              yield* stopHeldSource(effect.id, hold, binding, source, detachSource).pipe(
+                Effect.ignoreCause({ log: true }),
+                Effect.forkIn(scope, { uninterruptible: false }),
+              );
           }
           const reportedStage = findRestartPreparationFailure(result.cause)?.stage ?? stage;
           const terminalReason = sink.supersededTerminalTrace?.read({ threadId, ...request });

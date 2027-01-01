@@ -31,6 +31,7 @@ import * as Sqlite from "../../persistence/Sqlite.ts";
 import type * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as SupersededTerminalTrace from "./SupersededTerminalTrace.ts";
 import * as RestartPreparation from "./RestartPreparation.ts";
+import { CurrentTransferSource } from "../providerRetirement/transferSource.ts";
 import { ProviderTransferRefused } from "../providerRetirement/transferPreflight.ts";
 import { SteerOutcomeUnknown } from "./LateSteer.ts";
 import {
@@ -928,5 +929,120 @@ it.effect("a transfer refused before anything was detached leaves no hold", () =
       .pipe(Effect.exit);
     assert.isTrue(Exit.isFailure(result));
     yield* f.preparation.assertThreadOpen(f.target.threadId);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+/** Holds a switch whose detach failed before it began; later detaches publish a retirement. */
+const holdSwitch = Effect.fn(function* (
+  source: { readonly isLive: boolean; readonly exited?: () => boolean } | null,
+  repeated: "retires" | "fails" = "retires",
+) {
+  const f = yield* fixture();
+  const receipt = yield* Deferred.make<RuntimeRetirementReceipt>();
+  const sources: Array<ReadonlyArray<ProviderRuntimeBinding> | undefined> = [];
+  const retirement = { binding: f.binding, awaitRetired: Deferred.await(receipt) };
+  yield* f.preparation
+    .run({
+      effect: f.effect,
+      interrupt: f.completeOld,
+      detach: Effect.gen(function* () {
+        sources.push(yield* CurrentTransferSource);
+        if (sources.length === 1 || repeated === "fails")
+          return yield* failedDetach(f.target.threadId);
+      }),
+      captureRetirement: () =>
+        Effect.sync(() => (sources.length > 1 && repeated === "retires" ? retirement : null)),
+      captureSource: Effect.succeed(
+        source === null
+          ? null
+          : {
+              isLive: Effect.succeed(source.isLive),
+              exited: () => Effect.sync(() => source.exited?.() ?? false),
+            },
+      ),
+      start: Effect.die("the failed successor must not start"),
+    })
+    .pipe(Effect.exit);
+  const isOpen = Effect.exit(f.preparation.assertThreadOpen(f.target.threadId)).pipe(
+    Effect.map(Exit.isSuccess),
+  );
+  const exit = (binding: ProviderRuntimeBinding) =>
+    Deferred.succeed(receipt, { binding, evidence: "producer_exited" as const });
+  return { ...f, exit, sources, isOpen };
+});
+
+it.effect.each([false, true])(
+  "after two minutes a held switch stops its exact exclusive agent once (wrong receipt=%s)",
+  (wrongReceipt) =>
+    Effect.gen(function* () {
+      const held = yield* holdSwitch({ isLive: true });
+      const history = held.sink.latestSequence({ threadId: held.target.threadId });
+      const before = yield* history;
+      yield* TestClock.adjust(119_999);
+      assert.equal(held.sources.length, 1);
+      yield* TestClock.adjust(1);
+      assert.deepEqual(held.sources, [[held.binding], [held.binding]]);
+      assert.isFalse(yield* held.isOpen, "sending the stop is no proof");
+      yield* held.exit(
+        wrongReceipt ? { ...held.binding, runtimeGeneration: "successor" } : held.binding,
+      );
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* held.isOpen, !wrongReceipt);
+      yield* TestClock.adjust("10 minutes");
+      assert.equal(held.sources.length, 2, "stopped once");
+      assert.equal(yield* history, before, "no waiting message or run was changed");
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a held switch stays held when the two-minute stop fails", () =>
+  Effect.gen(function* () {
+    const held = yield* holdSwitch({ isLive: true }, "fails");
+    yield* TestClock.adjust("10 minutes");
+    assert.equal(held.sources.length, 2);
+    assert.isFalse(yield* held.isOpen);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each([
+  ["serves other threads", null],
+  ["was replaced on its session", { isLive: false }],
+] as const)("an agent whose process %s is never stopped for a held switch", ([, source]) =>
+  Effect.gen(function* () {
+    const held = yield* holdSwitch(source);
+    yield* TestClock.adjust("10 minutes");
+    assert.equal(held.sources.length, 1);
+    assert.isFalse(yield* held.isOpen);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("an archived thread's held switch leaves the stop to the archive", () =>
+  Effect.gen(function* () {
+    const held = yield* holdSwitch({ isLive: true });
+    const { thread } = yield* held.projections.getThreadRecords(held.target.threadId, []);
+    yield* held.sink.write({
+      events: [
+        {
+          id: EventId.make("fixture:archived"),
+          type: "thread.archived",
+          threadId: held.target.threadId,
+          occurredAt: held.now,
+          payload: { ...thread, archivedAt: held.now },
+        },
+      ],
+    });
+    yield* TestClock.adjust("10 minutes");
+    assert.equal(held.sources.length, 1);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a held switch opens once its agent's own session ended, without another stop", () =>
+  Effect.gen(function* () {
+    let ended = false;
+    const held = yield* holdSwitch({ isLive: true, exited: () => ended });
+    assert.isFalse(yield* held.isOpen);
+    ended = true;
+    yield* TestClock.adjust("2 minutes");
+    assert.equal(held.sources.length, 1);
+    assert.isTrue(yield* held.isOpen);
   }).pipe(Effect.provide(testLayer)),
 );
