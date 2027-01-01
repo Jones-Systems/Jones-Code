@@ -1,5 +1,5 @@
 import { makeCommit } from "./Transactions.ts";
-import { CommandId, MessageId, EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadRequestObservation } from "@t3tools/contracts/jones/threadResultDependency";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -36,6 +36,7 @@ import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 // This never replaces PeerMonitor's shared per-peer delay; it only bounds how fast this module
 // can loop when a failure carries no delay of its own.
 const retryDelayMs = (attempt: number) => Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6));
+const ARMED_PAGE_SIZE = 100;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 // The other computer refuses an expired link by its own clock, which may run ahead of this one.
 const LINK_EXPIRY_CLOCK_SKEW = Duration.minutes(5);
@@ -339,10 +340,46 @@ const make = Effect.gen(function* () {
           retrying.delete(key);
         }).pipe(Effect.forkIn(scope));
       });
+      // An unreadable gate leaves the hold armed, so the caller's retry can still release it.
+      const releaseArmed = Effect.fn("DependencyReactor.releaseArmed")(function* (
+        threadId: ThreadId,
+        hold: Parameters<typeof store.wakes.finishArming>[0],
+      ) {
+        const admission = Option.isSome(probe) ? yield* probe.value.check(threadId) : "closed";
+        if (admission === "unavailable")
+          return yield* new Probe.StartAdmissionUnavailable({ threadId });
+        yield* mutate(store.wakes.finishArming(hold, admission === "open"));
+      });
+      // The event that armed a hold is not delivered again after a restart or a resubscribe.
+      const releaseAllArmed = Effect.fn("DependencyReactor.releaseAllArmed")(function* () {
+        if (Option.isNone(probe)) return;
+        let after = 0;
+        while (true) {
+          const holds = yield* store.wakes.listArmed(after, ARMED_PAGE_SIZE);
+          for (const hold of holds) {
+            const threadId = ThreadId.make(hold.thread_id);
+            yield* untilReconciled(
+              `armed:${hold.dependency_id}:${hold.release_sequence}`,
+              "Armed dependency wake remains held; retrying",
+              releaseArmed(threadId, hold).pipe(Effect.andThen(reconcile([threadId]))),
+            );
+          }
+          if (holds.length < ARMED_PAGE_SIZE) return;
+          after = holds.at(-1)!.release_sequence;
+        }
+      });
       const reconcileAll = untilReconciled(
         "all",
         "Dependency recovery failed; retrying",
         reconcile(),
+      ).pipe(
+        Effect.andThen(
+          untilReconciled(
+            "armed",
+            "Armed dependency wake recovery failed; retrying",
+            releaseAllArmed(),
+          ),
+        ),
       );
       // Run a subscriber for the life of the startup scope. If it ends or fails, back off and
       // resubscribe, then reconcile everything once so changes made while it was down are seen.
@@ -401,10 +438,7 @@ const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 if (event.type === "provider-turn.updated") {
                   for (const hold of yield* store.wakes.armedBy(event.id)) {
-                    const open = Option.isSome(probe)
-                      ? yield* probe.value.open(event.threadId)
-                      : false;
-                    yield* mutate(store.wakes.finishArming(hold, open));
+                    yield* releaseArmed(event.threadId, hold);
                   }
                 }
                 yield* reconcile([event.threadId]);
