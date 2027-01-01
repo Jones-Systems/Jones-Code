@@ -749,10 +749,11 @@
       "id": "jones-thread-sidebar-focus",
       "tests": [
         "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
-        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx"
       ],
       "commands": [
-        "cd apps/web && vp test run --project browser src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx src/components/chat/ChatHeader.browser.test.tsx src/jones/remoteAgentLineage/MachineIdentity.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx src/components/chat/ChatHeader.browser.test.tsx src/jones/navigation/threadJumpPolicy.browser.test.tsx src/jones/remoteAgentLineage/MachineIdentity.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -2981,6 +2982,8 @@
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
+        "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
@@ -2989,6 +2992,7 @@
       ],
       "commands": [
         "vp test run apps/server/src/jones/orchestration/NestedTaskCancellation.integration.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/orchestration-v2/EffectWorker.test.ts apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts apps/server/src/orchestration-v2/ProviderContinuationService.test.ts apps/server/src/orchestration-v2/ProviderSessionManager.test.ts apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts packages/provider-pi/src/server/adapter.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
@@ -8680,6 +8684,21 @@
         "vp test run apps/server/src/jones/nativeCreation/NativeStartAdmission.test.ts apps/server/src/jones/codexFailover/CodexFailover.test.ts",
         "vp exec effect-tsgo vp lint apps/server/src/jones/nativeCreation/NativeStartAdmission.ts apps/server/src/jones/nativeCreation/NativeStartAdmission.test.ts apps/server/src/jones/codexFailover/CodexFailoverLineage.ts apps/server/src/jones/codexFailover/CodexFailover.test.ts apps/server/src/jones/testing/SqlReads.testkit.ts",
         "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-mobile-outbox-durability",
+      "tests": [
+        "apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+        "apps/mobile/src/state/use-composer-drafts.test.ts"
+      ],
+      "commands": [
+        "cd apps/mobile && vp test run --project unit src/jones/threadConfiguration/outboxDelivery.test.ts src/state/thread-outbox.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/mobile typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

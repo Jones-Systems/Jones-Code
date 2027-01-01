@@ -31,6 +31,7 @@ import {
   ScheduledDispatchRefusal,
 } from "../jones/updates/UpdateAdmissionFence.ts";
 import { makeFifoPermit, type FifoPermit } from "../jones/scheduledTasks/fifoPermit.ts";
+import { makeInterruptedRunRecheck } from "../jones/scheduledTasks/interruptedRunRecheck.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import {
   assertScheduledTarget,
@@ -2416,6 +2417,8 @@ export const layer = Layer.effect(
       run: runDueOccurrence,
     });
 
+    const interruptedRuns = makeInterruptedRunRecheck<ScheduledTaskRow>(sql);
+
     // Recover crash-left running rows that the due-task filter would otherwise skip forever.
     const recoverInterruptedRun = Effect.fn("ScheduledTaskService.recoverInterruptedRun")(
       function* (row: ScheduledTaskRow, now: DateTime.Zoned, message: string) {
@@ -2482,13 +2485,23 @@ export const layer = Layer.effect(
               Effect.map((rows) => rows.map((receipt) => receipt.command_id)),
               Effect.orElseSucceed(() => false as const),
             ));
+          // Jones: a failed read proves nothing, and a one-time task has no later occurrence to
+          // fall back on. Keep the row as it is and look again on the next scan.
+          if (
+            accepted === false &&
+            task.schedule.type === "once" &&
+            Option.isSome(retryAt) &&
+            Option.isSome(startedAt)
+          ) {
+            return yield* interruptedRuns.hold(row, message);
+          }
           const retry = Option.isSome(retryAt) && accepted !== false && accepted.length === 0;
           // A dispatched scheduled run keeps the cadence of its slot, as when it finishes. Jones
           // keys a timed occurrence by its due time (`:due:`), older runs by `:scheduled`.
           const keepCadence =
             accepted !== false &&
             accepted.some((id) => id.endsWith(":scheduled") || id.includes(":due:"));
-          yield* sql`
+          const settled = yield* sql`
             UPDATE scheduled_tasks
             SET last_run_status = 'failed',
                 last_run_error = ${message},
@@ -2502,7 +2515,12 @@ export const layer = Layer.effect(
                 ) THEN 0 ELSE 1 END
             WHERE task_id IS ${row.task_id} AND last_run_status = 'running'
               AND last_run_at IS ${row.last_run_at}
+              -- Jones: a pause or edit since the read decides the next run instead.
+              AND enabled = ${row.enabled} AND schedule_json = ${row.schedule_json}
+              AND next_run_at IS ${row.next_run_at}
+            RETURNING task_id
           `;
+          if (settled.length === 0) yield* interruptedRuns.hold(row, message);
           return;
         }
         yield* Effect.logWarning("Recovering undecodable schedule task row without rescheduling", {
@@ -2620,6 +2638,11 @@ export const layer = Layer.effect(
         const nowMs = yield* Clock.currentTimeMillis;
         const now = DateTime.setZone(DateTime.makeUnsafe(nowMs), DateTime.zoneMakeLocal());
         yield* reapStaleRuns(now);
+        // Jones: before the idle hint, which a settled run's next time must end.
+        const settled = yield* interruptedRuns.recheck((row, message) =>
+          recoverInterruptedRun(row, now, message),
+        );
+        if (settled) yield* notifyChanged;
         const zone = DateTime.zoneToString(now.zone);
         const clock = slotCorrections.observe(nowMs);
         const previousZone = yield* Ref.get(slotsZone);
