@@ -29,6 +29,9 @@ interface Connection {
   readonly stdout: Queue.Queue<Uint8Array, Cause.Done>;
   readonly stderr: Queue.Queue<Uint8Array, Cause.Done>;
   readonly ended: Deferred.Deferred<void>;
+  /** Jones: every session it ever owned, reported once the agent confirmed the end of them all. */
+  readonly sessions: Set<string>;
+  readonly sessionsClosed: Deferred.Deferred<ReadonlyArray<string>>;
   readonly onSession: (sessionId: string) => Effect.Effect<void>;
 }
 
@@ -153,6 +156,7 @@ const serve = Effect.fnUntraced(function* (
     );
 
   const own = (connection: Connection, sessionId: string) => {
+    connection.sessions.add(sessionId);
     owners.set(sessionId, { connection, released: Deferred.makeUnsafe<void>() });
   };
   const release = (connection: Connection, sessionId: string) => {
@@ -434,6 +438,11 @@ const serve = Effect.fnUntraced(function* (
           concurrency: "unbounded",
         }).pipe(
           Effect.map((results) => results.every(Boolean)),
+          Effect.tap((acknowledged) =>
+            acknowledged
+              ? Deferred.succeed(connection.sessionsClosed, [...connection.sessions])
+              : Effect.void,
+          ),
           Effect.raceFirst(exited),
           Effect.timeoutOption(SESSION_CLOSE_TIMEOUT),
         );
@@ -467,6 +476,8 @@ const serve = Effect.fnUntraced(function* (
         stdout: yield* Queue.unbounded<Uint8Array, Cause.Done>(),
         stderr: yield* Queue.unbounded<Uint8Array, Cause.Done>(),
         ended: yield* Deferred.make<void>(),
+        sessions: new Set(),
+        sessionsClosed: yield* Deferred.make<ReadonlyArray<string>>(),
         onSession,
       };
       if (closed) return undefined;
@@ -479,6 +490,7 @@ const serve = Effect.fnUntraced(function* (
       return {
         disconnect: disconnect(connection),
         processExitCode: agent.processExitCode ?? child.exitCode,
+        sessionsClosed: Deferred.await(connection.sessionsClosed),
         child: ChildProcessSpawner.makeHandle({
           ...child,
           stdin: Sink.forEach((chunk: Uint8Array) =>
@@ -579,6 +591,7 @@ export const makeSharedAcpProcesses = Effect.fn("SharedAcpProcess.make")(functio
           agent: {
             child: connection.child,
             processExitCode: connection.processExitCode,
+            sessionsClosed: connection.sessionsClosed,
             beginTeardown: () => {},
           },
         })),

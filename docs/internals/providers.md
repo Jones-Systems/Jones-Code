@@ -119,7 +119,15 @@ can rejoin the observer without repeating the retirement request.
 Claude and Antigravity run one conversation per session and have no such proof, so
 closing that session retires them once it also confirms that every agent process it
 started exited. This covers the agent process, not a tool it detached into its own
-session. An adapter that cannot confirm this must not claim it: a close that ignores
+session.
+
+Antigravity threads can share one `agy` process, which outlives any one of them. There an
+acknowledged `session/close` retires the thread: it ends the session's turn and the commands
+`agy` tracks. Nothing shows that it ends native subagents, so while any is at work the switch
+is refused before detaching and the thread stays on Antigravity. A refused or unanswered
+close still waits for the process to exit, and no shared process is stopped for one thread.
+
+An adapter that cannot confirm this must not claim it: a close that ignores
 a failed abort proves nothing. The manager refuses to transfer a thread away from
 such a source before interrupting or detaching it. The source keeps the thread, no
 other session opens for it, and a queued switch stays held until that session closes.

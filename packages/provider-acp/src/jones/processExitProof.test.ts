@@ -31,6 +31,29 @@ describe("process exit proof", () => {
     }),
   );
 
+  it.effect.each([
+    ["ended with no subagent at work", () => Effect.succeed([]), true],
+    ["ended while a subagent works", () => Effect.succeed(["child"]), false],
+    ["ended, but its subagents cannot be read", undefined, false],
+  ] as const)("counts a shared process's sessions as %s", ([, subagentsAtWork, proven]) =>
+    Effect.gen(function* () {
+      const exited = yield* Deferred.make<boolean>();
+      const closed = yield* Deferred.make<ReadonlyArray<string>>();
+      const proof = makeProcessExitProof(subagentsAtWork);
+      proof.track({
+        processExitConfirmed: Deferred.await(exited),
+        sessionsClosed: Deferred.await(closed),
+      });
+      const proved = yield* proof.allExited.pipe(Effect.forkChild({ startImmediately: true }));
+      assert.isUndefined(proved.pollUnsafe(), "an open session is no proof");
+      yield* Deferred.succeed(closed, ["session"]);
+      yield* Effect.yieldNow;
+      assert.equal(proved.pollUnsafe() !== undefined, proven);
+      yield* Deferred.succeed(exited, true);
+      assert.isTrue(yield* Fiber.join(proved), "the process exit always counts");
+    }),
+  );
+
   it.effect("waits for an earlier process that is still running", () =>
     Effect.gen(function* () {
       const proof = makeProcessExitProof();
