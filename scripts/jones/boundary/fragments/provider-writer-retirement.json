@@ -51,6 +51,10 @@
       "to": "apps/server/src/jones/providerRetirement/transferPreflight.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+      "to": "apps/server/src/jones/providerRetirement/transferPreflight.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/providerRetirement/transferPreflight.ts"
     },
