@@ -3,7 +3,10 @@
   "feature": "host-start-admission",
   "jonesOwnedPaths": [
     "apps/server/src/jones/hostAdmission/",
-    "apps/web/src/jones/settings/HostStartAdmissionSettings.tsx"
+    "apps/web/src/jones/settings/HostStartAdmissionSettings.tsx",
+    "apps/web/src/jones/hostAdmission/",
+    "apps/mobile/src/jones/hostAdmission/",
+    "packages/client-runtime/src/jones/runStartHold.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
@@ -47,6 +50,14 @@
     {
       "from": "apps/web/src/components/settings/SettingsPanels.tsx",
       "to": "apps/web/src/jones/settings/HostStartAdmissionSettings.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/useThreadLifecycle.tsx",
+      "to": "apps/web/src/jones/hostAdmission/useRunStartHoldNow.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/hostAdmission/useRunStartHoldLabel.ts"
     }
   ]
 }

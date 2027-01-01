@@ -244,6 +244,7 @@ it.each(explicitCases)(
         activeThreadShell: thread,
         limitRecoveryHoldsSnooze: false,
         activeLatestRun: thread.latestRun,
+        activeActivityRun: thread.latestRun,
         activeProjectCwd: null,
         serverConfig: null,
         runtimeMode: "full-access",
