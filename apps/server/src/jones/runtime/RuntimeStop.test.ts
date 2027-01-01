@@ -38,6 +38,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { layerReaderDatabase, traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as CommandReceipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -65,6 +66,35 @@ const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer, AuthSessi
 );
 const eventLayer = EventSink.layer.pipe(Layer.provideMerge(stores));
 const testLayer = RestartPreparation.layer.pipe(Layer.provideMerge(eventLayer));
+
+it.effect("routes standalone fence reads to SQLite readers and sees uncommitted fences", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const stops = StopStore.makeRuntimeStopMethods(sql);
+    const threadId = ThreadId.make("thread:fence");
+    const runId = RunId.make("run:fence");
+    const commandId = CommandId.make("command:fence");
+    const { queries, trace } = traceSqlRouting();
+    assert.isFalse(yield* stops.hasRunFence(threadId, runId).pipe(trace));
+    assert.deepEqual(yield* stops.readRunFences(threadId, [runId]).pipe(trace), []);
+    assert.isAtLeast(queries.length, 2);
+    assert.deepEqual([...new Set(queries.map((row) => row.connection))], ["reader"]);
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO orchestration_command_receipts
+          (command_id,aggregate_kind,aggregate_id,command_type,accepted_at,result_sequence,status,error)
+          VALUES (${commandId},'thread',${threadId},'provider-session.detach','2026-10-07T12:00:00Z',1,'accepted',NULL)`;
+        yield* sql`INSERT INTO jones_runtime_stop_intents VALUES (${commandId},${threadId},'{}')`;
+        yield* sql`INSERT INTO jones_runtime_stop_fences
+          VALUES (${commandId},${threadId},${runId},'provider-thread','generation')`;
+        assert.isTrue(yield* stops.hasRunFence(threadId, runId));
+        assert.deepEqual(yield* stops.readRunFences(threadId, [runId]), [
+          { run_id: runId, command_id: commandId },
+        ]);
+      }),
+    );
+  }).pipe(Effect.provide(layerReaderDatabase)),
+);
 
 const createStopPrincipal = Effect.fnUntraced(function* () {
   const sessions = yield* AuthSessions.AuthSessionRepository;

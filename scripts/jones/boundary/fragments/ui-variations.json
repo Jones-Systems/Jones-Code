@@ -2,6 +2,9 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "ui-variations",
   "jonesOwnedPaths": [
+    "apps/desktop/src/jones/uiVariations/bundle.ts",
+    "apps/desktop/src/jones/uiVariations/selection.ts",
+    "apps/desktop/src/jones/uiVariations/selection.test.ts",
     "apps/server/src/jones/uiVariations/UiVariationsService.ts",
     "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
     "apps/server/src/jones/uiVariations/staticOverride.ts",
@@ -20,12 +23,16 @@
     "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx",
     "docs/user/ui-variations.md"
   ],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/desktop/src/app/DesktopCustomFrontend.ts",
+    "apps/desktop/src/app/DesktopCustomFrontend.test.ts",
+    "apps/desktop/src/electron/ElectronProtocol.test.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/uiVariations.ts"
+      "from": "apps/desktop/src/app/DesktopCustomFrontend.ts",
+      "to": "apps/desktop/src/jones/uiVariations/selection.ts"
     },
     {
       "from": "packages/contracts/src/ipc.ts",

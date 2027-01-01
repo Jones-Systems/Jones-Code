@@ -1,11 +1,14 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   compareSidebarProfileMemberships,
-  compareSidebarProfiles,
+  mergeSidebarProfile,
+  sameSidebarProfileIcon,
   SIDEBAR_PROFILES_PUT_LIMIT,
+  withoutSidebarProfileIcon,
   type PutSidebarProfilesInput,
   type PutSidebarProfilesResult,
   type SidebarProfile,
+  type SidebarProfileIcon,
   type SidebarProfileMembership,
   type SidebarProfilesSnapshot,
 } from "@t3tools/contracts/jones/sidebarProfiles";
@@ -22,6 +25,7 @@ export interface SidebarProfilesConnection {
   readonly generation: string | number;
   readonly connected: boolean;
   readonly capable: boolean;
+  readonly supportsIcons?: boolean;
   readonly writable: boolean;
 }
 
@@ -40,6 +44,7 @@ export type SidebarProfilesFailureReason =
   | "offline"
   | "read_only"
   | "update_required"
+  | "icon_update_required"
   | "profile_not_found"
   | "thread_not_found"
   | "failed";
@@ -73,6 +78,7 @@ interface Change {
 const emptyState: SidebarProfilesState = {
   supported: false,
   canEdit: false,
+  canEditIcons: false,
   profiles: [],
   profileIdByWorkstreamId: new Map(),
   profileIdByThreadKey: new Map(),
@@ -113,15 +119,17 @@ export function createSidebarProfilesController(options: {
     if (!entry.connection.writable) return "read_only";
     return entry.confirmed ? null : "offline";
   };
+  const canWriteIcons = (entry: Entry) => entry.connection.supportsIcons && blocked(entry) === null;
 
   const merged = (scope: "display" | "confirmed") => {
     const profiles = new Map<string, SidebarProfile>();
     const workstreams = new Map<string, WorkstreamMembership>();
     const threads = new Map<string, ThreadMembership>();
+    const addProfile = (row: SidebarProfile) =>
+      profiles.set(row.id, mergeSidebarProfile(profiles.get(row.id), row));
     for (const { connection, confirmed, snapshot } of entries.values()) {
       if (!snapshot || (scope === "confirmed" && !confirmed)) continue;
-      for (const row of snapshot.profiles)
-        keepNewest(profiles, row.id, row, compareSidebarProfiles);
+      for (const row of snapshot.profiles) addProfile(row);
       for (const row of snapshot.memberships) {
         if (row.kind === "workstream")
           keepNewest(workstreams, row.id, row, compareSidebarProfileMemberships);
@@ -134,8 +142,7 @@ export function createSidebarProfilesController(options: {
     }
     if (scope === "display")
       for (const change of pending) {
-        for (const row of change.profiles ?? [])
-          keepNewest(profiles, row.id, row, compareSidebarProfiles);
+        for (const row of change.profiles ?? []) addProfile(row);
         for (const row of change.workstreams ?? [])
           keepNewest(workstreams, row.id, row, compareSidebarProfileMemberships);
         for (const { thread, row } of change.threads ?? [])
@@ -168,6 +175,7 @@ export function createSidebarProfilesController(options: {
     options.registry.set(state, {
       supported: values.some((entry) => entry.connection.capable || entry.snapshot !== undefined),
       canEdit: values.some((entry) => blocked(entry) === null),
+      canEditIcons: values.some(canWriteIcons),
       profiles,
       profileIdByWorkstreamId: liveMemberships(rows.workstreams),
       profileIdByThreadKey,
@@ -197,9 +205,10 @@ export function createSidebarProfilesController(options: {
         ),
       );
       const profiles = [...newest.profiles.values()]
+        .map((row) => (entry.connection.supportsIcons ? row : withoutSidebarProfileIcon(row)))
         .filter((row) => {
           const stored = known.get(row.id);
-          return !stored || compareSidebarProfiles(row, stored) > 0;
+          return mergeSidebarProfile(stored, row) !== stored;
         })
         .slice(0, SIDEBAR_PROFILES_PUT_LIMIT);
       const memberships = [...newest.workstreams.values()]
@@ -231,13 +240,21 @@ export function createSidebarProfilesController(options: {
   };
 
   const send = async (entry: Entry, input: PutSidebarProfilesInput) => {
-    const reply = await options.transport.put(entry.connection, input);
+    const reply = await options.transport.put(
+      entry.connection,
+      entry.connection.supportsIcons
+        ? input
+        : { ...input, profiles: input.profiles.map(withoutSidebarProfileIcon) },
+    );
     accept(entry, reply.snapshot);
     return reply;
   };
 
   /** Shows a change at once, saves it, then drops the local copy whether or not it was saved. */
-  const save = async (change: Change): Promise<SidebarProfilesResult<void>> => {
+  const save = async (
+    change: Change,
+    iconEdit?: SidebarProfile,
+  ): Promise<SidebarProfilesResult<void>> => {
     const shared = [...(change.profiles ?? []), ...(change.workstreams ?? [])].length > 0;
     const threads = new Map<EnvironmentId, ThreadMembership[]>();
     for (const { thread, row } of change.threads ?? []) {
@@ -250,9 +267,13 @@ export function createSidebarProfilesController(options: {
       if (reason) return { ok: false, reason };
     }
     const targets = [...entries.values()].filter(
-      (entry) => blocked(entry) === null && (shared || threads.has(entry.connection.environmentId)),
+      (entry) =>
+        blocked(entry) === null &&
+        (shared || threads.has(entry.connection.environmentId)) &&
+        (!iconEdit || canWriteIcons(entry)),
     );
     if (targets.length === 0) {
+      if (iconEdit) return { ok: false, reason: "icon_update_required" };
       const reasons = [...entries.values()].map(blocked);
       return {
         ok: false,
@@ -270,6 +291,16 @@ export function createSidebarProfilesController(options: {
             profiles: change.profiles ?? [],
             memberships: [...(change.workstreams ?? []), ...own],
           });
+          if (
+            iconEdit &&
+            !reply.snapshot.profiles.some(
+              (row) =>
+                row.id === iconEdit.id &&
+                row.deletedAt === null &&
+                sameSidebarProfileIcon(row.icon, iconEdit.icon),
+            )
+          )
+            return "failed";
           return own.length > 0 && reply.missingThreadIds.length > 0 ? "thread_not_found" : null;
         } catch {
           return "failed";
@@ -296,18 +327,44 @@ export function createSidebarProfilesController(options: {
   const edit = async (
     patches: ReadonlyMap<
       string,
-      Partial<Pick<SidebarProfile, "name" | "color" | "orderKey" | "deletedAt">>
+      Partial<Pick<SidebarProfile, "name" | "color" | "icon" | "orderKey" | "deletedAt">>
     >,
   ) => {
     const rows = merged("display").profiles;
     const profiles: SidebarProfile[] = [];
+    let iconEdit: SidebarProfile | undefined;
     for (const [id, patch] of patches) {
       const base = rows.get(id);
       if (!base || base.deletedAt !== null)
         return { ok: false, reason: "profile_not_found" } as const;
-      profiles.push({ ...base, ...patch, ...stamp(base.rev) });
+      const next = mergeSidebarProfile(base, {
+        ...withoutSidebarProfileIcon(base),
+        ...patch,
+        ...stamp(base.rev),
+      });
+      profiles.push(next);
+      if (patch.icon !== undefined) iconEdit = next;
     }
-    return save({ profiles });
+    return save({ profiles }, iconEdit);
+  };
+  const reorder = async (
+    id: string,
+    destination: (from: number) => number,
+  ): Promise<SidebarProfilesResult<void>> => {
+    const profiles = liveProfiles(merged("display").profiles);
+    const from = profiles.findIndex((profile) => profile.id === id);
+    const to = destination(from);
+    if (from < 0) return { ok: false, reason: "profile_not_found" };
+    if (!Number.isInteger(to) || to === from || to < 0 || to >= profiles.length)
+      return { ok: true, value: undefined };
+    const orderedIds = profiles.map((profile) => profile.id);
+    orderedIds.splice(to, 0, ...orderedIds.splice(from, 1));
+    const plan = planPinnedReorder({
+      orderedIds,
+      keysById: new Map(profiles.map((profile) => [profile.id, profile.orderKey])),
+      movedId: id,
+    });
+    return edit(new Map(plan.map((row) => [row.id, { orderKey: row.orderKey }])));
   };
   const isLive = (profileId: string | null) =>
     profileId === null || merged("display").profiles.get(profileId)?.deletedAt === null;
@@ -319,6 +376,7 @@ export function createSidebarProfilesController(options: {
     create: async (input: {
       readonly name: string;
       readonly color: string | null;
+      readonly icon?: SidebarProfileIcon | null;
     }): Promise<SidebarProfilesResult<SidebarProfile>> => {
       const last = liveProfiles(merged("display").profiles).at(-1)?.orderKey ?? null;
       const orderKey = pinOrderKeyBetween(last, null);
@@ -328,36 +386,35 @@ export function createSidebarProfilesController(options: {
         id: options.randomUUID(),
         name: input.name.trim(),
         color: input.color,
+        ...(input.icon === undefined ? {} : { icon: input.icon }),
         orderKey,
         createdAt: version.updatedAt,
         deletedAt: null,
         ...version,
       };
-      const saved = await save({ profiles: [profile] });
+      const saved = await save(
+        { profiles: [profile] },
+        input.icon === undefined ? undefined : profile,
+      );
       return saved.ok ? { ok: true, value: profile } : saved;
     },
-    update: (id: string, patch: { readonly name?: string; readonly color?: string | null }) =>
+    update: (
+      id: string,
+      patch: {
+        readonly name?: string;
+        readonly color?: string | null;
+        readonly icon?: SidebarProfileIcon | null;
+      },
+    ) =>
       edit(
         new Map([
           [id, { ...patch, ...(patch.name === undefined ? {} : { name: patch.name.trim() }) }],
         ]),
       ),
     remove: (id: string) => edit(new Map([[id, { deletedAt: now() }]])),
-    move: async (id: string, offset: -1 | 1): Promise<SidebarProfilesResult<void>> => {
-      const profiles = liveProfiles(merged("display").profiles);
-      const from = profiles.findIndex((profile) => profile.id === id);
-      const to = from + offset;
-      if (from < 0) return { ok: false, reason: "profile_not_found" };
-      if (to < 0 || to >= profiles.length) return { ok: true, value: undefined };
-      const orderedIds = profiles.map((profile) => profile.id);
-      orderedIds.splice(to, 0, ...orderedIds.splice(from, 1));
-      const plan = planPinnedReorder({
-        orderedIds,
-        keysById: new Map(profiles.map((profile) => [profile.id, profile.orderKey])),
-        movedId: id,
-      });
-      return edit(new Map(plan.map((row) => [row.id, { orderKey: row.orderKey }])));
-    },
+    move: (id: string, offset: -1 | 1) => reorder(id, (from) => from + offset),
+    /** Zero-based position among saved profiles. All is a client-only choice. */
+    moveTo: (id: string, index: number) => reorder(id, () => index),
     assignWorkstreams: async (
       ids: readonly string[],
       profileId: string | null,
@@ -423,6 +480,7 @@ export function createSidebarProfilesController(options: {
           old.connection.generation === connection.generation &&
           old.connection.connected === connection.connected &&
           old.connection.capable === connection.capable &&
+          old.connection.supportsIcons === connection.supportsIcons &&
           old.connection.writable === connection.writable
         )
           continue;

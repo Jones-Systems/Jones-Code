@@ -23,7 +23,7 @@ vi.mock("react-native", () => {
     <div data-style={JSON.stringify(style)}>{children}</div>
   );
   return {
-    Platform: { OS: "ios" },
+    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM ?? "ios" },
     Pressable: (props: HandlerProps & { children?: ReactNode; style?: unknown }) => {
       harness.pressable = props;
       const label = (props as { accessibilityLabel?: string }).accessibilityLabel;
@@ -256,6 +256,16 @@ it("does not open the preview when a touch on the inline image pinches or pans i
     act(async () => harness.pressable.onPress?.({ nativeEvent: { identifier: 1 } }));
   try {
     await act(async () => root.render(markdownImage("hero", onPressPreview)));
+    // Android uses a plain Pressable. Only iOS installs inline gestures that consume taps.
+    if (process.env.T3_MOBILE_TEST_PLATFORM === "android") {
+      expect(harness.gestures).toEqual({});
+      await touch(1);
+      await release();
+      expect(onPressPreview).toHaveBeenCalledOnce();
+      await act(async () => harness.pressable.onPress?.({ nativeEvent: {} }));
+      expect(onPressPreview).toHaveBeenCalledTimes(2);
+      return;
+    }
     await touch(1);
     await touch(2);
     await release();
@@ -289,6 +299,15 @@ it("zooms the inline image around the pinch and keeps it until the source or fra
   };
   try {
     await act(async () => root.render(markdownImage("a")));
+    if (process.env.T3_MOBILE_TEST_PLATFORM === "android") {
+      await layout(345, 202);
+      await act(async () => root.render(markdownImage("b")));
+      await layout(300, 175);
+      expect(harness.gestures).toEqual({});
+      expect(harness.contentStyle().transform).toBeUndefined();
+      expect(harness.pressable.onPress).toBeTypeOf("function");
+      return;
+    }
     // The frame center is (172.5, 101); the pinch is off center.
     await layout(345, 202);
     await pinch("onStart", 300, 150, 1);

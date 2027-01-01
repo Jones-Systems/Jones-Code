@@ -619,12 +619,16 @@ describe("MuseAdapter", () => {
         reports.map((report) => [report.authLabel, report.windows[0]?.usedPercent]),
         [[undefined, 100]],
       );
-      assert.isTrue(
+      // The orchestrator creates the one visible usage-limit row from this terminal failure.
+      assert.strictEqual(terminal.failure?.message, QUOTA_MESSAGE);
+      assert.isTrue("failureItemOrdinal" in terminal && terminal.failureItemOrdinal > 0);
+      assert.lengthOf(
+        harness.allEvents.filter((event) => event.type === "turn.terminal"),
+        1,
+      );
+      assert.isFalse(
         harness.allEvents.some(
-          (event) =>
-            event.type === "turn_item.updated" &&
-            event.turnItem.type === "error" &&
-            event.turnItem.title === "Usage limit reached",
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "error",
         ),
       );
 

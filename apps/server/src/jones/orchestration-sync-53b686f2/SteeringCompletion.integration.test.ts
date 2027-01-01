@@ -64,7 +64,7 @@ import * as UnattendedStartAdmission from "../provider/UnattendedStartAdmission.
 import * as StartRefusals from "../startRefusal/Store.ts";
 import * as PreparedStartCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import type { ProviderEventBuilder } from "../../../testkit/story/ProviderEvents.ts";
-import { Provider, Story, Thread } from "../../../testkit/story/Story.ts";
+import { Provider, Story, type StoryProviderConfig, Thread } from "../../../testkit/story/Story.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -2739,4 +2739,71 @@ it.effect(
         );
       }).pipe(Effect.scoped, Effect.provide(testLayer));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Stop holds a promoted skill through an account switch without interrupting its new generation",
+  () => {
+    const thread = Thread.ref("stop-skill-switch");
+    const calls: Array<{
+      readonly generation: string | undefined;
+      readonly target: string | undefined;
+      readonly operation: string;
+    }> = [];
+    const account: StoryProviderConfig = {
+      driver: "codex",
+      continuationKey: "codex:home:/shared",
+      needsOwnTurn: ({ text }) => Effect.succeed(text.includes("$review")),
+      observeTurnCall: (generation, call) => {
+        calls.push({
+          generation,
+          target: call.providerThread.runtimeIdentity?.runtimeGeneration,
+          operation: "message" in call ? call.message.text : "interrupt",
+        });
+      },
+    };
+    const story = Story.make({
+      name: "stop-skill-switch",
+      defaultModel: modelSelection,
+      providers: { codex: account, codex_alt: account },
+    });
+    const { codex, codex_alt: replacement } = story.providers;
+    const alternate = { ...modelSelection, instanceId: ProviderInstanceId.make("codex_alt") };
+    let first: string | undefined;
+    return story(
+      Story.runningTurn(thread, "original"),
+      Story.projection(thread, (p) => {
+        first = p.providerThreads[0]?.runtimeIdentity?.runtimeGeneration;
+        assert.isString(first);
+      }),
+      Story.when(Thread.queue(thread, "$review changes", { modelSelection: alternate })),
+      Story.when(Thread.promoteQueued(thread, 0, { restartForSkill: "current" })),
+      Story.call(codex.interruptTurn, { threadId: thread }),
+      Story.when(Thread.stop(thread)),
+      Story.emit(Provider.turnInterrupted(thread)),
+      Story.runs(thread, ["interrupted", "queued:held"]),
+      // Resume before the skill interrupt returns. Both it and Stop must target the old writer.
+      Story.when(Thread.resumeQueue(thread)),
+      Story.succeed(codex.interruptTurn),
+      Story.call(codex.interruptTurn, { threadId: thread }),
+      Story.succeed(codex.interruptTurn),
+      Story.call(codex.unloadThread, { threadId: thread }),
+      Story.succeed(codex.unloadThread),
+      Story.turnStarts(thread, "$review changes", { provider: replacement }),
+      Story.projection(thread, (p) => {
+        const next = p.providerThreads.find((pt) => pt.id === p.thread.activeProviderThreadId)
+          ?.runtimeIdentity?.runtimeGeneration;
+        assert.isString(next);
+        assert.notEqual(next, first);
+        assert.deepEqual(calls, [
+          { generation: first, target: first, operation: "original" },
+          { generation: first, target: first, operation: "interrupt" },
+          { generation: first, target: first, operation: "interrupt" },
+          { generation: next, target: next, operation: "$review changes" },
+        ]);
+      }),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.runs(thread, ["interrupted", "completed"]),
+    );
+  },
 );

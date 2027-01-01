@@ -19,6 +19,16 @@ import { publicProxy } from "./publicProxy.ts";
 export class HtmlRenderBrowserError extends Schema.TaggedError<HtmlRenderBrowserError>()(
   "HtmlRenderBrowserError",
   {
+    stage: Schema.Literals([
+      "temp_directory",
+      "proxy_start",
+      "browser_spawn",
+      "browser_disconnect",
+      "cdp",
+      "navigation",
+      "screenshot",
+      "timeout",
+    ]),
     reason: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     output: Schema.optional(Schema.String),
@@ -38,6 +48,17 @@ export class HtmlRenderBrowserError extends Schema.TaggedError<HtmlRenderBrowser
 }
 
 type BrowserFailure = HtmlRenderBrowserError;
+
+const commandStage = (method: string) => {
+  switch (method) {
+    case "Page.navigate":
+      return "navigation";
+    case "Page.captureScreenshot":
+      return "screenshot";
+    default:
+      return "cdp";
+  }
+};
 
 export interface ConsoleMessage {
   readonly level: "log" | "info" | "warning" | "error";
@@ -258,7 +279,12 @@ const launchBrowser = Effect.fnUntraced(function* (
   const platform = yield* HostProcess.Platform;
   const proxy = yield* publicProxy.pipe(
     Effect.mapError(
-      (cause) => new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
+      (cause) =>
+        new HtmlRenderBrowserError({
+          stage: "proxy_start",
+          reason: "the preview proxy could not start",
+          cause,
+        }),
     ),
     capturePhase(progress, "preview proxy startup"),
   );
@@ -302,13 +328,21 @@ const launchBrowser = Effect.fnUntraced(function* (
     .pipe(
       Effect.mapError(
         (cause) =>
-          new HtmlRenderBrowserError({ reason: "the browser could not be started", cause }),
+          new HtmlRenderBrowserError({
+            stage: "browser_spawn",
+            reason: "the browser could not be started",
+            cause,
+          }),
       ),
       // Node throws some spawn errors synchronously, such as `spawn UNKNOWN`
       // when policy blocks the executable; `mapError` cannot catch those.
       Effect.catchDefect((cause) =>
         Effect.fail(
-          new HtmlRenderBrowserError({ reason: "the browser could not be started", cause }),
+          new HtmlRenderBrowserError({
+            stage: "browser_spawn",
+            reason: "the browser could not be started",
+            cause,
+          }),
         ),
       ),
       capturePhase(progress, "Chrome startup"),
@@ -367,6 +401,7 @@ const launchBrowser = Effect.fnUntraced(function* (
         ? Deferred.fail(
             waiter.reply,
             new HtmlRenderBrowserError({
+              stage: commandStage(waiter.method),
               reason: `${waiter.method} failed`,
               cause: message.error.message,
             }),
@@ -378,6 +413,7 @@ const launchBrowser = Effect.fnUntraced(function* (
     if (sessionId === undefined || !page || !message?.method) return yield* Effect.void;
     if (message.method === "Inspector.targetCrashed") {
       const error = new HtmlRenderBrowserError({
+        stage: "browser_disconnect",
         reason: "the preview page crashed",
         output: stderrTail,
       });
@@ -454,6 +490,7 @@ const launchBrowser = Effect.fnUntraced(function* (
       Effect.timeoutOption("1 second"),
     );
     const error = new HtmlRenderBrowserError({
+      stage: "browser_disconnect",
       reason: "the browser exited unexpectedly",
       output: stderrTail,
       ...Option.getOrElse(exit, () => ({})),
@@ -523,6 +560,7 @@ const launchBrowser = Effect.fnUntraced(function* (
         error._tag === "HtmlRenderBrowserError"
           ? error
           : new HtmlRenderBrowserError({
+              stage: commandStage(method),
               reason: `${method} returned an unexpected result`,
               cause: error,
             }),
@@ -613,7 +651,10 @@ const launchBrowser = Effect.fnUntraced(function* (
         sessionId,
       );
       if (navigation.errorText) {
-        return yield* new HtmlRenderBrowserError({ reason: "the page could not be opened" });
+        return yield* new HtmlRenderBrowserError({
+          stage: "navigation",
+          reason: "the page could not be opened",
+        });
       }
       yield* Deferred.await(committed).pipe(
         capturePhase(progress, "Page.frameNavigated (preview document)"),
@@ -726,7 +767,11 @@ const scratchDirectory = Effect.gen(function* () {
   ).pipe(
     Effect.mapError(
       (cause) =>
-        new HtmlRenderBrowserError({ reason: "a temporary directory could not be created", cause }),
+        new HtmlRenderBrowserError({
+          stage: "temp_directory",
+          reason: "a temporary directory could not be created",
+          cause,
+        }),
     ),
   );
 });
@@ -772,6 +817,7 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
         orElse: () =>
           Effect.fail(
             new HtmlRenderBrowserError({
+              stage: "timeout",
               reason: `capture timed out after ${CAPTURE_TIMEOUT} during ${progress.pending}. Last completed phase was ${progress.lastCompleted}`,
             }),
           ),

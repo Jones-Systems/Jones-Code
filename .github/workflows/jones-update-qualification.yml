@@ -57,6 +57,7 @@ on:
       - packages/contracts/src/jones/installPlan*
       - packages/contracts/src/jones/fleetUpdates/**
       - packages/shared/src/jones/jonesActions*
+      - packages/shared/src/jones/downloadProgressText.ts
       - packages/shared/src/jones/installPlan*
       - packages/shared/src/jones/installDoctorStages*
       - packages/shared/src/jones/privateJournal*
@@ -299,6 +300,7 @@ jobs:
             'packages/contracts/src/jones/installPlan*'
             'packages/contracts/src/jones/fleetUpdates/**'
             'packages/shared/src/jones/jonesActions*'
+            'packages/shared/src/jones/downloadProgressText.ts'
             'packages/shared/src/jones/installPlan*'
             'packages/shared/src/jones/installDoctorStages*'
             'packages/shared/src/jones/privateJournal*'
@@ -526,6 +528,7 @@ jobs:
               'packages/contracts/src/jones/installPlan*'
               packages/contracts/src/jones/fleetUpdates/
               'packages/shared/src/jones/buildTime*'
+              packages/shared/src/jones/downloadProgressText.ts
               'scripts/jones/updates/install-preview-*'
             )
             changed_paths=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- "${preview_paths[@]}")

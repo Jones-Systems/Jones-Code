@@ -1,4 +1,6 @@
 import { routeLaptopDownload, routeLaptopInstall } from "../installStatus/entrypoints";
+import { jonesDownloadProgressText } from "@t3tools/client-runtime/jones/updates";
+import { msg, type M } from "gt-react";
 import { jonesBuildLabel, jonesBuildLabels } from "./buildVersion";
 import { outcomeBuildRefs } from "./buildPairs";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -28,6 +30,15 @@ export function desktopUpdateVersionLabel(state: DesktopUpdateState, version: st
   return label.text === version
     ? version
     : `${label.text} (${version}; ${label.detail}${ref.sourceSha ? `; source ${ref.sourceSha}` : ""})`;
+}
+
+export function getJonesDesktopDownloadMessage(
+  state: DesktopUpdateState,
+  resolve: M,
+): string | undefined {
+  if (state.jones?.phase === "verifying") return resolve(msg("Verifying and staging the download"));
+  const progress = jonesDownloadProgressText(state.jones, resolve);
+  return progress === undefined ? undefined : resolve(msg`Downloading update · ${{ progress }}`);
 }
 
 export function getJonesDesktopUpdateBlockedMessage(

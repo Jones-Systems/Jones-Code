@@ -152,7 +152,13 @@ function SharedProbe({ ids: groupIds }: { ids: readonly string[] }) {
 
 function Selection({ state, threads, activeThreadKey }: Input) {
   const global = useThreadStatusSelection(threads, "done", "current", now, activeThreadKey);
-  const selected = usePersonalStatusSelection(threads, state, global.threads, now, activeThreadKey);
+  const { threads: selected } = usePersonalStatusSelection(
+    threads,
+    state,
+    global.threads,
+    now,
+    activeThreadKey,
+  );
   return (
     <>
       {state.workstreams.map(({ id }) => (
@@ -407,7 +413,7 @@ describe("shared Workstreams status choice", () => {
       threads: readonly SidebarThreadSummary[];
     }) {
       const global = useThreadStatusSelection(threads, "done", "current", now);
-      const selected = usePersonalStatusSelection(threads, state, global.threads, now);
+      const { threads: selected } = usePersonalStatusSelection(threads, state, global.threads, now);
       return (
         <output data-same={String(Object.is(selected, global.threads))}>{selected.length}</output>
       );

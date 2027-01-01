@@ -661,15 +661,21 @@ it("sends one Missed Me request from the keyboard and says what became of it", a
     if (result instanceof Error) bridge.control.mockRejectedValueOnce(result);
     else bridge.control.mockResolvedValueOnce(result);
     await act(async () => pill.focus());
-    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
     const missed = page.getByRole("menuitem", { name: "Missed Me", exact: true });
-    await expect.element(missed).toBeVisible();
-    await userEvent.keyboard("{ArrowDown}");
+    {
+      // On the first reopen, press ArrowDown before the browser paints the next frame.
+      using frames = index === 1 ? fakeTimers() : null;
+      await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+      await expect.element(missed).toBeVisible();
+      await userEvent.keyboard("{ArrowDown}");
+      if (frames) await act(() => vi.advanceTimersToNextFrame());
+    }
     await expect.element(missed).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     // The newest toast comes first.
     await expect.poll(() => toastTexts().slice(0, 2)).toEqual([title, description]);
     await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+    await expect.element(page.elementLocator(pill)).toHaveFocus();
     expect(bridge.control).toHaveBeenCalledTimes(index + 1);
     expect(bridge.control).toHaveBeenLastCalledWith({ action: "report_missed" });
   }

@@ -3,6 +3,7 @@ import {
   createPreviewStreamClient,
   previewStreamControlLabel,
   previewStreamModifiers,
+  previewStreamShortcutEditsInput,
   type PreviewStreamClient,
   type PreviewStreamControl,
   type PreviewStreamDownload,
@@ -33,6 +34,7 @@ import {
 } from "react";
 import { type M, getMessages, msg, T, useGT, useMessages } from "gt-react";
 
+import { showPrivateReleaseNotice } from "~/jones/previewPrivacy/showPrivateReleaseNotice";
 import { createBrowserNavigation } from "~/jones/browserSession/navigation";
 import type { StreamState } from "~/jones/browserSession/sessionState";
 import { AgentCursorMark } from "~/components/preview/AgentBrowserCursor";
@@ -47,6 +49,8 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
+import { observePixelRatio, readPixelRatio } from "~/lib/pixelRatio";
+import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 
 export interface ServerBrowserHandle {
   readonly takeControl: () => boolean;
@@ -330,11 +334,15 @@ export function ServerBrowserSurface(props: {
   );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
   const [framesStalled, setFramesStalled] = useState(false);
-  const showingDocumentOrAuth =
+  const privateBlocked = privateSignIn && control?.canOperate === false;
+  const waitingForControl = privateSignIn && control?.controller === "unclaimed";
+  const framesNotExpected =
+    privateBlocked ||
+    waitingForControl ||
     pdfUrl !== null ||
     control?.dialog?.type === "auth" ||
     control?.dialog?.authChallengeId !== undefined;
-  const syncNoFrameTimer = useEffectEvent((paused: boolean, presenting = showingDocumentOrAuth) => {
+  const syncNoFrameTimer = useEffectEvent((paused: boolean, presenting = framesNotExpected) => {
     if (noFrameTimerRef.current !== null) clearTimeout(noFrameTimerRef.current);
     noFrameTimerRef.current = null;
     if (paused || !connectedRef.current || hasFreshFrameRef.current) return;
@@ -356,7 +364,15 @@ export function ServerBrowserSurface(props: {
     onViewport?.(viewport),
   );
   const controlBarResized = useEffectEvent((height: number) => onControlBarHeight?.(height));
-  const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => onControl?.(next));
+  const releaseWarning = useRef<string | undefined>(undefined);
+  const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => {
+    if (next?.privateReleaseNotice || next?.privateReleaseFailed) {
+      showPrivateReleaseNotice(next.privateReleaseNotice ?? "failed", resolve, () => {
+        releaseWarning.current = next.releaseWarningId;
+      });
+    }
+    onControl?.(next);
+  });
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
   // A ref, not state: a new cap goes to the open stream, since reconnecting drops control.
   // Bumping the generation reconnects with it when the stream cannot take it in place.
@@ -537,7 +553,10 @@ export function ServerBrowserSurface(props: {
     if (type === "endPrivateSignIn" && controlRef.current?.phase === undefined) return false;
     flushInput();
     releaseHeldInput();
-    return send({ type });
+    return send({
+      type,
+      ...(releaseWarning.current ? { releaseWarningId: releaseWarning.current } : {}),
+    });
   };
 
   const reconnect = () => {
@@ -579,7 +598,8 @@ export function ServerBrowserSurface(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the canvas container's size, sends resizes to the stream and updates the frame cap
   useEffect(() => {
     const element = canvasRef.current?.parentElement;
-    if (!element) return;
+    const view = element?.ownerDocument.defaultView;
+    if (!element || !view) return;
     if (followSize && sizeRef.current && controlRef.current?.controller === "you") {
       clientRef.current?.send({ type: "resize", ...sizeRef.current });
     }
@@ -589,7 +609,7 @@ export function ServerBrowserSurface(props: {
       capTimer = null;
       const size = sizeRef.current;
       if (!size) return;
-      const ratio = window.devicePixelRatio || 1;
+      const ratio = readPixelRatio(view);
       const width = Math.max(1, Math.round(size.width * ratio));
       const height = Math.max(1, Math.round(size.height * ratio));
       const current = capRef.current;
@@ -626,8 +646,13 @@ export function ServerBrowserSurface(props: {
       if (timer !== null) return;
       timer = setTimeout(measure, sizeRef.current === null ? 0 : RESIZE_THROTTLE_MS);
     });
+    const stopObservingRatio = observePixelRatio(view, () => {
+      if (capTimer !== null) clearTimeout(capTimer);
+      updateCap();
+    });
     return () => {
       stopObserving();
+      stopObservingRatio();
       if (timer !== null) clearTimeout(timer);
       if (capTimer !== null) clearTimeout(capTimer);
     };
@@ -825,10 +850,10 @@ export function ServerBrowserSurface(props: {
     clientRef.current?.setPaused(documentHidden);
   }, [clearInput, documentHidden, releaseHeldInput]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pause the watchdog during a document or auth prompt without replacing the active socket
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pause the watchdog when frames are intentionally withheld without replacing the active socket
   useEffect(() => {
-    syncNoFrameTimer(documentHidden, showingDocumentOrAuth);
-  }, [documentHidden, showingDocumentOrAuth]);
+    syncNoFrameTimer(documentHidden, framesNotExpected);
+  }, [documentHidden, framesNotExpected]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a non-passive wheel listener on the canvas so it can stop the panel scrolling
   useEffect(() => {
@@ -1139,11 +1164,15 @@ export function ServerBrowserSurface(props: {
       !shortcut &&
       (text !== undefined || event.key === "Backspace" || event.key === "Delete");
     // The key copies or cuts in the page, so stop the browser's own copy or cut repeating it.
-    if (
+    const copiesOrCuts =
       event.ctrlKey !== event.metaKey &&
       !event.altKey &&
       !event.shiftKey &&
-      ["c", "x"].includes(event.key.toLowerCase())
+      ["c", "x"].includes(event.key.toLowerCase());
+    // The app skips its own shortcuts for a cancelled key, so leave a bound one alone.
+    if (
+      copiesOrCuts ||
+      (previewStreamShortcutEditsInput(event) && !hasCommandForKeyDown(event.nativeEvent))
     ) {
       event.preventDefault();
     }
@@ -1171,6 +1200,7 @@ export function ServerBrowserSurface(props: {
     <div
       className={cn("relative flex flex-col overflow-hidden", className)}
       data-server-browser-surface={tabId}
+      data-private-sign-in={privateSignIn ? "" : undefined}
       onMouseUp={handleMouseUp}
     >
       {!onStreamState ? (
@@ -1182,7 +1212,9 @@ export function ServerBrowserSurface(props: {
           )}
         >
           <span role="status" className="text-xs text-muted-foreground">
-            {previewStreamControlLabel(control, resolve)}
+            {privateBlocked
+              ? gt`Private sign-in is active in another viewer.`
+              : previewStreamControlLabel(control, resolve)}
           </span>
           {/* Jones: ending private sign-in has its own button, which also releases control. */}
           {control?.canOperate && !(privateSignIn && control.controller === "you") ? (
@@ -1202,7 +1234,7 @@ export function ServerBrowserSurface(props: {
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1">
-        {pdfUrl ? (
+        {pdfUrl && !privateBlocked ? (
           <embed
             src={pdfUrl}
             type="application/pdf"
@@ -1212,7 +1244,11 @@ export function ServerBrowserSurface(props: {
         ) : null}
         <canvas
           ref={canvasRef}
-          className={cn("block size-full touch-none object-contain", !fresh && "opacity-50")}
+          className={cn(
+            "block size-full touch-none object-contain",
+            !fresh && "opacity-50",
+            privateBlocked && "invisible",
+          )}
           onPointerDown={handlePointer}
           onPointerMove={handlePointer}
           onPointerUp={handlePointer}
@@ -1294,7 +1330,7 @@ export function ServerBrowserSurface(props: {
             </MenuPopup>
           </Menu>
         ) : null}
-        {!onStreamState && visible && framesStalled && !showingDocumentOrAuth ? (
+        {!onStreamState && visible && framesStalled && !framesNotExpected ? (
           <div className="absolute inset-0 flex items-center justify-center bg-background p-4 text-center">
             <p role="alert" className="max-w-sm text-sm text-muted-foreground">
               <T>
@@ -1392,6 +1428,7 @@ export function ServerBrowserSurface(props: {
                     onClick={() =>
                       send({
                         type: "dialog",
+                        dialogId: control.dialog?.dialogId,
                         accept: false,
                         authChallengeId: control.dialog?.authChallengeId,
                       })
@@ -1404,6 +1441,7 @@ export function ServerBrowserSurface(props: {
                     onClick={() =>
                       send({
                         type: "dialog",
+                        dialogId: control.dialog?.dialogId,
                         accept: true,
                         ...(control.dialog?.type === "prompt" ? { promptText } : {}),
                         ...(control.dialog?.type === "auth"

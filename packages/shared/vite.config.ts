@@ -1,3 +1,4 @@
+import packageConfig from "../../vite.package.config.ts";
 import * as NodeOS from "node:os";
 import { defineConfig } from "vite-plus";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
@@ -26,6 +27,7 @@ const isolatedTests = [
 ];
 
 export default defineConfig({
+  resolve: packageConfig.resolve!,
   run: { tasks: { "tsrs:typecheck": typecheckTask(packageJson.scripts["typecheck:native"]) } },
   test: {
     allowOnly: !process.env.CI,

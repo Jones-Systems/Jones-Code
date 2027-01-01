@@ -164,6 +164,7 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
     ];
     const sources = [
       ...entries.filter((entry) => entry !== "src/main.ts"),
+      "src/app/DesktopHome.ts",
       "src/app/DesktopUserDataOverride.ts",
       "src/jones/updates/jonesNativeStartup.ts",
       "src/jones/updates/jonesNativeHelperSource.ts",

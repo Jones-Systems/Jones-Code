@@ -13,6 +13,7 @@ export const THREAD_CHECKLIST_MAX_TITLE_LENGTH = 160;
 export const THREAD_CHECKLIST_MAX_ITEM_TEXT_LENGTH = 500;
 export const THREAD_CHECKLIST_MAX_SECTION_LENGTH = 120;
 export const THREAD_CHECKLIST_MAX_NOTE_LENGTH = 1000;
+export const THREAD_CHECKLIST_MAX_DETAILS_LENGTH = 4000;
 export const THREAD_CHECKLIST_MAX_ITEMS = 200;
 /** Named checklists one thread may hold at once. */
 export const THREAD_CHECKLIST_MAX_CHECKLISTS = 20;
@@ -24,7 +25,13 @@ export const THREAD_CHECKLIST_DEFAULT_ID = "default";
 const THREAD_CHECKLIST_MAX_ITEM_ID_LENGTH = 128;
 const THREAD_CHECKLIST_MAX_CHECKLIST_ID_LENGTH = 128;
 
-export const ThreadChecklistItemStatus = Schema.Literals(["open", "done", "waiting", "blocked"]);
+export const ThreadChecklistItemStatus = Schema.Literals([
+  "open",
+  "needs_you",
+  "waiting",
+  "blocked",
+  "done",
+]);
 export type ThreadChecklistItemStatus = typeof ThreadChecklistItemStatus.Type;
 
 export const ThreadChecklistItemId = TrimmedNonEmptyString.check(
@@ -49,6 +56,10 @@ export const ThreadChecklistSection = TrimmedNonEmptyString.check(
   Schema.isMaxLength(THREAD_CHECKLIST_MAX_SECTION_LENGTH),
 );
 
+export const ThreadChecklistDetails = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(THREAD_CHECKLIST_MAX_DETAILS_LENGTH),
+);
+
 export const ThreadChecklistNote = TrimmedNonEmptyString.check(
   Schema.isMaxLength(THREAD_CHECKLIST_MAX_NOTE_LENGTH),
 );
@@ -70,6 +81,7 @@ export const ThreadChecklistItem = Schema.Struct({
   status: ThreadChecklistItemStatus,
   section: Schema.NullOr(ThreadChecklistSection),
   note: Schema.NullOr(ThreadChecklistNote),
+  details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
   position: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -97,6 +109,7 @@ export const ThreadChecklistSummary = Schema.Struct({
   total: NonNegativeInt,
   done: NonNegativeInt,
   open: NonNegativeInt,
+  needsYou: NonNegativeInt.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
   waiting: NonNegativeInt,
   blocked: NonNegativeInt,
 });
@@ -106,10 +119,11 @@ export function summarizeThreadChecklist(
   checklist: Pick<ThreadChecklist, "items"> | null | undefined,
 ): ThreadChecklistSummary {
   if (!checklist || checklist.items.length === 0) {
-    return { total: 0, done: 0, open: 0, waiting: 0, blocked: 0 };
+    return { total: 0, done: 0, open: 0, needsYou: 0, waiting: 0, blocked: 0 };
   }
   let done = 0;
   let open = 0;
+  let needsYou = 0;
   let waiting = 0;
   let blocked = 0;
   for (const item of checklist.items) {
@@ -120,6 +134,9 @@ export function summarizeThreadChecklist(
       case "open":
         open += 1;
         break;
+      case "needs_you":
+        needsYou += 1;
+        break;
       case "waiting":
         waiting += 1;
         break;
@@ -128,19 +145,20 @@ export function summarizeThreadChecklist(
         break;
     }
   }
-  return { total: checklist.items.length, done, open, waiting, blocked };
+  return { total: checklist.items.length, done, open, needsYou, waiting, blocked };
 }
 
 /** Combined progress over every checklist on a thread. */
 export function summarizeThreadChecklists(
   checklists: ReadonlyArray<Pick<ThreadChecklist, "items">>,
 ): ThreadChecklistSummary {
-  const total = { total: 0, done: 0, open: 0, waiting: 0, blocked: 0 };
+  const total = { total: 0, done: 0, open: 0, needsYou: 0, waiting: 0, blocked: 0 };
   for (const checklist of checklists) {
     const summary = summarizeThreadChecklist(checklist);
     total.total += summary.total;
     total.done += summary.done;
     total.open += summary.open;
+    total.needsYou += summary.needsYou;
     total.waiting += summary.waiting;
     total.blocked += summary.blocked;
   }
@@ -169,7 +187,13 @@ export const ThreadChecklistEvent = Schema.Struct({
 });
 export type ThreadChecklistEvent = typeof ThreadChecklistEvent.Type;
 
+// Old clients reject unknown statuses even on successful write replies.
+const checklistResponseOptions = {
+  acceptsEnhancedChecklist: Schema.optionalKey(Schema.Boolean),
+};
+
 export const ThreadChecklistGetInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
 });
 export type ThreadChecklistGetInput = typeof ThreadChecklistGetInput.Type;
@@ -187,6 +211,7 @@ export const ThreadChecklistItemDraft = Schema.Struct({
   status: Schema.optionalKey(ThreadChecklistItemStatus),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 export type ThreadChecklistItemDraft = typeof ThreadChecklistItemDraft.Type;
 
@@ -197,6 +222,7 @@ export const ThreadChecklistToolItemDraft = Schema.Struct({
   checked: Schema.optionalKey(Schema.Boolean),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 export type ThreadChecklistToolItemDraft = typeof ThreadChecklistToolItemDraft.Type;
 
@@ -231,6 +257,7 @@ export const ThreadChecklistToolResult = Schema.Struct({
 export type ThreadChecklistToolResult = typeof ThreadChecklistToolResult.Type;
 
 export const ThreadChecklistUpsertInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
   checklistId: Schema.optionalKey(ThreadChecklistId),
   title: Schema.optionalKey(ThreadChecklistTitle),
@@ -242,6 +269,7 @@ export const ThreadChecklistUpsertInput = Schema.Struct({
 export type ThreadChecklistUpsertInput = typeof ThreadChecklistUpsertInput.Type;
 
 export const ThreadChecklistAddItemInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
   checklistId: Schema.optionalKey(ThreadChecklistId),
   title: Schema.optionalKey(ThreadChecklistTitle),
@@ -250,11 +278,13 @@ export const ThreadChecklistAddItemInput = Schema.Struct({
   status: Schema.optionalKey(ThreadChecklistItemStatus),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
   position: Schema.optionalKey(NonNegativeInt),
 });
 export type ThreadChecklistAddItemInput = typeof ThreadChecklistAddItemInput.Type;
 
 export const ThreadChecklistUpdateItemInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
   checklistId: Schema.optionalKey(ThreadChecklistId),
   itemId: ThreadChecklistItemId,
@@ -262,10 +292,12 @@ export const ThreadChecklistUpdateItemInput = Schema.Struct({
   status: Schema.optionalKey(ThreadChecklistItemStatus),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 export type ThreadChecklistUpdateItemInput = typeof ThreadChecklistUpdateItemInput.Type;
 
 export const ThreadChecklistRemoveItemInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
   checklistId: Schema.optionalKey(ThreadChecklistId),
   itemId: ThreadChecklistItemId,
@@ -279,6 +311,7 @@ export const ThreadChecklistReorderEntry = Schema.Struct({
 export type ThreadChecklistReorderEntry = typeof ThreadChecklistReorderEntry.Type;
 
 export const ThreadChecklistReorderItemsInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
   checklistId: Schema.optionalKey(ThreadChecklistId),
   order: Schema.Array(ThreadChecklistReorderEntry).check(
@@ -288,6 +321,7 @@ export const ThreadChecklistReorderItemsInput = Schema.Struct({
 export type ThreadChecklistReorderItemsInput = typeof ThreadChecklistReorderItemsInput.Type;
 
 export const ThreadChecklistSetTitleInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
   checklistId: Schema.optionalKey(ThreadChecklistId),
   title: ThreadChecklistTitle,
@@ -308,6 +342,7 @@ export const ThreadChecklistClearResult = Schema.Struct({
 export type ThreadChecklistClearResult = typeof ThreadChecklistClearResult.Type;
 
 export const ThreadChecklistCreateInput = Schema.Struct({
+  ...checklistResponseOptions,
   threadId: ThreadId,
   /** Omit to have the server assign an ID. */
   checklistId: Schema.optionalKey(ThreadChecklistId),

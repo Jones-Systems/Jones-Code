@@ -46,7 +46,7 @@ const dependencies = Layer.mergeAll(
         defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
       } as never),
   }),
-  Layer.mock(Providers.ProviderRegistry)({}),
+  Layer.mock(Providers.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   Layer.mock(ProviderAdapters.ProviderAdapterRegistryV2)({}),
   Layer.mock(Threads.ThreadManagementService)({}),
   Layer.mock(Launch.ThreadLaunchService)({}),

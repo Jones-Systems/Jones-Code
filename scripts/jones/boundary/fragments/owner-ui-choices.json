@@ -5,6 +5,8 @@
     "apps/web/src/jones/providerIcon/AccountInitialsBadge.tsx",
     "apps/web/src/jones/navigation/navigationEntries.ts",
     "apps/web/src/jones/navigation/navigationEntries.test.ts",
+    "apps/web/src/jones/navigation/SidebarButtonsEditor.tsx",
+    "apps/web/src/jones/navigation/useSidebarButtons.ts",
     "apps/web/src/jones/workstreams/sendAndAdvance.ts",
     "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
     "apps/desktop/src/jones/sshRunner.test.ts"
@@ -32,12 +34,36 @@
       "to": "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.ts"
     },
     {
-      "from": "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
+      "from": "apps/web/src/hooks/useHiddenNavigationEntries.ts",
       "to": "apps/web/src/jones/navigation/navigationEntries.ts"
     },
     {
-      "from": "apps/web/src/hooks/useHiddenNavigationEntries.ts",
-      "to": "apps/web/src/jones/navigation/navigationEntries.ts"
+      "from": "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
+      "to": "apps/web/src/jones/navigation/SidebarButtonsEditor.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
+      "to": "apps/web/src/jones/navigation/useSidebarButtons.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/navigation/useSidebarButtons.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/sidebarButtons.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SidebarNavigationSettings.browser.test.tsx",
+      "to": "packages/contracts/src/jones/sidebarButtons.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SidebarNavigationSettings.browser.test.tsx",
+      "to": "apps/web/src/jones/navigation/JonesSidebarUtilityMenu.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/SidebarNavigationSettings.browser.test.tsx",
+      "to": "apps/web/src/jones/navigation/SidebarButtonsEditor.tsx"
     }
   ]
 }

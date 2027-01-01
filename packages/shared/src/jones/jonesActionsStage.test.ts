@@ -7,6 +7,8 @@ import {
   createJonesStageAttempt,
   findJonesCompletedStage,
   publishJonesCompletedStage,
+  inspectJonesStageIndex,
+  retireMissingJonesStageIndex,
   requireJonesStageDirectory,
 } from "./jonesActionsStage.ts";
 
@@ -16,7 +18,10 @@ const receipt = "receipt.json";
 async function withRoot(run: (root: string) => Promise<void>): Promise<void> {
   const allocated = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-stage-test-"));
   try {
-    await run(await NodeFSP.realpath(allocated));
+    // The completion lock sits beside the store, so the store needs a parent of its own.
+    const root = NodePath.join(await NodeFSP.realpath(allocated), "store");
+    await NodeFSP.mkdir(root, { mode: 0o700 });
+    await run(root);
   } finally {
     await NodeFSP.rm(allocated, { recursive: true, force: true });
     await expect(NodeFSP.lstat(allocated)).rejects.toMatchObject({ code: "ENOENT" });
@@ -88,4 +93,70 @@ it("refuses traversal and symlinked attempt roots", () =>
     await expect(
       requireJonesStageDirectory(root, handle, NodePath.join(alias, handle)),
     ).rejects.toThrow();
+  }));
+
+it.each(["parent", "incomplete", "link", "outside", "noncanonical", "bad handle", "index link"])(
+  "does not mistake a damaged index or attempt for absence (%s)",
+  (damage) =>
+    withRoot(async (root) => {
+      const attempt = await createJonesStageAttempt(root, handle);
+      await NodeFSP.writeFile(NodePath.join(attempt.directory, receipt), "complete");
+      await publishJonesCompletedStage(root, handle, attempt.directory, receipt);
+      const index = NodePath.join(root, "completed", `${handle}.json`);
+      const attempts = NodePath.dirname(attempt.attemptRoot);
+      await NodeFSP.rm(attempt.attemptRoot, { recursive: true });
+      if (damage === "parent") await NodeFSP.rmdir(attempts);
+      else if (damage === "incomplete") await NodeFSP.mkdir(attempt.attemptRoot);
+      else if (damage === "link")
+        await NodeFSP.symlink(NodePath.join(root, "gone"), attempt.attemptRoot);
+      else if (damage === "index link") {
+        await NodeFSP.rename(index, index + ".original");
+        await NodeFSP.symlink(index + ".original", index);
+      } else {
+        const directory =
+          damage === "outside"
+            ? NodePath.join(NodePath.dirname(root), "attempts", "stage-other", handle)
+            : damage === "noncanonical"
+              ? attempt.attemptRoot + "/../stage-other/" + handle
+              : attempt.directory;
+        await NodeFSP.writeFile(
+          index,
+          JSON.stringify({
+            schema: 1,
+            handle: damage === "bad handle" ? "b".repeat(64) : handle,
+            directory,
+          }),
+        );
+      }
+      const before = await NodeFSP.readFile(index);
+      await expect(findJonesCompletedStage(root, handle, receipt)).rejects.toThrow();
+      await expect(createJonesStageAttempt(root, handle)).rejects.toThrow();
+      expect(await NodeFSP.readFile(index)).toEqual(before);
+    }),
+);
+
+it("never unlinks a live winner when stale cleanup resumes late", () =>
+  withRoot(async (root) => {
+    const publish = async () => {
+      const attempt = await createJonesStageAttempt(root, handle);
+      await NodeFSP.writeFile(NodePath.join(attempt.directory, receipt), "complete");
+      await publishJonesCompletedStage(root, handle, attempt.directory, receipt);
+      return attempt;
+    };
+    const first = await publish();
+    await NodeFSP.rm(first.attemptRoot, { recursive: true });
+    const stale = await inspectJonesStageIndex(root, handle);
+    if (!stale?.missing) throw new Error("Expected a stale completion.");
+    const winner = await publish();
+    await expect(
+      retireMissingJonesStageIndex(root, handle, {
+        dev: stale.info.dev,
+        ino: stale.info.ino,
+        raw: stale.raw,
+      }),
+    ).rejects.toThrow("changed");
+    expect(await findJonesCompletedStage(root, handle, receipt)).toBe(winner.directory);
+    // Versions before stale-index retirement reject any other name in these directories.
+    expect(await NodeFSP.readdir(NodePath.join(root, "completed"))).toEqual([`${handle}.json`]);
+    expect((await NodeFSP.readdir(root)).toSorted()).toEqual(["attempts", "completed"]);
   }));

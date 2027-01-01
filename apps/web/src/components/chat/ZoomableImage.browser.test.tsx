@@ -112,6 +112,7 @@ describe("image zoom interactions", () => {
               this.callback(entries.map((entry) => ({ ...entry, target })));
             };
           }
+          unobserve() {}
           disconnect() {}
         },
       );

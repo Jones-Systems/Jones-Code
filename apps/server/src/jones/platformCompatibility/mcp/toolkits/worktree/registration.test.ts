@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import { LaunchNotices } from "../../../../../mcp/LaunchNotices.ts";
 import * as ProjectCloneTracker from "../../../../../project/ProjectCloneTracker.ts";
 import * as PeerLinks from "../../../../../peer/PeerLinks.ts";
 import * as PeerLinkRequests from "../../../../../peer/PeerLinkRequests.ts";
@@ -79,6 +80,7 @@ import * as PeerForwarding from "../../../../../peer/PeerForwarding.ts";
 import * as Workflows from "../../../../../workflows/Workflows.ts";
 import * as Sqlite from "../../../../../persistence/Sqlite.ts";
 
+import * as SidebarProfiles from "../../../../sidebarProfiles/service.ts";
 import * as PersonalWorkstreams from "../../../../workstreams/personal/service.ts";
 import * as AgentWorkstreams from "../../../../workstreams/personal/agentService.ts";
 
@@ -122,6 +124,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
     Layer.mock(PeerForwarding.PeerForwarding)({}),
     Layer.mock(SecretRequests.SecretRequests)({}),
+    Layer.mock(LaunchNotices)({}),
     Layer.mock(RemoteDelegation.RemoteDelegation)({}),
     Layer.mock(RemoteAdmissionIntake.RemoteAdmissionIntake)({
       isLiveClaim: () => false,
@@ -153,6 +156,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
     Layer.mock(ThreadSearch.ThreadSearch)({}),
     Layer.mock(AgentWorkstreams.AgentWorkstreams)({}),
+    Layer.mock(SidebarProfiles.SidebarProfiles)({}),
     Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
     // Listing tools never starts an MCP sign-in.
     Layer.mock(McpSignIn.McpSignIn)({}),
@@ -251,6 +255,10 @@ it.effect("production mcp layer lists worktree tools over http", () =>
       expect(toolNames).toContain("delegate_task");
       expect(toolNames).toEqual(
         expect.arrayContaining([
+          "t3_profiles_list",
+          "t3_profile_create",
+          "t3_profile_update",
+          "t3_profile_members_set",
           "t3_workstreams_list",
           "t3_workstream_create",
           "t3_workstream_update",

@@ -57,52 +57,9 @@
   height: 2px;
 }
 
-/* Pack by the actual rail width (which may be narrower than the window).
-   Account glyphs retain their 36×26 bounds and 28px button height. */
-.layout[data-short="true"] [data-chat-composer-shortcut-content] {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px;
-}
-
-.layout[data-short="true"] [data-chat-composer-shortcut-content] > div,
-.layout[data-short="true"] [data-composer-shortcut-group] {
-  width: 100%;
-}
-
+/* Compact the spacing while keeping the account buttons' full hit areas. */
 .layout[data-short="true"] [data-composer-shortcut-group="accounts"] {
-  width: max-content;
-  grid-template-columns: repeat(3, 36px);
   gap: 0;
-}
-
-.layout[data-short="true"] [data-composer-shortcut-group="effort"] {
-  gap: 0;
-}
-
-/* Put model names above their options so a narrow pane keeps the full button
-   width even when the window uses desktop breakpoints. */
-.layout[data-short="true"] [data-composer-shortcut-group="effort"] > [role="group"] {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  row-gap: 0;
-}
-
-.layout[data-short="true"] [data-composer-shortcut-group="effort"] > [role="group"] > span {
-  grid-column: 1 / -1;
-  line-height: 1rem;
-}
-
-.layout[data-short="true"]
-  [data-composer-shortcut-group="effort"]
-  > button:last-child:nth-child(3n + 1) {
-  grid-column: 1 / -1;
-}
-
-.layout[data-short="true"] [data-composer-shortcut-group="effort"] button {
-  min-height: 1.5rem;
-  padding-inline: 0.25rem;
-  font-size: 0.75rem;
-  line-height: 0.875rem;
 }
 
 .layout[data-short="true"] [data-chat-composer-body] {
@@ -113,8 +70,7 @@
   padding-bottom: 0;
 }
 
-/* Keep the existing editor's internal overflow for growing drafts. Its budget
-   subtracts the measured rail, not a guessed number of account/effort rows. */
+/* Subtract the measured account shortcut height so long drafts scroll inside the editor. */
 .layout[data-short="true"] .prompt {
   min-height: calc(2lh + 8px);
   max-height: max(

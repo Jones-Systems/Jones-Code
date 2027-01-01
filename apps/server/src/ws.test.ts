@@ -110,6 +110,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as Headers from "effect/http/Headers";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -348,6 +349,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
       DirectEndpoints.DirectEndpoints.of({
         resolve: () => discoveries.endpoints,
         resolveAvailable: () => discoveries.available,
+        subscribeChanges: Effect.succeed(Stream.empty),
       }),
     ),
     overrideService(ProviderRegistry.ProviderRegistry, {
@@ -657,6 +659,7 @@ const makeLayerConfigSources = () => {
   );
   const platform = Layer.mergeAll(
     FeatureFlags.layer,
+    ServerSelfUpdate.layerRefusedUpdates,
     McpProviderSessions.layer,
     EventLoopMonitor.layer,
     Keybindings.layer,
@@ -708,6 +711,7 @@ const makeLayerConfigSources = () => {
     Layer.succeed(
       DirectEndpoints.DirectEndpoints,
       DirectEndpoints.DirectEndpoints.of({
+        subscribeChanges: Effect.succeed(Stream.empty),
         resolveAvailable: () => Effect.succeed([]),
         resolve: () => Effect.succeed([]),
       }),
@@ -744,7 +748,7 @@ const layerServerConfigRpcServices = (id: string, analytics = makeTestAnalytics(
           label: id,
           platform: { os: "linux", arch: "x64" },
           serverVersion: "1.0.0",
-          capabilities: { repositoryIdentity: false },
+          capabilities: { repositoryIdentity: false, serverUpdateStaging: true },
         }),
       }),
     ),
@@ -2150,6 +2154,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(GuestShareService.GuestShareService)({}),
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),
   Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
+  ServerSelfUpdate.layerRefusedUpdates,
   Layer.mock(ServerSelfUpdate.ServerSelfUpdate)({}),
   Layer.mock(NpmRelease.NpmRelease)({}),
   Layer.mock(SessionStore.SessionStore)({
@@ -2483,9 +2488,8 @@ it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           }),
       );
       client.stdin.write("\n");
-      assert.equal(yield* Queue.take(pongs), "plain");
-      const compressed = yield* Queue.take(pongs).pipe(Effect.timeoutOption("2 seconds"));
-      assert.equal(Option.getOrUndefined(compressed), "permessage-deflate");
+      const blocked = yield* takePongs.pipe(Effect.timeoutOption("2 seconds"));
+      assert.deepEqual(Option.getOrUndefined(blocked), ["permessage-deflate", "plain"]);
     }).pipe(Effect.scoped),
 );
 
@@ -2576,6 +2580,7 @@ it.effect.each([
         Layer.succeed(
           DirectEndpoints.DirectEndpoints,
           DirectEndpoints.DirectEndpoints.of({
+            subscribeChanges: Effect.succeed(Stream.empty),
             resolveAvailable: () =>
               Effect.suspend(() => {
                 resolveAvailableCalls += 1;
@@ -2813,6 +2818,7 @@ it.effect(
         Layer.succeed(
           DirectEndpoints.DirectEndpoints,
           DirectEndpoints.DirectEndpoints.of({
+            subscribeChanges: Effect.succeed(Stream.empty),
             resolveAvailable: () => Effect.succeed(bound),
             resolve: () => Deferred.await(finishDirect).pipe(Effect.as(endpoints)),
           }),
@@ -2903,6 +2909,15 @@ it.effect(
       assert.equal(recovered.config.scratchWorkspaceRoot, "/t3/scratch");
       assert.deepEqual(recovered.config.observability.telemetry, off);
       assert.isFalse(recovered.config.observability.relayTracingAllowed);
+      yield* acknowledge;
+
+      const refusedUpdates = [{ targetVersion: "1.1.0", reason: "old launcher" }];
+      yield* SubscriptionRef.set(yield* ServerSelfUpdate.RefusedUpdates, refusedUpdates);
+      assert.deepEqual(yield* Queue.take(responses), {
+        version: 1,
+        type: "discoveryUpdated",
+        payload: { refusedUpdates },
+      });
       yield* acknowledge;
 
       yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
@@ -3957,6 +3972,7 @@ it.effect.each([true, false, undefined] as const)(
           resolveSettledTargets: () => Effect.succeed([]),
         }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({
+          subscribeChanges: Effect.succeed(Stream.empty),
           resolve: () => Effect.succeed([]),
           resolveAvailable: () => Effect.succeed([]),
         }),
@@ -6188,9 +6204,10 @@ it.effect("resends a file manager reveal kind that missed the snapshot", () =>
         resolveFileManagerRevealKind: () => Effect.succeed("file-explorer"),
       },
       { resolveTargets: () => Effect.succeed([]) },
-      { resolve: () => Effect.succeed([]) },
+      Stream.make([]),
       Effect.succeed("Test environment"),
       Effect.succeedNone,
+      Stream.empty,
     ).pipe(Stream.runCollect);
 
     const [late] = Array.from(events);
@@ -6684,6 +6701,7 @@ it.effect(
           resolveSettledTargets: () => Effect.succeed([]),
         }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({
+          subscribeChanges: Effect.succeed(Stream.empty),
           resolve: () => Effect.succeed([]),
           resolveAvailable: () => Effect.succeed([]),
         }),

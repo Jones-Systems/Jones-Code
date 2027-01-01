@@ -110,6 +110,27 @@ const fixture = (
   );
 };
 
+it.effect("reports a legacy peer rejecting a long origin on a linked call", () =>
+  Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const error = yield* client
+      .call({
+        ...input,
+        origin: {
+          schemaVersion: "t3.linked-message-origin/v1",
+          environmentId: "source",
+          thread: { threadId: "t".repeat(300) },
+        },
+      })
+      .pipe(Effect.flip);
+    expect(error.message).toContain("Update both environments");
+  }).pipe(
+    Effect.provide(
+      fixture(() => Response.json({ error: "invalid_linked_message_origin" }, { status: 400 })),
+    ),
+  ),
+);
+
 const requestContext: LinkedRequestContext = {
   schemaVersion: "t3.linked-request-context/v1",
   sentAt: "2026-10-26T12:34:56.789Z",

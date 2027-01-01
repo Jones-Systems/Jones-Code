@@ -6,10 +6,13 @@ import { resolveStorage } from "../../lib/storage";
 import {
   closePopoutSlot,
   EMPTY_POPOUT_SLOTS,
+  openProfileInSlot,
   openThreadInSlot,
   openWorkstreamInSlot,
   sanitizePopoutSlots,
+  selectProfileThread,
   selectWorkstreamThread,
+  setProfileSidebarOpen,
   setWorkstreamSidebarOpen,
   swapPopoutSlots,
   type PopoutSlot,
@@ -19,7 +22,7 @@ import {
 
 /**
  * Pop-out slots are device-local, saved in browser storage with no server or contract change.
- * Thread and Workstream slots (including picked thread and sidebar state) stay persisted when
+ * Thread, Workstream and profile slots (including picked thread and sidebar state) stay persisted when
  * leaving Focus Mode or restarting so re-entering Focus Mode restores the same gutters.
  */
 export const POPOUT_SLOTS_STORAGE_KEY = "jones:popout-threads:v1";
@@ -38,6 +41,13 @@ interface PopoutSlotStoreState extends PopoutSlots {
     workstreamId: string,
     open: boolean,
   ) => void;
+  readonly openProfileInSlot: (slot: PopoutSlotName, profileId: string) => void;
+  readonly selectProfileThread: (
+    slot: PopoutSlotName,
+    profileId: string,
+    ref: ScopedThreadRef,
+  ) => void;
+  readonly setProfileSidebarOpen: (slot: PopoutSlotName, profileId: string, open: boolean) => void;
   readonly closeSlot: (slot: PopoutSlotName) => void;
   readonly swapSlots: () => void;
 }
@@ -61,6 +71,12 @@ export const usePopoutSlotStore = create<PopoutSlotStoreState>()(
         set(replaceSlots((slots) => selectWorkstreamThread(slots, slot, workstreamId, ref))),
       setWorkstreamSidebarOpen: (slot, workstreamId, open) =>
         set(replaceSlots((slots) => setWorkstreamSidebarOpen(slots, slot, workstreamId, open))),
+      openProfileInSlot: (slot, profileId) =>
+        set(replaceSlots((slots) => openProfileInSlot(slots, slot, profileId))),
+      selectProfileThread: (slot, profileId, ref) =>
+        set(replaceSlots((slots) => selectProfileThread(slots, slot, profileId, ref))),
+      setProfileSidebarOpen: (slot, profileId, open) =>
+        set(replaceSlots((slots) => setProfileSidebarOpen(slots, slot, profileId, open))),
       closeSlot: (slot) => set(replaceSlots((slots) => closePopoutSlot(slots, slot))),
       swapSlots: () => set(replaceSlots(swapPopoutSlots)),
     }),

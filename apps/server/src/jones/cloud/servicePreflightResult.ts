@@ -21,6 +21,8 @@ export type ServicePreflightResult =
       readonly status: "blocked";
       readonly version: string;
       readonly reason: string;
+      /** Older candidates omit this. Transient refusals must remain retryable. */
+      readonly untilRestart?: boolean;
     };
 
 export function decodeServicePreflightResult(
@@ -65,7 +67,12 @@ export function decodeServicePreflightResult(
     typeof record.version === "string" &&
     typeof record.reason === "string"
   ) {
-    return { status: "blocked", version: record.version, reason: record.reason };
+    return {
+      status: "blocked",
+      version: record.version,
+      reason: record.reason,
+      ...(typeof record.untilRestart === "boolean" ? { untilRestart: record.untilRestart } : {}),
+    };
   }
   return undefined;
 }

@@ -319,11 +319,13 @@ export function AttentionRequestHeader({
           <HeaderIconButton
             slot="attention-hide"
             label={
-              entry.kind === "start_failure"
-                ? gt`Dismiss`
-                : gt`Hide from notifications (stays pending in thread)`
+              poppedOut && onTogglePopout
+                ? gt`Close pop-out`
+                : entry.kind === "start_failure"
+                  ? gt`Dismiss`
+                  : gt`Hide from notifications (stays pending in thread)`
             }
-            onClick={onHide}
+            onClick={poppedOut && onTogglePopout ? onTogglePopout : onHide}
           >
             <XIcon />
           </HeaderIconButton>

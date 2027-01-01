@@ -29,6 +29,8 @@ const pathAnchor =
 const builtinFilesystem = /^(?:node:)?fs(?:\/promises)?$/;
 const builtinPath = /^(?:node:)?(?:path(?:\/posix)?|url)$/;
 const globPackage = /^(?:glob|globby|fast-glob|tinyglobby)$/;
+const directoryScan = /\b(?:readdir|opendir|glob|readDirectory(?:Entries)?)(?:Sync)?\b/;
+const scanApi = new RegExp(`^${directoryScan.source}$`);
 const isTestCode = (path) =>
   /(?:^|\/)(?:testkit|testFixtures|fixtures|testUtils|testing|[^/]+-testing)\//i.test(path) ||
   /\.(?:test|spec|story|stories|testkit|fixture)\.[^.]+$/.test(path);
@@ -558,12 +560,11 @@ export function createServerInputs(options) {
     // reviewed `.pipe(Effect.orDie)` only unwraps the conversion error.
     const workerPipeHash = {
       "src/vcs/worktreeRemoval.ts":
-        "4582623380efb137e034cd70e3596adaf12db3d55a01e582980cb841a0493962",
+        "369f456634109dbc278d4a46cb40069a86417498a9daeeabf9df223eb0b87fce",
       "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
         "d41fb7f53c3b05ef75368a6de2ed445e9baa1de5b3e9531c7f2010d81a03648c",
     }[posix(NodePath.relative(server, file))];
     const vettedWorkerPipe = info.hash === workerPipeHash;
-    const scanApi = /^(?:readdir|opendir|glob|readDirectory)(?:Sync)?$/;
     const fail = (reason) => {
       info.problem ??= reason + ":" + fileName;
     };
@@ -1000,14 +1001,14 @@ export function createServerInputs(options) {
     // The static-client resolver returns one of the two fixed build locations.
     const vettedStaticClient =
       fileName === relative(NodePath.join(server, "src/config.ts")) &&
-      info.hash === "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
+      info.hash === "096bbfbbaade5299a675c74954cee918abee810034274c5a6e76444c8463732d";
 
     // The replay agent selects one of ten reviewed transcripts by scenario ID.
     // Pi loads this extension from a generated copy and compares its own launch folder with an
     // edit's path there. Server tests only read the source as text, which is hashed as an input.
     const vettedPiExtension =
       relative(file) === "packages/provider-pi/src/server/mcpExtension.ts" &&
-      info.hash === "c34c8518833cda865c4b44d9936ad8afc1ec9200bc59f79841964da85706c77f";
+      info.hash === "2e1ee60c6d50e8a817dd3296d48891322c329e1468681b2bbf907c1f13a4ccb4";
     const vettedReplayAgent =
       fileName === relative(NodePath.join(server, "scripts/dev-replay-agent.ts")) &&
       info.hash === "2d44e58dbda9d9cdca1e50e9b6f8d147d8584b74ff16f74a83e27331e1ee2593";
@@ -1049,7 +1050,7 @@ export function createServerInputs(options) {
         ["../bin.ts", "./bin.mjs"],
       ],
       "src/peer/PeerNameLookup.ts": [
-        "6a9b3b7d1a1cfff7fb458d0458b9cccafc9a65d81ebaa4639a216095700e7ec0",
+        "ebea7513dbb4e410e77d1158581bf7802fdeaffbd6a3418ce5566b4bec02f20f",
         ["spawn"],
         ["../bin.ts", "./bin.mjs"],
       ],
@@ -1232,21 +1233,10 @@ export function createServerInputs(options) {
           found.add(NodePath.join(server, path));
         continue;
       }
-      // On the Node versions used in CI, isEntrypoint compares import.meta.main.
-      // Bind both files so changes to this entrypoint cannot silently widen the exception.
-      if (
-        name === "isEntrypoint" &&
-        fileName === relative(NodePath.join(server, "src/bin.ts")) &&
-        info.hash === "cde3d1eeb5c06180f65c5fb48b54decbb896133a8b0c88f06cf35044f712051f" &&
-        rawFile(NodePath.join(server, "src/entrypoint.ts")).hash ===
-          "badd0b2da2986b17668675a7473a126984ef03613e24c59172ecde8c1f664a46"
-      )
-        continue;
-
       const vettedCliCwd =
         name === "expandHomePath" &&
         fileName === relative(NodePath.join(server, "src/cli/config.ts")) &&
-        info.hash === "9216fb16923ee1387a705737183186ec17565c06c778f904c762c7aed027fe7b" &&
+        info.hash === "ef37f229815954f9a42e53bed4355dadc8e622b753a2edeb9ac810c0d311694f" &&
         rawFile(NodePath.join(server, "src/os-jank.ts")).hash ===
           "aa593f216d61f7073a936a6eeaec934e6d450fe78cfdd7c5185ae2e2d7252143";
       const vettedCleanupLoader =
@@ -1260,17 +1250,17 @@ export function createServerInputs(options) {
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "e6db189bd05630193d9cb5bb177cf7b51aaec1903749606f64dc83fff4e6a74f" &&
+        info.hash === "146df180bd753d9bef7e679722805e42c1b462aa47f1062ac8a874b3ba233f7f" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
-          "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
+          "d78deff5d445470b771e7aa42c3c3b6c6f3d61fa1ba17946c5091ae110d88744";
       // The standalone pairing client builds a descriptor with automatic
       // project discovery disabled. `make` only constructs the config value.
       const vettedPairCwd =
         name === "make" &&
         fileName === relative(NodePath.join(server, "src/cli/pair.ts")) &&
-        info.hash === "b37f1eebf497422bef547304aaa91eee240a658bbc707ee07d4af27bb4e642f7" &&
+        info.hash === "612b87afcd1b6756cb54acdc5499bd879fc3c194db3b0de20d07b71f6db5ffc8" &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
-          "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
+          "096bbfbbaade5299a675c74954cee918abee810034274c5a6e76444c8463732d";
       // The verified test config uses this ambient cwd as a setting and provisions its
       // own scratch directory. Explicit checkout-derived path arguments still escape.
       const vettedTestConfig =
@@ -1282,7 +1272,7 @@ export function createServerInputs(options) {
         first.callee.object?.name === "process" &&
         anchor(node.arguments[1]) === undefined &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
-          "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
+          "096bbfbbaade5299a675c74954cee918abee810034274c5a6e76444c8463732d";
       if (
         vettedPiExtension ||
         vettedCliCwd ||
@@ -1331,7 +1321,7 @@ export function createServerInputs(options) {
         name === "withCodexAppServerClient" &&
         imported.includes(codexProvider) &&
         rawFile(codexProvider).hash ===
-          "fac95231b9da8f13759433abf68ffae78922321448f6602721b99a83f59cda74";
+          "49c9cc925022bd94b814dce8178f1ba5aa64d0f744c25625b43a1a08f40864de";
       const checkoutArgument = (arg) =>
         vettedCodexCwd && arg.type === "ObjectExpression"
           ? arg.properties.some(
@@ -1506,7 +1496,7 @@ export function createServerInputs(options) {
     else if (
       (importedFiles.size &&
         (isTestCode(relative(file)) || /\b(?:join|resolve|cwd)\b/.test(source))) ||
-      /\b(?:readdir|glob|opendir|readDirectory)(?:Sync)?\b/.test(source) ||
+      directoryScan.test(source) ||
       pathAnchor.test(source) ||
       /["'](?:(?:node:)?(?:fs(?:\/promises)?|path(?:\/posix)?|url)|glob|globby|fast-glob|tinyglobby)["']|\bchdir\b/.test(
         source,

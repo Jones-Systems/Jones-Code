@@ -41,7 +41,11 @@ export function makeUnsentStartProof(
   ports: UnsentStartPorts,
   eligiblePrefix?: "delegated_completion",
 ) {
-  return (run: OrchestrationV2Run, attempts: ReadonlyArray<OrchestrationV2RunAttempt>) =>
+  return (
+    run: OrchestrationV2Run,
+    attempts: ReadonlyArray<OrchestrationV2RunAttempt>,
+    successor?: { readonly commandId: CommandId; readonly parentId: string | null },
+  ) =>
     Effect.gen(function* () {
       const attempt = attempts.find(
         (row) => row.id === run.activeAttemptId && row.runId === run.id,
@@ -60,6 +64,8 @@ export function makeUnsentStartProof(
         runId: run.id,
         attemptId: attempt.id,
       });
+      if (successor && (rows.length !== 1 || rows[0]?.commandId !== successor.commandId))
+        return false;
       if (prefix.state === "refused") return rows.some((row) => row.commandId === prefix.commandId);
 
       if (
@@ -93,6 +99,23 @@ export function makeUnsentStartProof(
       const bornAttempt = events.find(
         ({ event }) => event.type === "run-attempt.created" && event.payload.id === attempt.id,
       );
+      // A delegated resume records its parent's task and card in the same
+      // command. Admit only the exact parent update for this admitted successor.
+      const parentId = successor?.parentId;
+      const taskId = run.delegatedTaskId;
+      const includesParent =
+        parentId != null &&
+        taskId !== undefined &&
+        Option.isSome(receipt) &&
+        receipt.value.commandType === "message.dispatch" &&
+        events.some(
+          ({ event }) =>
+            event.threadId === parentId &&
+            event.type === "subagent.updated" &&
+            event.payload.id === taskId &&
+            event.payload.origin === "app_owned" &&
+            event.payload.childThreadId === run.threadId,
+        );
       const current = yield* ports.outbox.get(original.id);
       if (
         Option.isNone(receipt) ||
@@ -100,7 +123,16 @@ export function makeUnsentStartProof(
         receipt.value.threadId !== run.threadId ||
         receipt.value.resultSequence !== events.at(-1)?.sequence ||
         events.some(
-          (row) => row.commandId !== original.commandId || row.event.threadId !== run.threadId,
+          (row) =>
+            row.commandId !== original.commandId ||
+            (row.event.threadId !== run.threadId &&
+              !(
+                includesParent &&
+                row.event.threadId === parentId &&
+                (row.event.type === "node.updated" ||
+                  row.event.type === "subagent.updated" ||
+                  row.event.type === "turn-item.updated")
+              )),
         ) ||
         Option.isNone(current) ||
         !sameOperationRequest(current.value, original)
@@ -257,8 +289,13 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
       checkout?: CheckedPreparedCheckout,
     ) {
       const [attempt, anotherAttempt] = attempts.filter((row) => row.runId === run.id);
+      const preparingStep =
+        run.status === "preparing" &&
+        message.createdBy === "system" &&
+        message.creationSource === "server" &&
+        message.scheduledTaskId === undefined;
       if (
-        run.status !== "starting" ||
+        (run.status !== "starting" && !preparingStep) ||
         run.startedAt !== null ||
         run.completedAt !== null ||
         run.manualContinuationOfRunId !== undefined ||
@@ -398,7 +435,7 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
       if (
         witness === undefined ||
         anotherRunEvent !== undefined ||
-        !sameRun(witness.event) ||
+        !sameRun(witness.event, preparingStep ? { ...run, status: "starting" } : run) ||
         accepted.events.some(
           ({ event }) =>
             event.type === "provider-turn.updated" &&
@@ -408,6 +445,7 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
         return false;
       const { receipt } = accepted;
       const prepared = receipt.commandType === "prepared-run.release";
+      if (preparingStep && !prepared) return false;
       const scopeEvent = prepared ? accepted.events[0]?.event : undefined;
       const scopeId =
         scopeEvent?.type === "checkpoint-scope.created" ? scopeEvent.payload.id : null;
@@ -676,12 +714,23 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
         }
       }
 
+      // A workflow step can return to preparation after its release. Allow only
+      // that status change, with the same checkout, prompt and unclaimed start.
       const history = yield* sql<{
         readonly sequence: number;
         readonly command_id: string | null;
         readonly event_type: string;
+        readonly returned_to_preparation: number;
       }>`
-        SELECT sequence, command_id, event_type FROM orchestration_events
+        SELECT sequence, command_id, event_type, ${
+          preparingStep
+            ? sql`
+          event_type = 'run.updated' AND command_id IS NULL AND payload_json = (
+            SELECT json_set(payload_json, '$.status', 'preparing') FROM orchestration_events
+            WHERE sequence = ${receipt.resultSequence}
+          )`
+            : sql`0`
+        } AS returned_to_preparation FROM orchestration_events
         WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${run.threadId}
           AND sequence > ${receipt.resultSequence}
           AND (${
@@ -696,11 +745,13 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
             OR (event_type = 'message.updated' AND json_extract(payload_json, '$.id') = ${message.id})
           `
           })
-        ORDER BY sequence ASC LIMIT ${rows.length}
+        ORDER BY sequence ASC LIMIT ${rows.length + (preparingStep ? 1 : 0)}
       `;
-      if (history.length !== rows.length - 1) return false;
+      if (preparingStep && history[0]?.returned_to_preparation !== 1) return false;
+      const resends = preparingStep ? history.slice(1) : history;
+      if (resends.length !== rows.length - 1) return false;
       const replacements = new Set(rows.filter((row) => row !== original).map((row) => row.id));
-      for (const { sequence, command_id, event_type } of history) {
+      for (const { sequence, command_id, event_type } of resends) {
         if (event_type !== "run.updated" || command_id === null) return false;
         const id = CommandId.make(command_id);
         if (!replacements.delete(`${effectPrefix}${id}`)) return false;

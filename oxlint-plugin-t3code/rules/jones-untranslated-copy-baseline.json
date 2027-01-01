@@ -851,22 +851,6 @@
       "Literal/JSXAttribute:\"Provider accounts\"": 1,
       "Literal/Property:\"Start a new thread to use this provider.\"": 1
     },
-    "apps/web/src/jones/composer/ReasoningEffortShortcuts.tsx": {
-      "Literal/ConditionalExpression:'Your prompt contains \"ultrathink\" in the text. Remove it to change this option.'": 1,
-      "Literal/JSXAttribute:\"Model and reasoning effort\"": 1,
-      "TemplateLiteral/JSXExpressionContainer:`${row.name}, ${cell.label} reasoning`": 1,
-      "TemplateLiteral/LogicalExpression:`${row.name}, ${cell.label} reasoning`": 1
-    },
-    "apps/web/src/jones/composer/composerModelEffortShortcuts.ts": {
-      "Literal/Property:\"Astra\"": 1,
-      "Literal/Property:\"Extra High\"": 1,
-      "Literal/Property:\"High\"": 1,
-      "Literal/Property:\"Medium\"": 1,
-      "Literal/Property:\"Opus\"": 1,
-      "Literal/Property:\"Sol\"": 1,
-      "Literal/Property:\"Sonnet\"": 1,
-      "TemplateLiteral/ConditionalExpression:`${family.name} doesn't support ${label} reasoning.`": 1
-    },
     "apps/web/src/jones/composer/composerQuickControlOptions.ts": {
       "Literal/Property:\"Max\"": 1
     },

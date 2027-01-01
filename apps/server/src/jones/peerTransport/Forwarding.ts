@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "@t3tools/contracts/jones/threadToolIds";
 import * as LinkedAttachmentSend from "../mcp/LinkedAttachmentSend.ts";
 import * as RemoteFollowUp from "../remoteDelegation/FollowUp.ts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -433,6 +434,18 @@ export const make = Effect.gen(function* () {
           code: "capability_denied",
           message:
             "This linked environment does not support authenticated incoming messages. Update it before sending; reading and Stop remain available.",
+        });
+      }
+      // Older v1 peers cap both the authenticated sender and the admission target at 256.
+      // Check before binding the send key or recording a durable wait.
+      const peerLimit = Math.min(policy.maxThreadIdLength ?? 256, MAX_THREAD_TOOL_ID_LENGTH);
+      if (
+        (caller.caller?.id.length ?? 0) > peerLimit ||
+        (typeof args.threadId === "string" && args.threadId.length > peerLimit)
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `The linked environment supports thread IDs up to ${peerLimit} characters. Update both environments before sending. Nothing was sent.`,
         });
       }
       if (args.resultRequest !== undefined)

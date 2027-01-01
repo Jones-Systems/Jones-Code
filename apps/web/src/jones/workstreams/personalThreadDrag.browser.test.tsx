@@ -14,7 +14,8 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { act, render, fakeTimers } from "../../../test/render";
+import { act, fakeTimers } from "../../../test/render";
+import { renderPainted as render } from "./renderPainted.test-support";
 import {
   WorkstreamNativeSidebar,
   type NativeThreadExternalDrop,
@@ -795,12 +796,14 @@ describe("personal thread pointer placement", () => {
     expect(sourceRow.style.opacity).toBe("");
     expect(insertion()).toBeNull();
     const title = sourceRow.querySelector<HTMLElement>("span")!;
-    await act(() => title.click());
+    const clickTitle = () =>
+      title.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    await act(clickTitle);
     expect(setup.activate).not.toHaveBeenCalled();
     await act(() => {
       pointer(title, "pointerdown", point(title));
       pointer(document, "pointerup", point(title), 0);
-      title.click();
+      clickTitle();
     });
     expect(setup.activate).toHaveBeenCalledTimes(1);
   });

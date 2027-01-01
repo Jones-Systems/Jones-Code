@@ -11,7 +11,11 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { recordFaviconForThread } from "~/browserFaviconStore";
 import { useBrowserPointerStore } from "~/browser/browserPointerStore";
 import { acquireBrowserSurfaceActivity } from "~/browser/browserSurfaceStore";
-import { applyPreviewDesktopState, type DesktopPreviewOverlay } from "~/previewStateStore";
+import {
+  applyPreviewDesktopState,
+  readThreadPreviewState,
+  type DesktopPreviewOverlay,
+} from "~/previewStateStore";
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
 
@@ -68,7 +72,10 @@ export function usePreviewBridge(input: {
       lastDesktopNavStatus.current = state.navStatus;
       captureActivity.current?.update(state.capturing);
       applyPreviewDesktopState(stableThreadRef, tabId, projectDesktopState(state));
-      if (state.favicon) {
+      if (
+        state.favicon &&
+        !readThreadPreviewState(stableThreadRef).sessions[tabId]?.privateSignIn
+      ) {
         recordFaviconForThread(stableThreadRef, state.favicon);
       }
       const reported = buildReportInput({

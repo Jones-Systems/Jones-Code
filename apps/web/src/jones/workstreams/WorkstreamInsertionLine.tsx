@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from "react";
 
-export type WorkstreamInsertion = { beforeId: string | null; afterId: string | null };
+export type WorkstreamInsertion = {
+  beforeId: string | null;
+  afterId: string | null;
+  profileId: string | null;
+};
 
 /**
  * Holds the drop position outside React state. It changes many times a second while a drag
@@ -12,7 +16,12 @@ export function createWorkstreamInsertionStore() {
   return {
     get: () => current,
     set(next: WorkstreamInsertion | null) {
-      if (current?.beforeId === next?.beforeId && current?.afterId === next?.afterId) return;
+      if (
+        current?.beforeId === next?.beforeId &&
+        current?.afterId === next?.afterId &&
+        current?.profileId === next?.profileId
+      )
+        return;
       current = next;
       for (const listener of listeners) listener();
     },
@@ -29,12 +38,17 @@ export function createWorkstreamInsertionStore() {
 export function WorkstreamInsertionLine({
   store,
   afterId,
+  profileId = null,
 }: {
   store: ReturnType<typeof createWorkstreamInsertionStore>;
   afterId: string | null;
+  profileId?: string | null;
 }) {
   // With no insertion this compares undefined, which matches neither an id nor null.
-  const visible = useSyncExternalStore(store.subscribe, () => store.get()?.afterId === afterId);
+  const visible = useSyncExternalStore(store.subscribe, () => {
+    const insertion = store.get();
+    return insertion?.afterId === afterId && insertion.profileId === profileId;
+  });
   return visible ? (
     <div
       aria-hidden

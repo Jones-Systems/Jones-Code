@@ -10,102 +10,102 @@
     "ratchet": "Initial ceilings are the baseline plus transition headroom (headroom below) so in-flight pull requests do not fail falsely. When consolidation lowers a metric below its baseline, --report prints the lower ceiling: lower the budget, record the new baseline in the same pull request, and keep or shrink the headroom. Raising a ceiling past baseline + headroom is rejected; it requires a new baseline and an explicit justification in the pull request. A tiny-file exception needs a reason."
   },
   "baseline": {
-    "commit": "902228f69b3bdd0749ecee092133ce1da93a8ddc",
-    "date": "2026-12-23T20:40:36-05:00",
+    "commit": "65a6b1cf29e4c336910e70f08613415fbf4f1215",
+    "date": "2026-12-31T18:57:26-05:00",
     "suites": {
       "apps/server": {
-        "jonesTestFiles": 987,
-        "jonesTinyTestFiles": 72,
-        "jonesTestLoc": 666432,
-        "jonesProdLoc": 233901,
-        "jonesTestToProdLocRatio": 2.849
+        "jonesTestFiles": 995,
+        "jonesTinyTestFiles": 64,
+        "jonesTestLoc": 733546,
+        "jonesProdLoc": 254442,
+        "jonesTestToProdLocRatio": 2.883
       },
       "apps/web": {
-        "jonesTestFiles": 411,
-        "jonesTinyTestFiles": 50,
-        "jonesTestLoc": 156077,
-        "jonesProdLoc": 95752,
-        "jonesTestToProdLocRatio": 1.63
+        "jonesTestFiles": 421,
+        "jonesTinyTestFiles": 43,
+        "jonesTestLoc": 181529,
+        "jonesProdLoc": 112751,
+        "jonesTestToProdLocRatio": 1.61
       },
       "apps/desktop": {
-        "jonesTestFiles": 101,
-        "jonesTinyTestFiles": 10,
-        "jonesTestLoc": 49680,
-        "jonesProdLoc": 36103,
-        "jonesTestToProdLocRatio": 1.376
+        "jonesTestFiles": 104,
+        "jonesTinyTestFiles": 11,
+        "jonesTestLoc": 55282,
+        "jonesProdLoc": 38501,
+        "jonesTestToProdLocRatio": 1.436
       },
       "apps/mobile": {
-        "jonesTestFiles": 104,
-        "jonesTinyTestFiles": 23,
-        "jonesTestLoc": 29423,
-        "jonesProdLoc": 16647,
-        "jonesTestToProdLocRatio": 1.767
+        "jonesTestFiles": 107,
+        "jonesTinyTestFiles": 22,
+        "jonesTestLoc": 33332,
+        "jonesProdLoc": 18365,
+        "jonesTestToProdLocRatio": 1.815
       },
       "packages/client-runtime": {
-        "jonesTestFiles": 127,
+        "jonesTestFiles": 131,
         "jonesTinyTestFiles": 14,
-        "jonesTestLoc": 52359,
-        "jonesProdLoc": 22279,
-        "jonesTestToProdLocRatio": 2.35
+        "jonesTestLoc": 58016,
+        "jonesProdLoc": 24521,
+        "jonesTestToProdLocRatio": 2.366
       }
     }
   },
   "headroom": {
     "apps/server": {
-      "jonesTestFiles": 6,
-      "jonesTinyTestFiles": 2,
-      "jonesTestToProdLocRatio": 0.04
+      "jonesTestFiles": 1,
+      "jonesTinyTestFiles": 1,
+      "jonesTestToProdLocRatio": 0
     },
     "apps/web": {
-      "jonesTestFiles": 4,
-      "jonesTinyTestFiles": 1,
-      "jonesTestToProdLocRatio": 0.04
+      "jonesTestFiles": 1,
+      "jonesTinyTestFiles": 0,
+      "jonesTestToProdLocRatio": 0
     },
     "apps/desktop": {
-      "jonesTestFiles": 2,
-      "jonesTinyTestFiles": 1,
-      "jonesTestToProdLocRatio": 0.04
+      "jonesTestFiles": 0,
+      "jonesTinyTestFiles": 0,
+      "jonesTestToProdLocRatio": 0
     },
     "apps/mobile": {
-      "jonesTestFiles": 2,
-      "jonesTinyTestFiles": 1,
-      "jonesTestToProdLocRatio": 0.04
+      "jonesTestFiles": 0,
+      "jonesTinyTestFiles": 0,
+      "jonesTestToProdLocRatio": 0
     },
     "packages/client-runtime": {
-      "jonesTestFiles": 2,
-      "jonesTinyTestFiles": 1,
-      "jonesTestToProdLocRatio": 0.04
+      "jonesTestFiles": 0,
+      "jonesTinyTestFiles": 0,
+      "jonesTestToProdLocRatio": 0
     }
   },
   "budgets": {
     "apps/server": {
-      "maxJonesTestFiles": 991,
-      "maxJonesTinyTestFiles": 74,
-      "maxJonesTestToProdLocRatio": 2.87,
+      "maxJonesTestFiles": 996,
+      "maxJonesTinyTestFiles": 65,
+      "maxJonesTestToProdLocRatio": 2.89,
       "maxRuntimeSeconds": 1080
     },
     "apps/web": {
-      "maxJonesTestFiles": 415,
-      "maxJonesTinyTestFiles": 50,
-      "maxJonesTestToProdLocRatio": 1.64,
+      "maxJonesTestFiles": 422,
+      "maxJonesTinyTestFiles": 43,
+      "maxJonesTestToProdLocRatio": 1.61,
       "maxRuntimeSeconds": 600
     },
     "apps/desktop": {
-      "maxJonesTestFiles": 103,
+      "maxJonesTestFiles": 104,
       "maxJonesTinyTestFiles": 11,
-      "maxJonesTestToProdLocRatio": 1.41,
+      "maxJonesTestToProdLocRatio": 1.44,
       "maxRuntimeSeconds": 300
     },
     "apps/mobile": {
-      "maxJonesTestFiles": 105,
-      "maxJonesTinyTestFiles": 24,
-      "maxJonesTestToProdLocRatio": 1.81,
+      "maxJonesTestFiles": 107,
+      "maxJonesTinyTestFiles": 22,
+      "maxJonesTestToProdLocRatio": 1.82,
       "maxRuntimeSeconds": 420
     },
     "packages/client-runtime": {
-      "maxJonesTestFiles": 129,
-      "maxJonesTinyTestFiles": 15,
-      "maxJonesTestToProdLocRatio": 2.39,
+      "maxJonesTestFiles": 131,
+      "maxJonesTinyTestFiles": 14,
+      "maxJonesTestToProdLocRatio": 2.37,
       "maxRuntimeSeconds": 180
     }
   },

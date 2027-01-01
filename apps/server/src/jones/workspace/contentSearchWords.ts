@@ -40,21 +40,39 @@ export function isGrepFilterWord(word: string): boolean {
   return word.endsWith("/") || word.startsWith("type:") || isGrepGlob(word);
 }
 
-// The ends of user.id need word boundaries just like a bare word. Leave fff's filters
-// and escapes (such as \n) to its query parser.
-export function canPrefilterWholeWord({
+// The ends of "user.id" and "WHERE thread" need word boundaries just like a bare word. File filters
+// around the text (`src/ WHERE thread *.sql`) stay apart for fff. Leave filters inside the text,
+// escapes (such as \n) and unusual spacing to its query parser.
+export function splitWholeWordQuery({
   wholeWord,
   useRegex,
+  caseSensitive,
   query,
-}: Pick<ProjectSearchContentsInput, "wholeWord" | "useRegex" | "query">): boolean {
-  return (
-    wholeWord &&
-    !useRegex &&
-    WORD_CHARACTER.test(codePointAt(query, 0) ?? "") &&
-    WORD_CHARACTER.test(codePointBefore(query, query.length) ?? "") &&
-    !/[\s\u0085\\]/u.test(query) &&
-    !isGrepFilterWord(query)
-  );
+}: Omit<ProjectSearchContentsInput, "cwd">) {
+  const words = query.split(" ");
+  if (!wholeWord || useRegex || words.some((word) => word === "" || /[\s\u0085\\]/u.test(word))) {
+    return undefined;
+  }
+  const isFilter = (word: string) => isPlainGrepFilterWord(word, words.length);
+  // Plain search lowercases the query first, which makes TYPE:sql a filter.
+  if (words.some((word) => isFilter(word) !== isFilter(word.toLowerCase()))) return undefined;
+  const start = words.findIndex((word) => !isFilter(word));
+  const end = words.findLastIndex((word) => !isFilter(word)) + 1;
+  const textWords = words.slice(Math.max(0, start), end);
+  const text = textWords.join(" ");
+  if (
+    textWords.some(isGrepFilterWord) ||
+    !WORD_CHARACTER.test(codePointAt(text, 0) ?? "") ||
+    !WORD_CHARACTER.test(codePointBefore(text, text.length) ?? "")
+  ) {
+    return undefined;
+  }
+  const filters = [...words.slice(0, start), ...words.slice(end)];
+  return { text, filters: filters.map((word) => (caseSensitive ? word : word.toLowerCase())) };
+}
+
+export function canPrefilterWholeWord(input: Omit<ProjectSearchContentsInput, "cwd">) {
+  return splitWholeWordQuery(input) !== undefined;
 }
 
 // Filter words as fff's plain mode reads them. Its regex mode also reads a brace glob without a `/`

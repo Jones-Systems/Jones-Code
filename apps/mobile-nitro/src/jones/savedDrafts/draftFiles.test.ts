@@ -1,6 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- The phone's native modules, file store and connection are replaced; both draft stores are real. */
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
-import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -8,6 +15,11 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const disk = vi.hoisted(() => ({
   files: new Map<string, string>(),
+  cache: new Map<string, string>(),
+  backed: new Set<string>(),
+  locked: false,
+  copyFailed: false,
+  sent: false,
   removed: [] as string[],
   /** What the saved drafts held when each file was deleted. */
   savedAtRemoval: [] as string[],
@@ -30,29 +42,47 @@ vi.mock("app-t3uikit", () => ({
   },
 }));
 vi.mock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
+// The simulated phone has no native list to draw a first frame on each relaunch.
+vi.mock("../../platform/startupTrace.ts", () => ({ whenLaunchSettled: async () => {} }));
 vi.mock("../../ui/uikit.ts", () => ({ showAlert: async () => {} }));
 vi.mock("../../i18n/messages.ts", () => ({ m: String }));
-vi.mock("../../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
+vi.mock("../../connection/runtime.ts", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  const Layer = await import("effect/Layer");
+  return { connectionAtomRuntime: Atom.runtime(Layer.empty) };
+});
 vi.mock("../../connection/environmentOwnedData.ts", () => ({
   clearWhenEnvironmentRemoved: (clear: (typeof onEnvironmentRemoved)[number]) =>
     void onEnvironmentRemoved.push(clear),
 }));
-vi.mock("../../connection/storage.ts", () => ({
-  readSavedComputers: () => disk.paired && new Set(disk.paired),
-}));
+vi.mock("../../connection/storage.ts", async () => {
+  const Effect = await import("effect/Effect");
+  return {
+    readSavedComputers: () => disk.paired && new Set(disk.paired),
+    OutboxPairings: Effect.succeed(Effect.succeed(new Map([["env", null]]))),
+  };
+});
 vi.mock("../../platform/native.ts", () => ({
   randomUUID: () => `00000000-0000-4000-8000-${String((disk.ids += 1)).padStart(12, "0")}`,
   t3Platform: () => ({
-    readCacheFile: async (path: string) => {
+    readCacheFile: async (name: string) => disk.cache.get(name),
+    keepCacheFiles: async (paths: string[]) => {
+      if (disk.copyFailed) throw new Error("Backup unavailable");
+      for (const path of paths) disk.backed.add(path);
+    },
+    readDocumentFile: async (path: string) => {
       await disk.beforeRead;
+      if (disk.locked) throw new Error("Locked");
       return disk.files.get(path);
     },
-    writeCacheFile: async (path: string, contents: string) => {
+    writeDocumentFile: async (path: string, contents: string) => {
       if (disk.full === true || disk.full === path) throw new Error("The disk is full.");
       disk.duringWrite();
       disk.files.set(path, contents);
     },
     removeCacheFiles: async (path: string) => {
+      disk.cache.delete(path);
+      disk.backed.delete(path);
       disk.removed.push(path);
       disk.savedAtRemoval.push(disk.files.get("composer-drafts.json") ?? "");
     },
@@ -61,6 +91,17 @@ vi.mock("../../platform/native.ts", () => ({
 vi.mock("../../state/registry.ts", async () => {
   const AtomRegistry = await import("effect/reactivity/AtomRegistry");
   return { appAtomRegistry: AtomRegistry.make() };
+});
+vi.mock("../../state/threadList.ts", () => ({ workspaceConnections: {} }));
+vi.mock("../../state/vcs.ts", () => ({ gitEnvironment: {} }));
+vi.mock("../../state/threads.ts", async () => {
+  const Atom = await import("effect/reactivity/Atom");
+  return {
+    undeliveredThreadKeysAtom: Atom.make(new Set()),
+    environmentThreadShells: {
+      threadShellAtom: () => Atom.make(disk.sent ? { id: "thread" } : null),
+    },
+  };
 });
 vi.mock("../../state/assets.ts", () => ({ assetEnvironment: {} }));
 vi.mock("../../state/preferences.ts", () => ({ readPreferences: () => ({}) }));
@@ -134,6 +175,9 @@ function save(drafts: Record<string, { text: string; attachments: ReturnType<typ
 beforeEach(async () => {
   await Promise.all(launched.splice(0).map((flush) => flush()));
   disk.files.clear();
+  disk.cache.clear();
+  disk.backed.clear();
+  disk.locked = disk.copyFailed = disk.sent = false;
   disk.removed.length = 0;
   disk.savedAtRemoval.length = 0;
   disk.beforeRead = Promise.resolve();
@@ -629,4 +673,150 @@ it("does not keep what late work adds for a removed computer", async () => {
   expect(app.readComposerDraft(key).text).toBe("");
   await vi.waitFor(() => expect(disk.removed).toEqual([photo("late").path]));
   expect(disk.files.get("composer-drafts.json")).not.toContain("Late");
+});
+
+it("upgrades both v1 formats and preserves files, comments and send identity for Documents-aware rollback", async () => {
+  await withComment();
+  const name = "composer-drafts.json";
+  const unanswered = { id: "original-message", content: "original" };
+  const jones = { ...photo("jones"), thumbnailPath: "thumb.png" };
+  const upstream = photo("upstream");
+  const second = "env:second";
+  disk.cache.set(
+    name,
+    JSON.stringify({
+      version: 1,
+      drafts: {
+        [key]: { text: "", attachments: [jones], unanswered },
+        "env:queued~queued-edit~run": { text: "Edited", attachments: [photo("edit")] },
+        [second]: { text: "Keep this", files: { environmentId, attachments: [upstream] } },
+      },
+    }),
+  );
+  disk.cache.set("review-comments.json", disk.files.get("review-comments.json")!);
+  disk.files.clear();
+  disk.locked = true;
+  const phone = await start();
+  expect(await phone.waitForComposerDraftsLoaded()).toBe(false);
+  phone.setComposerDraftText("other:thread", "Another computer");
+  expect(await phone.flushComposerDrafts()).toBe(false);
+  expect(disk.files.size).toBe(0);
+  expect(disk.cache.size).toBe(2);
+  disk.locked = false;
+  expect(await phone.waitForReviewCommentsLoaded()).toBe(true);
+  expect(await phone.flushComposerDrafts()).toBe(true);
+  expect(disk.backed).toEqual(
+    new Set([jones.path, jones.thumbnailPath, upstream.path, photo("edit").path]),
+  );
+  expect(disk.cache.size).toBe(0);
+  disk.cache.clear();
+  const document = JSON.parse(disk.files.get(name)!);
+  expect(document.version).toBe(1);
+  // Read the two independent v1 views, without using the merged decoder.
+  for (const [draftKey, file] of [
+    [key, jones],
+    [second, upstream],
+  ] as const) {
+    expect(document.drafts[draftKey].attachments).toEqual([file]);
+    expect(document.drafts[draftKey].files).toEqual({ environmentId, attachments: [file] });
+  }
+  expect(document.drafts[key].unanswered).toEqual(unanswered);
+  const reopened = await launch();
+  expect(reopened.readComposerDraft(key).unanswered).toEqual(unanswered);
+  expect(reopened.readDraftAttachments(key)).toEqual([jones]);
+  expect(reopened.readDraftAttachments(second)).toEqual([upstream]);
+  expect(reopened.readComposerDraft("env:queued").text).toBe("Edited");
+  expect(reopened.readDraftAttachments("env:queued")).toEqual([photo("edit")]);
+  expect(reopened.readPendingReviewComments(thread)).toHaveLength(1);
+  await removeComputer();
+  expect(disk.backed.size).toBe(0);
+  const removed = await launch();
+  expect(removed.readDraftAttachments(key)).toEqual([]);
+  expect(removed.readPendingReviewComments(thread)).toEqual([]);
+  expect(removed.readComposerDraft("other:thread").text).toBe("Another computer");
+});
+
+it("refuses to replace the document until the original and thumbnail are durable", async () => {
+  const phone = await launch();
+  const attachment = { ...photo("new"), thumbnailPath: "new-thumb.png" };
+  disk.copyFailed = true;
+  phone.restoreDraftAttachments(key, environmentId, [attachment]);
+  expect(await phone.flushComposerDrafts()).toBe(false);
+  expect(disk.files.has("composer-drafts.json")).toBe(false);
+  disk.copyFailed = false;
+  expect(await phone.flushComposerDrafts()).toBe(true);
+  expect(disk.backed).toEqual(new Set([attachment.path, attachment.thumbnailPath]));
+  expect((await launch()).readDraftAttachments(key)).toEqual([attachment]);
+});
+
+function queuedChat(): import("../../state/threadOutbox.ts").QueuedNewChat {
+  const messageId = MessageId.make("held");
+  return {
+    environmentId,
+    threadId: ThreadId.make("thread"),
+    messageId,
+    commandId: CommandId.make("command"),
+    text: "queued",
+    attachments: [photo("queued")],
+    title: "Test",
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    projectId: ProjectId.make("project"),
+    projectTitle: "Project",
+    projectCwd: "/project",
+    workspaceMode: "local",
+    branch: null,
+    startFromOrigin: false,
+    createdAt: "2026-09-05T00:00:00.000Z",
+  };
+}
+it("retries an unreadable outbox and a failed copy before publishing any queued work", async () => {
+  vi.resetModules();
+  const { appAtomRegistry } = await import("../../state/registry.ts");
+  const { threadOutboxAtom, startThreadOutbox, enqueueNewChat } =
+    await import("../../state/threadOutbox.ts");
+  const name = "thread-outbox.json";
+  const chat = { ...queuedChat(), failure: "Awaiting retry" };
+  const document = JSON.stringify({ chats: [chat] });
+  disk.files.set(name, document);
+  disk.locked = true;
+  expect(await enqueueNewChat(queuedChat())).toBeNull();
+  expect(disk.files.get(name)).toBe(document);
+  disk.locked = false;
+  disk.copyFailed = true;
+  expect(await startThreadOutbox()).toBe(false);
+  expect(appAtomRegistry.get(threadOutboxAtom)).toEqual([]);
+  expect(disk.files.get(name)).toBe(document);
+  disk.copyFailed = false;
+  expect(await startThreadOutbox()).toBe(true);
+  expect(disk.backed).toContain(photo("queued").path);
+  expect(appAtomRegistry.get(threadOutboxAtom)).toEqual([chat]);
+});
+
+it("holds one confirmation, recognizes a lost send reply during deletion and keeps files until the write succeeds", async () => {
+  vi.resetModules();
+  const { appAtomRegistry } = await import("../../state/registry.ts");
+  const { threadOutboxAtom, holdQueuedChat, removeQueuedChat, queuedChatDelivery } =
+    await import("../../state/threadOutbox.ts");
+  const chat = queuedChat();
+  const { messageId } = chat;
+  appAtomRegistry.set(threadOutboxAtom, [chat]);
+  const release = holdQueuedChat(messageId);
+  expect(release).toBeTypeOf("function");
+  expect(holdQueuedChat(messageId)).toBeNull();
+  expect(queuedChatDelivery(chat)).toBe("unsent");
+  disk.full = true;
+  await expect(removeQueuedChat(chat)).rejects.toThrow("disk is full");
+  expect(disk.removed).toEqual([]);
+  expect(appAtomRegistry.get(threadOutboxAtom)).toEqual([chat]);
+  disk.full = false;
+  disk.duringWrite = () => {
+    disk.sent = true;
+  };
+  expect(await removeQueuedChat(chat)).toBe("sent");
+  release?.();
+  expect(appAtomRegistry.get(threadOutboxAtom)).toEqual([]);
+  expect(await removeQueuedChat(chat)).toBe("sent");
+  expect(disk.removed).toEqual([photo("queued").path]);
 });

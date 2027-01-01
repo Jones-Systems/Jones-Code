@@ -19,6 +19,7 @@ import { expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -479,9 +480,19 @@ it.effect("a link answer holds only the follow-up that requested it", () =>
         timeoutMs: 1_000,
       });
     const earlier = yield* wait(runId).pipe(Effect.forkChild);
-    // A wait arms its timeout only once it has read the thread, which is real work; on the
-    // live clock the owner's one second runs from then, with no race against an adjustment.
-    const owner = yield* TestClock.withLive(wait(askingRun.id)).pipe(Effect.forkChild);
+    // The wait's timeout starts after its first read, so the clock moves only once it is set.
+    const clock = yield* Clock.Clock;
+    const timeoutSet = yield* Deferred.make<void>();
+    const owner = yield* wait(askingRun.id).pipe(
+      Effect.provideService(Clock.Clock, {
+        ...clock,
+        sleep: (duration) =>
+          Deferred.succeed(timeoutSet, undefined).pipe(Effect.andThen(clock.sleep(duration))),
+      }),
+      Effect.forkChild,
+    );
+    yield* Deferred.await(timeoutSet);
+    yield* TestClock.adjust("1 second");
     expect(yield* Fiber.join(earlier)).toMatchObject({
       timedOut: false,
       resultRun: { id: runId },
@@ -870,12 +881,67 @@ it.effect("naming a machine that is already linked returns the link at once, wit
         access: "auto",
       });
       expect(yield* cardOf(a)).toBeUndefined();
+      const same = yield* a.call({ environmentId: box.environmentId, requestedAccess: "auto" });
+      expect(same.structuredContent).toMatchObject({ status: "linked" });
+      // More access than the link allows asks the user.
+      const more = yield* a.call({
+        environmentId: box.environmentId,
+        requestedAccess: "full-access",
+      });
+      expect(more.structuredContent).toMatchObject({ status: "pending" });
 
       // Not both: the address could name another machine than the id.
       const both = yield* a.call({ environmentId: box.environmentId, url: b.url });
       expect(errorOf(both)).toMatchObject({ code: "invalid_request" });
     }),
   ),
+);
+
+it.effect.each(["decline", "link"] as const)(
+  "keeps the read-only grant until the user answers a request for more access (%s)",
+  (decision) =>
+    withBoth((a, b) =>
+      Effect.gen(function* () {
+        yield* seedThread(a);
+        yield* linkTo(a.links, b, "read-only");
+        const current = a.links.get(box.environmentId).pipe(Effect.map(Option.getOrThrow));
+        const generation = a.links
+          .currentGeneration(box.environmentId)
+          .pipe(Effect.map(Option.getOrThrow));
+        const before = yield* generation;
+        const asked = yield* a.call({
+          environmentId: box.environmentId,
+          requestedAccess: "full-access",
+        });
+        expect(asked.structuredContent).toMatchObject({ status: "pending" });
+        const card = yield* pendingCard(a);
+        expect(card.requestedAccess).toBe("full-access");
+        expect((yield* current).access).toBe("read-only");
+        expect(yield* generation).toBe(before);
+        yield* a.requests.answer({
+          threadId,
+          turnItemId: card.id,
+          answer:
+            decision === "decline"
+              ? { type: "decline" }
+              : {
+                  type: "link",
+                  urls: [b.url],
+                  environmentId: box.environmentId,
+                  access: "auto",
+                  pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+                },
+        });
+        expect((yield* current).access).toBe(decision === "link" ? "auto" : "read-only");
+        expect((yield* generation) === before).toBe(decision === "decline");
+        expect(yield* cardOf(a)).toMatchObject(
+          decision === "link"
+            ? { linkStatus: "linked", linkedAccess: "auto", linkedEnvironmentId: box.environmentId }
+            : { linkStatus: "declined" },
+        );
+        expect(yield* b.linkedSessions).toHaveLength(1);
+      }),
+    ),
 );
 
 it.effect("a link that expired goes through the card, so the user can link it again", () =>

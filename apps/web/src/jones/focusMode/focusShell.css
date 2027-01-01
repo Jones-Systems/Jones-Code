@@ -43,6 +43,17 @@
  * wider than their own text or shrinking the project name when there is plenty of space.
  */
 @container (inline-size < 20rem) {
+  /* Keep both the project mark and the unavailable-status label in a narrow header. */
+  [data-focus-mode="active"] [data-chat-header] > div:has(> [role="status"]) {
+    > [role="status"] {
+      min-inline-size: 1.25rem;
+    }
+
+    > nav ol {
+      column-gap: 0.125rem;
+    }
+  }
+
   [data-focus-mode="active"] [data-chat-header] > div:has(> nav) > nav ol {
     > li:not([aria-current="page"]):not([aria-hidden="true"]) {
       flex-shrink: 1000;
