@@ -14,6 +14,7 @@ import {
 } from "../../jones/questionAnswer/questionAnswerCard";
 import { markdownFieldsDirection, markdownProseDirection, textDirection } from "~/textDirection";
 import {
+  Fragment,
   memo,
   use,
   useEffect,
@@ -35,13 +36,15 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { isEditableFocused } from "~/lib/editableFocus";
-import { useOwnerWindow } from "~/lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
+import { ESCAPE_LAYER_SELECTOR } from "./composerFocusRedirect";
 import ChatMarkdown from "../ChatMarkdown";
 import { useGT } from "gt-react";
 
 interface PendingUserInputPanelProps {
+  embedded?: boolean;
   pendingUserInputs: PendingUserInput[];
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -68,6 +71,7 @@ interface PendingUserInputPanelProps {
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
+  embedded = false,
   pendingUserInputs,
   cwd,
   threadRef,
@@ -94,6 +98,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   return (
     <ComposerPendingUserInputCard
       key={activePrompt.requestId}
+      embedded={embedded}
       prompt={activePrompt}
       cwd={cwd}
       threadRef={threadRef}
@@ -117,6 +122,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
 });
 
 const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard({
+  embedded,
   prompt,
   cwd,
   threadRef,
@@ -136,6 +142,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   expandableOptionPreviews,
   headerActions,
 }: {
+  embedded: boolean;
   prompt: PendingUserInput;
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
@@ -242,14 +249,19 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets the DOM scroll offset when the active question changes
   useEffect(() => {
     if (activeQuestionId === null) return;
-    const viewport = cardRef.current?.querySelector<HTMLElement>(
+    const viewports = cardRef.current?.querySelectorAll<HTMLElement>(
       '[data-slot="scroll-area-viewport"]',
     );
-    if (viewport) viewport.scrollTop = 0;
+    for (const viewport of viewports ?? []) viewport.scrollTop = 0;
   }, [activeQuestionId]);
 
   const shortcutOptionCount =
-    activeQuestion && !responseDisabled && !isCollapsed && !backgroundThread && shortcutsEnabled
+    activeQuestion &&
+    !embedded &&
+    !responseDisabled &&
+    !isCollapsed &&
+    !backgroundThread &&
+    shortcutsEnabled
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
   const answerBoxFocused = useSyncExternalStore(
@@ -267,7 +279,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   useEffect(() => {
     if (!activeQuestion || shortcutOptionCount === 0) return;
     const handler = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const target = event.target;
       if (isInSideChatPane(target)) return;
       // Focus starts in the answer box, where a bare digit types, so a modifier selects there.
@@ -276,12 +288,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         digit = answerBoxShortcutDigit(event);
       } else {
         if (isPrivateSignInShown(ownerDocument)) return;
-        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
         if (isEditableFocused(target)) return;
         if (
-          target instanceof HTMLElement &&
+          isElementOfAnyWindow(target) &&
           target.closest(
-            '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
+            '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
           )
         ) {
           return;
@@ -293,6 +305,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       if (optionIndex >= activeQuestion.options.length) return;
       const option = activeQuestion.options[optionIndex];
       if (!option) return;
+      if (ownerDocument.querySelector(ESCAPE_LAYER_SELECTOR) !== null) return;
       event.preventDefault();
       if (event.repeat) return;
       selectOptionFromShortcut(activeQuestion.id, option.value ?? option.label);
@@ -315,6 +328,13 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
   const dismissLabel = gt`Dismiss question without answering`;
 
+  // Keep choices visible beside a long prompt. With only a written answer, scroll
+  // the whole card so the header and editor still fit at large text sizes.
+  const splitScroll = activeQuestion.options.length > 0;
+  const CardScroll = splitScroll ? Fragment : ComposerBanner.Scroll;
+  const ScrollGroup = splitScroll ? ComposerBanner.ScrollGroup : Fragment;
+  const SectionScroll = splitScroll ? ComposerBanner.Scroll : "div";
+
   return (
     <div
       ref={cardRef}
@@ -322,7 +342,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       role="group"
       aria-label={questionSummaryLine(activeQuestion.question)}
     >
-      <ComposerBanner.Scroll>
+      <CardScroll>
         <Collapsible
           dir={promptDirection}
           open={!isCollapsed}
@@ -399,149 +419,170 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             ) : null}
           </ComposerBanner.Row>
           <CollapsiblePanel>
-            <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
-              <div id={questionTextId}>
-                <ChatMarkdown
-                  text={activeQuestion.question}
-                  lineBreaks
-                  cwd={cwd}
-                  threadRef={threadRef}
-                  className={cn("pt-2 text-foreground/85", questionTextAlign)}
-                />
-              </div>
-              {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
+            <ScrollGroup>
+              {/* The options get their room first. A longer question shrinks to this height, at most half of the group, and scrolls; `basis-[content]` keeps a shorter one at its own. */}
               <div
-                ref={optionsRef}
-                role="group"
-                aria-labelledby={questionTextId}
-                className="-ms-2 mt-1.5 sm:-ms-1.5"
+                className={
+                  splitScroll
+                    ? "flex h-[min(5rem,20dvh)] shrink-999 basis-[content] flex-col"
+                    : undefined
+                }
               >
-                {activeQuestion.options.map((option, index) => {
-                  const optionValue = option.value ?? option.label;
-                  const isSelected = draftSelectedOptions?.[index] === true;
-                  const foldedPreview = expandableOptionPreviews && Boolean(option.preview);
-                  const previewKey = `${activeQuestion.id}:${optionValue}`;
-                  const previewOpen = foldedPreview && expandedPreviews.has(previewKey);
-                  const className = cn(
-                    questionTextAlign,
-                    "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
-                    foldedPreview && "pb-6",
-                    isSelected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
-                    (disabled || isResponding) && "opacity-50 cursor-not-allowed",
-                    !disabled && !isResponding && "cursor-pointer",
-                  );
-                  // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
-                  const content = (
-                    <>
-                      <span className="pointer-events-none flex h-5 shrink-0 items-center">
-                        {activeQuestion.multiSelect ? (
-                          <CheckboxMark checked={isSelected} />
-                        ) : (
-                          <OptionRadio checked={isSelected} />
-                        )}
-                      </span>
-                      <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-                        <span className="text-sm font-medium" dir={textDirection(option.label)}>
-                          {option.label}
-                        </span>
-                        {option.description && option.description !== option.label ? (
-                          <span
-                            className="text-secondary-label text-2xs"
-                            dir={textDirection(option.description)}
-                          >
-                            {option.description}
-                          </span>
-                        ) : null}
-                      </div>
-                      {index < 9 ? (
-                        <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
-                          <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
-                        </span>
-                      ) : null}
-                    </>
-                  );
-                  return (
-                    <div
-                      key={`${activeQuestion.id}:${optionValue}`}
-                      className={foldedPreview ? "relative" : undefined}
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={isSelected}
-                        disabled={responseDisabled}
-                        onClick={() => {
-                          navigation.retainCardFocusAfterClick();
-                          handleOptionSelection(activeQuestion.id, optionValue);
-                        }}
-                        className={className}
-                      >
-                        {content}
-                      </button>
-                      {foldedPreview ? (
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-expanded={previewOpen}
-                                aria-label={
-                                  previewOpen ? gt`Hide option details` : gt`Show option details`
-                                }
-                                data-option-preview-toggle
-                                // The shortcut key ends flush with the row and grows only leftward
-                                // for a modifier prefix, so a key-wide end slot keeps the chevron under its digit.
-                                className="absolute end-0 bottom-1 flex size-5 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25"
-                                onClick={() => {
-                                  setExpandedPreviews((existing) => {
-                                    const next = new Set(existing);
-                                    if (next.has(previewKey)) next.delete(previewKey);
-                                    else next.add(previewKey);
-                                    return next;
-                                  });
-                                }}
-                              />
-                            }
-                          >
-                            {previewOpen ? (
-                              <ChevronUpIcon aria-hidden className="size-3.5" />
-                            ) : (
-                              <ChevronDownIcon aria-hidden className="size-3.5" />
-                            )}
-                          </TooltipTrigger>
-                          <TooltipPopup>
-                            {previewOpen ? gt`Hide option details` : gt`Show option details`}
-                          </TooltipPopup>
-                        </Tooltip>
-                      ) : null}
-                      {option.preview && (!foldedPreview || previewOpen) ? (
-                        <ChatMarkdown
-                          text={option.preview}
-                          cwd={cwd}
-                          threadRef={threadRef}
-                          lineBreaks
-                          className="ps-9 pe-2 pb-1.5 text-xs text-foreground/70 sm:ps-8"
-                        />
-                      ) : null}
-                    </div>
-                  );
-                })}
+                <SectionScroll className="flex flex-col">
+                  <ComposerBanner.Body
+                    id={questionTextId}
+                    className="ps-6 pe-4 wrap-anywhere sm:ps-5.5"
+                  >
+                    <ChatMarkdown
+                      text={activeQuestion.question}
+                      cwd={cwd}
+                      threadRef={threadRef}
+                      lineBreaks
+                      className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
+                    />
+                  </ComposerBanner.Body>
+                </SectionScroll>
               </div>
-            </ComposerBanner.Body>
-            <QuestionAnswerFooter
-              prompt={prompt}
-              progress={progress}
-              threadRef={threadRef}
-              disabled={disabled}
-              isResponding={isResponding}
-              capabilities={attachmentCapabilities}
-              unanswered={unansweredQuestionIndexes(prompt, answers)}
-              onChangeCustomAnswer={onChangeCustomAnswer}
-              onPrevious={onPrevious}
-              onAdvance={onAdvance}
-            />
+              <SectionScroll className="flex flex-col">
+                <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
+                  {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
+                  <div
+                    ref={optionsRef}
+                    role="group"
+                    aria-labelledby={questionTextId}
+                    className="-ms-2 mt-1.5 sm:-ms-1.5"
+                  >
+                    {activeQuestion.options.map((option, index) => {
+                      const optionValue = option.value ?? option.label;
+                      const isSelected = draftSelectedOptions?.[index] === true;
+                      const foldedPreview = expandableOptionPreviews && Boolean(option.preview);
+                      const previewKey = `${activeQuestion.id}:${optionValue}`;
+                      const previewOpen = foldedPreview && expandedPreviews.has(previewKey);
+                      const className = cn(
+                        questionTextAlign,
+                        "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                        foldedPreview && "pb-6",
+                        isSelected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
+                        (disabled || isResponding) && "opacity-50 cursor-not-allowed",
+                        !disabled && !isResponding && "cursor-pointer",
+                      );
+                      // The h-5 slots match the label's line box, so the indicator and shortcut stay on its first line.
+                      const content = (
+                        <>
+                          <span className="pointer-events-none flex h-5 shrink-0 items-center">
+                            {activeQuestion.multiSelect ? (
+                              <CheckboxMark checked={isSelected} />
+                            ) : (
+                              <OptionRadio checked={isSelected} />
+                            )}
+                          </span>
+                          <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                            <span className="text-sm font-medium" dir={textDirection(option.label)}>
+                              {option.label}
+                            </span>
+                            {option.description && option.description !== option.label ? (
+                              <span
+                                className="text-secondary-label text-2xs"
+                                dir={textDirection(option.description)}
+                              >
+                                {option.description}
+                              </span>
+                            ) : null}
+                          </div>
+                          {/* Not `shortcutOptionCount`: it also drops to 0 while responding or under Settings, which would rewrap the rows. */}
+                          {index < 9 && !embedded ? (
+                            <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
+                              <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
+                            </span>
+                          ) : null}
+                        </>
+                      );
+                      return (
+                        <div
+                          key={`${activeQuestion.id}:${optionValue}`}
+                          className={foldedPreview ? "relative" : undefined}
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={isSelected}
+                            disabled={responseDisabled}
+                            onClick={() => {
+                              navigation.retainCardFocusAfterClick();
+                              handleOptionSelection(activeQuestion.id, optionValue);
+                            }}
+                            className={className}
+                          >
+                            {content}
+                          </button>
+                          {foldedPreview ? (
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    aria-expanded={previewOpen}
+                                    aria-label={
+                                      previewOpen
+                                        ? gt`Hide option details`
+                                        : gt`Show option details`
+                                    }
+                                    data-option-preview-toggle
+                                    // The shortcut key ends flush with the row and grows only leftward
+                                    // for a modifier prefix, so a key-wide end slot keeps the chevron under its digit.
+                                    className="absolute end-0 bottom-1 flex size-5 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25"
+                                    onClick={() => {
+                                      setExpandedPreviews((existing) => {
+                                        const next = new Set(existing);
+                                        if (next.has(previewKey)) next.delete(previewKey);
+                                        else next.add(previewKey);
+                                        return next;
+                                      });
+                                    }}
+                                  />
+                                }
+                              >
+                                {previewOpen ? (
+                                  <ChevronUpIcon aria-hidden className="size-3.5" />
+                                ) : (
+                                  <ChevronDownIcon aria-hidden className="size-3.5" />
+                                )}
+                              </TooltipTrigger>
+                              <TooltipPopup>
+                                {previewOpen ? gt`Hide option details` : gt`Show option details`}
+                              </TooltipPopup>
+                            </Tooltip>
+                          ) : null}
+                          {option.preview && (!foldedPreview || previewOpen) ? (
+                            <ChatMarkdown
+                              text={option.preview}
+                              cwd={cwd}
+                              threadRef={threadRef}
+                              lineBreaks
+                              className="ps-9 pe-2 pb-1.5 text-xs text-foreground/70 sm:ps-8"
+                            />
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </ComposerBanner.Body>
+                <QuestionAnswerFooter
+                  prompt={prompt}
+                  progress={progress}
+                  threadRef={threadRef}
+                  disabled={disabled}
+                  isResponding={isResponding}
+                  capabilities={attachmentCapabilities}
+                  unanswered={unansweredQuestionIndexes(prompt, answers)}
+                  onChangeCustomAnswer={onChangeCustomAnswer}
+                  onPrevious={onPrevious}
+                  onAdvance={onAdvance}
+                />
+              </SectionScroll>
+            </ScrollGroup>
           </CollapsiblePanel>
         </Collapsible>
-      </ComposerBanner.Scroll>
+      </CardScroll>
     </div>
   );
 });
@@ -566,7 +607,7 @@ function OptionRadio({ checked }: { checked: boolean }) {
 
 function isComposerEditorElement(target: EventTarget | null): boolean {
   return (
-    target instanceof Element &&
+    isElementOfAnyWindow(target) &&
     !isInSideChatPane(target) &&
     target.closest('[data-testid="composer-editor"]') !== null
   );

@@ -199,6 +199,42 @@ export function makeTerminalNormalizer() {
   });
 }
 
+// Only the exact turn may close after Stop. A newly reported completion can
+// still correct a history check, but a held write must respect a later Stop.
+export function stoppedTurnUpdate(
+  terminal: Terminal,
+  input: CurrentWrite,
+  keepLaterEnd: boolean,
+): CurrentWrite | undefined {
+  if (
+    (terminal.status !== "completed" && terminal.status !== "interrupted") ||
+    input.expectedStatus !== "running"
+  )
+    return;
+  const update = input.events.find(
+    (event) =>
+      event.type === "provider-turn.updated" &&
+      event.threadId === input.threadId &&
+      event.runId === input.runId &&
+      event.payload.runAttemptId === input.activeAttemptId &&
+      event.payload.id === terminal.providerTurnId &&
+      event.payload.providerThreadId === terminal.providerThreadId &&
+      event.payload.status === terminal.status &&
+      (terminal.status === "interrupted" || event.payload.promptDropped !== true),
+  );
+  if (update === undefined) return;
+  return {
+    threadId: input.threadId,
+    runId: input.runId,
+    activeAttemptId: input.activeAttemptId,
+    ...(input.runtimeEvidence === undefined ? {} : { runtimeEvidence: input.runtimeEvidence }),
+    expectedProviderThreadId: terminal.providerThreadId,
+    expectedStatus: "interrupted",
+    keepEndedProviderTurns: keepLaterEnd || terminal.status === "interrupted",
+    events: [update],
+  };
+}
+
 // One instance per consumer/ingestor. Weak keys retain the original control-ack object
 // only as long as its owner retains it; successful publication never runs twice.
 export const makeTerminalPublisher = Effect.gen(function* () {

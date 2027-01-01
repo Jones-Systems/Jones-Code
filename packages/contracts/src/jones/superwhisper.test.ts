@@ -4,7 +4,9 @@ import { EnvironmentId } from "../baseSchemas.ts";
 import {
   getSuperwhisperTargetKey,
   isSuperwhisperKeyInThread,
+  SuperwhisperArmRequestSchema,
   SuperwhisperDeliveryPayloadSchema,
+  SuperwhisperRecordingCheckSchema,
   SuperwhisperStatusSchema,
   SuperwhisperTargetSchema,
   type SuperwhisperQuestionTarget,
@@ -35,6 +37,15 @@ const decodeTarget = Schema.decodeUnknownSync(SuperwhisperTargetSchema);
 const decodeStatus = Schema.decodeUnknownSync(SuperwhisperStatusSchema);
 const decodeDelivery = Schema.decodeUnknownSync(SuperwhisperDeliveryPayloadSchema);
 const encodeDelivery = Schema.encodeSync(SuperwhisperDeliveryPayloadSchema);
+const decodeCheck = Schema.decodeUnknownSync(SuperwhisperRecordingCheckSchema);
+const decodeArm = Schema.decodeUnknownSync(SuperwhisperArmRequestSchema);
+const encodeCheck = Schema.encodeSync(SuperwhisperRecordingCheckSchema);
+const encodeArm = Schema.encodeSync(SuperwhisperArmRequestSchema);
+const { recordingIdentity: _checkIdentity, ...olderCheckFields } =
+  SuperwhisperRecordingCheckSchema.fields;
+const { recordingIdentity: _armIdentity, ...olderArmFields } = SuperwhisperArmRequestSchema.fields;
+const decodeCheckAsOlderClient = Schema.decodeSync(Schema.Struct(olderCheckFields));
+const decodeArmAsOlderDesktop = Schema.decodeSync(Schema.Struct(olderArmFields));
 const {
   timeline: _timeline,
   recordingEndedAtMs: _recordingEndedAtMs,
@@ -78,6 +89,23 @@ describe("Superwhisper targets", () => {
 });
 
 describe("Superwhisper compatibility", () => {
+  it("keeps recording checks and arms compatible across desktop and renderer versions", () => {
+    const olderCheck = { available: true, stopped: true, taken: false };
+    const olderArm = {
+      target: { kind: "draft", draftId: "draft-1" },
+      modeProfile: "auto",
+    } as const;
+    const newerCheck = { ...olderCheck, recordingIdentity: "detected-recording" };
+    const newerArm = { ...olderArm, recordingIdentity: newerCheck.recordingIdentity };
+    expect(decodeCheck({ available: true })).toEqual({ available: true });
+    expect(decodeCheck(olderCheck)).toEqual(olderCheck);
+    expect(decodeArm(olderArm)).toEqual(olderArm);
+    expect(encodeCheck(decodeCheck(newerCheck))).toEqual(newerCheck);
+    expect(encodeArm(decodeArm(newerArm))).toEqual(newerArm);
+    expect(decodeCheckAsOlderClient(newerCheck)).toEqual(olderCheck);
+    expect(decodeArmAsOlderDesktop(newerArm)).toEqual(olderArm);
+  });
+
   it("decodes an older desktop's status and delivery", () => {
     expect(decodeStatus(olderStatus).questionTargets).toBeUndefined();
     expect(decodeDelivery(olderDelivery).timeline).toBeUndefined();

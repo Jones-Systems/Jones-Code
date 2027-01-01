@@ -1,19 +1,31 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import type { AnyRouter } from "@tanstack/react-router";
 import {
+  MessageId,
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { COMPOSER_CONTEXT_KINDS } from "@t3tools/contracts/composerContext";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import { WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  threadContextRecord,
+  workstreamContextRecord,
+} from "@t3tools/shared/composerContextReferences";
+import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -23,19 +35,30 @@ import {
   flushComposerDraftStorage,
   useComposerDraftStore,
 } from "../../composerDraftStore";
-import { prepareTurnAttachments } from "../../components/chat/chatViewSend";
+import {
+  draftFanoutSelectionsAtom,
+  prepareTurnAttachments,
+} from "../../components/chat/chatViewSend";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
+import {
+  addPreparingComposerImages,
+  joinPreparedImagesToDraft,
+  removePreparingComposerImages,
+} from "../../components/chat/preparingComposerImages";
 import { toastManager } from "../../components/ui/toast";
+import { fileContextReference } from "../../lib/composerContextRecords";
 import { trackPendingDraftCheckout } from "../../lib/draftWorkspaceDefaults";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
 import { environmentThreadDetails } from "../../state/threads";
-import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
 import { recordDeliveryStep } from "./captureRecords";
+import { readComposerEnterDraft } from "./composerEnterDraft";
 import {
   clearComposerCursor,
   insertSuperwhisperTranscript,
@@ -52,10 +75,12 @@ import {
   bridgeFixture,
   createdAt,
   deliveryFixture,
+  fileFixture,
   localId,
   projectFixture,
   providerId,
   remoteId,
+  screenshotFixture,
 } from "./superwhisperTestFixtures";
 
 vi.mock("../../state/environments", async (original) => ({
@@ -160,10 +185,12 @@ function createOptions(params: { environmentId?: string; threadId?: string } = {
   };
 }
 
+const recordingThreadId = ThreadId.make("recording-thread");
+
 function newDraft(environmentId = localId) {
   const project = projectFixture(environmentId);
   const draftId = DraftId.make("recording-draft");
-  const threadId = ThreadId.make("recording-thread");
+  const threadId = recordingThreadId;
   const store = useComposerDraftStore.getState();
   store.setProjectDraftThreadId(scopeProjectRef(environmentId, project.id), draftId, {
     threadId,
@@ -199,6 +226,212 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+describe("composer draft classification for Enter", () => {
+  const ref = scopeThreadRef(localId, ThreadId.make("enter-draft-classification"));
+  const pr = "https://github.com/Jones-Systems/Jones-Code/pull/2258";
+  const issue = "https://github.com/Jones-Systems/Jones-Code/issues/1";
+  const fileMention = serializeComposerFileLink("src/notes.txt");
+  const chip = (kind: (typeof COMPOSER_CONTEXT_KINDS)[number]) =>
+    formatInlineContextReference({ kind, contextId: `${kind}_enter`, label: "Context chip" });
+
+  it.each(COMPOSER_CONTEXT_KINDS)("classifies an inline %s chip", (kind) => {
+    const result = readComposerEnterDraft(ref, chip(kind), false);
+    expect(result.hasTextOrHeldSend).toBe(kind === "skill");
+    expect(result.itemDraft !== null).toBe(kind !== "skill");
+  });
+
+  it.each([
+    fileMention,
+    serializeComposerFileLink("project notes/"),
+    pr,
+    `<${pr}>`,
+    `[Release PR](${pr})`,
+    issue,
+    `[Issue](${issue})`,
+    `${chip("thread")}; ${fileMention} | ${pr}, ${chip("response")}`,
+  ])("treats %s as draft items", (prompt) => {
+    expect(readComposerEnterDraft(ref, prompt, false)).toEqual({
+      hasTextOrHeldSend: false,
+      itemDraft: expect.objectContaining({ prompt }),
+    });
+  });
+
+  it.each([
+    "/review",
+    "$review ",
+    `${chip("thread")} /review`,
+    `${pr} $review`,
+    `Check ${fileMention}`,
+    `Use [this PR](${pr})`,
+    `\`${pr}\``,
+    "https://example.test/requirements",
+  ])("keeps %s as typed text", (prompt) => {
+    expect(readComposerEnterDraft(ref, prompt, false)).toEqual({
+      hasTextOrHeldSend: true,
+      itemDraft: null,
+    });
+  });
+
+  it("distinguishes an empty prompt, a non-inline attachment, and a held send", () => {
+    const store = useComposerDraftStore.getState();
+    expect(readComposerEnterDraft(ref, "  ", false)).toEqual({
+      hasTextOrHeldSend: false,
+      itemDraft: null,
+    });
+    store.addFiles(ref, [fileFixture("non-inline")], { appendReference: false });
+    try {
+      expect(readComposerEnterDraft(ref, "  ", false).itemDraft).not.toBeNull();
+      expect(readComposerEnterDraft(ref, "  ", true)).toEqual({
+        hasTextOrHeldSend: true,
+        itemDraft: null,
+      });
+    } finally {
+      store.clearComposerContent(ref);
+    }
+  });
+});
+
+it.each(["importing", "compressing", "uploading"] as const)(
+  "sends the transcript and screenshot together when the screenshot is %s",
+  async (stage) => {
+    const threadId = ThreadId.make(`screenshot-${stage}`);
+    const ref = scopeThreadRef(localId, threadId);
+    const key = scopedThreadKey(ref);
+    const target = { kind: "thread", ...ref } as const;
+    const store = useComposerDraftStore.getState();
+    const projection = makeThreadProjectionFixture().thread;
+    vi.mocked(readThreadShell).mockReturnValue(
+      presentThreadShell(localId, {
+        ...projection,
+        id: threadId,
+        latestRunId: null,
+        activeRunId: null,
+        status: "completed",
+        itemCount: 0,
+        visibleItemCount: 0,
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        hasActionableProposedPlan: false,
+      }),
+    );
+    const image = screenshotFixture(threadId);
+    const uploaded = {
+      type: image.type,
+      id: `${image.id}-uploaded`,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+    };
+    if (stage === "importing") pendingDraftWork.begin(key);
+    if (stage === "compressing") addPreparingComposerImages(key, [{ ...image, hidden: false }]);
+    if (stage === "uploading") store.addImage(ref, image);
+
+    const waitingForImport = Promise.withResolvers<void>();
+    const wait = pendingDraftWork.wait.bind(pendingDraftWork);
+    using _wait = vi.spyOn(pendingDraftWork, "wait").mockImplementation((...args) => {
+      const result = wait(...args);
+      if (result) waitingForImport.resolve();
+      return result;
+    });
+    const uploadRequested = Promise.withResolvers<void>();
+    const uploadFinished = Promise.withResolvers<void>();
+    vi.mocked(prepareTurnAttachments).mockImplementation(async ({ attachments }) => {
+      uploadRequested.resolve();
+      await uploadFinished.promise;
+      return attachments.map(() => uploaded);
+    });
+    const options = createOptions(ref);
+    const delivery = deliveryFixture(target, `screenshot-${stage}`);
+    const sending = dispatchSuperwhisperTranscript(delivery, options);
+    try {
+      if (stage === "importing") {
+        await Promise.race([waitingForImport.promise, uploadRequested.promise, sending]);
+        expect(prepareTurnAttachments).not.toHaveBeenCalled();
+        store.addImage(ref, image);
+        pendingDraftWork.end(key);
+      }
+      if (stage === "compressing") {
+        await vi.waitFor(() => expect(store.getComposerDraft(ref)?.prompt).toBe(delivery.text));
+        expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+        joinPreparedImagesToDraft(() => store.addImage(ref, image));
+        removePreparingComposerImages(key, new Set([image.id]));
+      }
+      await Promise.race([uploadRequested.promise, sending]);
+      expect(prepareTurnAttachments).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ draftTarget: ref, attachments: [image] }),
+      );
+      expect(options.sendTurn).not.toHaveBeenCalled();
+      uploadFinished.resolve();
+      await sending;
+      expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            threadId,
+            message: expect.objectContaining({ text: delivery.text, attachments: [uploaded] }),
+          }),
+        }),
+      );
+      expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    } finally {
+      if (stage === "importing" && pendingDraftWork.has(key)) pendingDraftWork.end(key);
+      if (stage === "compressing") removePreparingComposerImages(key, new Set([image.id]));
+      uploadFinished.resolve();
+      await sending;
+    }
+  },
+);
+
+it("sends the transcript with a thread chip, a workstream chip, a PR link, and a file", async () => {
+  const { store, draftId, threadId, target } = newDraft();
+  const thread = threadContextRecord(
+    scopeThreadRef(localId, ThreadId.make("linked-thread")),
+    "Linked thread",
+  );
+  const workstream = workstreamContextRecord("linked-workstream", "Release workstream");
+  const file = fileFixture("release-notes");
+  const pullRequest = "[Release PR](https://github.com/Jones-Systems/Jones-Code/pull/2258)";
+  const mentions = [thread, workstream, fileContextReference(file)].map(
+    formatInlineContextReference,
+  );
+  store.addThreadContexts(draftId, [thread], { appendReference: false });
+  store.addWorkstreamContexts(draftId, [workstream], { appendReference: false });
+  store.addFiles(draftId, [file], { appendReference: false });
+  store.setPrompt(draftId, [...mentions, pullRequest].join("\n"));
+  const { id: _id, file: _bytes, ...fileMetadata } = file;
+  const uploaded = { ...fileMetadata, id: "uploaded-release-notes" };
+  vi.mocked(prepareTurnAttachments).mockResolvedValueOnce([uploaded]);
+  const options = createOptions();
+  const delivery = deliveryFixture(target, "linked-draft-items");
+
+  await dispatchSuperwhisperTranscript(delivery, options);
+
+  expect(prepareTurnAttachments).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ draftTarget: draftId, attachments: [file] }),
+  );
+  expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      input: expect.objectContaining({
+        threadId,
+        message: expect.objectContaining({
+          attachments: [uploaded],
+          context: expect.objectContaining({
+            records: [
+              expect.objectContaining(thread),
+              expect.objectContaining(workstream),
+              expect.objectContaining({ kind: "file", attachmentId: uploaded.id }),
+            ],
+          }),
+        }),
+      }),
+    }),
+  );
+  const message = options.sendTurn.mock.calls[0]![0].input.message;
+  for (const text of [delivery.text, ...mentions, pullRequest])
+    expect(message.text).toContain(text);
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
 });
 
 it.each([localId, remoteId])(
@@ -399,6 +632,148 @@ it("honors a cancel click racing the transition to delivering", async () => {
   expect(options.sendTurn).not.toHaveBeenCalled();
 });
 
+describe("Superwhisper draft model selections", () => {
+  const local = scopeThreadRef(localId, recordingThreadId);
+  const remote = scopeThreadRef(remoteId, recordingThreadId);
+  const localPicks = draftFanoutSelectionsAtom(scopedThreadKey(local));
+  const remotePicks = draftFanoutSelectionsAtom(scopedThreadKey(remote));
+  const models = [
+    { instanceId: providerId, model: "gpt-5.4" },
+    { instanceId: providerId, model: "gpt-5.5" },
+  ];
+
+  afterEach(() => {
+    appAtomRegistry.set(localPicks, null);
+    appAtomRegistry.set(remotePicks, null);
+  });
+
+  it.each([
+    { scenario: "two picked models", picks: models, duringPreparation: false },
+    { scenario: "no picks in multiple-model mode", picks: [], duringPreparation: false },
+    { scenario: "picks made during preparation", picks: models, duringPreparation: true },
+  ])(
+    "keeps the transcript in a draft with $scenario",
+    async ({ scenario, picks, duringPreparation }) => {
+      const { store, draftId, target } = newDraft(remoteId);
+      const options = createOptions(local);
+      const delivery = deliveryFixture(target, scenario);
+      store.setPrompt(draftId, "Written draft");
+      if (duringPreparation) {
+        vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+          appAtomRegistry.set(remotePicks, picks);
+          return [];
+        });
+      } else {
+        appAtomRegistry.set(remotePicks, picks);
+      }
+
+      await dispatchSuperwhisperTranscript(delivery, options);
+
+      expect(options.sendTurn).not.toHaveBeenCalled();
+      expect(prepareTurnAttachments).toHaveBeenCalledTimes(duringPreparation ? 1 : 0);
+      expect(store.getComposerDraft(draftId)?.prompt).toBe(`Written draft\n\n${delivery.text}`);
+      expect(appAtomRegistry.get(remotePicks)).toBe(picks);
+      expect(lastToast()).toMatchObject({
+        type: "error",
+        description: "Review the draft and send it.",
+      });
+      expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the transcript when picks arrive at the dispatch boundary", async () => {
+    const { store, draftId, target } = newDraft(remoteId);
+    const options = createOptions(local);
+    const delivery = deliveryFixture(target, "fanout-before-dispatch");
+    const dispatched = vi.fn();
+    options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+      appAtomRegistry.set(remotePicks, models);
+      await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+      dispatched();
+      return AsyncResult.success({ sequence: 1 });
+    });
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledOnce();
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe(delivery.text);
+    expect(store.getDraftSession(draftId)?.promotedTo).toBeNull();
+    expect(appAtomRegistry.get(remotePicks)).toBe(models);
+    expect(lastToast()).toMatchObject({
+      type: "error",
+      description: "Review the draft and send it.",
+    });
+  });
+
+  it("sends to a single-model draft while the visible draft has picks", async () => {
+    const { target } = newDraft(remoteId);
+    const options = createOptions(local);
+    const delivery = deliveryFixture(target, "single-model-destination");
+    appAtomRegistry.set(localPicks, models);
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: remoteId,
+        input: expect.objectContaining({
+          threadId: remote.threadId,
+          message: expect.objectContaining({ text: delivery.text }),
+        }),
+      }),
+    );
+    expect(appAtomRegistry.get(localPicks)).toBe(models);
+  });
+
+  it("sends to an existing thread even with picks left on its key", async () => {
+    const project = projectFixture(localId);
+    vi.mocked(readThreadShell).mockReturnValue(
+      makeThreadFixture({ ...local, id: local.threadId, projectId: project.id }),
+    );
+    const options = createOptions(local);
+    const delivery = deliveryFixture({ ...local, kind: "thread" }, "existing-thread-with-picks");
+    appAtomRegistry.set(localPicks, models);
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          threadId: local.threadId,
+          message: expect.objectContaining({ text: delivery.text }),
+        }),
+      }),
+    );
+    expect(options.sendTurn.mock.calls[0]?.[0].input.bootstrap).toBeUndefined();
+    expect(appAtomRegistry.get(localPicks)).toBe(models);
+  });
+
+  it("replays a send while leaving the next draft and its picks alone", async () => {
+    const nextDraft = "My next draft";
+    const { store, delivery, ref, ...options } = reloadedDuring(
+      "sending",
+      "replay-with-picks",
+      nextDraft,
+    );
+    appAtomRegistry.set(localPicks, models);
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    const messageId = `superwhisper:${delivery.deliveryId}`;
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          commandId: messageId,
+          message: expect.objectContaining({ messageId, text: delivery.text }),
+        }),
+      }),
+    );
+    expect(store.getComposerDraft(ref)?.prompt).toBe(nextDraft);
+    expect(appAtomRegistry.get(localPicks)).toBe(models);
+  });
+});
+
 it("preserves edits made while the draft checkout is pending without sending them", async () => {
   const { store, draftId, target, project } = newDraft();
   const options = createOptions();
@@ -414,6 +789,102 @@ it("preserves edits made while the draft checkout is pending without sending the
   expect(prepareTurnAttachments).not.toHaveBeenCalled();
   expect(options.sendTurn).not.toHaveBeenCalled();
   expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
+
+it.each(["during preparation", "at dispatch", "with an edited transcript"] as const)(
+  "stays quiet when the owner sends the draft themselves %s",
+  async (moment) => {
+    const { store, draftId, target, threadId } = newDraft();
+    const ref = scopeThreadRef(localId, threadId);
+    const options = createOptions();
+    const delivery = {
+      ...deliveryFixture(target, `hand-sent-${moment}`),
+      folderId: `hand-sent-${moment}`,
+    };
+    const handId = MessageId.make(`by-hand-${moment}`);
+    const ownId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+    const message = (id: MessageId, text: string) => ({
+      id,
+      role: "user" as const,
+      text,
+      runId: null,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    });
+    const sendByHand = () => {
+      const text = moment === "with an edited transcript" ? "Edited first" : delivery.text;
+      const key = pendingSends.admit(localId, threadId, message(handId, text));
+      store.markDraftThreadPromoting(draftId, ref);
+      store.clearComposerContent(draftId);
+      store.finalizePromotedDraftThread(draftId);
+      // The thread can show the message, which drops the entry, before preparation ends.
+      pendingSends.dismiss(key);
+    };
+    if (moment === "at dispatch") {
+      options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+        pendingSends.admit(localId, threadId, message(ownId, delivery.text));
+        sendByHand();
+        await expect(
+          beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]),
+        ).rejects.toThrow();
+        pendingSends.failBeforeDispatch(localId, threadId, ownId);
+        return AsyncResult.failure(
+          Cause.fail(new OrchestrationDispatchCommandError({ message: "The draft changed" })),
+        );
+      });
+    } else {
+      vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+        sendByHand();
+        return [];
+      });
+    }
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(toastManager.add).not.toHaveBeenCalled();
+    expect(options.sendTurn).toHaveBeenCalledTimes(moment === "at dispatch" ? 1 : 0);
+    expect(pendingSends.get(localId, threadId, ownId)).toBeUndefined();
+    expect(store.getComposerDraft(ref)?.prompt ?? "").toBe("");
+    expect(
+      useSuperwhisperStore.getState().isDuplicateAutoSentFolder(delivery.folderId, "again"),
+    ).toBe(true);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+  },
+);
+
+it("still reports a failed send when an unrelated message leaves the transcript in the draft", async () => {
+  const { store, draftId, target, threadId } = newDraft();
+  const options = createOptions();
+  const delivery = deliveryFixture(target, "unrelated-send");
+  vi.mocked(prepareTurnAttachments).mockImplementationOnce(async () => {
+    const id = MessageId.make("unrelated");
+    const key = pendingSends.admit(localId, threadId, {
+      id,
+      role: "user",
+      text: "Something else",
+      runId: null,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    });
+    pendingSends.dismiss(key);
+    throw new Error("Upload failed");
+  });
+  await dispatchSuperwhisperTranscript(delivery, options);
+  expect(vi.mocked(toastManager.add).mock.calls.at(-1)?.[0]?.type).toBe("error");
+  expect(store.getComposerDraft(draftId)?.prompt).toBe(delivery.text);
+});
+
+it("checks for a repository without waiting for the remote", async () => {
+  const { store, draftId, target } = newDraft();
+  store.setDraftThreadContext(draftId, { envMode: "worktree", branch: "main" });
+  await dispatchSuperwhisperTranscript(deliveryFixture(target, "local-status"), createOptions());
+  expect(runAtomCommand).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.anything(),
+    expect.objectContaining({ input: expect.objectContaining({ localOnly: true }) }),
+    expect.anything(),
+  );
 });
 
 it("rolls back only the transcript when cancelled during preparation", async () => {
@@ -570,6 +1041,110 @@ it.each(["disconnected", "rejected"] as const)(
   },
 );
 
+it.each([
+  "next draft with a file",
+  "next draft with a completed upload",
+  "empty composer",
+  "edited merged draft",
+  "rejected send",
+] as const)("reconciles a Superwhisper send with %s", async (scenario) => {
+  const threadId = ThreadId.make(`recover-${scenario}`);
+  const ref = scopeThreadRef(localId, threadId);
+  const store = useComposerDraftStore.getState();
+  const options = createOptions(ref);
+  const delivery = deliveryFixture({ ...ref, kind: "thread" }, `recover-${scenario}`);
+  const file = fileFixture("next-draft-file");
+  const linkedThread = threadContextRecord(ref, "A thread link for the next draft");
+  const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+  vi.mocked(readThreadShell).mockReturnValue(makeThreadFixture({ ...ref, id: threadId }));
+  store.setPrompt(ref, "Draft A");
+  const submittedText = `Draft A\n\n${delivery.text}`;
+  const message = {
+    id: messageId,
+    role: "user" as const,
+    text: submittedText,
+    runId: null,
+    createdAt,
+    updatedAt: createdAt,
+    streaming: false,
+  };
+  let beforeRestore: ReturnType<typeof store.getComposerDraft> = null;
+  options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
+    const key = pendingSends.admit(localId, threadId, message);
+    await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+    expect(store.getComposerDraft(ref)?.prompt ?? "").toBe("");
+    pendingSends.issuing(key);
+    if (scenario !== "empty composer" && scenario !== "rejected send") {
+      store.setPrompt(ref, "  Draft B with its own text\n");
+      store.addFiles(ref, [file], { appendReference: true });
+      store.addThreadContexts(ref, [linkedThread], { appendReference: true });
+      beforeRestore = store.getComposerDraft(ref);
+    }
+    pendingSends.finish(key, scenario === "rejected send" ? "rejected" : "unknown");
+    return AsyncResult.failure(
+      Cause.fail(new OrchestrationDispatchCommandError({ message: "Send failed" })),
+    );
+  });
+
+  try {
+    await dispatchSuperwhisperTranscript(delivery, options);
+    const pending = pendingSends.get(localId, threadId, messageId);
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          message: expect.objectContaining({ messageId, text: submittedText }),
+        }),
+      }),
+    );
+    const merged = store.getComposerDraft(ref);
+    expect(merged?.prompt).toContain(submittedText);
+    if (scenario === "rejected send") {
+      expect(pending?.delivery).toBe("failed");
+      expect(merged?.prompt).toBe(submittedText);
+      return;
+    }
+    expect(pending?.delivery).toBe("uncertain");
+    if (scenario === "edited merged draft") store.setPrompt(ref, `${merged!.prompt}\nAn edit`);
+    let expected = scenario === "edited merged draft" ? store.getComposerDraft(ref) : beforeRestore;
+    if (scenario === "next draft with a completed upload") {
+      const attachmentId = "uploaded-next-draft-file";
+      store.setFileUpload(ref, file.id, localId, attachmentId);
+      expect(expected).not.toBeNull();
+      expected = {
+        ...expected!,
+        files: [{ ...file, uploadedAttachmentId: attachmentId, uploadEnvironmentId: localId }],
+      };
+    }
+    const projection = makeThreadProjectionFixture();
+    pendingSends.reconcile(localId, threadId, {
+      ...projection,
+      messages: [
+        {
+          ...message,
+          threadId,
+          nodeId: null,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: projection.updatedAt,
+          updatedAt: projection.updatedAt,
+        },
+      ],
+    });
+
+    expect(pendingSends.get(localId, threadId, messageId)?.delivery).toBe("accepted");
+    expect(store.getComposerDraft(ref)).toEqual(expected);
+    if (scenario === "next draft with a file") {
+      expect(store.getComposerDraft(ref)?.files[0]?.file).toBe(file.file);
+    }
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.sendTurn).toHaveBeenCalledOnce();
+  } finally {
+    const pending = pendingSends.get(localId, threadId, messageId);
+    if (pending) pendingSends.dismiss(pending.key);
+  }
+});
+
 /** Storage as an earlier window left it, with this delivery at a step. */
 function reloadedDuring(step: "drafted" | "sending", id: string, left: string) {
   const entries = new Map<string, string>();
@@ -641,6 +1216,64 @@ it.each(["accepted", "rejected", "accepted late"] as const)(
     }
   },
 );
+
+it.each(["matching suffix", "matching insertion range"] as const)(
+  "leaves the next draft untouched when replaying a send with a %s",
+  async (match) => {
+    const { store, draftId, delivery, ref, ...options } = reloadedDuring("sending", match, "");
+    const prompt =
+      match === "matching suffix"
+        ? `My next draft ends with this.\n\n${delivery.text}`
+        : `${delivery.text}\n\nMore of my next draft.`;
+    store.setPrompt(draftId, prompt);
+    const nextDraft = store.getComposerDraft(draftId);
+    if (match === "matching insertion range") {
+      recordDeliveryStep(delivery, "sending", {
+        insertedRange: { start: 0, end: delivery.text.length },
+      });
+    }
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(store.getComposerDraft(ref)).toEqual(nextDraft);
+    const messageId = `superwhisper:${delivery.deliveryId}`;
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          commandId: messageId,
+          message: expect.objectContaining({ messageId, text: delivery.text }),
+        }),
+      }),
+    );
+  },
+);
+
+it("leaves an archived thread's draft alone when replaying a send", async () => {
+  const { store, draftId, delivery, ref, ...options } = reloadedDuring(
+    "sending",
+    "replayed-into-archive",
+    "The next draft",
+  );
+  store.markDraftThreadPromoting(draftId, ref);
+  store.finalizePromotedDraftThread(draftId);
+  const nextDraft = store.getComposerDraft(ref);
+  const projection = makeThreadProjectionFixture();
+  vi.spyOn(environmentThreadDetails, "statusAtom").mockReturnValue(Atom.make("live") as never);
+  vi.spyOn(environmentThreadDetails, "quietThreadAtom").mockReturnValue(
+    Atom.make({
+      projection: {
+        ...projection,
+        thread: { ...projection.thread, id: ref.threadId, archivedAt: projection.updatedAt },
+      },
+    }) as never,
+  );
+
+  await dispatchSuperwhisperTranscript(delivery, options);
+
+  expect(store.getComposerDraft(ref)).toEqual(nextDraft);
+  expect(options.sendTurn).not.toHaveBeenCalled();
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
 
 it.each(["not created yet", "deleted", "deleted while open"] as const)(
   "says a thread was deleted unless a draft is still becoming it: %s",

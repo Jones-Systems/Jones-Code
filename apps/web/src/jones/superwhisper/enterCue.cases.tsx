@@ -6,11 +6,11 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { TurnItemId, NodeId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import { AttentionNotificationDock } from "~/jones/attentionNotifications/AttentionNotificationDock";
-import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentSession, sessionHasScope } from "~/state/session";
-import { ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
-import { act } from "../../../test/render";
+import { dispatchedCommands, ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
+import { act, fakeTimers } from "../../../test/render";
+import { makeQuestion } from "../questionAnswer/questionAppFixtures";
 import * as enter from "./enterAppFixtures";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import { bridgeFixture } from "./superwhisperTestFixtures";
@@ -21,6 +21,15 @@ const clickedButton = /^A button had focus, so Enter did nothing\./;
 const alreadyRecording = /^This thread already has a recording\. It can take another once/;
 const failing = () => vi.fn<enter.Detect>(async () => Promise.reject(new Error("Unreadable")));
 const stalling = () => vi.fn<enter.Detect>(() => new Promise(() => {}));
+const inComposerWithScreenshot: enter.Go = async (app) => {
+  await enter.addScreenshot(app);
+  await inComposer();
+};
+
+// These notice tests repeat a single press after the double-Enter window has elapsed.
+const spaced = async () => {
+  await act(() => vi.advanceTimersByTimeAsync(601));
+};
 
 function awaitingApproval(): FakeThread {
   const asking = newThread(single(1));
@@ -149,6 +158,7 @@ const advance = (state: "bound" | "stabilizing" | "delivering") =>
 
 it.each([
   ["in the message box", inComposer, "bound"],
+  ["in the message box with a screenshot", inComposerWithScreenshot, "bound"],
   ["in the message box", inComposer, "stabilizing"],
   ["on the messages", onMessages, "delivering"],
 ] as const)(
@@ -160,7 +170,8 @@ it.each([
     await visible(enter.waiting());
     await advance(state);
     await go(app);
-    await enter.expectEnter(app, ["thread"], { notice: alreadyRecording });
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await enter.expectEnter(app, ["thread"], { notice: alreadyRecording, between: spaced });
   },
 );
 
@@ -216,9 +227,9 @@ it.each<[string, FakeThread, enter.Go, enter.Detect, string[], string, number]>(
   },
 );
 
-it("Enter on another thread's option in the dock never records once the recording has stopped", async () => {
+it("Enter on another thread's option in the dock attaches its unfinished transcript", async () => {
   await using app = await openMousePlace(mousePlaces[3], enter.stopped());
-  await enter.expectEnter(app, [], { notice: clickedButton });
+  await enter.expectEnter(app, [app.dockTarget]);
 });
 
 const toSend = () =>
@@ -243,27 +254,10 @@ async function openMousePlace([place, go]: (typeof mousePlaces)[number], detect:
   // Closes the app if a step fails.
   await using stack = new AsyncDisposableStack();
   const app = stack.use(await openRecording([newThread(make(1), make(2)), other], detect));
-  if (place.endsWith("dock")) {
-    const entry = {
-      kind: "input",
-      key: other.id,
-      environmentId: ENVIRONMENT_ID,
-      threadId: other.id,
-      requestId: other.runtimeRequests![0]!.id,
-      title: other.title,
-      projectId: null,
-      waitingSince: null,
-    } as const;
-    const props = { surface: "dock", onOpenThread: () => {}, onHide: () => {} } as const;
-    await app.show(
-      <AppAtomRegistryProvider>
-        <AttentionNotificationDock entries={[entry]} {...props} />
-      </AppAtomRegistryProvider>,
-    );
-  }
+  if (place.endsWith("dock")) await enter.showQuestionDock(app, other);
   await go();
   stack.move();
-  return app;
+  return { ...app, dockTarget: enter.questionTarget(other, "q-8") };
 }
 
 const between = [
@@ -288,7 +282,8 @@ it.each(
     await act(() => left.focus());
     const attaches = place === "the next question's option";
     const press = { press: holdEnter };
-    if (attaches) await enter.expectEnter(app, ["q-2"], press);
+    if (place.endsWith("dock")) await enter.expectEnter(app, [app.dockTarget], press);
+    else if (attaches) await enter.expectEnter(app, ["q-2"], press);
     else await enter.expectEnter(app, [], { ...press, notice: clickedButton });
   },
 );
@@ -321,13 +316,37 @@ const twoMulti = () => newThread(multi(1), multi(2));
 it.each([
   ["fails", "resumes the thread", failing, enter.interruptedThread(), enter.atResume],
   ["stalls", "resumes the thread", stalling, enter.interruptedThread(), enter.atResume],
+  ["fails", "sends a screenshot", failing, newThread(), inComposerWithScreenshot],
+  ["stalls", "sends a screenshot", stalling, newThread(), inComposerWithScreenshot],
   ["fails", "sends from the answer box", failing, newThread(multi(1)), typeNoAnswer],
   ["stalls", "sends from the answer box", stalling, newThread(multi(1)), typeNoAnswer],
   ["fails", "presses the Send that Continue became", failing, twoMulti(), toSend],
 ] as const)("a check that %s never %s", async (_name, _effect, check, thread, go) => {
   await using app = await openRecording([thread], check());
-  await go();
-  await enter.expectEnter(app, [], { notice: /^Nothing was sent\./, press: holdEnter });
+  await go(app);
+  if (go === inComposerWithScreenshot && check === failing) {
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await enter.expectEnter(app, [], {
+      notice: /^Nothing was sent\./,
+      press: holdEnter,
+      between: spaced,
+    });
+  } else {
+    await enter.expectEnter(app, [], { notice: /^Nothing was sent\./, press: holdEnter });
+  }
+});
+
+it("double Enter sends a screenshot even if the recording check fails", async () => {
+  await using app = await openRecording([newThread()], failing());
+  await inComposerWithScreenshot(app);
+  using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  await pressEnter();
+  await visible(text("Couldn't check for a Superwhisper recording"));
+  expect(sent()).toEqual([]);
+  await pressEnter();
+  await vi.waitFor(() => expect(sent()).toEqual(["message.dispatch"]));
+  await app.armed();
+  expect(app.bridge.cancel).not.toHaveBeenCalled();
 });
 
 it("while recording, Enter presses a button the arrow keys reached from a clicked one", async () => {
@@ -389,6 +408,59 @@ it("without a recording, Enter in the answer box advances and sends exactly once
   expect(sent()).toEqual(answers.sent);
   await app.armed();
 });
+
+it.each(["nothing recording", "typed text"])(
+  "Enter in the dock with %s submits only the dock's answer",
+  async (mode) => {
+    const checking = mode === "nothing recording";
+    const detect = checking ? enter.noRecording() : enter.recording();
+    const waiting = newThread(multi(7));
+    await using app = await openRecording([newThread(single(1)), waiting], detect);
+    await enter.showQuestionDock(app, waiting);
+    const field = await enter.dockAnswer();
+    if (checking) {
+      await click(enter.option("7A"));
+      await click(field);
+    } else {
+      await userEvent.fill(page.elementLocator(field), "A typed answer.");
+    }
+
+    await holdEnter();
+    await vi.waitFor(() => expect(sent()).toEqual(answers.sent));
+    await enter.settle();
+    expect(
+      dispatchedCommands().filter((command) => command.type === "runtime-request.respond"),
+    ).toMatchObject([
+      { threadId: waiting.id, requestId: enter.questionTarget(waiting, "q-7").requestId },
+    ]);
+    expect(detect).toHaveBeenCalledTimes(checking ? 1 : 0);
+    await app.armed();
+  },
+);
+
+it.each([true, false])(
+  "the dock explains why a mouse-focused option can't attach (capture: %s)",
+  async (capturing) => {
+    const waiting = newThread(makeQuestion(7, { multiSelect: true, allowCustomAnswer: capturing }));
+    await using app = await openRecording([newThread(single(1)), waiting]);
+    await enter.showQuestionDock(app, waiting);
+    await pick(["Option 7A"]);
+    const target = enter.questionTarget(waiting, "q-7");
+    if (capturing) {
+      await pressEnter();
+      await app.armed(target);
+      await advance("bound");
+    }
+    const notice = capturing
+      ? alreadyRecording
+      : /^No message was sent\. The recording is still available/;
+    await enter.expectEnter(app, capturing ? [target] : [], { notice });
+    const card = enter.option("7A").element().closest('[data-slot="attention-input-body"]');
+    expect(card?.querySelector('[data-slot="superwhisper-enter-cue"]')?.textContent).toContain(
+      "Superwhisper recording not attached",
+    );
+  },
+);
 
 it("typing, sending and the keyboard's own presses run no check and show nothing", async () => {
   const detect = enter.recording();

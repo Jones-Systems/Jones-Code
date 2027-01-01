@@ -40,7 +40,8 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
     // Upstream (5be1af763f) shows the in-app menu on macOS desktop too; only a native menu can
     // offer the platform Copy role for a text selection.
     const nativeMenu =
-      window.desktopBridge !== undefined && window.desktopBridge.getClientPlatform() !== "darwin";
+      typeof window.desktopBridge?.showContextMenu === "function" &&
+      window.desktopBridge.getClientPlatform() !== "darwin";
     const { environmentId, id: threadId } = thread;
 
     void (async () => {

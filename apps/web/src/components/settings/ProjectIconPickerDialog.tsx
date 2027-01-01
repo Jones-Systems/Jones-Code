@@ -122,10 +122,12 @@ function IconGrid({
 function LucideIconPane({
   draft,
   savedIcon,
+  compact,
   onDraftChange,
 }: {
   readonly draft: ProjectIconDraft;
   readonly savedIcon: string | null;
+  readonly compact: boolean;
   readonly onDraftChange: (draft: ProjectIconDraft) => void;
 }) {
   const gt = useGT();
@@ -136,7 +138,10 @@ function LucideIconPane({
   const select = (iconName: string) => onDraftChange({ ...draft, iconName });
   // A saved or picked icon outside the sections stays visible at the top.
   const current = [...new Set([draft.iconName, savedIcon])].filter(
-    (name): name is string => name !== null && !matches.includes(name),
+    (name): name is string =>
+      name !== null &&
+      !matches.includes(name) &&
+      (!compact || lucideIconByName(name) !== undefined),
   );
 
   return (
@@ -155,8 +160,13 @@ function LucideIconPane({
           autoComplete="off"
           onChange={(event) => setQuery(event.currentTarget.value)}
           onKeyDown={(event) => {
-            if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229)
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            // Edit group embeds the picker in a form, which Enter would submit.
+            if (event.key === "Enter") {
+              event.preventDefault();
               return;
+            }
+            if (event.key !== "Escape") return;
             if (!query && !event.repeat) return;
             event.stopPropagation();
             setQuery("");
@@ -165,7 +175,7 @@ function LucideIconPane({
       </InputGroup>
       {/* A fixed height keeps the centered dialog still as results change; the wrapper
         sizes it because ScrollArea's own `size-full` beats a height class. */}
-      <div className="h-64">
+      <div className={compact ? "h-[clamp(5rem,32dvh,11rem)]" : "h-64"}>
         <ScrollArea scrollFade>
           <div className="space-y-3 p-0.5">
             {query.trim() ? (
@@ -219,12 +229,14 @@ function LucideIconPane({
 function EmojiPane({
   draft,
   pickedEmoji,
+  compact,
   onDraftChange,
   onPickedEmojiChange,
   onKeyDown,
 }: {
   readonly draft: ProjectIconDraft;
   readonly pickedEmoji: string;
+  readonly compact: boolean;
   readonly onDraftChange: (draft: ProjectIconDraft) => void;
   readonly onPickedEmojiChange: (emoji: string) => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
@@ -236,7 +248,7 @@ function EmojiPane({
   );
   return (
     <div className="space-y-3">
-      <div className="h-56">
+      <div className={compact ? "h-[clamp(4rem,26dvh,9rem)]" : "h-56"}>
         <ScrollArea scrollFade>
           <div className="space-y-3 p-0.5">
             {PROJECT_EMOJI_CATEGORIES.map((category) => (
@@ -305,12 +317,15 @@ export function ProjectIconPicker({
   onDraftChange,
   preview,
   onEnter,
+  glyphOnly = false,
 }: {
   readonly draft: ProjectIconDraft;
   readonly savedIcon: string | null;
   readonly onDraftChange: (draft: ProjectIconDraft) => void;
-  readonly preview: ReactNode;
+  readonly preview?: ReactNode;
   readonly onEnter?: () => void;
+  /** Hosts with their own color and letter fallback only choose a glyph. */
+  readonly glyphOnly?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -335,7 +350,7 @@ export function ProjectIconPicker({
     onEnter();
   };
   return (
-    <div className="space-y-4">
+    <div className={glyphOnly ? "space-y-3" : "space-y-4"}>
       {preview}
       <ToggleGroup
         aria-label={gt`Icon type`}
@@ -344,7 +359,7 @@ export function ProjectIconPicker({
         value={[draft.mode]}
         onValueChange={(next) => {
           const mode = next[0];
-          if (mode === "lucide" || mode === "emoji" || mode === "monogram") {
+          if (mode === "lucide" || mode === "emoji" || (!glyphOnly && mode === "monogram")) {
             onDraftChange({ ...draft, mode });
           }
         }}
@@ -355,12 +370,14 @@ export function ProjectIconPicker({
         <Toggle value="emoji">
           <T>Emoji</T>
         </Toggle>
-        <Toggle value="monogram">
-          <T>Monogram</T>
-        </Toggle>
+        {!glyphOnly ? (
+          <Toggle value="monogram">
+            <T>Monogram</T>
+          </Toggle>
+        ) : null}
       </ToggleGroup>
 
-      {draft.mode !== "emoji" ? (
+      {!glyphOnly && draft.mode !== "emoji" ? (
         <div>
           <PickerSectionLabel>
             <T>Color</T>
@@ -390,16 +407,22 @@ export function ProjectIconPicker({
       ) : null}
 
       {draft.mode === "lucide" ? (
-        <LucideIconPane draft={draft} savedIcon={savedIcon} onDraftChange={onDraftChange} />
+        <LucideIconPane
+          draft={draft}
+          savedIcon={savedIcon}
+          compact={glyphOnly}
+          onDraftChange={onDraftChange}
+        />
       ) : draft.mode === "emoji" ? (
         <EmojiPane
           draft={draft}
           pickedEmoji={pickedEmoji}
+          compact={glyphOnly}
           onDraftChange={onDraftChange}
           onPickedEmojiChange={setPickedEmoji}
           onKeyDown={enterKeyDown}
         />
-      ) : (
+      ) : glyphOnly ? null : (
         <div className="space-y-1.5">
           <label
             htmlFor="project-monogram"

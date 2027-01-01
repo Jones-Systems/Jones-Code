@@ -231,13 +231,15 @@ export function scopedTaskStartAllowed(
   attemptId: Statement.Fragment,
   failover: boolean,
 ) {
+  // As in stop_root, cast the receipt parameter so SQLite can reuse the recursive
+  // statement across start checks. Each execution still reads the current Stop.
   return sql`NOT EXISTS (
     WITH RECURSIVE ${delegatedAncestorTarget(sql, threadId)}, ${delegatedAncestors(sql)}
     SELECT 1 FROM orchestration_v2_effect_outbox AS stop
     JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
       AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = stop.thread_id
       AND receipt.status = 'accepted'
-      AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT} AND receipt.error IS NULL
+      AND receipt.command_type = CAST(${TASK_OWNED_STOP_RECEIPT} AS TEXT) AND receipt.error IS NULL
     WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
       AND stop.effect_type = 'delegated-tasks.stop-owned'
       AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop-owned'

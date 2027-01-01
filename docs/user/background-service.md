@@ -1,6 +1,6 @@
 # Running T3 Code in the background
 
-Run T3 Code as a background user service on Linux, macOS, or Windows so your host stays reachable without keeping a terminal open.
+For Jones Code, use `t3 jones host setup` and [Install status](./updating.md#install-status). The following service commands apply to upstream T3 Code.
 
 ## Manage the service
 
@@ -28,9 +28,9 @@ If your projects don't appear, sign in to T3 Connect, or run `t3 pair` and add t
 
 ## Local network access
 
-With T3 Connect on, your signed-in desktop and mobile apps connect through T3 Connect. To also let them connect directly over your LAN or Tailscale, add `T3CODE_CONNECT_DIRECT=true` to `service.env`. Direct connections use plain HTTP and open the port on every private network the host joins, so leave this off on networks you don't trust. `T3CODE_HOST` overrides it. Hosted `app.t3.codes` always uses T3 Connect.
+In Jones Code, to let signed-in desktop and mobile apps connect directly over your LAN or Tailscale when T3 Connect is on, add `T3CODE_CONNECT_DIRECT=true` to `service.env`. Direct connections use plain HTTP and open the port on every private network the host joins, so leave this off on networks you don't trust. Hosted `app.t3.codes` always uses T3 Connect.
 
-To pair devices over your LAN or tailnet without T3 Connect, run `t3 up --lan` (sets `T3CODE_LAN=true` in `service.env`), or `t3 up --no-lan` to stop. `T3CODE_HOST` overrides `T3CODE_LAN`.
+For [remote pairing](./remote-access.md#pair-over-a-lan-or-private-network), use `t3 up --lan` to enable LAN and tailnet access or `t3 up --no-lan` to disable it. Older services can already have LAN access enabled. On untrusted networks set `T3CODE_HOST=127.0.0.1` in `service.env` to keep traffic inside Connect. It overrides both `T3CODE_LAN` and `T3CODE_CONNECT_DIRECT`.
 
 ## Configure the service environment
 
@@ -44,7 +44,9 @@ T3CODE_HOST=127.0.0.1
 - `PATH`, `T3CODE_HOME`, `T3_BOOT_SERVICE_UNIT`, and `T3_SERVICE_LAUNCHER_CONTEXT` cannot be overridden here.
 - Run `t3 service restart` after editing (and `chmod 600 ~/.t3/service.env` if it holds secrets).
 
-## Platform support
+If an agent is missing, set **Settings → Providers → Command** to its absolute path on the host. After restarting, check `t3 service status` and refresh the provider.
+
+## Keep running after logout
 
 - **Linux**: Requires systemd user services with lingering enabled so T3 Code starts at boot and survives logout.
 - **macOS**: Starts at login, stops at logout. Keep the Mac logged in and awake for unattended access. If agents can't read Desktop/Documents/Downloads, grant Full Disk Access to the `t3` path in `~/Library/LaunchAgents/com.t3tools.t3code.service.plist`.

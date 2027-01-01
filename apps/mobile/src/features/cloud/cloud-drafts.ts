@@ -58,9 +58,11 @@ export const preserveCloudDraftsAndRemoveEnvironments = Effect.fn("removeCloudEn
   function* (accountId: string | null) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const entries = yield* SubscriptionRef.get(registry.entries);
-    const registered = new Set(
-      [...entries.values()].filter(removedWithRelay).map((entry) => entry.target.environmentId),
-    );
+    const unlisted = yield* registry.unlisted;
+    const registered = new Set([
+      ...[...entries.values()].filter(removedWithRelay).map((entry) => entry.target.environmentId),
+      ...unlisted,
+    ]);
     const restoredOnly = new Set<EnvironmentId>();
     const archiveError = (cause: unknown) =>
       new CloudDraftArchiveError({

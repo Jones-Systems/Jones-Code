@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflightInput } from "@t3tools/contracts/jones/jonesOperations";
 import type {
+  JonesUpdateDownloadProgress,
   JonesUpdateProvenance,
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
@@ -27,7 +28,11 @@ import type {
   LaptopNativeOutcome,
   LaptopStartupPreimage,
 } from "../installPlan/coordinator.ts";
-import { JonesStagingStopped, JonesStagingExitUnproved } from "./stagingWorkerProtocol.ts";
+import {
+  JonesStagingStopped,
+  JonesStagingExitUnproved,
+  stagingFailureDetails,
+} from "./stagingWorkerProtocol.ts";
 import type { JonesPreparationCancel } from "./stagingWorkerClient.ts";
 import type { DesktopFleetStore } from "../fleetUpdates/store.ts";
 import * as NodeChildProcess from "node:child_process";
@@ -39,8 +44,8 @@ import * as NodeTimers from "node:timers";
 import * as NodeUtil from "node:util";
 import {
   JonesActionsClient,
-  JonesActionsError,
   findJonesCompletedStage,
+  matchesJonesArtifactReceipt,
   jonesCandidateHandle,
   validateJonesStagedArtifact,
   requireJonesStageDirectory,
@@ -76,7 +81,11 @@ import type {
   PreparationHold,
 } from "./backgroundPreparationPolicy.ts";
 import type { prepareJonesStage, JonesPreparedStage, JonesStagingRoots } from "./stagingJobs.ts";
-import type { hashMacApp, stageJonesMacApp } from "./jonesMacStaging.ts";
+import {
+  checkStagedMacAppReadability,
+  type hashMacApp,
+  type stageJonesMacApp,
+} from "./jonesMacStaging.ts";
 
 const SourceHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/));
 const BuildMetadata = Schema.Struct({
@@ -320,44 +329,6 @@ function provenance(candidate: JonesActionsCandidate, buildStartedAt: string | u
   } as const;
 }
 
-function downloadFailureCategory(cause: unknown): string {
-  const codes: Record<string, string> = {
-    ENOSPC: "not enough disk space",
-    EACCES: "file access denied",
-    EPERM: "file access denied",
-    ENOENT: "required file or tool unavailable",
-    EIO: "disk I/O error",
-    ETIMEDOUT: "network timeout",
-    ECONNRESET: "network connection interrupted",
-    ENOTFOUND: "network unavailable",
-  };
-  const reasons: Record<string, string> = {
-    "gh-missing": "GitHub CLI unavailable",
-    "authentication-required": "GitHub sign-in required",
-    "rate-limited": "GitHub rate limit reached",
-    unavailable: "GitHub unavailable",
-    unqualified: "build no longer qualified",
-    integrity: "artifact integrity check failed",
-    "occupied-cache": "download cache needs recovery",
-    "unsupported-platform": "unsupported platform",
-  };
-  let current = cause;
-  for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
-    if (current instanceof JonesActionsError)
-      return reasons[current.reason] ?? "artifact staging failed";
-    if ("code" in current && typeof current.code === "string" && codes[current.code])
-      return codes[current.code]!;
-    if (current instanceof Error) {
-      if (/digest|checksum|integrity/i.test(current.message))
-        return "artifact integrity check failed";
-      if (/network|fetch failed/i.test(current.message)) return "network unavailable";
-      if (/extract|archive|dmg|hdiutil/i.test(current.message)) return "app extraction failed";
-    }
-    current = "cause" in current ? current.cause : undefined;
-  }
-  return "artifact staging failed";
-}
-
 export interface JonesDesktopDownloadSelection {
   readonly artifactId: number;
   readonly sourceSha: string;
@@ -369,6 +340,7 @@ export interface JonesDesktopDownloadResult {
   readonly refusal?: "selection-mismatch";
   readonly stopped?: boolean;
   readonly held?: { readonly pid: number; readonly processGroup: number };
+  readonly failureMessage?: string;
   readonly heldCode?: "copy-unconfirmed" | "exit-unproved";
 }
 
@@ -539,6 +511,8 @@ export interface JonesDesktopUpdateOptions {
     | { readonly pid: number; readonly processGroup: number }
     | undefined;
   readonly onState: (state: DesktopUpdateState) => Promise<void>;
+  readonly onStagingFailure?: (details: ReturnType<typeof stagingFailureDetails>) => Promise<void>;
+  readonly onDownloadProgressState?: (state: DesktopUpdateState) => Promise<void>;
   /** Resolves with the backend's state; its message explains a missing preparation receipt. */
   readonly prepareNative?: (
     stagedHandle: string,
@@ -567,6 +541,7 @@ export interface JonesDesktopUpdateOptions {
     onVerifying: () => Promise<void>,
     options: {
       readonly token: string;
+      readonly onDownloadProgress: (progress: JonesUpdateDownloadProgress | undefined) => void;
       readonly onStarted?: (worker: {
         readonly pid: number;
         readonly processGroup: number;
@@ -666,6 +641,8 @@ export class JonesDesktopUpdateController {
   #candidateBuildStartedAt: string | undefined;
   #currentBuildStartedAt: string | undefined;
   #staged: StagedMacApp | undefined;
+  #unavailableStage: { readonly stage: StagedMacApp; readonly message: string } | undefined;
+  #stageHydrationBlocked = false;
   #provedCopyOperation: string | undefined;
   #selectedAttempt: SelectedAttempt | undefined;
   #exitedActivation: ExitedActivation | undefined;
@@ -709,6 +686,27 @@ export class JonesDesktopUpdateController {
   }
   get busy() {
     return this.#busy;
+  }
+  async refreshStageAvailability(): Promise<void> {
+    const stage = this.#staged;
+    if (this.#busy !== null || stage === undefined || this.#unavailableStage?.stage === stage)
+      return;
+    let message: string;
+    try {
+      await checkStagedMacAppReadability(stage);
+      return;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      message =
+        code === "ENOENT" || code === "ENOTDIR"
+          ? "The staged app is missing."
+          : "The staged app could not be read.";
+    }
+    if (this.#busy !== null || this.#staged !== stage || this.#unavailableStage?.stage === stage)
+      return;
+    // Keep the bound selection and receipts intact for recovery.
+    this.#unavailableStage = { stage, message };
+    await this.#publish("blocked", "downloaded", message);
   }
   get latestAvailable() {
     return this.#latest;
@@ -1609,7 +1607,11 @@ export class JonesDesktopUpdateController {
     );
     if (
       JSON.stringify(receipt.app) !== JSON.stringify(selection.app) ||
-      JSON.stringify(receipt.artifact) !== JSON.stringify(artifact) ||
+      !(await matchesJonesArtifactReceipt(
+        receipt.artifact,
+        artifact,
+        NodePath.join(this.updaterRoot, "artifacts"),
+      )) ||
       JSON.stringify(receipt.candidate) !== JSON.stringify(artifact.candidate)
     )
       throw new Error("Native app receipt bindings changed.");
@@ -1627,7 +1629,18 @@ export class JonesDesktopUpdateController {
     phase: JonesUpdateState["phase"],
     status: DesktopUpdateState["status"],
     message?: string,
+    errorContext: DesktopUpdateState["errorContext"] = null,
   ): Promise<void> {
+    const unavailable = this.#unavailableStage;
+    const stageUnavailable = unavailable !== undefined && unavailable.stage === this.#staged;
+    if (
+      stageUnavailable &&
+      status === "downloaded" &&
+      (phase === "staged" || phase === "blocked")
+    ) {
+      phase = "blocked";
+      message = unavailable.message;
+    }
     const candidateGateUnavailable =
       this.#candidateStartupGateUnavailable ||
       (this.#staged !== undefined && this.#staged.startupGateProtocol !== 1);
@@ -1640,7 +1653,7 @@ export class JonesDesktopUpdateController {
     const reason =
       this.#source === undefined
         ? "source-unqualified"
-        : this.#activationBlocked
+        : this.#activationBlocked || stageUnavailable
           ? "blocked"
           : this.#options.disabledByEnv || this.#bootstrap === undefined
             ? "bootstrap-required"
@@ -1721,6 +1734,7 @@ export class JonesDesktopUpdateController {
         check: this.#source !== undefined && !this.#options.disabledByEnv,
         download: this.#source !== undefined && !this.#options.disabledByEnv,
         install: reason === undefined && phase !== "installing",
+        downloadProgress: 1,
         ...(reason === undefined ? {} : { reason }),
       },
       ...(this.#candidate === undefined
@@ -1736,6 +1750,7 @@ export class JonesDesktopUpdateController {
               ? {}
               : { currentBuildStartedAt: this.#currentBuildStartedAt }),
           }),
+      statusRevision: (this.#state.jones?.statusRevision ?? 0) + 1,
       ...(message === undefined ? {} : { message }),
       ...(checkedAt === null ? {} : { checkedAt }),
     };
@@ -1749,6 +1764,7 @@ export class JonesDesktopUpdateController {
       downloadedVersion: this.#staged?.version ?? null,
       downloadPercent: this.#staged === undefined ? null : 100,
       message: message ?? null,
+      errorContext,
       canRetry: phase === "error" || phase === "blocked" || phase === "staged",
     };
     await this.#options.onState(this.#state);
@@ -2162,8 +2178,11 @@ export class JonesDesktopUpdateController {
     }
     try {
       const selection = await this.#hydrateStage();
+      this.#stageHydrationBlocked = false;
+      await this.refreshStageAvailability();
       if (
         selection !== undefined &&
+        this.#unavailableStage?.stage !== selection.stage &&
         helper !== undefined &&
         this.#bootstrap !== undefined &&
         this.#installedSource !== undefined &&
@@ -2172,6 +2191,7 @@ export class JonesDesktopUpdateController {
       )
         this.#startupInspection = { active: this.#bootstrap, helper, selection };
     } catch (cause) {
+      this.#stageHydrationBlocked = true;
       this.#nativeActivationBlocked = true;
       await this.#publish(
         "blocked",
@@ -2303,7 +2323,8 @@ export class JonesDesktopUpdateController {
     // Reload a missing stable-path binding after an independently completed native transaction.
     // The production startup owner holds readiness until its exact commit grant.
     if (this.#bootstrap === undefined) await this.configure();
-    if (this.#busy !== null) return false;
+    await this.refreshStageAvailability();
+    if (this.#busy !== null || this.#stageHydrationBlocked) return false;
     this.#busy = "check";
     try {
       await this.#publish(
@@ -2599,6 +2620,7 @@ export class JonesDesktopUpdateController {
     )
       return { accepted: false, completed: false };
     this.#busy = "download";
+    let artifactReady = false;
     this.#selectedAttempt = undefined;
     try {
       if (await this.#options.plan?.preparationHeld?.(this.#download?.operationId))
@@ -2614,6 +2636,26 @@ export class JonesDesktopUpdateController {
       };
       const work = this.#download!;
       if (work.stopRequested) throw new JonesStagingStopped();
+      const onDownloadProgress = (progress: JonesUpdateDownloadProgress | undefined) => {
+        if (
+          this.#download !== work ||
+          work.stopRequested ||
+          this.#state.jones?.phase !== "downloading"
+        )
+          return;
+        const { downloadProgress: previous, ...jones } = this.#state.jones;
+        if (progress === undefined && previous === undefined) return;
+        this.#state = {
+          ...this.#state,
+          jones: { ...jones, ...(progress === undefined ? {} : { downloadProgress: progress }) },
+          downloadPercent:
+            progress?.totalBytes === undefined
+              ? null
+              : Math.min(100, (progress.receivedBytes / progress.totalBytes) * 100),
+        };
+        const publish = this.#options.onDownloadProgressState ?? this.#options.onState;
+        void publish(this.#state).catch(() => undefined);
+      };
       const onVerifying = async () => {
         work.admitted = true;
         await this.#serializeDownloadBinding(work, async () => {
@@ -2628,15 +2670,20 @@ export class JonesDesktopUpdateController {
       const prepared = await (this.#options.prepareStage === undefined
         ? this.#nativeStaging.prepareJonesStage(candidate, roots, this.#options.platform, {
             actions: this.#client,
+            onArtifactReady: () => {
+              artifactReady = true;
+            },
             stageApp: this.#options.stageApp ?? this.#nativeStaging.stageJonesMacApp,
             admit: async () => {
               if (work.stopRequested) throw new JonesStagingStopped();
               work.admitted = true;
             },
             onVerifying,
+            onDownloadProgress,
           })
         : this.#options.prepareStage(candidate, roots, onVerifying, {
             token: work.token,
+            onDownloadProgress,
             onStarted: async (worker) => {
               work.worker = worker;
               await this.#serializeDownloadBinding(work, async () => {
@@ -2648,6 +2695,7 @@ export class JonesDesktopUpdateController {
               });
             },
           }));
+      artifactReady = true;
       this.#staged = await this.#bindPreparedStage(candidate, prepared);
       const created = await this.#writeStageSelection(this.#staged, prepared.artifact);
       const createdStagedHandle =
@@ -2660,33 +2708,39 @@ export class JonesDesktopUpdateController {
       };
     } catch (cause) {
       this.#staged = undefined;
-      if (cause instanceof JonesStagingExitUnproved) {
-        this.#heldDownload = cause.worker;
-        this.#heldCopy = cause.copyAdmitted;
-        await this.#publish(
-          "blocked",
-          "available",
-          cause.copyAdmitted
-            ? "The admitted copy did not finish with a validated stage. Its files and any mount are held for native recovery proof."
-            : "Stop not confirmed: the download process did not exit. Nothing new starts until its exit is proved.",
-        );
-        return {
-          accepted: true,
-          completed: false,
-          held: cause.worker,
-          heldCode: cause.copyAdmitted ? "copy-unconfirmed" : "exit-unproved",
-        };
-      }
       if (cause instanceof JonesStagingStopped) {
         await this.#publish("available", "available", "Download stopped. Nothing was installed.");
         return { accepted: true, completed: false, stopped: true };
       }
-      await this.#publish(
-        "error",
-        "available",
-        `Download failed (${downloadFailureCategory(cause)}). Check for builds and retry; the active app is still running.`,
+      const details = stagingFailureDetails(
+        cause,
+        artifactReady ||
+          this.#download?.admitted === true ||
+          (cause instanceof JonesStagingExitUnproved && cause.copyAdmitted),
       );
-      return { accepted: true, completed: false };
+      await this.#options.onStagingFailure?.(details).catch(() => undefined);
+      const message = details.artifactReady
+        ? `Download finished. App preparation failed (${details.category}).`
+        : `Download failed (${details.category}). Try downloading the update again.`;
+      if (cause instanceof JonesStagingExitUnproved) {
+        this.#heldDownload = cause.worker;
+        this.#heldCopy = cause.copyAdmitted;
+        const failureMessage = cause.copyAdmitted
+          ? (cause.cause === undefined
+              ? "Download finished. App preparation could not be confirmed."
+              : message) + " Its files and any mount are held for native recovery proof."
+          : "Stop not confirmed: the download process did not exit. Nothing new starts until its exit is proved.";
+        await this.#publish("blocked", "available", failureMessage);
+        return {
+          accepted: true,
+          completed: false,
+          held: cause.worker,
+          failureMessage,
+          heldCode: cause.copyAdmitted ? "copy-unconfirmed" : "exit-unproved",
+        };
+      }
+      await this.#publish("error", "available", message, "download");
+      return { accepted: true, completed: false, failureMessage: message };
     } finally {
       if (this.#heldDownload === undefined) this.#busy = null;
     }
@@ -3282,7 +3336,11 @@ export class JonesDesktopUpdateController {
     );
     if (
       JSON.stringify(receipt.app) !== JSON.stringify(app) ||
-      JSON.stringify(receipt.artifact) !== JSON.stringify(artifact) ||
+      !(await matchesJonesArtifactReceipt(
+        receipt.artifact,
+        artifact,
+        NodePath.join(this.updaterRoot, "artifacts"),
+      )) ||
       JSON.stringify(receipt.candidate) !== JSON.stringify(candidate)
     )
       throw new Error("The prepared app receipt does not bind this stage.");
@@ -3425,6 +3483,7 @@ export class JonesDesktopUpdateController {
     ) {
       return { accepted: false, completed: false, failed: false };
     }
+    await this.refreshStageAvailability();
     // Refuse an inadmissible review before claims, preparation, or any activation effect.
     if (plan?.recovery !== undefined) {
       try {
@@ -3448,6 +3507,7 @@ export class JonesDesktopUpdateController {
       this.#busy !== null ||
       this.#staged !== staged ||
       this.#bootstrap !== expected ||
+      this.#unavailableStage?.stage === staged ||
       this.#activationBlocked
     )
       return { accepted: false, completed: false, failed: false };

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   advanceInstallPlan,
   type InstallPlanDriver,
@@ -27,6 +28,19 @@ import { productionInstallPlanServices } from "./production";
 import { startInstallStatusPoller } from "./InstallStatusPoller";
 import { RecoveryReview } from "./recoveryReview";
 import { webJonesJournal, reconcileNativeJonesDuty } from "./executionJournal";
+
+function sameDownloadStatus(
+  previous: JonesUpdateState | null | undefined,
+  next: JonesUpdateState | null | undefined,
+) {
+  return (
+    previous?.phase === "downloading" &&
+    next?.phase === "downloading" &&
+    next.capability.downloadProgress === 1 &&
+    next.statusRevision !== undefined &&
+    previous.statusRevision === next.statusRevision
+  );
+}
 
 /** One pass per wakeup. Native leases arbitrate windows; this loop never retries a mutation. */
 export function startInstallPlanController(
@@ -230,8 +244,9 @@ export function startInstallPlanController(
   const stopUpdate = services.bridge.onUpdateState((desktop) => {
     eventRevision++;
     if (!cancelled) {
+      const previous = store.get().desktop;
       store.update({ desktop });
-      wake();
+      if (!sameDownloadStatus(previous?.jones, desktop.jones)) wake();
     }
   });
   wake();
@@ -270,13 +285,33 @@ export function InstallPlanController() {
     const subscribedIds: readonly string[] = JSON.parse(ids);
     const stops = current.current
       .filter(({ environmentId }) => subscribedIds.includes(environmentId))
-      .flatMap(({ environmentId }) => [
-        appAtomRegistry.subscribe(jonesUpdates.observation(environmentId), controller.wake),
-        appAtomRegistry.subscribe(
-          environmentSession.sessionStateAtom(environmentId),
-          controller.wake,
-        ),
-      ]);
+      .flatMap(({ environmentId }) => {
+        const atom = jonesUpdates.observation(environmentId);
+        let previous = appAtomRegistry.get(atom);
+        return [
+          appAtomRegistry.subscribe(atom, (observation) => {
+            const sameStatus =
+              previous.freshness === "fresh" &&
+              observation.freshness === "fresh" &&
+              sameDownloadStatus(previous.state, observation.state);
+            previous = observation;
+            // Byte samples refresh the row without rerunning fleet admission and receipt reads.
+            if (sameStatus) {
+              installStatusStore.update({
+                devices: installStatusStore
+                  .get()
+                  .devices.map((device) =>
+                    device.environmentId === environmentId ? { ...device, observation } : device,
+                  ),
+              });
+            } else controller.wake();
+          }),
+          appAtomRegistry.subscribe(
+            environmentSession.sessionStateAtom(environmentId),
+            controller.wake,
+          ),
+        ];
+      });
     return () => {
       for (const stop of stops) stop();
       poller.close();

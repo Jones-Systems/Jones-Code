@@ -30,6 +30,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { PreviewFailure, previewFailureCode } from "../jones/previewHealth/toolFailure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -328,18 +329,24 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
-  options?: { readonly allowUnattachedConversation?: true },
+  options?: {
+    readonly allowUnattachedConversation?: true;
+    /** A mixed batch must also respect the link fence for changes outside its threads. */
+    readonly sharedWrite?: (params: P) => string | undefined;
+  },
 ) => {
   const callerCheck = options?.allowUnattachedConversation ? writingCallerBase : writingCaller;
   return declare(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* callerCheck;
+        const sharedWrite = options?.sharedWrite?.(params);
+        if (sharedWrite !== undefined) yield* assertNotLinked(caller, sharedWrite);
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
             .getThreadShell(threadId)
-            .pipe(Effect.mapError(unavailable));
+            .pipe(Effect.mapError(() => ToolFailures.atStage(unavailable(), "target")));
           if (target !== null && target.deletedAt === null) {
             yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
@@ -450,7 +457,10 @@ export const startsOrContinuesThreads = <P, A, E, R>(
   handle: (params: P, gate: ThreadStartGate) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
   checkForwarding?: (params: P) => Effect.Effect<void, OrchestratorMcpFailure>,
+  options?: { readonly allowUnattachedConversation: (params: P, forwarded: boolean) => boolean },
 ) => {
+  const callerFor = (params: P, forwarded: boolean) =>
+    options?.allowUnattachedConversation(params, forwarded) ? writingCallerBase : writingCaller;
   const started = Effect.fn("McpToolAccess.startsOrContinuesThreads.started")(function* (
     caller: Caller,
     params: P,
@@ -468,7 +478,7 @@ export const startsOrContinuesThreads = <P, A, E, R>(
   return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
+        const caller = yield* callerFor(params, false);
         const { limits } = caller;
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         const gate: ThreadStartGate = {
@@ -495,7 +505,7 @@ export const startsOrContinuesThreads = <P, A, E, R>(
         return yield* handle(params, gate);
       }),
     (params: P) =>
-      Effect.flatMap(writingCaller, (caller) => started(caller, params)).pipe(
+      Effect.flatMap(callerFor(params, true), (caller) => started(caller, params)).pipe(
         Effect.tap(() => checkForwarding?.(params) ?? Effect.void),
       ),
   );
@@ -698,6 +708,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           yield* HistoryMirrorMcp.checkLocalHistorySource(name, params);
           return yield* here(params);
         }
+        const failure = yield* ToolFailures.ToolCallFailure;
+        if (failure !== undefined) failure.linked = true;
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
@@ -742,9 +754,18 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       ).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
+            const preview = yield* PreviewFailure;
+            if (preview) preview.code = previewFailureCode(error);
             const failure = yield* ToolFailures.ToolCallFailure;
             const code = ToolFailures.declaredFailureCode(error);
-            if (failure !== undefined && code !== undefined) failure.code = code;
+            if (failure === undefined || code === undefined) return;
+            failure.code = code;
+            if (
+              code === "orchestration_error" &&
+              (name === "t3_thread_read" || name === "t3_thread_send" || name === "html_preview")
+            ) {
+              failure.stage = ToolFailures.orchestrationStage(error);
+            }
           }),
         ),
       );

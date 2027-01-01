@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "./threadToolIds.ts";
 import * as Schema from "effect/Schema";
 
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "../baseSchemas.ts";
@@ -172,7 +173,7 @@ export const WorkReadResult = Schema.Union([
 export type WorkReadResult = typeof WorkReadResult.Type;
 
 const snapshotInput = {
-  threadId: ThreadId.check(Schema.isMaxLength(512)),
+  threadId: ThreadId.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
   checkoutId: Schema.optionalKey(checkoutId),
   worktreePath: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
   includeWorkingTree: Schema.optionalKey(Schema.Boolean),

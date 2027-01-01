@@ -11,9 +11,11 @@ import {
   UPDATE_DISCARD_CHANNEL,
   FLEET_UPDATES_CHANNEL,
 } from "../../ipc/channels.ts";
+import { make as makeDesktopIpc, type DesktopIpcHandleListener } from "../../ipc/DesktopIpc.ts";
 import { discardUpdate, downloadUpdate, installUpdate } from "../../ipc/methods/updates.ts";
 import * as DesktopUpdates from "../../updates/DesktopUpdatesService.ts";
 import { createInitialDesktopUpdateState } from "../../updates/updateMachine.ts";
+import { registerDesktopUpdateIpc } from "./updateIpcRegistration.ts";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn().mockResolvedValue({ accepted: true }),
@@ -148,6 +150,8 @@ describe("desktop install IPC decoding", () => {
         .handler(payload)
         .pipe(Effect.provideService(DesktopUpdates.DesktopUpdates, service));
     return {
+      state,
+      service,
       invoke,
       installStaged,
       install,
@@ -197,13 +201,52 @@ describe("desktop install IPC decoding", () => {
     }),
   );
 
-  effectIt.effect("routes argument-free upstream Download to its existing updater", () =>
-    Effect.gen(function* () {
-      const { invokeDownload, download, downloadSelected } = harness();
-      yield* invokeDownload(undefined);
-      expect(download).toHaveBeenCalledOnce();
-      expect(downloadSelected).not.toHaveBeenCalled();
-    }),
+  effectIt.effect(
+    "routes legacy Download through preload and the registered Electron handler",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { state, service, download, downloadSelected } = harness();
+          const downloading = {
+            ...state,
+            status: "downloading" as const,
+            availableVersion: "1.1.0",
+          };
+          download.mockReturnValue({ accepted: true, completed: false, state: downloading });
+          const handlers = new Map<string, DesktopIpcHandleListener>();
+          const event = { sender: { id: 1 } };
+          const ipc = makeDesktopIpc(
+            {
+              handle: (channel, handler) => {
+                handlers.set(channel, handler);
+              },
+              removeHandler: (channel) => {
+                handlers.delete(channel);
+              },
+              on: () => {},
+              removeAllListeners: () => {},
+            },
+            (request) => Effect.succeed(request.sender.id === event.sender.id),
+          );
+          yield* registerDesktopUpdateIpc(ipc).pipe(
+            Effect.provideService(DesktopUpdates.DesktopUpdates, service),
+          );
+          mocks.invoke.mockImplementationOnce((channel: string, payload?: unknown) => {
+            const handler = handlers.get(channel);
+            if (handler === undefined)
+              throw new Error("The legacy download handler was not registered.");
+            return Promise.resolve(handler(event, payload));
+          });
+          expect(yield* Effect.promise(() => bridge.downloadUpdate())).toMatchObject({
+            accepted: true,
+            completed: false,
+            state: { status: "downloading", availableVersion: "1.1.0" },
+          });
+          expect(mocks.invoke).toHaveBeenLastCalledWith(UPDATE_DOWNLOAD_CHANNEL);
+          expect(download).toHaveBeenCalledOnce();
+          expect(downloadSelected).not.toHaveBeenCalled();
+        }),
+      ),
   );
 
   effectIt.effect("routes the handle through the real IPC decoder to the staged installer", () =>

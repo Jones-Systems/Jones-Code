@@ -2,6 +2,8 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { startPlan } from "@t3tools/client-runtime/jones/install-plan/model";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { hasJonesPartialDownloadSweepCandidate, listJonesStageSweepHandles } from "./stageSweep.ts";
@@ -51,6 +53,74 @@ describe("listJonesStageSweepHandles", () => {
 
     expect(await listJonesStageSweepHandles(updates)).toEqual([h("1"), h("2"), h("3")]);
   });
+
+  it("rediscovers a cleanup marker after both indexes and attempts are gone", async () => {
+    const { updates } = await runtime();
+    const cleanup = NodePath.join(updates, "stage-cleanup");
+    await NodeFSP.mkdir(cleanup);
+    await NodeFSP.writeFile(NodePath.join(cleanup, `apps-${h("1")}.json`), "{}");
+    expect(await listJonesStageSweepHandles(updates)).toEqual([h("1")]);
+  });
+
+  it.each(["current", "archived", "held"])(
+    "checks the Laptop gate and recovery duty in a %s plan",
+    async (state) => {
+      const { root, updates } = await runtime();
+      const journal = NodePath.join(root, "jones-install-plan", "profile");
+      await NodeFSP.mkdir(journal, { recursive: true });
+      await NodeFSP.mkdir(NodePath.join(updates, "apps", h("1")), { recursive: true });
+      const now = "2026-10-27T05:00:00Z";
+      const planId = "11111111-1111-4111-8111-111111111111";
+      const base = startPlan({
+        planId,
+        now,
+        origin: "update-button",
+        laptopEnvironmentId: EnvironmentId.make("laptop"),
+        select: [],
+        from: { version: "old" },
+        target: {
+          repository: "Jones-Systems/Jones-Code",
+          sourceSha: "a".repeat(40),
+          sourceTree: "b".repeat(40),
+          version: "new",
+        },
+      });
+      const plan = {
+        ...base,
+        laptop: {
+          ...base.laptop,
+          operations: [
+            {
+              operationId: planId,
+              step: "download",
+              requestedAt: now,
+              createdStagedHandle: h("1"),
+              result: { status: state === "held" ? "held" : "completed", at: now },
+            },
+          ],
+          gate: {
+            openedAt: now,
+            transactionId: h("2"),
+            activeGeneration: h("2"),
+            basis: "plan-install",
+            activeSource: base.target.sourceSha,
+            activeTree: base.target.sourceTree,
+          },
+        },
+      };
+      await NodeFSP.writeFile(
+        NodePath.join(journal, "plan.json"),
+        JSON.stringify({
+          schema: 1,
+          current: state === "current" ? plan : null,
+          last: state === "current" ? null : plan,
+        }),
+      );
+      expect(await listJonesStageSweepHandles(updates)).toEqual(
+        state === "archived" ? [h("1")] : [],
+      );
+    },
+  );
 
   it("offers nothing when the stores are absent or empty", async () => {
     const { updates } = await runtime();

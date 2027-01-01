@@ -4,10 +4,5 @@
   "jonesOwnedPaths": ["apps/server/src/jones/progressTripwire/"],
   "hookPaths": [],
   "tombstones": [],
-  "allowedImports": [
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/progressTripwire.ts"
-    }
-  ]
+  "allowedImports": []
 }

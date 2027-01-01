@@ -381,7 +381,9 @@ export function AddEnvironmentDialog({
     }
   };
 
-  const handleSavedBackendHostPaste = (event: ClipboardEvent<HTMLInputElement>) => {
+  // Split a pasted URL in either field. While typing, the first token character
+  // already makes a valid URL, so wait until submit to parse a typed host.
+  const handlePairingUrlPaste = (event: ClipboardEvent<HTMLInputElement>) => {
     const parsedPairingUrl = parsePairingUrlFields(event.clipboardData.getData("text/plain"));
     if (!parsedPairingUrl) return;
     event.preventDefault();
@@ -444,7 +446,7 @@ export function AddEnvironmentDialog({
             dir="ltr"
             value={savedBackendHost}
             onChange={(event) => setSavedBackendHost(event.target.value)}
-            onPaste={handleSavedBackendHostPaste}
+            onPaste={handlePairingUrlPaste}
             placeholder="backend.example.com"
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -458,6 +460,7 @@ export function AddEnvironmentDialog({
             data-broadcast-field
             value={savedBackendPairingCode}
             onChange={(event) => setSavedBackendPairingCode(event.target.value)}
+            onPaste={handlePairingUrlPaste}
             placeholder={gt`PAIRCODE`}
             disabled={isAddingSavedBackend}
             spellCheck={false}

@@ -1,3 +1,4 @@
+import { ThreadToolId } from "./threadToolIds.ts";
 import * as Schema from "effect/Schema";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
@@ -91,8 +92,8 @@ export const RemoteAdmissionAccessBinding = Schema.Struct({
   receiverEnvironmentId: Id,
   sessionId: Id,
   originEnvironmentId: Id,
-  originThreadId: Id,
-  destinationThreadId: Schema.NullOr(Id),
+  originThreadId: ThreadToolId,
+  destinationThreadId: Schema.NullOr(ThreadToolId),
   operation: Schema.Literal("t3_thread_send"),
   runtimeMode: Id,
   interactionMode: Id,
@@ -114,8 +115,8 @@ export const RemoteAdmissionManagedScope = Schema.Struct({
   managedScopeId: Id,
   receiverEnvironmentId: Id,
   originEnvironmentId: Id,
-  originThreadId: Id,
-  destinationThreadId: Id,
+  originThreadId: ThreadToolId,
+  destinationThreadId: ThreadToolId,
   operationClass: Schema.Literal("messages"),
   revision: Generation,
 });
@@ -172,7 +173,7 @@ export const RemoteAdmissionLaunchStages = Schema.Struct({
 export const RemoteAdmissionLaunchResult = Schema.Struct({
   outcome: Schema.Literals(["created", "refused", "not_created", "unknown"]),
   stages: RemoteAdmissionLaunchStages,
-  threadId: Schema.NullOr(Id),
+  threadId: Schema.NullOr(ThreadToolId),
   recordedAt: Time,
   reasonCode: Id,
 });
@@ -447,7 +448,7 @@ export const RemoteAdmissionCapabilitiesRegisterResult = Schema.Struct({
 });
 export const RemoteAdmissionReturnBinding = Schema.Struct({
   rootObservationKey: Id,
-  originThreadId: Id,
+  originThreadId: ThreadToolId,
   returnRouteKey: Id,
 });
 export const RemoteAdmissionRecoveredNoticeIdentity = Schema.Struct({
@@ -519,7 +520,7 @@ export const RemoteAdmissionNoticeAckInput = Schema.Struct({
 export const RemoteAdmissionAckResult = Schema.Struct({ acknowledged: Schema.Literal(true) });
 export const RemoteAdmissionRecoveryStatusInput = Schema.Union([
   Schema.Struct({ locator: Id }),
-  Schema.Struct({ clientRequestId: Id, originThreadId: Id }),
+  Schema.Struct({ clientRequestId: Id, originThreadId: ThreadToolId }),
 ]);
 export const RemoteAdmissionRecoveryStatus = Schema.Struct({
   receiverEnvironmentId: Id,
@@ -534,7 +535,7 @@ export const RemoteAdmissionRecoveryStatus = Schema.Struct({
   ]),
   reasonCode: Id,
   stages: RemoteAdmissionLaunchStages,
-  confirmedThreadId: Schema.NullOr(Id),
+  confirmedThreadId: Schema.NullOr(ThreadToolId),
   requestsRoute: Schema.NonEmptyString,
 });
 

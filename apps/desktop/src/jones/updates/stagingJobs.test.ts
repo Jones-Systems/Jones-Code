@@ -660,7 +660,191 @@ async function expectStageState(
   }
 }
 
+/** Native next_active and immutable selection bindings for three successive warm installs. */
+function warmHistory(root: string) {
+  const home = NodePath.dirname(NodePath.dirname(root));
+  const appPath = "/Applications/Jones Code.app";
+  let active = {
+    protocol: 1,
+    owner: "desktop",
+    generation: "bootstrap",
+    transactionId: "bootstrap",
+    home,
+    profile: home + "/profile",
+    databasePath: home + "/db",
+    environmentId: "fixture",
+    appPath,
+    executablePath: appPath + "/Contents/MacOS/Jones",
+    version: "0.1.0",
+    sourceSha: "1".repeat(40),
+    sourceTree: "2".repeat(40),
+    appDigest: "3".repeat(64),
+  };
+  const records: Record<string, unknown> = {};
+  for (const [index, handle] of [replaced, current, "c".repeat(64)].entries()) {
+    const transactionId = String(index + 4).repeat(64);
+    const tx = "transactions/" + transactionId;
+    const app = {
+      ...stageReference(handle).app,
+      appPath,
+      executablePath: active.executablePath,
+      version: "0.1." + (index + 1),
+      sourceSha: String(index + 5).repeat(40),
+      startupGateProtocol: 1,
+    };
+    const selection = {
+      ...stageReference(handle),
+      active,
+      app,
+      home,
+      profile: active.profile,
+      currentVersion: active.version,
+      installedSource: active.sourceSha,
+    };
+    const selectionName = "staging/" + active.sourceSha + "-" + transactionId + ".json";
+    const selectionPath = NodePath.join(root, selectionName);
+    const selectionSha256 = referenceDigest(selection);
+    const binding = {
+      protocol: 1,
+      transactionId,
+      stagedHandle: handle,
+      selectionPath,
+      selectionSha256,
+    };
+    const claim = {
+      ...binding,
+      preparationClaimProtocol: 3,
+      home,
+      profile: active.profile,
+      databasePath: active.databasePath,
+      environmentId: active.environmentId,
+    };
+    const intent = {
+      protocol: 1,
+      transactionId,
+      expected: active,
+      staged: app,
+      continuationReceipt: NodePath.join(root, tx, "continuation.json"),
+      processes: [{ pid: 101, role: "main" }],
+      listener: "localhost",
+    };
+    records[selectionName] = selection;
+    const key = NodeCrypto.createHash("sha256")
+      .update(selectionPath + "\n" + selectionSha256)
+      .digest("hex");
+    records["attempt-selections/" + key + ".json"] = { ...binding, expected: active };
+    records[tx + "/prepare-intent.json"] = claim;
+    records[tx + "/prepare-dispatched.json"] = claim;
+    records[tx + "/continuation.json"] = { ...claim, prepared: true };
+    records[tx + "/intent.json"] = intent;
+    records[tx + "/commit-grant.json"] = {
+      protocol: 1,
+      startupGateProtocol: 1,
+      generation: transactionId,
+      transactionId,
+      stagedHandle: handle,
+      version: app.version,
+      sourceSha: app.sourceSha,
+      sourceTree: app.sourceTree,
+      listener: intent.listener,
+      home,
+      profile: active.profile,
+      databasePath: active.databasePath,
+      environmentId: active.environmentId,
+    };
+    records[tx + "/journal.json"] = {
+      phase: "resumed",
+      intent,
+      pairedState: NodePath.join(root, tx, "previous-pair"),
+    };
+    active = Object.assign({}, active, {
+      generation: transactionId,
+      transactionId,
+      version: app.version,
+      sourceSha: app.sourceSha,
+      sourceTree: app.sourceTree,
+      appDigest: app.appDigest,
+    });
+  }
+  records["../jones-active-install.json"] = active;
+  return records;
+}
+
 describe("reclaimJonesStagePayload", () => {
+  it.each([
+    "spent",
+    "active",
+    "rollback",
+    "pending",
+    "plan",
+    "unfinished",
+    "held",
+    "rolled-back",
+    "mismatch",
+    "conflict",
+    "unknown intent",
+    "missing grant",
+    "saved rollback",
+  ])("releases only superseded resumed payloads and preserves every record (%s)", async (state) => {
+    const root = await updatesRoot(true);
+    const handle = state === "active" ? "c".repeat(64) : state === "rollback" ? current : replaced;
+    const stage = await completedStage(root, handle);
+    const records = warmHistory(root);
+    const tx = "transactions/" + "4".repeat(64);
+    if (state === "pending") records["staging/pending.json"] = stageReference(handle);
+    if (state === "plan")
+      records["../jones-install-plan/profile/plan.json"] = { current: { stagedHandle: handle } };
+    if (state === "unfinished") delete records[tx + "/journal.json"];
+    if (state === "missing grant") delete records[tx + "/commit-grant.json"];
+    if (state === "saved rollback")
+      records["../jones-active-install.json.superseded"] = (
+        records["transactions/" + "5".repeat(64) + "/intent.json"] as { expected: unknown }
+      ).expected;
+    if (state === "held")
+      Object.assign(records[tx + "/journal.json"] as object, { recoveryReserveCleanup: "held" });
+    if (state === "rolled-back")
+      Object.assign(records[tx + "/journal.json"] as object, { phase: "rolled-back" });
+    if (state === "conflict")
+      records[tx + "/activation-request.json"] = {
+        ...(records[tx + "/intent.json"] as object),
+        listener: "changed",
+      };
+    if (state === "unknown intent")
+      Object.assign(records[tx + "/intent.json"] as object, { futureMode: true });
+    if (state === "mismatch")
+      records[tx + "/intent.json"] = {
+        ...(records[tx + "/intent.json"] as object),
+        listener: "changed",
+      };
+    await writeReferences(root, records);
+    const bytes = await referenceSnapshot(root, records);
+    expect(await reclaimJonesStagePayload(root, handle)).toMatchObject({
+      status: state === "spent" ? "reclaimed" : "referenced",
+    });
+    await expectStageState(root, handle, stage, state !== "spent");
+    await expectHistoryUnchanged(root, bytes);
+  });
+
+  it("finishes both missing attempts through the cleanup markers, including interrupted unlink", async () => {
+    const root = await updatesRoot();
+    const old = await completedStage(root, replaced);
+    for (const attempt of [old.artifactAttempt, old.appAttempt])
+      await NodeFSP.rm(attempt, { recursive: true });
+    const index = NodePath.join(root, "apps", "completed", `${replaced}.json`);
+    Object.assign(currentFixture().faults, { path: index, operation: "unlink", after: true });
+    await expect(reclaimJonesStagePayload(root, replaced)).rejects.toMatchObject({ code: "EIO" });
+    expect(await NodeFSP.readdir(NodePath.join(root, "stage-cleanup"))).toHaveLength(2);
+    resetFaults();
+    expect(await reclaimJonesStagePayload(root, replaced)).toEqual({
+      status: "reclaimed",
+      bytes: 0,
+    });
+    for (const kind of ["apps", "artifacts"])
+      expect(await exists(NodePath.join(root, kind, "completed", `${replaced}.json`))).toBe(false);
+    expect(await NodeFSP.readdir(NodePath.join(root, "stage-cleanup"))).toEqual([]);
+    expect(await reclaimJonesStagePayload(root, replaced)).toEqual({ status: "absent" });
+  });
+
   it.concurrent.each([
     ["LEGACY-UNVERSIONED", "unversioned"],
     ["LEGACY-CLAIM1", "claim1"],

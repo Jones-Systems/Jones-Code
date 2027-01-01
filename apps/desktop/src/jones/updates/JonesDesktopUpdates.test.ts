@@ -6,15 +6,19 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import { JonesUpdateDownloadInput } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   jonesCandidateHandle,
   JONES_ACTIONS_RECEIPT_FILE,
+  JonesActionsError,
   publishJonesCompletedStage,
   type JonesActionsCandidate,
   type JonesStagedArtifact,
@@ -26,6 +30,8 @@ import {
   type JonesDesktopUpdateOptions,
 } from "./JonesDesktopUpdates.ts";
 import { createInitialDesktopUpdateState } from "../../updates/updateMachine.ts";
+import { DesktopUpdates } from "../../updates/DesktopUpdatesService.ts";
+import { downloadUpdate, installUpdate } from "../../ipc/methods/updates.ts";
 import { hashMacApp, hashMacFile, preflightJonesCandidateStartupGate } from "./jonesMacStaging.ts";
 import { prepareJonesStage, type JonesPreparedStage } from "./stagingJobs.ts";
 import { createJonesStagingWorker, type JonesStagingChild } from "./stagingWorkerClient.ts";
@@ -663,6 +669,7 @@ describe("Jones desktop updates", () => {
         recoveryPolicy: 1,
         check: true,
         download: true,
+        downloadProgress: 1,
         install: true,
       });
       expect(await NodeFSP.readFile(active.databasePath, "utf8")).toBe("live-state");
@@ -729,6 +736,46 @@ describe("Jones desktop updates", () => {
     }
   });
 
+  it("reports failed preparation after transfer and logs only the bounded cause", async () => {
+    const f = await fixture();
+    try {
+      const onStagingFailure = vi.fn(async () => undefined);
+      const controller = new JonesDesktopUpdateController({
+        ...f.options,
+        onStagingFailure,
+        stageApp: async () => {
+          throw new Error(
+            "An incomplete or unknown Mac stage needs exact cleanup before preparing another app.",
+            {
+              cause: Object.assign(new Error("private /secret/path"), { code: "ENOENT" }),
+            },
+          );
+        },
+      });
+      await controller.configure();
+      await controller.check();
+      const message =
+        "Download finished. App preparation failed (an incomplete or unknown Mac stage needs cleanup).";
+      expect(await controller.download()).toEqual({
+        accepted: true,
+        completed: false,
+        failureMessage: message,
+      });
+      expect(controller.state).toMatchObject({
+        message,
+        canRetry: true,
+        jones: { phase: "error", message },
+      });
+      expect(onStagingFailure).toHaveBeenCalledWith({
+        artifactReady: true,
+        category: "an incomplete or unknown Mac stage needs cleanup",
+        code: "ENOENT",
+      });
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it.each([
     [
       Object.assign(new Error("secret /private/download"), { code: "ENOSPC" }),
@@ -742,6 +789,7 @@ describe("Jones desktop updates", () => {
     ],
     [new Error("Digest mismatch at /private/token"), "artifact integrity check failed"],
     [new Error("private unclassified credential"), "artifact staging failed"],
+    [new JonesActionsError("download-stalled"), "no data for 2 minutes"],
   ])("shows a safe download cause for %s", async (cause, category) => {
     const f = await fixture();
     try {
@@ -756,14 +804,173 @@ describe("Jones desktop updates", () => {
       });
       await controller.configure();
       await controller.check();
-      expect(await controller.download()).toEqual({ accepted: true, completed: false });
-      expect(controller.state.message).toBe(
-        `Download failed (${category}). Check for builds and retry; the active app is still running.`,
-      );
+      expect(await controller.download()).toEqual({
+        accepted: true,
+        completed: false,
+        failureMessage: `Download failed (${category}). Try downloading the update again.`,
+      });
+      expect(controller.state).toMatchObject({
+        status: "available",
+        canRetry: true,
+        errorContext: "download",
+        message: `Download failed (${category}). Try downloading the update again.`,
+      });
+      await controller.check();
+      expect(controller.state.errorContext).toBeNull();
     } finally {
       await f.cleanup();
     }
   });
+
+  effectIt.effect("retries a stalled build and restarts through the real update IPC handlers", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* Effect.acquireRelease(
+          Effect.promise(() => fixture()),
+          ({ cleanup }) => Effect.promise(cleanup),
+        );
+        const stage = vi.fn(f.options.client!.stage);
+        stage.mockRejectedValueOnce(new JonesActionsError("download-stalled"));
+        let transactionId = "";
+        const controller = new JonesDesktopUpdateController({
+          ...f.options,
+          client: { ...f.options.client!, stage },
+          prepareNative: async (stagedHandle, id) => {
+            transactionId = id;
+            await NodeFSP.writeFile(
+              NodePath.join(controller.updaterRoot, "transactions", id, "continuation.json"),
+              JSON.stringify({
+                prepared: true,
+                preparationClaimProtocol: 3,
+                stagedHandle,
+                transactionId: id,
+              }),
+            );
+          },
+        });
+        yield* Effect.promise(async () => {
+          await controller.configure();
+          await controller.check();
+        });
+
+        const unused = Effect.die("Unexpected updater service call in the selected-download test");
+        const install = (stagedHandle?: string) =>
+          Effect.promise(async () => ({
+            ...(await controller.install(stagedHandle)),
+            state: controller.state,
+          }));
+        const service = DesktopUpdates.of({
+          getState: Effect.sync(() => controller.state),
+          isActionActive: unused,
+          isInstallActive: unused,
+          subscribe: unused,
+          emitState: unused,
+          disabledReason: unused,
+          configure: unused,
+          setChannel: () => unused,
+          check: () => unused,
+          download: unused,
+          downloadSelected: (selection) =>
+            Effect.promise(async () => ({
+              ...(await controller.download(selection)),
+              state: controller.state,
+            })),
+          install: install(),
+          installStaged: install,
+          installPrepared: () => unused,
+        });
+        const invoke = (payload: unknown) =>
+          downloadUpdate.handler(payload).pipe(Effect.provideService(DesktopUpdates, service));
+        const encode = Schema.encodeEffect(JonesUpdateDownloadInput);
+        const selection = { artifactId: candidate.artifactId, sourceSha: candidate.source };
+        const payload = yield* encode(selection);
+        const stalled = yield* invoke(payload);
+        expect(stalled).toMatchObject({
+          accepted: true,
+          completed: false,
+          state: {
+            status: "available",
+            errorContext: "download",
+            canRetry: true,
+            jones: { phase: "error", provenance: selection },
+          },
+        });
+
+        for (const payload of [
+          undefined,
+          yield* encode({ ...selection, artifactId: selection.artifactId + 1 }),
+          yield* encode({ ...selection, sourceSha: "f".repeat(40) }),
+        ]) {
+          expect(yield* invoke(payload)).toMatchObject({ accepted: false, completed: false });
+        }
+        expect(stage).toHaveBeenCalledOnce();
+        expect(yield* invoke(payload)).toMatchObject({
+          accepted: true,
+          completed: true,
+          state: { jones: { phase: "staged", provenance: selection, stagedHandle: handle } },
+        });
+        expect(f.stages()).toBe(1);
+
+        const restart = (payload: unknown) =>
+          installUpdate.handler(payload).pipe(Effect.provideService(DesktopUpdates, service));
+        const preflight = vi.mocked(preflightJonesCandidateStartupGate);
+        const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+        const spawn = vi.mocked(NodeChildProcess.spawn);
+        preflight.mockResolvedValueOnce(undefined);
+        nativeCommand.mockImplementation((command, args, _options, callback) => {
+          if (command !== "/usr/bin/python3" || typeof callback !== "function")
+            throw new Error("Unexpected native command in the synthetic recovery test.");
+          if (args?.[0] === "--version") callback(null, "Python 3", "");
+          else if (args?.[3] === "--claim-preparation")
+            callback(null, claimedPreparation(f.home, args[6]), "");
+          else if (args?.[3] === "--claim-activation")
+            callback(
+              null,
+              JSON.stringify({
+                protocol: 1,
+                operation: "claim-activation",
+                handle,
+                transactionId,
+                status: "claimed",
+                intentPath: NodePath.join(
+                  controller.updaterRoot,
+                  "transactions",
+                  transactionId,
+                  "intent.json",
+                ),
+              }),
+              "",
+            );
+          else throw new Error("Unexpected helper operation in the synthetic recovery test.");
+          return new NodeChildProcess.ChildProcess();
+        });
+        spawn.mockImplementation(() => {
+          const child = new NodeChildProcess.ChildProcess();
+          void Promise.resolve().then(() => child.emit("spawn"));
+          return child;
+        });
+        try {
+          // The previous renderer sent no handle. Both that and a replaced stage are refused.
+          for (const payload of [undefined, "0".repeat(64)]) {
+            expect(yield* restart(payload)).toMatchObject({ accepted: false, completed: false });
+          }
+          expect(preflight).not.toHaveBeenCalled();
+          expect(nativeCommand).not.toHaveBeenCalled();
+          expect(spawn).not.toHaveBeenCalled();
+          expect(yield* restart(handle)).toMatchObject({
+            accepted: true,
+            completed: false,
+            state: { jones: { phase: "installing", stagedHandle: handle } },
+          });
+          expect(spawn).toHaveBeenCalledOnce();
+        } finally {
+          preflight.mockReset();
+          nativeCommand.mockReset();
+          spawn.mockReset();
+        }
+      }),
+    ),
+  );
 
   it("preserves an occupied manifest that does not bind the current source", async () => {
     const f = await fixture(false);
@@ -1625,7 +1832,11 @@ describe("Jones desktop updates", () => {
       });
       await forged.configure();
       await forged.check();
-      expect(await forged.download()).toEqual({ accepted: true, completed: false });
+      expect(await forged.download()).toEqual({
+        accepted: true,
+        completed: false,
+        failureMessage: "Download finished. App preparation failed (app validation failed).",
+      });
       expect(forged.state.jones?.stagedHandle).toBeUndefined();
       await NodeFSP.rm(NodePath.join(f.home, "runtime", "jones-updates", "apps", handle), {
         recursive: true,
@@ -1679,6 +1890,61 @@ describe("Jones desktop updates", () => {
       await f.cleanup();
     }
   });
+  it("revokes install readiness for a missing staged app while retaining its selection", async () => {
+    const f = await fixture();
+    const prepareNative = vi.fn();
+    let appPath: string | undefined;
+    try {
+      const controller = new JonesDesktopUpdateController({
+        ...f.options,
+        prepareNative,
+        stageApp: async (artifact, stageRoot, platform, admit) => {
+          const staged = {
+            ...(await f.options.stageApp!(artifact, stageRoot, platform, admit)),
+            startupGateProtocol: 1 as const,
+          };
+          appPath = staged.appPath;
+          await NodeFSP.writeFile(
+            staged.receiptPath,
+            JSON.stringify({ app: staged, artifact, candidate: artifact.candidate }),
+          );
+          return staged;
+        },
+      });
+      await controller.configure();
+      await controller.check();
+      expect(await controller.download()).toEqual({ accepted: true, completed: true });
+      expect(controller.state.jones).toMatchObject({
+        phase: "staged",
+        stagedHandle: handle,
+        capability: { install: true },
+      });
+      await NodeFSP.rename(appPath!, appPath! + ".removed");
+      const readAvailability = () => {
+        expect(controller.state).toMatchObject({
+          status: "downloaded",
+          downloadedVersion: candidate.version,
+          message: "The staged app is missing.",
+          jones: { phase: "blocked", stagedHandle: handle, capability: { install: false } },
+        });
+      };
+      await controller.check();
+      readAvailability();
+      expect(await controller.install(handle)).toMatchObject({ accepted: false });
+      readAvailability();
+      const reopened = f.restart();
+      await reopened.configure();
+      expect(reopened.state.jones).toMatchObject({
+        phase: "blocked",
+        capability: { install: false },
+      });
+      expect(reopened.state.message).toBe("The staged app is missing.");
+      expect(prepareNative).not.toHaveBeenCalled();
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it("refuses a snapshot selection changed by a host check before download reservation", async () => {
     const f = await fixture();
     try {
@@ -2316,6 +2582,7 @@ describe("Jones desktop updates", () => {
         recoveryPolicy: 1,
         check: true,
         download: true,
+        downloadProgress: 1,
         install: true,
       });
       await f.controller.check();
@@ -4285,6 +4552,7 @@ it("holds an unreadable selected update and identifies the move-aside tool", asy
   await NodeFSP.writeFile(selection, partial);
   const reopened = f.restart();
   await reopened.configure();
+  await reopened.check();
   expect(reopened.state.jones?.phase).toBe("blocked");
   expect(reopened.state.message).toContain(
     `rescue-laptop-update.py --move-aside-selection ${name}`,

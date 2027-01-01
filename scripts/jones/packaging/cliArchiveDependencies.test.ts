@@ -102,6 +102,7 @@ describe("CLI archive patched dependencies", () => {
       "@cursor/sdk@1.7.0": "patches/@cursor__sdk@1.7.0.patch",
       "node-pty@1.2.0-beta.15": workspace.patchedDependencies["node-pty@1.2.0-beta.15"],
       "@ff-labs/fff-node@0.11.0": workspace.patchedDependencies["@ff-labs/fff-node@0.11.0"],
+      "playwright-core@1.64.1": "patches/playwright-core@1.64.1.patch",
     });
   });
 

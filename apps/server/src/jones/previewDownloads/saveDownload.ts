@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Runs inside the server browser's Playwright-side promise work, like the downloads it copies.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -122,7 +123,8 @@ export const saveDownloadToThread = async (input: {
   if (segment === null || path === null) throw notSaved("This thread cannot hold attachments.");
 
   // `.part` names the stale-upload sweep removes, should the server stop during the copy.
-  const staged = `${path}.part`;
+  // Concurrent saves must each rename the same file they hashed.
+  const staged = `${path}.${NodeCrypto.randomUUID()}.part`;
   let source: NodeFSP.FileHandle | undefined;
   try {
     const expected = NodePath.join(
@@ -151,14 +153,27 @@ export const saveDownloadToThread = async (input: {
   }
   try {
     await NodeFSP.mkdir(attachmentsDir, { recursive: true });
-    await NodeFSP.rm(staged, { force: true });
-    await NodeFSP.writeFile(staged, source.createReadStream({ autoClose: false }), {
+    const hash = NodeCrypto.createHash("sha256");
+    async function* hashedChunks(stream: AsyncIterable<Uint8Array>) {
+      for await (const chunk of stream) {
+        hash.update(chunk);
+        yield chunk;
+      }
+    }
+    await NodeFSP.writeFile(staged, hashedChunks(source.createReadStream({ autoClose: false })), {
       flag: "wx",
       mode: 0o600,
     });
     if ((await NodeFSP.stat(staged)).size !== download.sizeBytes)
       throw notSaved("This download changed while it was being copied, so it was not saved.");
     await NodeFSP.rename(staged, path);
+    return {
+      id,
+      path,
+      fileName: download.fileName,
+      sizeBytes: download.sizeBytes,
+      sha256: hash.digest("hex"),
+    };
   } catch (cause) {
     await NodeFSP.rm(staged, { force: true }).catch(() => undefined);
     throw isOperationError(cause)
@@ -167,5 +182,4 @@ export const saveDownloadToThread = async (input: {
   } finally {
     await source.close();
   }
-  return { id, path, fileName: download.fileName, sizeBytes: download.sizeBytes };
 };

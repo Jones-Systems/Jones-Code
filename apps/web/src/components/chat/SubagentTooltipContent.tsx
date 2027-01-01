@@ -32,6 +32,7 @@ import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../../pr
 
 export function SubagentTooltipContent(props: {
   title: string;
+  wrapTitle?: boolean;
   model: string | null;
   providerInstanceId: ProviderInstanceId;
   origin: OrchestrationV2Subagent["origin"];
@@ -49,6 +50,7 @@ export function SubagentTooltipContent(props: {
   status: OrchestrationV2TurnItemStatus;
   result?: string | null | undefined;
   progress?: string | null | undefined;
+  hint?: string;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -137,7 +139,7 @@ export function SubagentTooltipContent(props: {
         ? CheckIcon
         : CircleDashedIcon;
   return (
-    <ThreadHoverCard title={props.title}>
+    <ThreadHoverCard title={props.title} wrapTitle={props.wrapTitle}>
       <div className="flex min-w-0 items-center gap-2">
         {driver ? (
           <ProviderInstanceIcon
@@ -219,6 +221,7 @@ export function SubagentTooltipContent(props: {
           <MiddleTruncate value={preview} className="flex" showTitle={false} />
         </div>
       ) : null}
+      {props.hint ? <span>{props.hint}</span> : null}
     </ThreadHoverCard>
   );
 }

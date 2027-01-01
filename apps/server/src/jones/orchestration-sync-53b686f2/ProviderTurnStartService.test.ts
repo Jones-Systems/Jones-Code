@@ -446,6 +446,7 @@ function startWithMissingWorktree(
         }),
         layerWorktreeLocation(native?.worktreesDir),
         Layer.mock(GitWorkflow.GitWorkflowService)({
+          findSavedWorktreeHead: () => Effect.succeed(null),
           pruneWorktrees,
           createWorktree,
           listLocalBranchNames,
@@ -2251,6 +2252,7 @@ function makeLocalCommandHarness(
           : Layer.succeed(FileSystem.FileSystem, input.fileSystem),
         input.gitWorkflow === undefined
           ? Layer.mock(GitWorkflow.GitWorkflowService)({
+              findSavedWorktreeHead: () => Effect.succeed(null),
               pruneWorktrees: () => Effect.void,
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
               createWorktree,

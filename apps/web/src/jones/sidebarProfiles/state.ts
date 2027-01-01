@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   createSidebarProfilesController,
   createSidebarProfilesRpcTransport,
+  resolveWorkstreamProfiles,
   type SidebarProfilesConnection,
   type SidebarProfilesState,
 } from "@t3tools/client-runtime/jones/sidebarProfiles";
@@ -18,6 +19,7 @@ import {
   type DraftId,
 } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { workstreamsController } from "../../state/workstreamsPersonalController";
 import { randomUUID, writerOrigin } from "../workstreams/writerIdentity";
 
 export const SELECTED_SIDEBAR_PROFILE_KEY = "jones:sidebar:profile";
@@ -98,12 +100,52 @@ const activeSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
   return get(sidebarProfilesController.state).profiles.find((profile) => profile.id === id) ?? null;
 }).pipe(Atom.keepAlive);
 
+const resolvedSidebarProfilesAtom = Atom.make((get) =>
+  resolveWorkstreamProfiles(
+    get(sidebarProfilesController.state),
+    get(workstreamsController.state).workstreams,
+  ),
+).pipe(Atom.keepAlive);
+
 export const readSidebarProfiles = (): SidebarProfilesState =>
-  appAtomRegistry.get(sidebarProfilesController.state);
+  appAtomRegistry.get(resolvedSidebarProfilesAtom);
 export const readActiveSidebarProfile = (): SidebarProfile | null =>
   appAtomRegistry.get(activeSidebarProfileAtom);
-export const useSidebarProfiles = () => useAtomValue(sidebarProfilesController.state);
+export const useSidebarProfiles = () => useAtomValue(resolvedSidebarProfilesAtom);
 export const useActiveSidebarProfile = () => useAtomValue(activeSidebarProfileAtom);
+
+/** The profile the sidebar around the lists still renders for, while a prepared list slides in. */
+const heldProfileAtom = Atom.make<{ readonly id: string | null } | null>(null).pipe(Atom.keepAlive);
+const listedSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
+  const held = get(heldProfileAtom);
+  if (held === null) return get(activeSidebarProfileAtom);
+  return (
+    get(sidebarProfilesController.state).profiles.find((profile) => profile.id === held.id) ?? null
+  );
+}).pipe(Atom.keepAlive);
+/**
+ * The selected profile for the sidebar's expensive render. It follows the selection only once a
+ * prepared list is on screen, so that render cannot delay the switch the owner sees.
+ */
+export const useListedSidebarProfile = () => useAtomValue(listedSidebarProfileAtom);
+
+/** Shows a prepared list at once and later calls `renderListedProfile`; false if none is ready. */
+type ProfilePager = (id: string | null) => boolean;
+let pager: ProfilePager | null = null;
+export function registerProfilePager(next: ProfilePager): () => void {
+  pager = next;
+  return () => {
+    if (pager === next) pager = null;
+  };
+}
+
+/** Lets the sidebar render for the selected profile, once its list is on screen. */
+export function renderListedProfile(): void {
+  const held = appAtomRegistry.get(heldProfileAtom);
+  if (held === null) return;
+  appAtomRegistry.set(heldProfileAtom, null);
+  moveEmptyDrafts(held.id, readActiveSidebarProfile()?.id ?? null);
+}
 
 export type SwitchDirection = "back" | "forward";
 export interface SidebarProfileSwitch {
@@ -124,9 +166,16 @@ const profileOrder = (): readonly (string | null)[] => [
 
 export function selectSidebarProfile(id: string | null, direction?: SwitchDirection): void {
   const from = readActiveSidebarProfile()?.id ?? null;
+  const held = from !== id && pager?.(id) === true;
+  // Hold before selecting, or the sidebar would render for the new profile first.
+  if (held && appAtomRegistry.get(heldProfileAtom) === null)
+    appAtomRegistry.set(heldProfileAtom, { id: from });
   appAtomRegistry.set(selectedProfileIdAtom, id);
   if (from === id) return;
-  moveEmptyDrafts(from, id);
+  if (!held) {
+    renderListedProfile();
+    moveEmptyDrafts(from, id);
+  }
   const order = profileOrder();
   const previous = appAtomRegistry.get(sidebarProfileSwitchAtom);
   appAtomRegistry.set(sidebarProfileSwitchAtom, {
@@ -137,6 +186,7 @@ export function selectSidebarProfile(id: string | null, direction?: SwitchDirect
 
 /** An open new thread nobody has typed in follows the switch, unless the owner chose otherwise. */
 function moveEmptyDrafts(from: string | null, to: string | null): void {
+  if (from === to) return;
   const store = useComposerDraftStore.getState();
   for (const [key, draft] of Object.entries(store.draftThreadsByThreadKey)) {
     if (
@@ -151,9 +201,12 @@ function moveEmptyDrafts(from: string | null, to: string | null): void {
 }
 
 /** One step along the circles. Past the last profile comes All; before All comes the last one. */
-export function stepSidebarProfile(direction: SwitchDirection): void {
+export function adjacentSidebarProfileId(direction: SwitchDirection): string | null {
   const order = profileOrder();
   const from = order.indexOf(readActiveSidebarProfile()?.id ?? null);
-  const to = (from + (direction === "forward" ? 1 : -1) + order.length) % order.length;
-  selectSidebarProfile(order[to] ?? null, direction);
+  return order[(from + (direction === "forward" ? 1 : -1) + order.length) % order.length] ?? null;
+}
+
+export function stepSidebarProfile(direction: SwitchDirection): void {
+  selectSidebarProfile(adjacentSidebarProfileId(direction), direction);
 }

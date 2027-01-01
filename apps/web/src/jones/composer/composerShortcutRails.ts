@@ -6,24 +6,18 @@ export function resolveComposerShortcutRailsVisibility(input: {
   formWidth: number;
   hostWidth: number;
   conversationHeight: number;
-  groupWidths: readonly number[];
-  groupHeights: readonly number[];
+  accountWidth: number;
+  accountHeight: number;
 }): boolean {
-  const widths = input.groupWidths.filter((width) => width > 0);
-  const bandHeight = Math.max(0, ...input.groupHeights);
-  if (
-    !input.eligible ||
-    input.formWidth <= 0 ||
-    input.hostWidth <= 0 ||
-    input.conversationHeight <= 0 ||
-    widths.length === 0 ||
-    bandHeight <= 0
-  ) {
-    return false;
-  }
-  // The external controls remain available in compact and short layouts. The
-  // band wraps whole groups and reserves their full height instead of hiding them.
-  return true;
+  // Keep shortcuts available in compact windows whenever the account group has a layout box.
+  return (
+    input.eligible &&
+    input.formWidth > 0 &&
+    input.hostWidth > 0 &&
+    input.conversationHeight > 0 &&
+    input.accountWidth > 0 &&
+    input.accountHeight > 0
+  );
 }
 
 export function useComposerShortcutRails(input: {
@@ -32,9 +26,9 @@ export function useComposerShortcutRails(input: {
   formRef: RefObject<HTMLFormElement | null>;
   bandRef: RefObject<HTMLDivElement | null>;
   accountGroupRef: RefObject<HTMLDivElement | null>;
-  effortGroupRef: RefObject<HTMLDivElement | null>;
   eligible: boolean;
   contentKey: unknown;
+  onOverlayHeightChange?: ((height: number) => void) | undefined;
 }) {
   const {
     host,
@@ -42,19 +36,17 @@ export function useComposerShortcutRails(input: {
     formRef,
     bandRef,
     accountGroupRef,
-    effortGroupRef,
     eligible,
     contentKey,
+    onOverlayHeightChange,
   } = input;
   const [layout, setLayout] = useState({ visible: false, height: 0 });
   const measure = () => {
     const form = formRef.current;
     const band = bandRef.current;
     if (!host || !workspace || !form || !band) return;
-    const groups = [accountGroupRef.current, effortGroupRef.current];
-    const groupSizes = groups.map((group) => group?.getBoundingClientRect());
-    const groupWidths = groupSizes.map((size) => size?.width ?? 0);
-    const groupHeights = groupSizes.map((size) => size?.height ?? 0);
+    const accountBounds = accountGroupRef.current?.getBoundingClientRect();
+    const accountHeight = accountBounds?.height ?? 0;
     const overlay = host.closest<HTMLElement>("[data-chat-composer-overlay]");
     if (!overlay) return;
     const hostStyle = getComputedStyle(host);
@@ -67,13 +59,10 @@ export function useComposerShortcutRails(input: {
       formWidth: form.clientWidth,
       hostWidth,
       conversationHeight: workspace.clientHeight,
-      groupWidths,
-      groupHeights,
+      accountWidth: accountBounds?.width ?? 0,
+      accountHeight,
     });
-    const content = band.querySelector<HTMLElement>("[data-chat-composer-shortcut-content]");
-    const height = visible
-      ? (content?.getBoundingClientRect().height ?? Math.max(0, ...groupHeights))
-      : 0;
+    const height = visible ? accountHeight : 0;
     overlay.style.setProperty("--composer-rails-height", `${height}px`);
     setLayout((previous) =>
       previous.visible === visible && previous.height === height ? previous : { visible, height },
@@ -99,7 +88,6 @@ export function useComposerShortcutRails(input: {
       formRef.current,
       bandRef.current,
       accountGroupRef.current,
-      effortGroupRef.current,
       host?.closest<HTMLElement>("[data-chat-composer-overlay]"),
     ].filter((element): element is HTMLElement => element != null);
     const stopResize = observeResize(elements, measure);
@@ -108,7 +96,29 @@ export function useComposerShortcutRails(input: {
       stopResize();
       document.fonts?.removeEventListener("loadingdone", measure);
     };
-  }, [host, workspace, formRef, bandRef, accountGroupRef, effortGroupRef, measure]);
+  }, [host, workspace, formRef, bandRef, accountGroupRef, measure]);
 
-  return { visible: eligible && layout.visible, height: eligible ? layout.height : 0 };
+  const visible = eligible && layout.visible;
+  const height = eligible ? layout.height : 0;
+  const publishedOverlayRef = useRef<{
+    readonly host: HTMLDivElement;
+    readonly height: number;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish overlay height synchronously after shortcut rail height changes commit so ChatView does not wait for an async ResizeObserver frame.
+  useLayoutEffect(() => {
+    if (!host || !onOverlayHeightChange) return;
+    const previous = publishedOverlayRef.current;
+    if (previous === null && height === 0) {
+      publishedOverlayRef.current = { host, height: 0 };
+      return;
+    }
+    if (previous !== null && previous.host === host && previous.height === height) return;
+    publishedOverlayRef.current = { host, height };
+    const overlay = host.closest<HTMLElement>("[data-chat-composer-overlay]");
+    if (!overlay) return;
+    onOverlayHeightChange(overlay.getBoundingClientRect().height);
+  }, [host, height, onOverlayHeightChange]);
+
+  return { visible, height };
 }

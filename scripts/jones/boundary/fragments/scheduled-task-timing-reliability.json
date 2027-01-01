@@ -44,10 +44,6 @@
       "to": "apps/server/src/jones/scheduledTasks/dispatchTimeout.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/scheduledTaskDiagnostics.ts"
-    },
-    {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/scheduledTaskDiagnostics.ts"
     },

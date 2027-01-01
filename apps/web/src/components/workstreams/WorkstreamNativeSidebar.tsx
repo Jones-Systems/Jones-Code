@@ -1,5 +1,8 @@
+import { T } from "gt-react";
 import {
   Fragment,
+  createContext,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -53,6 +56,7 @@ import {
   runPersonalPlacement,
 } from "../../jones/workstreams/personalPlacementOperation";
 import type { RetainedPersonalThreadPeek } from "../../jones/workstreams/personalThreadWindow";
+import type { AllWorkstreamProfiles } from "../../jones/sidebarProfiles/useAllWorkstreamProfiles";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 
 type DropPoint = { x: number; y: number };
@@ -72,7 +76,32 @@ export interface NativeThreadExternalDrop {
   readonly clear: () => void;
 }
 
+// Keep the live card renderer below the memoized Workstream controls. A
+// pending drag or a changed row must still reach the corresponding member list.
+type MemberRenderer = (
+  id: string | null,
+  members: readonly EnvironmentThreadShell[],
+  collapsed: boolean,
+) => ReactNode;
+const MemberContext = createContext<MemberRenderer | null>(null);
+function NativeMembers({
+  id,
+  members,
+  collapsed,
+}: {
+  id: string | null;
+  members: readonly EnvironmentThreadShell[];
+  collapsed: boolean;
+}) {
+  const render = useContext(MemberContext);
+  return render?.(id, members, collapsed);
+}
+const renderNativeMembers: MemberRenderer = (id, members, collapsed) => (
+  <NativeMembers id={id} members={members} collapsed={collapsed} />
+);
+
 export function WorkstreamNativeSidebar({
+  interactive = true,
   controller,
   nameIconProjects,
   newThreadAction,
@@ -83,6 +112,7 @@ export function WorkstreamNativeSidebar({
   rosterThreads = summaryThreads,
   snoozedWorkstreams = [],
   hiddenWorkstreamIds = [],
+  profileWorkstreams,
   renderThread,
   onOpenHistoryThread,
   externalDropRef,
@@ -99,6 +129,7 @@ export function WorkstreamNativeSidebar({
   onShowRecent,
 }: {
   controller: PersonalWorkstreamsController;
+  interactive?: boolean;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
@@ -109,6 +140,7 @@ export function WorkstreamNativeSidebar({
   snoozedWorkstreams?: readonly PersonalWorkstreamView[];
   /** Workstreams outside the selected sidebar profile. */
   hiddenWorkstreamIds?: Iterable<string>;
+  profileWorkstreams?: AllWorkstreamProfiles | undefined;
   onOpenHistoryThread?: (thread: PersonalThreadRef) => void;
   renderThread: (thread: EnvironmentThreadShell) => ReactNode;
   externalDropRef?: RefObject<NativeThreadExternalDrop | null>;
@@ -555,6 +587,7 @@ export function WorkstreamNativeSidebar({
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed drop handles for Sidebar's single pointer gesture owner.
   useLayoutEffect(() => {
+    if (!interactive) return;
     if (externalDropRef)
       externalDropRef.current = {
         moveSelection,
@@ -562,7 +595,9 @@ export function WorkstreamNativeSidebar({
           const key = personalThreadKey(thread);
           const sidebarKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
           const source = [
-            ...document.querySelectorAll<HTMLElement>("[data-thread-item], [data-personal-thread]"),
+            ...(
+              root.current?.closest("[data-profile-pane]") ?? document
+            ).querySelectorAll<HTMLElement>("[data-thread-item], [data-personal-thread]"),
           ].find(
             (row) => row.dataset.threadItem === sidebarKey || row.dataset.personalThread === key,
           );
@@ -758,95 +793,100 @@ export function WorkstreamNativeSidebar({
         style={{ height: dropRow.height }}
       />
     ) : null;
-  return (
-    <div ref={root}>
-      <WorkstreamSidebarSection
-        controller={controller}
-        nameIconProjects={nameIconProjects}
-        newThreadAction={newThreadAction}
-        drafts={drafts}
-        afterHeader={afterHeader}
-        snoozedIds={snoozedIds}
-        onOpenHistoryThread={onOpenHistoryThread}
-        rosterTotals={personalSidebarRosterTotals(state, rosterThreads)}
-        dropTargetId={drop}
-        retainedPeek={retainedPeek}
-        clearRetainedPeek={clearRetainedPeek}
-        onShowRecent={onShowRecent}
-        membersByGroup={membersByGroup}
-        summaries={
-          new Map(
-            summaryGrouping.groups.map((group) => [
-              group.workstream.id,
-              summarizePersonalThreads(group.threads),
-            ]),
-          )
+  const renderMembers: MemberRenderer = (id, members, collapsed) => {
+    const insertion = !collapsed && dropRow?.id === id ? dropRow : null;
+    return (
+      <ul
+        data-personal-thread-list
+        data-personal-thread-peeks={collapsed ? "" : undefined}
+        aria-label={
+          id === null
+            ? "Unassigned threads"
+            : `${state.workstreams.find((item) => item.id === id)?.name ?? "Workstream"} threads`
         }
-        unassignedSummary={summarizePersonalThreads(grouping.ungrouped)}
-        renderMembers={(id, members, collapsed) => {
-          const insertion = !collapsed && dropRow?.id === id ? dropRow : null;
+        // Named members sit a fixed 8 CSS px in, independent of the root font size; Unassigned stays flush.
+        {...(id === null ? {} : { style: { paddingLeft: "8px" } })}
+      >
+        {members.length === 0 ? (
+          <li className="relative px-3 pb-3 text-xs text-sidebar-muted-foreground">
+            <T>No threads match the current filters</T>
+          </li>
+        ) : null}
+        {members.map((thread, index) => {
+          const key = personalThreadKey(thread);
+          const collapseSource =
+            insertion !== null && dragSource?.key === key && id === dragSource.groupId;
           return (
-            <ul
-              data-personal-thread-list
-              data-personal-thread-peeks={collapsed ? "" : undefined}
-              aria-label={
-                id === null
-                  ? "Unassigned threads"
-                  : `${state.workstreams.find((item) => item.id === id)?.name ?? "Workstream"} threads`
-              }
-              // Named members sit a fixed 8 CSS px in, independent of the root font size; Unassigned stays flush.
-              {...(id === null ? {} : { style: { paddingLeft: "8px" } })}
-            >
-              {members.length === 0 ? (
-                <li className="relative px-3 pb-3 text-xs text-sidebar-muted-foreground">
-                  No threads match the current filters
-                </li>
+            <Fragment key={key}>
+              {thread.pinnedAt == null && members[index - 1]?.pinnedAt != null ? (
+                <li
+                  aria-hidden
+                  role="separator"
+                  data-personal-pinned-divider
+                  className="my-1.5 list-none border-t border-sidebar-border/60"
+                />
               ) : null}
-              {members.map((thread, index) => {
-                const key = personalThreadKey(thread);
-                const collapseSource =
-                  insertion !== null && dragSource?.key === key && id === dragSource.groupId;
-                return (
-                  <Fragment key={key}>
-                    {thread.pinnedAt == null && members[index - 1]?.pinnedAt != null ? (
-                      <li
-                        aria-hidden
-                        role="separator"
-                        data-personal-pinned-divider
-                        className="my-1.5 list-none border-t border-sidebar-border/60"
-                      />
-                    ) : null}
-                    {insertion?.key === key && !insertion.after ? renderGap() : null}
-                    <li
-                      data-personal-thread={key}
-                      data-personal-thread-collapsed={collapseSource ? "" : undefined}
-                      aria-hidden={collapseSource || undefined}
-                      className="relative cursor-grab active:cursor-grabbing"
-                      style={
-                        collapseSource
-                          ? {
-                              height: 0,
-                              overflow: "hidden",
-                              margin: 0,
-                              padding: 0,
-                              border: 0,
-                              pointerEvents: "none",
-                            }
-                          : undefined
+              {insertion?.key === key && !insertion.after ? renderGap() : null}
+              <li
+                data-personal-thread={key}
+                data-personal-thread-collapsed={collapseSource ? "" : undefined}
+                aria-hidden={collapseSource || undefined}
+                className="relative cursor-grab active:cursor-grabbing"
+                style={
+                  collapseSource
+                    ? {
+                        height: 0,
+                        overflow: "hidden",
+                        margin: 0,
+                        padding: 0,
+                        border: 0,
+                        pointerEvents: "none",
                       }
-                      onPointerDown={(event) => pointerDown(event, thread)}
-                    >
-                      <ul>{renderThread(thread)}</ul>
-                    </li>
-                    {insertion?.key === key && insertion.after ? renderGap() : null}
-                  </Fragment>
-                );
-              })}
-              {insertion?.key === null ? renderGap() : null}
-            </ul>
+                    : undefined
+                }
+                onPointerDown={(event) => pointerDown(event, thread)}
+              >
+                <ul>{renderThread(thread)}</ul>
+              </li>
+              {insertion?.key === key && insertion.after ? renderGap() : null}
+            </Fragment>
           );
-        }}
-      />
-    </div>
+        })}
+        {insertion?.key === null ? renderGap() : null}
+      </ul>
+    );
+  };
+  return (
+    <MemberContext value={renderMembers}>
+      <div ref={root}>
+        <WorkstreamSidebarSection
+          interactive={interactive}
+          controller={controller}
+          nameIconProjects={nameIconProjects}
+          newThreadAction={newThreadAction}
+          drafts={drafts}
+          afterHeader={afterHeader}
+          snoozedIds={snoozedIds}
+          profileWorkstreams={profileWorkstreams}
+          onOpenHistoryThread={onOpenHistoryThread}
+          rosterTotals={personalSidebarRosterTotals(state, rosterThreads)}
+          dropTargetId={drop}
+          retainedPeek={retainedPeek}
+          clearRetainedPeek={clearRetainedPeek}
+          onShowRecent={onShowRecent}
+          membersByGroup={membersByGroup}
+          summaries={
+            new Map(
+              summaryGrouping.groups.map((group) => [
+                group.workstream.id,
+                summarizePersonalThreads(group.threads),
+              ]),
+            )
+          }
+          unassignedSummary={summarizePersonalThreads(grouping.ungrouped)}
+          renderMembers={renderNativeMembers}
+        />
+      </div>
+    </MemberContext>
   );
 }

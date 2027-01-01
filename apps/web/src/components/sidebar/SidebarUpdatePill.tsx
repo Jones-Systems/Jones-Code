@@ -40,6 +40,7 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
+  getJonesDesktopDownloadMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
   manualUpdateGuidance,
@@ -519,7 +520,9 @@ function SidebarUpdateControl() {
       ? state.jones.provenance
       : undefined;
   const hasUpdates = everything.hasUpdates || offeredBuild !== undefined;
-  const runsEverything = hasUpdates && !isDownloading;
+  // With nothing else to update, the button still opens the dialog that says why a server is behind.
+  const showsRefusalOnly = everything.hasRefusedServer && !hasUpdates && action === "none";
+  const runsEverything = (hasUpdates || showsRefusalOnly) && !isDownloading;
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
     runsEverything ||
@@ -541,21 +544,27 @@ function SidebarUpdateControl() {
     showCheckIcon,
   });
   const idleTooltip =
-    !showUpdateDetails && !showCheckIcon ? getDesktopUpdateIdleTooltip(state, updatesDenial) : null;
+    !showUpdateDetails && !showCheckIcon
+      ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
+      : null;
   const opensInstallStatus = canOpenInstallStatusPill(installPlan.native, state, hasUpdates);
+  const downloadMessage =
+    state?.status === "downloading" ? getJonesDesktopDownloadMessage(state, messages) : undefined;
   const tooltip = opensInstallStatus
     ? "Open Install status"
     : runsEverything
       ? offeredBuild !== undefined && everything.jonesMachineCount <= 1
         ? `Review Jones Code ${offeredBuild.version} · ${offeredBuild.sourceSha.slice(0, 8)}`
-        : everything.summary
+        : showsRefusalOnly
+          ? gt`Update available`
+          : everything.summary
       : showUpdateDetails
         ? state
-          ? getDesktopUpdateButtonTooltip(state)
-          : "Update available"
+          ? getDesktopUpdateButtonTooltip(state, messages)
+          : gt`Update available`
         : showCheckIcon
-          ? "Checking for updates…"
-          : (idleTooltip?.title ?? "Check for updates");
+          ? gt`Checking for updates…`
+          : (idleTooltip?.title ?? gt`Check for updates`);
   const disabled = showCheckIcon
     ? true
     : runsEverything
@@ -719,11 +728,12 @@ function SidebarUpdateControl() {
       serversOnly={localUpdateVersion === null}
       providerCount={everything.providerCount}
       rows={review?.remainingRows ?? everything.rows}
-      notes={
-        manualVersion
+      notes={[
+        ...(manualVersion
           ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]
-          : []
-      }
+          : []),
+        ...(everything.uncheckedProvidersNote === null ? [] : [everything.uncheckedProvidersNote]),
+      ]}
       releaseNotes={
         localUpdateVersion !== null && state && state.releaseNotes.length > 0 ? (
           <SidebarUpdateReleaseNotes embedded shell={window.desktopBridge} state={state} />
@@ -789,6 +799,7 @@ function SidebarUpdateControl() {
             run={run}
             current={everything.machines}
             local={local}
+            downloadMessage={downloadMessage}
             icon={statusIcon}
             {...(run.localVersion === null &&
             action === "install" &&
@@ -913,7 +924,10 @@ function SidebarUpdateControl() {
                       <div className="text-muted-foreground">{idleTooltip.detail}</div>
                     </div>
                   ) : (
-                    <span className="whitespace-pre-line">{tooltip}</span>
+                    <span className="whitespace-pre-line">
+                      {tooltip}
+                      {opensInstallStatus && downloadMessage ? `\n${downloadMessage}` : null}
+                    </span>
                   )}
                 </TooltipPopup>
               ) : null}

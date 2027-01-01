@@ -25,6 +25,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type * as Statement from "effect/sql/Statement";
 import * as SqlClient from "effect/sql/SqlClient";
 
 export const OrchestrationEffectRequestV2 = Schema.Union([
@@ -33,6 +34,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     nativeCreationExecutionReference: Schema.optional(Schema.Never),
     type: Schema.Literal("provider-runtime.continue"),
     sourceRunId: RunId,
+    unheldQueuedRunIds: Schema.optional(Schema.Array(RunId)),
     processLossCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     cause: Schema.optional(Schema.Literal("provider_exit")),
     preparedForRestart: Schema.optional(Schema.Boolean),
@@ -250,6 +252,59 @@ const encodeNativePayload = Schema.encodeSync(
   Schema.fromJsonString(NativeOrchestrationEffectPayloadV2),
 );
 
+/** The caller fences the mutation on the same writer that executes these statements. */
+export const prepareEnqueue = Effect.fnUntraced(
+  function* (sql: SqlClient.SqlClient, effects: ReadonlyArray<PendingOrchestrationEffectV2>) {
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    const statements: Array<Statement.Statement<unknown>> = effects.map(
+      (effect) => sql`
+            INSERT INTO orchestration_v2_effect_outbox (
+              effect_id,
+              command_id,
+              thread_id,
+              effect_type,
+              payload_json,
+              status,
+              attempt_count,
+              available_at,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              ${effect.id},
+              ${effect.commandId},
+              ${effect.threadId},
+              ${effect.request.type},
+              ${effect.nativeCreationExecutionReference === undefined ? encodeRequest(effect.request) : encodeNativePayload({ request: effect.request, nativeCreationExecutionReference: effect.nativeCreationExecutionReference })},
+              'pending',
+              0,
+              ${DateTime.formatIso(effect.availableAt ?? now)},
+              ${nowIso},
+              ${nowIso}
+            )
+            ON CONFLICT(effect_id) DO NOTHING
+          `,
+    );
+    // A purge runs only after the thread's earlier jobs, so the mark holds until they are done.
+    for (const purge of effects) {
+      if (purge.request.type !== "thread-content.purge") continue;
+      statements.push(sql`
+            UPDATE orchestration_v2_effect_outbox
+            SET deleted_thread_cleanup = 1
+            WHERE thread_id = ${purge.threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type IN (
+                'scheduled-tasks.cleanup', 'terminal.cleanup', 'preview.cleanup',
+                'attachment.cleanup', 'thread-content.purge'
+              )
+          `);
+    }
+    return statements;
+  },
+  Effect.mapError((cause) => new EffectOutboxError({ operation: "enqueue", cause })),
+);
+
 /** Persist rows through the caller's SQL context; notification belongs after its transaction commits. */
 export const enqueue: (
   effects: ReadonlyArray<PendingOrchestrationEffectV2>,
@@ -258,64 +313,13 @@ export const enqueue: (
     if (effects.length === 0) return;
     const sql = yield* SqlClient.SqlClient;
     const deletionWriterFence = yield* DeletionWriterFence.make;
-    const now = yield* DateTime.now;
-    const nowIso = DateTime.formatIso(now);
     yield* sql.withTransaction(
-      Effect.forEach(
-        effects,
-        (effect) =>
-          deletionWriterFence.assertMutation({ threadIds: [effect.threadId] }).pipe(
-            Effect.andThen(sql`
-        INSERT INTO orchestration_v2_effect_outbox (
-          effect_id,
-          command_id,
-          thread_id,
-          effect_type,
-          payload_json,
-          status,
-          attempt_count,
-          available_at,
-          created_at,
-          updated_at
-        )
-        VALUES (
-          ${effect.id},
-          ${effect.commandId},
-          ${effect.threadId},
-          ${effect.request.type},
-          ${effect.nativeCreationExecutionReference === undefined ? encodeRequest(effect.request) : encodeNativePayload({ request: effect.request, nativeCreationExecutionReference: effect.nativeCreationExecutionReference })},
-          'pending',
-          0,
-          ${DateTime.formatIso(effect.availableAt ?? now)},
-          ${nowIso},
-          ${nowIso}
-        )
-        ON CONFLICT(effect_id) DO NOTHING
-      `),
-          ),
-        { concurrency: 1, discard: true },
-      ).pipe(
-        // A purge runs only after the thread's earlier jobs, so the mark holds until they are done.
-        Effect.andThen(
-          Effect.forEach(
-            effects.filter((effect) => effect.request.type === "thread-content.purge"),
-            (purge) =>
-              deletionWriterFence.assertMutation({ threadIds: [purge.threadId] }).pipe(
-                Effect.andThen(sql`
-                  UPDATE orchestration_v2_effect_outbox
-                  SET deleted_thread_cleanup = 1
-                  WHERE thread_id = ${purge.threadId}
-                    AND status IN ('pending', 'running')
-                    AND effect_type IN (
-                      'scheduled-tasks.cleanup', 'terminal.cleanup', 'preview.cleanup',
-                      'attachment.cleanup', 'thread-content.purge'
-                    )
-                `),
-              ),
-            { concurrency: 1, discard: true },
-          ),
-        ),
-      ),
+      Effect.gen(function* () {
+        yield* deletionWriterFence.assertMutation({
+          threadIds: effects.map((effect) => effect.threadId),
+        });
+        yield* sql.batch(yield* prepareEnqueue(sql, effects));
+      }),
     );
     // Do not signal here: callers enqueue inside a larger transaction,
     // and workers must only observe availability after that transaction

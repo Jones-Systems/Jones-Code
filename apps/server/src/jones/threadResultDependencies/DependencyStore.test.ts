@@ -1,8 +1,13 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Statement from "effect/sql/Statement";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import * as Changes from "./DependencyChanges.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { makeDependencyStore } from "./DependencyStore.ts";
@@ -46,6 +51,51 @@ const deliverQueuedWake = Effect.fnUntraced(function* (
   });
   return { dependency, run: { ...run, userMessageId: wake.id }, wake };
 });
+
+const readerLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "dependency-reads-" });
+    return Fixture.layerFromPath(path.join(directory, "state.sqlite"));
+  }),
+).pipe(Layer.provide(NodeServices.layer));
+
+it.effect("routes standalone dependency reads to SQLite readers and sees uncommitted answers", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    yield* deliverQueuedWake(f, "wake");
+    const input = yield* f.send("pending");
+    const store = makeDependencyStore(f.sql, makeJonesTablePresence(f.sql));
+    const { queries, trace } = traceSqlRouting();
+    const id = "dependency:pending";
+    const request = store.requestByOperation(input.originEnvironmentId, input.operationId);
+    yield* Effect.gen(function* () {
+      assert.isTrue(yield* store.available);
+      assert.isAbove(yield* store.sequence, 0);
+      assert.equal(yield* store.waiterGeneration(f.waiter.id), 0);
+      assert.isFalse(yield* store.fenced(input.originEnvironmentId, input.operationId));
+      assert.equal((yield* store.get(id))?.state, "awaiting");
+      assert.equal((yield* request)?.state, "pending");
+      assert.lengthOf(yield* store.dependencies(f.waiter.id), 2);
+      assert.lengthOf(yield* store.dependenciesForThreads([f.waiter.id, f.receiver.id]), 2);
+      assert.include(yield* store.changedThreads(0), f.waiter.id);
+      assert.equal((yield* store.duties(f.waiter.id)).outgoing, 2);
+      assert.equal((yield* store.duties(f.receiver.id)).owed, 1);
+    }).pipe(trace);
+    assert.isNotEmpty(queries);
+    assert.deepEqual([...new Set(queries.map((row) => row.connection))], ["reader"]);
+
+    yield* f.sql.withTransaction(
+      Effect.gen(function* () {
+        yield* store.answer(f.receiver.id, input.requestId, "fulfilled", "answer", null);
+        assert.equal((yield* store.get(id))?.state, "resolved");
+        assert.equal((yield* request)?.result, "answer");
+        assert.equal((yield* store.duties(f.receiver.id)).owed, 0);
+      }),
+    );
+  }).pipe(Effect.provide(readerLayer)),
+);
 
 it.effect(
   "a completed foreground retains explicit result waiting; active work suppresses only presentation",

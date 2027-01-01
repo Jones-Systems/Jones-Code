@@ -1,19 +1,18 @@
-import * as Electron from "electron";
+import type { WebContents } from "electron";
+import { ATTENTION_PANEL_CHANNELS as channels } from "./channels.ts";
 
-import { AttentionPanelManager, type AttentionPanelOptions } from "./manager.ts";
-
-/** The real Electron surfaces the manager is given; everything else comes from the caller. */
-export function attachAttentionPanel(
-  options: Omit<AttentionPanelOptions, "createWindow" | "ipc" | "workArea">,
-): AttentionPanelManager {
-  return new AttentionPanelManager({
-    ...options,
-    createWindow: (windowOptions) => new Electron.BrowserWindow(windowOptions),
-    ipc: Electron.ipcMain,
-    workArea: () =>
-      (
-        Electron.screen.getDisplayMatching(options.main.getBounds()) ??
-        Electron.screen.getPrimaryDisplay()
-      ).workArea,
+/**
+ * A reload or renderer crash loses unsent approval notes and ticks. Keep them in memory
+ * only for this main window's lifetime. Its private IPC emitter dies with the contents.
+ */
+export function attachAttentionPanel(main: WebContents) {
+  let drafts: string | null = null;
+  main.ipc.on(channels.readDrafts, (event) => {
+    event.returnValue = event.senderFrame === main.mainFrame ? drafts : null;
+  });
+  main.ipc.on(channels.saveDrafts, (event, value: unknown) => {
+    if (event.senderFrame === main.mainFrame && (typeof value === "string" || value === null)) {
+      drafts = value;
+    }
   });
 }

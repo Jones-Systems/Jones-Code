@@ -372,7 +372,7 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
                   instanceEntries={entries}
                   modelOptionsByInstance={modelOptions}
                   disabled={controlsDisabled}
-                  triggerAriaLabel="Evaluator model"
+                  settingLabel="Evaluator model"
                   triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                   {...(!providersKnown
                     ? { triggerLabel: `${selected.model} (Availability unknown)` }

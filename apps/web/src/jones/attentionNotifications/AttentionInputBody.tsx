@@ -4,7 +4,7 @@ import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/threa
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { T } from "gt-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import {
@@ -16,6 +16,7 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { useEnvironment } from "../../state/environments";
 import { useProject, useQuietThreadProjection, useThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
+import { SuperwhisperEnterShortcut } from "../superwhisper/SuperwhisperEnterShortcut";
 import { markAnsweredLocally } from "./attentionStores";
 import type { AttentionEntry } from "./attentionStack";
 import { AttentionContextBody } from "./AttentionContextDrawer";
@@ -41,6 +42,7 @@ export function AttentionInputBody({
   headerActions?: ReactNode;
 }) {
   const { environmentId, threadId } = entry;
+  const questionRef = useRef<HTMLDivElement>(null);
   const threadRef = scopeThreadRef(environmentId, threadId);
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
   const shell = useThreadShell(threadRef);
@@ -66,11 +68,17 @@ export function AttentionInputBody({
         ? null
         : clampFileAttachmentUploadBytes(advertisedFileBytes),
   };
+  // The inbox can list more than one question for the same thread. The composer edits
+  // the first pending request, so scope it to this card before it chooses a draft or sends.
+  const pending = projection === null ? null : derivePendingThreadRequests(projection);
   const requests = usePendingThreadRequests({
     environmentId,
     activeThreadId: threadId,
     serverProjection: projection,
-    pendingRequests: projection === null ? null : derivePendingThreadRequests(projection),
+    pendingRequests: pending && {
+      ...pending,
+      userInputs: pending.userInputs.filter((request) => request.requestId === entry.requestId),
+    },
     supportsQuestionAttachments: capabilities.supportsQuestionAttachments,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt,
@@ -95,7 +103,7 @@ export function AttentionInputBody({
   }, [entry.key, responding]);
 
   return (
-    <div data-slot="attention-input-body" className="flex min-w-0 flex-col gap-2">
+    <div ref={questionRef} data-slot="attention-input-body" className="flex min-w-0 flex-col gap-2">
       {contextOpen ? (
         <AttentionContextBody threadRef={threadRef} requestId={entry.requestId} cwd={cwd} />
       ) : null}
@@ -123,6 +131,12 @@ export function AttentionInputBody({
           expandableOptionPreviews
           shortcutsEnabled={shortcutsEnabled}
           headerActions={headerActions}
+        />
+      )}
+      {requestId !== null && (
+        <SuperwhisperEnterShortcut
+          target={{ kind: "thread", ...threadRef }}
+          questionRef={questionRef}
         />
       )}
     </div>

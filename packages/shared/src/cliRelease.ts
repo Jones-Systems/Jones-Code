@@ -126,6 +126,12 @@ export function newestCliReleaseVersion(
   return undefined;
 }
 
+/** A version for a short line: "0.1.19 nightly" rather than its date and build number. */
+export function shortReleaseVersion(version: string): string {
+  const channel = cliReleaseChannelOf(version);
+  return channel === "stable" ? version : `${version.slice(0, version.indexOf("-"))} ${channel}`;
+}
+
 /** Whether updating between these versions crosses Stable and Nightly. Preview builds cross nothing.
  * Hosts refuse a crossing outside a track switch, which checks the database first. */
 export function crossesReleaseTrack(fromVersion: string, toVersion: string): boolean {

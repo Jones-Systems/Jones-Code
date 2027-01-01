@@ -36,6 +36,7 @@ interface Receipt {
 }
 interface Hold {
   readonly sequence: number;
+  readonly rewind?: CommandId;
   readonly ownerId?: RunId;
   readonly ownerAttempt?: OrchestrationV2Run["activeAttemptId"];
   readonly failureSequence?: number | undefined;
@@ -75,7 +76,8 @@ export function classifyAutomaticQueueHolds(input: {
         readonly stored: OrchestrationV2StoredEvent;
         readonly current: OrchestrationV2Run;
       }
-    | { readonly type: "preparation"; readonly current: OrchestrationV2Run };
+    | { readonly type: "preparation"; readonly current: OrchestrationV2Run }
+    | { readonly type: "rewindEdit"; readonly requestId: CommandId };
 }): ReadonlySet<RunId> {
   const result = new Set<RunId>();
   if (input.events.length === 0 || input.events[0]?.event.type !== "thread.created") return result;
@@ -88,6 +90,18 @@ export function classifyAutomaticQueueHolds(input: {
       readonly item: Extract<OrchestrationV2TurnItem, { type: "error" }>;
     }
   >();
+  const rootFailure = (owner: Trace | undefined) => {
+    const rootErrors = [...errors.values()].filter(
+      ({ sequence: errorSequence, item }) =>
+        owner !== undefined &&
+        item.runId === owner.run.id &&
+        item.nodeId === owner.run.rootNodeId &&
+        item.status === "failed" &&
+        owner.failure !== undefined &&
+        errorSequence <= owner.failure,
+    );
+    return rootErrors.sort((left, right) => left.sequence - right.sequence).at(-1)?.item.failure;
+  };
   const stopped = new Set<RunId>();
   const interruptedPreparations = new Map<RunId, { commandId: string; nodeId: string }>();
   let sequence = -1;
@@ -131,19 +145,33 @@ export function classifyAutomaticQueueHolds(input: {
       const lastExecuted = [...traces.values()]
         .filter((candidate) => candidate.executed !== undefined)
         .sort((left, right) => right.executed! - left.executed!)[0];
-      const behindPreparation =
+      const heldAtDispatch =
         run.status === "queued" &&
         run.queueHeld === true &&
         receipt?.command_type === "message.dispatch" &&
         receipt.result_sequence >= sequence &&
         blockers.length === 0 &&
         lastExecuted !== undefined &&
+        !stopped.has(lastExecuted.run.id);
+      const behindPreparation =
+        heldAtDispatch &&
         (lastExecuted.run.status === "interrupted" || lastExecuted.run.status === "failed") &&
         lastExecuted.run.startedAt === null &&
-        lastExecuted.run.workspacePreparation?.type === "worktree" &&
-        !stopped.has(lastExecuted.run.id)
-          ? lastExecuted
-          : undefined;
+        lastExecuted.run.workspacePreparation?.type === "worktree";
+      // A delegated result can arrive after a limit has already blocked the parent.
+      // Its exact delivery must already be reserved when the held run is created.
+      const behindLimit =
+        heldAtDispatch &&
+        lastExecuted.run.status === "failed" &&
+        lastExecuted.run.activeAttemptId !== null &&
+        lastExecuted.run.providerInstanceId === run.providerInstanceId &&
+        [...traces.values()].some(
+          ({ run: owner }) =>
+            owner.delegatedCompletion?.disposition === "open" &&
+            owner.delegatedCompletion.delivery?.messageId === run.userMessageId,
+        ) &&
+        rootFailure(lastExecuted)?.class === "usage_limit";
+      const holdOwner = behindPreparation || behindLimit ? lastExecuted : undefined;
       trace = {
         run,
         birth: sequence,
@@ -165,40 +193,51 @@ export function classifyAutomaticQueueHolds(input: {
         ...(run.queueHeld === true
           ? {
               hold:
-                behindPreparation === undefined
+                holdOwner === undefined
                   ? { sequence }
                   : {
                       sequence,
-                      ownerId: behindPreparation.run.id,
-                      ownerAttempt: behindPreparation.run.activeAttemptId,
-                      failureSequence: behindPreparation.failure,
-                      behindPreparation: behindPreparation.run.status,
+                      ownerId: holdOwner.run.id,
+                      ownerAttempt: holdOwner.run.activeAttemptId,
+                      failureSequence: holdOwner.failure,
+                      ...(behindPreparation ? { behindPreparation: holdOwner.run.status } : {}),
                     },
             }
           : {}),
       };
       traces.set(run.id, trace);
     } else {
+      const origin = stored.commandId === null ? undefined : receipts.get(stored.commandId);
+      const rewind =
+        origin?.command_type === "checkpoint.rollback" && origin.result_sequence >= sequence
+          ? stored.commandId
+          : null;
       if (!sameIdentity(trace.run, run)) {
         // A new attempt/target cannot inherit authority from the old interval.
         trace.hold = run.queueHeld === true ? { sequence } : undefined;
+      } else if (
+        rewind !== null &&
+        run.status === "queued" &&
+        run.queueHeld === true &&
+        trace.run.status === "queued" &&
+        (trace.run.queueHeld !== true || trace.hold?.rewind !== undefined)
+      ) {
+        // A replacement rewind repeats only the earlier rewind's holds. A repeated
+        // true write cannot take ownership of a Stop or an unexplained hold.
+        // Keep the uninterrupted interval so an intervening Stop still wins.
+        trace.hold = { sequence: trace.hold?.sequence ?? sequence, rewind };
+      } else if (
+        trace.hold?.rewind !== undefined &&
+        origin?.command_type === "provider-runtime.reconcile"
+      ) {
+        trace.hold = { sequence };
       } else if (
         run.status === "queued" &&
         run.queueHeld === true &&
         trace.run.queueHeld !== true
       ) {
         const owner = trace.blocker === undefined ? undefined : traces.get(trace.blocker);
-        const rootErrors = [...errors.values()].filter(
-          ({ sequence: errorSequence, item }) =>
-            owner !== undefined &&
-            item.runId === owner.run.id &&
-            item.nodeId === owner.run.rootNodeId &&
-            item.status === "failed" &&
-            owner.failure !== undefined &&
-            errorSequence <= owner.failure,
-        );
-        const rootError = rootErrors.sort((left, right) => left.sequence - right.sequence).at(-1)
-          ?.item.failure;
+        const rootError = rootFailure(owner);
         const latestExecuted = [...traces.values()]
           .filter((candidate) => candidate.executed !== undefined)
           .sort((left, right) => right.executed! - left.executed!)[0];
@@ -272,6 +311,26 @@ export function classifyAutomaticQueueHolds(input: {
       trace.completed = { sequence, id: event.id };
   }
   const recovery = input.recovery;
+  if (recovery.type === "rewindEdit") {
+    for (const current of input.candidates) {
+      const trace = traces.get(current.id);
+      const hold = trace?.hold;
+      if (
+        trace !== undefined &&
+        hold?.rewind === recovery.requestId &&
+        sameIdentity(trace.run, current) &&
+        current.status === "queued" &&
+        current.queueHeld === true &&
+        !input.receipts.some(
+          (receipt) =>
+            ["thread.stop", "run.interrupt"].includes(receipt.command_type) &&
+            (receipt.result_sequence === 0 || receipt.result_sequence >= hold.sequence),
+        )
+      )
+        result.add(current.id);
+    }
+    return result;
+  }
   const recovered = traces.get(recovery.current.id);
   if (recovered === undefined || !sameIdentity(recovered.run, recovery.current)) return result;
   if (
@@ -407,9 +466,15 @@ export const readAutomaticQueueHolds = Effect.fn("QueueHoldProvenance.read")(fun
         event,
       });
   }
+  const commandTypes = ["thread.stop", "run.interrupt"];
+  if (input.recovery.type === "rewindEdit") {
+    commandTypes.push("checkpoint.rollback", "provider-runtime.reconcile");
+  } else {
+    commandTypes.push("message.dispatch");
+  }
   const receipts = yield* sql<Receipt>`SELECT command_id, command_type, result_sequence
     FROM orchestration_command_receipts WHERE aggregate_kind = 'thread' AND aggregate_id = ${input.threadId}
-      AND status = 'accepted' AND command_type IN ('message.dispatch', 'thread.stop', 'run.interrupt')
+      AND status = 'accepted' AND command_type IN ${sql.in(commandTypes)}
     ORDER BY result_sequence DESC LIMIT ${MAX_EVENTS + 1}`;
   if (receipts.length > MAX_EVENTS) return new Set<RunId>();
   return classifyAutomaticQueueHolds({

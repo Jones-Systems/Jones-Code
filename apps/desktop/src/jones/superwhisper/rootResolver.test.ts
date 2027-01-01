@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import {
+  readSuperwhisperAppFolderDirectory,
   readSuperwhisperModeHints,
   readSuperwhisperModeHintsWithStats,
   resolveSuperwhisperRoot,
@@ -20,6 +21,31 @@ const withHome = (run: (homeDir: string) => Promise<void>) =>
     const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-superwhisper-root-" });
     yield* Effect.promise(() => run(homeDir));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+describe("Superwhisper's macOS folder preference", () => {
+  const parent = "/Volumes/Test Recordings ";
+
+  it.each([
+    { name: "a successful read", error: null, expected: parent },
+    { name: "a failed read", error: new Error("Preference not found"), expected: null },
+    {
+      name: "a timed-out read",
+      error: Object.assign(new Error("Preference read timed out"), {
+        killed: true,
+        signal: "SIGKILL",
+      }),
+      expected: null,
+    },
+  ])("reads only the Superwhisper preference and handles $name", async ({ error, expected }) => {
+    const result = await readSuperwhisperAppFolderDirectory((file, args, options, callback) => {
+      assert.strictEqual(file, "/usr/bin/defaults");
+      assert.deepEqual(args, ["read", "com.superduper.superwhisper", "appFolderDirectory"]);
+      assert.include(options, { shell: false, timeout: 2_000, killSignal: "SIGKILL" });
+      callback(error, `${parent}\n`);
+    });
+    assert.strictEqual(result, expected);
+  });
+});
 
 describe("Superwhisper root and mode discovery", () => {
   it.effect("uses a trimmed explicit override even when an automatic root exists", () =>
@@ -88,6 +114,120 @@ describe("Superwhisper root and mode discovery", () => {
       }),
   );
 
+  it.effect.each([
+    { name: "with neither default folder", defaults: [] },
+    { name: "with both default folders", defaults: ["superwhisper", "Documents/superwhisper"] },
+  ])("uses Superwhisper's selected parent $name", ({ defaults }) =>
+    withHome(async (homeDir) => {
+      const parent = NodePath.join(homeDir, "External Dictation");
+      const recordingsDir = NodePath.join(parent, "superwhisper", "recordings");
+      for (const path of [
+        recordingsDir,
+        ...defaults.map((dir) => NodePath.join(homeDir, dir, "recordings")),
+      ]) {
+        await NodeFSP.mkdir(path, { recursive: true });
+      }
+      assert.deepEqual(
+        await resolveSuperwhisperRoot({
+          platform: "darwin",
+          homeDir,
+          readAppFolderDirectory: async () => parent,
+        }),
+        {
+          status: "ready",
+          recordingsDir,
+          overrideDir: null,
+          candidates: [recordingsDir],
+          message: null,
+        },
+      );
+    }),
+  );
+
+  it.effect("reports a missing selected folder even when a default folder exists", () =>
+    withHome(async (homeDir) => {
+      await NodeFSP.mkdir(NodePath.join(homeDir, "superwhisper", "recordings"), {
+        recursive: true,
+      });
+      const parent = NodePath.join(homeDir, "Moved");
+      const expected = NodePath.join(parent, "superwhisper", "recordings");
+      const resolution = await resolveSuperwhisperRoot({
+        platform: "darwin",
+        homeDir,
+        readAppFolderDirectory: async () => parent,
+      });
+      assert.include(resolution, { status: "missing", recordingsDir: null });
+      assert.deepEqual(resolution.candidates, [expected]);
+      assert.include(resolution.message ?? "", expected);
+    }),
+  );
+
+  it.effect.each([
+    { name: "keeps a usable override", overrideExists: true },
+    { name: "recovers from an unavailable override", overrideExists: false },
+  ])("$name when Superwhisper has a usable app folder", ({ overrideExists }) =>
+    withHome(async (homeDir) => {
+      const overrideDir = NodePath.join(homeDir, "override");
+      const parent = NodePath.join(homeDir, "Moved");
+      const appRecordingsDir = NodePath.join(parent, "superwhisper", "recordings");
+      await NodeFSP.mkdir(appRecordingsDir, { recursive: true });
+      if (overrideExists) await NodeFSP.mkdir(overrideDir);
+      let reads = 0;
+      const recordingsDir = overrideExists ? overrideDir : appRecordingsDir;
+      assert.deepEqual(
+        await resolveSuperwhisperRoot({
+          platform: "darwin",
+          homeDir,
+          overrideDir,
+          readAppFolderDirectory: async () => {
+            reads++;
+            return parent;
+          },
+        }),
+        { status: "ready", recordingsDir, overrideDir, candidates: [recordingsDir], message: null },
+      );
+      assert.strictEqual(reads, 1);
+    }),
+  );
+
+  it.effect.each([
+    { name: "is unset", readAppFolderDirectory: async () => null },
+    { name: "is empty", readAppFolderDirectory: async () => "" },
+    { name: "is relative", readAppFolderDirectory: async () => "relative/path" },
+    {
+      name: "cannot be read",
+      readAppFolderDirectory: async () => {
+        throw new Error("Preference read failed");
+      },
+    },
+    {
+      name: "times out",
+      readAppFolderDirectory: async () => {
+        throw Object.assign(new Error("Preference read timed out"), {
+          killed: true,
+          signal: "SIGTERM",
+        });
+      },
+    },
+  ])(
+    "keeps default and override discovery when the preference $name",
+    ({ readAppFolderDirectory }) =>
+      withHome(async (homeDir) => {
+        const recordingsDir = NodePath.join(homeDir, "superwhisper", "recordings");
+        const overrideDir = NodePath.join(homeDir, "unavailable");
+        await NodeFSP.mkdir(recordingsDir, { recursive: true });
+        const options = { platform: "darwin", homeDir, readAppFolderDirectory };
+        assert.include(await resolveSuperwhisperRoot(options), { status: "ready", recordingsDir });
+        assert.deepEqual(await resolveSuperwhisperRoot({ ...options, overrideDir }), {
+          status: "missing",
+          recordingsDir: null,
+          overrideDir,
+          candidates: [overrideDir],
+          message: "The configured Superwhisper recordings folder is unavailable.",
+        });
+      }),
+  );
+
   it.effect(
     "reports missing, ignores a symlink candidate, and holds two real roots as ambiguous",
     () =>
@@ -115,18 +255,23 @@ describe("Superwhisper root and mode discovery", () => {
           overrideDir: null,
           candidates: [direct, documents],
           message:
-            "Multiple Superwhisper recording folders exist. Configure an explicit recordings folder override.",
+            "Multiple Superwhisper recording folders exist. In Superwhisper, choose the folder again under Settings → Advanced → Other → App folder location.",
         });
       }),
   );
 
   it.effect("returns unsupported on other platforms", () =>
     withHome(async (homeDir) => {
+      let reads = 0;
       assert.deepEqual(
         await resolveSuperwhisperRoot({
           platform: "linux",
           homeDir,
           overrideDir: " unchanged ",
+          readAppFolderDirectory: async () => {
+            reads++;
+            return homeDir;
+          },
         }),
         {
           status: "unsupported",
@@ -136,6 +281,7 @@ describe("Superwhisper root and mode discovery", () => {
           message: "Superwhisper recording capture is only available on macOS.",
         },
       );
+      assert.strictEqual(reads, 0);
     }),
   );
 
