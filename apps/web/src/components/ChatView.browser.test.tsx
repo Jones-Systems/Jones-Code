@@ -2889,6 +2889,10 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   command("warm-up", 2, "running");
   command("warm-up", 2, "completed");
   await vi.waitFor(() => expect(delivered()).toContainEqual(["warm-up", "completed"]));
+  // A slow open shows a sync status for a minimum time, and hiding it renders the chat screen.
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-composer-sync-status]")).not.toBeInTheDocument(),
+  );
   const renders = vi.mocked(deriveTimelineWorking);
   renders.mockClear();
 
