@@ -1732,12 +1732,22 @@ describe("orchestrator MCP toolkit", () => {
               name: string,
               args: Record<string, unknown>,
             ) =>
-              server
-                .callTool({ name, arguments: args })
-                .pipe(
-                  Effect.provideService(McpInvocationContext.McpInvocationContext, callScope),
+              Effect.gen(function* () {
+                // This in-process caller receives the reply when callTool succeeds.
+                const afterReply: Array<Effect.Effect<void>> = [];
+                const result = yield* server.callTool({ name, arguments: args }).pipe(
+                  Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                    ...callScope,
+                    afterResponseSent: (work) =>
+                      Effect.sync(() => {
+                        afterReply.push(work);
+                      }),
+                  }),
                   Effect.provideService(McpSchema.McpServerClient, client),
                 );
+                if (!result.isError) yield* Effect.all(afterReply, { discard: true });
+                return result;
+              });
             const invoke = (name: string, args: Record<string, unknown>) =>
               invokeAs(invocation, name, args);
             const invokePullRequest = (name: string, args: Record<string, unknown>) =>
@@ -2249,6 +2259,8 @@ describe("orchestrator MCP toolkit", () => {
               limit: 1,
             });
             expect(queueSecondPage.structuredContent).toEqual({
+              targetRunId: parentRun.id,
+              restartForSkillAttemptId: parentRun.activeAttemptId,
               items: [{ queuedRunId: queuedUserRun.id, text: "🙂".repeat(1000), truncated: true }],
               nextCursor: null,
             });
@@ -3415,7 +3427,7 @@ describe("orchestrator MCP toolkit", () => {
               repository: prIdentity.repository,
               number: prIdentity.number,
               wasLinked: true,
-              next: expect.stringContaining("t3_thread_organize unsettle"),
+              next: expect.stringContaining("settleThread:false on pull_request_merge"),
             });
             const repeatedUnlink = yield* invokePullRequest("unlink_pull_request", prTarget);
             expect(yield* decodeUnlinked(repeatedUnlink.structuredContent)).toMatchObject({
@@ -3423,7 +3435,7 @@ describe("orchestrator MCP toolkit", () => {
               repository: prIdentity.repository,
               number: prIdentity.number,
               wasLinked: false,
-              next: expect.stringContaining("t3_thread_organize unsettle"),
+              next: expect.stringContaining("settleThread:false on pull_request_merge"),
             });
             const afterUnlinkRead = yield* decodeThreadReadResult(
               (yield* invoke("t3_thread_read", { threadId: emptyThread.threadId }))
