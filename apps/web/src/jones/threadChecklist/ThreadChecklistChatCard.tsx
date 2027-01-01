@@ -16,6 +16,9 @@ import { type ThreadChecklistViewState, useThreadChecklist } from "./atoms";
 import {
   ChecklistCheckbox,
   ChecklistNotes,
+  ChecklistStatusBadge,
+  SubtaskActions,
+  useChecklistSubtasks,
   statusTone,
   useChecklistStatusLabels,
   type ThreadChecklistCallbacks,
@@ -72,6 +75,7 @@ export function ThreadChecklistChatCardView(props: {
     (state.multipleSupported ? null : (state.checklists[0] ?? null));
   const { items, toggle } = useOptimisticChecklistItems(checklist, callbacks.onUpdateItem);
 
+  const tree = useChecklistSubtasks(items, selectedId);
   const shell = (children: ReactNode) => (
     <div
       data-testid="thread-checklist-chat-card"
@@ -113,10 +117,19 @@ export function ThreadChecklistChatCardView(props: {
   const showSwitcher = state.checklists.length > 1;
 
   const groups = groupChecklistByStatus(items);
-  const hiddenCount = expanded ? 0 : Math.max(0, items.length - COLLAPSED_ITEM_LIMIT);
+  const roots = items.filter((item) => item.parentId == null);
+  const rootGroups = groupChecklistByStatus(roots).map((group) => ({
+    ...group,
+    items: tree.expand(group.items),
+  }));
+  const ordered = rootGroups.flatMap((group) => group.items);
+  const hiddenCount = expanded ? 0 : Math.max(0, ordered.length - COLLAPSED_ITEM_LIMIT);
+  const preview = new Set(ordered.slice(0, COLLAPSED_ITEM_LIMIT));
   const visible = hiddenCount
-    ? groupChecklistByStatus(groups.flatMap((group) => group.items).slice(0, COLLAPSED_ITEM_LIMIT))
-    : groups;
+    ? rootGroups
+        .map((group) => ({ ...group, items: group.items.filter((item) => preview.has(item)) }))
+        .filter((group) => group.items.length)
+    : rootGroups;
 
   const handleToggle = (item: ThreadChecklistItem) => {
     if (!state.canEdit) return;
@@ -258,9 +271,12 @@ export function ThreadChecklistChatCardView(props: {
               <ul className="flex flex-col">
                 {group.items.map((item) => (
                   <li
-                    key={item.id}
+                    key={JSON.stringify([checklistKey, item.id])}
                     data-checklist-item-id={item.id}
-                    className="flex items-start gap-2 rounded-md px-1 py-1 hover:bg-muted/35"
+                    className={cn(
+                      "flex items-start gap-2 rounded-md px-1 py-1 hover:bg-muted/35",
+                      item.parentId && "ms-5 border-s border-border/60",
+                    )}
                   >
                     <ChecklistCheckbox
                       item={item}
@@ -279,7 +295,27 @@ export function ThreadChecklistChatCardView(props: {
                         >
                           {item.text}
                         </span>
-                        {item.section ? (
+                        <SubtaskActions
+                          item={item}
+                          {...tree.controls(item)}
+                          onAdd={
+                            state.subtasksSupported && state.canEdit && !item.parentId
+                              ? (text) =>
+                                  callbacks.onAddItem({
+                                    checklistId: target,
+                                    text,
+                                    status: "open",
+                                    parentId: item.id,
+                                  })
+                              : undefined
+                          }
+                        />
+                        {item.parentId ? (
+                          <>
+                            <span className="sr-only">{gt`Subtask of ${tree.byId.get(item.parentId)?.text}`}</span>
+                            <ChecklistStatusBadge status={item.status} />
+                          </>
+                        ) : item.section ? (
                           <span className="max-w-full truncate text-3xs text-muted-foreground">
                             {item.section}
                           </span>

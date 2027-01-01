@@ -8,6 +8,8 @@ import {
   createChecklistRowPresses,
   createThreadChecklistAtoms,
   groupThreadChecklistItems,
+  indexChecklistSubtasks,
+  supportsThreadChecklistSubtasks,
   nextToggledChecklistStatus,
   supportsEnhancedThreadChecklists,
   supportsMultipleThreadChecklists,
@@ -25,7 +27,7 @@ import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
-import { Platform, Pressable, TextInput, View } from "react-native";
+import { Alert, Platform, Pressable, TextInput, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -59,6 +61,7 @@ function ThreadChecklistSheet(props: {
   readonly targetChecklistId: string | null;
   readonly checklist: ThreadChecklist | null;
   readonly reconnecting: boolean;
+  readonly subtasksSupported: boolean;
   readonly canEdit: boolean;
   readonly onClose: () => void;
 }) {
@@ -67,6 +70,8 @@ function ThreadChecklistSheet(props: {
   const addItem = useAtomCommand(threadChecklistAtoms.addItem, { reportFailure: false });
   const removeItem = useAtomCommand(threadChecklistAtoms.removeItem, { reportFailure: false });
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [parentId, setParentId] = useState<string | null>(null);
+  const [childText, setChildText] = useState("");
   const [draftText, setDraftText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -88,6 +93,7 @@ function ThreadChecklistSheet(props: {
   const target = props.targetChecklistId === null ? {} : { checklistId: props.targetChecklistId };
   const summary = summarizeThreadChecklist({ items });
   const groups = groupThreadChecklistItems(items);
+  const tree = indexChecklistSubtasks(items);
   const title = props.checklist?.title ?? gt`Checklist`;
 
   const handleToggle = (item: ThreadChecklistItem) => {
@@ -118,8 +124,9 @@ function ThreadChecklistSheet(props: {
     });
   };
 
-  const handleAdd = () => {
-    const trimmed = draftText.trim();
+  const handleAdd = (parent: string | null) => {
+    const text = parent ? childText : draftText;
+    const trimmed = text.trim();
     if (!trimmed || !props.canEdit || submitting) return;
     setErrorMessage(null);
     setSubmitting(true);
@@ -129,20 +136,23 @@ function ThreadChecklistSheet(props: {
         threadId: props.threadId,
         ...target,
         text: trimmed,
+        ...(parent ? { parentId: parent } : {}),
       },
     }).then((result) => {
       setSubmitting(false);
       if (result._tag === "Success") {
         // Keep what was typed for the next item while this one was being added.
-        setDraftText((current) => (current === draftText ? "" : current));
+        if (parent) {
+          setParentId(null);
+          setChildText("");
+        } else setDraftText((current) => (current === draftText ? "" : current));
       } else {
         setErrorMessage(gt`Could not add checklist item.`);
       }
     });
   };
 
-  const handleRemove = (itemId: string) => {
-    if (!props.canEdit || !rowPresses.accept()) return;
+  const remove = (itemId: string, expectedSubtaskIds: string[]) => {
     setErrorMessage(null);
     void removeItem({
       environmentId: props.environmentId,
@@ -150,6 +160,7 @@ function ThreadChecklistSheet(props: {
         threadId: props.threadId,
         ...target,
         itemId,
+        ...(props.subtasksSupported ? { expectedSubtaskIds } : {}),
       },
     }).then((result) => {
       rowPresses.rowsMoved();
@@ -157,6 +168,22 @@ function ThreadChecklistSheet(props: {
         setErrorMessage(gt`Could not remove checklist item.`);
       }
     });
+  };
+
+  const handleRemove = (item: ThreadChecklistItem) => {
+    if (!props.canEdit || !rowPresses.accept()) return;
+    const ids = tree.children.get(item.id)?.map((child) => child.id) ?? [];
+    if (!ids.length) return remove(item.id, ids);
+    Alert.alert(
+      gt`Remove item?`,
+      ids.length === 1
+        ? gt`Remove "${item.text}" and 1 subtask?`
+        : gt`Remove "${item.text}" and ${{ count: ids.length }} subtasks?`,
+      [
+        { text: gt`Cancel`, style: "cancel" },
+        { text: gt`Remove`, style: "destructive", onPress: () => remove(item.id, ids) },
+      ],
+    );
   };
 
   return (
@@ -212,12 +239,19 @@ function ThreadChecklistSheet(props: {
               >
                 {group.items.map((item) => {
                   const isDone = item.status === "done";
+                  const parent = item.parentId ? tree.byId.get(item.parentId) : null;
+                  const children = tree.children.get(item.id) ?? [];
                   return (
-                    <View key={item.id} className="flex-row items-start gap-3 px-4 py-3">
+                    <View
+                      key={item.id}
+                      className={cn("flex-row items-start gap-3 px-4 py-3", parent && "ml-6")}
+                    >
                       <Pressable
                         accessibilityRole="checkbox"
                         accessibilityState={{ checked: isDone, disabled: !props.canEdit }}
-                        accessibilityLabel={item.text}
+                        accessibilityLabel={
+                          parent ? gt`${item.text}, subtask of ${parent.text}` : item.text
+                        }
                         disabled={!props.canEdit}
                         hitSlop={TOUCH_HIT_SLOP}
                         onPress={() => handleToggle(item)}
@@ -268,6 +302,55 @@ function ThreadChecklistSheet(props: {
                                 : gt`Waiting`}
                           </Text>
                         ) : null}
+                        {children.length > 0 ? (
+                          <Text className="text-xs text-foreground-muted">
+                            {gt`${{ done: children.filter((child) => child.status === "done").length }} of ${{ total: children.length }} subtasks done`}
+                          </Text>
+                        ) : null}
+                        {props.canEdit && props.subtasksSupported && !parent ? (
+                          <>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={gt`Add subtask to ${item.text}`}
+                              accessibilityState={{ expanded: parentId === item.id }}
+                              disabled={submitting}
+                              onPress={() => {
+                                setParentId(parentId === item.id ? null : item.id);
+                                setChildText("");
+                              }}
+                              className="self-start py-2"
+                            >
+                              <Text className="text-xs font-medium text-primary-text">
+                                {parentId === item.id ? gt`Cancel` : gt`Add subtask`}
+                              </Text>
+                            </Pressable>
+                            {parentId === item.id ? (
+                              <View className="flex-row items-center gap-2">
+                                <TextInput
+                                  autoFocus
+                                  value={childText}
+                                  onChangeText={setChildText}
+                                  editable={!submitting}
+                                  accessibilityLabel={gt`Subtask for ${item.text}`}
+                                  placeholder={gt`Add subtask…`}
+                                  onSubmitEditing={() => handleAdd(item.id)}
+                                  returnKeyType="done"
+                                  className="min-w-0 flex-1 text-sm text-foreground"
+                                />
+                                <Pressable
+                                  accessibilityRole="button"
+                                  disabled={submitting || !childText.trim()}
+                                  onPress={() => handleAdd(item.id)}
+                                  className="rounded-full bg-subtle px-3 py-1.5"
+                                >
+                                  <Text className="text-xs font-medium text-foreground">
+                                    <T>Add</T>
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            ) : null}
+                          </>
+                        ) : null}
                         {item.note ? (
                           <Text className="text-xs text-foreground-muted">{item.note}</Text>
                         ) : null}
@@ -294,7 +377,7 @@ function ThreadChecklistSheet(props: {
                           accessibilityRole="button"
                           accessibilityLabel={gt`Remove item`}
                           hitSlop={TOUCH_HIT_SLOP}
-                          onPress={() => handleRemove(item.id)}
+                          onPress={() => handleRemove(item)}
                           className="p-1"
                         >
                           <SymbolView
@@ -319,7 +402,7 @@ function ThreadChecklistSheet(props: {
                 value={draftText}
                 onChangeText={setDraftText}
                 placeholder={gt`Add checklist item…`}
-                onSubmitEditing={handleAdd}
+                onSubmitEditing={() => handleAdd(null)}
                 returnKeyType="done"
                 className="min-w-0 flex-1 text-sm text-foreground"
               />
@@ -327,7 +410,7 @@ function ThreadChecklistSheet(props: {
                 accessibilityRole="button"
                 accessibilityLabel={gt`Add`}
                 disabled={submitting || draftText.trim().length === 0}
-                onPress={handleAdd}
+                onPress={() => handleAdd(null)}
                 className="rounded-full bg-subtle px-3 py-1.5"
               >
                 <Text className="text-xs font-medium text-foreground">
@@ -455,6 +538,9 @@ export function ThreadChecklistRow(props: {
             multipleSupported && openChecklist !== null ? openChecklist.checklistId : null
           }
           checklist={openChecklist}
+          subtasksSupported={supportsThreadChecklistSubtasks(
+            environment?.serverConfig?.environment,
+          )}
           reconnecting={reconnecting}
           canEdit={connected && canOperate}
           onClose={() => setOpenChecklistId(null)}
