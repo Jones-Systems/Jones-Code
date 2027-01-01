@@ -6,6 +6,7 @@ import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { ThreadToolOverrides, McpServerProjectOverrides } from "@t3tools/contracts/agentTools";
 import {
+  CommandId,
   EnvironmentId,
   MessageId,
   ProjectId,
@@ -113,6 +114,12 @@ import {
 } from "../jones/providerRetirement/admissionWait.ts";
 import { makeCodexThreadRetirements } from "../jones/provider/codex/CodexRetirement.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import {
+  CurrentTransferSource,
+  readTransferSource,
+} from "../jones/providerRetirement/transferSource.ts";
+import { SELECTION_CHANGED } from "../jones/providerRetirement/accountTransferRetirement.ts";
+import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../jones/persistence/EventLogPruneBoundary.ts";
 import * as StartAdmission from "../jones/provider/StartAdmission.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Schema from "effect/Schema";
@@ -16419,6 +16426,354 @@ it.effect("a closed session admits its replacement only once its last process ex
   }),
 );
 
+type DetachRequest = Extract<
+  EffectOutbox.OrchestrationEffectV2["request"],
+  { readonly type: "provider-session.detach" }
+>;
+type TransferFixture = Effect.Success<ReturnType<typeof openTransferFixture>>;
+const fixtureBinding = (fixture: TransferFixture, runtimeGeneration?: string) =>
+  runtimeBinding(
+    fixture.providerThread,
+    runtimeGeneration ?? fixture.providerThread.runtimeIdentity.runtimeGeneration,
+  )!;
+const recordTransferGeneration = (fixture: TransferFixture, runtimeGeneration: string) =>
+  Effect.gen(function* () {
+    yield* fixture.sink.write({
+      runtimeIdentityBoundary: {
+        expectedGeneration: fixture.providerThread.runtimeIdentity.runtimeGeneration,
+      },
+      events: [
+        {
+          id: yield* fixture.idAllocator.allocate.event({ threadId: fixture.threadId }),
+          type: "provider-thread.updated",
+          threadId: fixture.threadId,
+          occurredAt: fixture.now,
+          payload: {
+            ...fixture.providerThread,
+            runtimeIdentity: { ...fixture.providerThread.runtimeIdentity, runtimeGeneration },
+          },
+        },
+      ],
+    });
+  });
+const recordRunningTurn = (fixture: TransferFixture) =>
+  Effect.gen(function* () {
+    yield* fixture.sink.write({
+      events: [
+        {
+          id: yield* fixture.idAllocator.allocate.event({ threadId: fixture.threadId }),
+          type: "provider-turn.updated",
+          threadId: fixture.threadId,
+          occurredAt: fixture.now,
+          payload: {
+            id: ProviderTurnId.make(`${fixture.threadId}:turn`),
+            providerThreadId: fixture.providerThread.id,
+            nodeId: NodeId.make(`${fixture.threadId}:node`),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "running",
+            startedAt: fixture.now,
+            completedAt: null,
+          },
+        },
+      ],
+    });
+  });
+
+it.effect("a transfer whose exit cannot be proved leaves the source attached and running", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("unprovable-transfer");
+      yield* recordRunningTurn(fixture);
+      const detached = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(detached));
+      assert.equal((yield* Ref.get(state)).interruptCount, 0, "the turn keeps running");
+      assert.strictEqual(
+        yield* fixture.manager.open(fixture.input),
+        fixture.runtime,
+        "the source still owns the thread",
+      );
+      const replacement = {
+        ...fixture.input,
+        providerSessionId: ProviderSessionId.make("unprovable-transfer:replacement"),
+      };
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.open(replacement))));
+      assert.equal((yield* Ref.get(state)).openCount, 1, "no second writer");
+      yield* fixture.manager.close(fixture.providerSessionId);
+      yield* fixture.manager.open(replacement);
+      assert.equal((yield* Ref.get(state)).openCount, 2, "a closed source frees the thread");
+    }).pipe(
+      Effect.provide(
+        layerTest({ state, idleTimeoutMs: 60_000, capabilities: ExclusiveCapabilities }),
+      ),
+    );
+  }),
+);
+
+it.effect.each([
+  ["a switch", {}],
+  ["an account transfer", { retireOnAccountTransfer: true }],
+  ["a restart", { requireWriterRetirement: true }],
+] as const)(
+  "%s accepted for an earlier agent leaves the newer one on that session alone",
+  ([, options]) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("stale-transfer");
+        const sibling = ThreadId.make("stale-transfer:sibling");
+        yield* fixture.sink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator: fixture.idAllocator,
+              threadId: sibling,
+              now: fixture.now,
+            }),
+          ],
+        });
+        yield* fixture.manager.open({ ...fixture.input, threadId: sibling });
+        const original = fixtureBinding(fixture);
+        yield* recordTransferGeneration(fixture, "newer-generation");
+        yield* recordRunningTurn(fixture);
+        const detach = fixture.manager
+          .detach({
+            providerSessionId: fixture.providerSessionId,
+            threadId: fixture.threadId,
+            ...options,
+          })
+          .pipe(Effect.provideService(CurrentTransferSource, [original]));
+        const detached = yield* Effect.exit(detach);
+        assert.equal(Exit.isFailure(detached), "requireWriterRetirement" in options);
+        const after = yield* Ref.get(state);
+        assert.equal(after.interruptCount, 0);
+        assert.equal(after.closeCount, 0);
+        assert.deepEqual(after.unloadedNativeThreadIds, []);
+        assert.isFalse(
+          yield* fixture.manager.hasRetiredWriter!({
+            providerSessionId: fixture.providerSessionId,
+            threadId: fixture.threadId,
+          }),
+        );
+        assert.isFalse(
+          yield* fixture.manager.proveThreadWriterAbsent!({
+            startsNewConversation: true,
+            threadId: fixture.threadId,
+            providerSessionId: fixture.providerSessionId,
+            runtimeGeneration: "newer-generation",
+          }),
+          "the newer agent stays attached",
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            retireThreadForTransfer: () => Effect.die("the newer agent must not be retired"),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect("a delayed switch names the agent its command saw, not the one there now", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("accepted-source");
+      const sql = yield* SqlClient.SqlClient;
+      const commandId = CommandId.make("accepted-source:switch");
+      const resultSequence = yield* fixture.sink.latestSequence({ threadId: fixture.threadId });
+      yield* recordTransferGeneration(fixture, "newer-generation");
+      const read = (request: Partial<DetachRequest>, accepted = resultSequence) =>
+        readTransferSource(
+          {
+            commandId,
+            threadId: fixture.threadId,
+            request: {
+              type: "provider-session.detach",
+              providerSessionId: fixture.providerSessionId,
+              detail: SELECTION_CHANGED,
+              ...request,
+            },
+          },
+          {
+            getByCommandId: () =>
+              Effect.succeedSome({
+                commandId,
+                threadId: fixture.threadId,
+                commandType: "provider.switch",
+                acceptedAt: fixture.now,
+                resultSequence: accepted,
+                status: "accepted",
+                error: null,
+              }),
+          },
+          Option.some(sql),
+        );
+      assert.deepEqual(yield* read({}), [fixtureBinding(fixture)]);
+      assert.deepEqual(yield* read({}, resultSequence + 1), [
+        fixtureBinding(fixture, "newer-generation"),
+      ]);
+      assert.deepEqual(yield* read({ handoffProviderThread: fixture.providerThread }), [
+        fixtureBinding(fixture),
+      ]);
+      assert.isUndefined(yield* read({}, 0), "nothing recorded");
+      assert.isUndefined(
+        yield* read({ detail: "Thread archived.", revokeMcpCredential: true }),
+        "an archive ends whatever agent is there",
+      );
+      // A pruning pass publishes its boundary, then deletes: the newest writer can go first.
+      yield* sql`INSERT INTO orchestration_v2_projection_metadata
+          (projection_name, schema_version, last_sequence, updated_at)
+        VALUES (${EVENT_LOG_PRUNED_THROUGH_PROJECTION}, 1, ${resultSequence}, ${DateTime.formatIso(fixture.now)})`;
+      assert.deepEqual(
+        yield* read({}, resultSequence + 1),
+        [fixtureBinding(fixture, "newer-generation")],
+        "a writer recorded after the pruned history is still the latest",
+      );
+      yield* sql`UPDATE orchestration_v2_projection_metadata SET last_sequence = ${resultSequence + 1}
+        WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}`;
+      yield* sql`DELETE FROM orchestration_events WHERE sequence = ${resultSequence + 1}`;
+      assert.isUndefined(
+        yield* read({}, resultSequence + 1),
+        "an older writer never stands in for a pruned one",
+      );
+    }).pipe(
+      Effect.provide(Layer.merge(layerTest({ state, idleTimeoutMs: 60_000 }), layerTestDatabase)),
+    );
+  }),
+);
+
+it.effect("an agent that loads while the old turn is interrupted is not detached", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const swap = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    let retirements = 0;
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("swap-during-interrupt");
+      yield* recordRunningTurn(fixture);
+      yield* Ref.set(
+        swap,
+        recordTransferGeneration(fixture, "newer-generation").pipe(Effect.orDie),
+      );
+      const detached = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.provideService(CurrentTransferSource, [fixtureBinding(fixture)]), Effect.exit);
+      assert.isTrue(Exit.isFailure(detached));
+      assert.equal((yield* Ref.get(state)).interruptCount, 1, "only the original turn");
+      assert.equal(retirements, 0);
+      assert.isFalse(
+        yield* fixture.manager.proveThreadWriterAbsent!({
+          startsNewConversation: true,
+          threadId: fixture.threadId,
+          providerSessionId: fixture.providerSessionId,
+          runtimeGeneration: "newer-generation",
+        }),
+        "the newer agent stays attached",
+      );
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          interruptTurn: Ref.get(swap).pipe(Effect.flatten),
+          retireThreadForTransfer: () =>
+            Effect.sync(() => retirements++).pipe(
+              Effect.andThen(Effect.die("the newer agent must not be retired")),
+            ),
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect(
+  "a captured stop is observed again after one failed observation, without a second stop",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const native = { stops: 0, observations: 0 };
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("observed-again");
+        yield* recordTransferGeneration(fixture, "captured-generation");
+        const providerThread = {
+          ...fixture.providerThread,
+          runtimeIdentity: {
+            ...fixture.providerThread.runtimeIdentity,
+            runtimeGeneration: "captured-generation",
+          },
+        };
+        yield* fixture.runtime.resumeThread({
+          providerThread,
+          threadId: fixture.threadId,
+        });
+        const captured = yield* fixture.manager.captureCurrentThreadRuntimeStop!(fixture.threadId);
+        if (captured?.retirement === undefined)
+          return yield* Effect.die("Missing retirement capture");
+        yield* captured.stop;
+        for (const events of (yield* Ref.get(state)).eventQueues.values()) yield* Queue.end(events);
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(captured.retirement.awaitRetired)));
+        assert.deepEqual(yield* captured.retirement.awaitRetired, {
+          binding: captured.binding,
+          evidence: "producer_exited",
+        });
+        yield* captured.retirement.awaitRetired;
+        assert.deepEqual(native, { stops: 1, observations: 2 }, "a proved exit is kept");
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            captureRuntimeStop: (provider) => {
+              const identity = provider.runtimeIdentity;
+              const binding = runtimeBinding(provider, identity?.runtimeGeneration ?? "");
+              if (binding === undefined || identity?.evidenceRevision === undefined)
+                return Effect.succeed(null);
+              return Effect.succeed({
+                binding,
+                evidenceRevision: identity.evidenceRevision,
+                isCurrent: Effect.succeed(true),
+                stop: Effect.sync(() => {
+                  native.stops++;
+                }),
+                retirement: {
+                  binding,
+                  started: Effect.sync(() => native.stops > 0),
+                  awaitRetired: Effect.suspend(() =>
+                    ++native.observations === 1
+                      ? Effect.fail(
+                          new ProviderAdapter.ProviderAdapterCloseSessionError({
+                            driver: binding.driver,
+                            providerSessionId: binding.providerSessionId,
+                            cause: "synthetic observation failure",
+                          }),
+                        )
+                      : Effect.succeed({ binding, evidence: "producer_exited" as const }),
+                  ),
+                },
+              });
+            },
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect("completed pooled transfer survives a replacement open failure before reservation", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -16783,7 +17138,15 @@ it.effect.each(["unsupported", "wrong-generation"] as const)(
           }),
         );
         assert.isTrue(Exit.isFailure(detached));
-        assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.open(fixture.input))));
+        // A source that cannot prove its exit keeps the thread, so only another session is refused.
+        const replacement =
+          mode === "unsupported"
+            ? {
+                ...fixture.input,
+                providerSessionId: ProviderSessionId.make("transfer:replacement"),
+              }
+            : fixture.input;
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.open(replacement))));
         assert.equal((yield* Ref.get(state)).openCount, 1);
         yield* fixture.manager.close(fixture.providerSessionId);
       }).pipe(

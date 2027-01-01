@@ -134,6 +134,29 @@ describe("captured runtime restart consumer", () => {
     expect(f.capture).toHaveBeenCalledTimes(1);
     expect(f.refresh).not.toHaveBeenCalled();
   });
+  it("an unaccepted stop is forgotten once its runtime was replaced, without stopping the new one", async () => {
+    const f = fixture();
+    f.submit.mockRejectedValueOnce(new Error("never accepted"));
+    await restartCapturedCurrentRuntime(threadId, capability, f.port);
+    f.observe.mockResolvedValue(null);
+    const readCurrentTarget = vi.fn(f.port.capture);
+    const port = { ...f.port, readCurrentTarget };
+    expect((await restartCapturedCurrentRuntime(threadId, capability, port)).status).toBe(
+      "unknown",
+    );
+    expect(f.saved()).not.toBeNull();
+    readCurrentTarget.mockResolvedValue({
+      status: "available",
+      target: { ...target, binding: { ...target.binding, runtimeGeneration: "physical:next" } },
+      backgroundCoverage: "partial",
+    });
+    expect((await restartCapturedCurrentRuntime(threadId, capability, port)).status).toBe(
+      "unavailable",
+    );
+    expect(f.saved()).toBeNull();
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    expect(f.refresh).not.toHaveBeenCalled();
+  });
   it("failed durable reservation has zero physical-stop submissions", async () => {
     const f = fixture();
     f.reserve.mockImplementation(() => {

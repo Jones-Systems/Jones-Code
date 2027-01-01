@@ -120,7 +120,15 @@ Claude and Antigravity run one conversation per session and have no such proof, 
 closing that session retires them once it also confirms that every agent process it
 started exited. This covers the agent process, not a tool it detached into its own
 session. An adapter that cannot confirm this must not claim it: a close that ignores
-a failed abort proves nothing, and the thread stays fenced.
+a failed abort proves nothing. The manager refuses to transfer a thread away from
+such a source before interrupting or detaching it. The source keeps the thread, no
+other session opens for it, and a queued switch stays held until that session closes.
+
+A detach acts only on the agent its command was accepted for. If a newer agent has
+since loaded on the same session, that agent is neither interrupted nor detached.
+
+A restart whose detach fails holds the thread. Each later start checks again for a
+recorded stop or a late retirement of that exact runtime; nothing else clears the hold.
 
 A session whose event stream died must not hold its thread. Its finalizer still
 stops the native processes; after a proven exit it waits only briefly for
