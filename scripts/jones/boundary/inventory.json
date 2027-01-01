@@ -3901,7 +3901,12 @@
     "apps/web/src/components/chat/ThreadDetailsIssueRows.tsx": "accepted-shared",
     "apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/shortcutModifierState.ts": "accepted-shared",
-    "packages/client-runtime/stories/Onboarding.story.ts": "jones-tests-in-upstream"
+    "packages/client-runtime/stories/Onboarding.story.ts": "jones-tests-in-upstream",
+    "apps/server/replays/Muse.replay.test.ts": "jones-tests-in-upstream",
+    "apps/web/src/components/chat/ComposerAttachmentStrip.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/chat/ExpandedImageDialog.tsx": "accepted-shared",
+    "apps/web/src/components/files/ReadOnlySourcePreviewPanel.tsx": "jones-owned",
+    "apps/server/stories/ThreadLifecycle.story.ts": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -5448,6 +5453,18 @@
     {
       "from": "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
       "to": "apps/server/src/jones/usageLimitRecovery/Store.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/UserMessageContextChips.tsx",
+      "to": "apps/web/src/components/files/ReadOnlySourcePreviewPanel.tsx"
+    },
+    {
+      "from": "apps/web/src/components/composerContextPresentation.tsx",
+      "to": "apps/web/src/components/files/ReadOnlySourcePreviewPanel.tsx"
+    },
+    {
+      "from": "apps/web/src/components/files/AttachmentFilePreview.tsx",
+      "to": "apps/web/src/components/files/ReadOnlySourcePreviewPanel.tsx"
     }
   ]
 }
