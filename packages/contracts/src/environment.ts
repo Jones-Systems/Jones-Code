@@ -191,6 +191,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   accessTokenRenewal: Schema.optionalKey(Schema.Boolean),
   conversationWorkspace: Schema.optionalKey(Schema.Boolean),
   worktreeDefaultBase: Schema.optionalKey(Schema.Boolean),
+  /** During a T3 Connect outage, a T3 Connect session renews at /oauth/token with a live account sign-in. */
+  connectSessionRenewal: Schema.optionalKey(Schema.Boolean),
   /** A pairing code can be bound to the requesting session's DPoP key (`bindToSessionKey`). */
   sessionKeyPairing: Schema.optionalKey(Schema.Boolean),
   attachmentUploads: Schema.optionalKey(Schema.Boolean),
@@ -205,8 +207,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   pullRequests: Schema.optionalKey(Schema.Boolean),
   pullRequestChecks: Schema.optionalKey(Schema.Boolean),
   issues: Schema.optionalKey(Schema.Boolean),
-  /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
-  issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */
   issueTrackerAccounts: Schema.optionalKey(Schema.Boolean),
   /** Side chats: hidden `lineage.sideChat` forks. Older servers ignore the fork flag. */
@@ -404,8 +404,14 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   requestManagement: Schema.optionalKey(Schema.Boolean),
   /** Honors the saved `telemetryTier` and serves `server.setTelemetryTier`. */
   telemetryTiers: Schema.optionalKey(Schema.Boolean),
+  /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
+  issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
+  /** Answers `guestShare.list`, the threads shared through a guest link. */
+  guestShareList: Schema.optionalKey(Schema.Boolean),
   /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */
   reviewFileGroups: Schema.optionalKey(Schema.Boolean),
+  /** Reads linked GitHub issues through `issues.summaries`. */
+  gitHubIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Reads linked GitLab issues through `issues.summaries`. */
   gitLabIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Follows the relay's signed mint key manifests; older servers trust only the key pinned at link. */
@@ -463,7 +469,9 @@ export const RepositoryIdentity = Schema.Struct({
 });
 export type RepositoryIdentity = typeof RepositoryIdentity.Type;
 
-export function repositoryGroupingKeyOf(identity: RepositoryIdentity): string {
+export function repositoryGroupingKeyOf(
+  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
+): string {
   return identity.origin?.canonicalKey ?? identity.canonicalKey;
 }
 

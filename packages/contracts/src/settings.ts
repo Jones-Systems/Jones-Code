@@ -389,6 +389,7 @@ export const LoadBalancingWeights = Schema.Record(
 );
 
 export const DiffColorScheme = Schema.Literals(["red-green", "blue-orange"]);
+export type DiffColorScheme = typeof DiffColorScheme.Type;
 
 export const ChatWidth = Schema.Literals(["comfortable", "wide", "full"]);
 export type ChatWidth = typeof ChatWidth.Type;
@@ -610,6 +611,8 @@ export const ClientSettingsSchema = Schema.Struct({
   // Mirrors ServerSettings.githubStarPromptDismissed; synced directly rather than via UnifiedSettings.
   githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   labsWarningAccepted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Shows the hidden Labs section. Typing its phrase into settings search sets this. */
+  hiddenSettingsUnlocked: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   persistComposerContextStrip: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -651,6 +654,7 @@ export const ClientSettingsSchema = Schema.Struct({
   toolCallVisibility: ToolCallVisibility.pipe(
     Schema.withDecodingDefault(Effect.succeed("showAll" as const)),
   ),
+  foldBackgroundUpdates: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   openThreadsAtLastUserMessage: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -744,11 +748,9 @@ export type ClientSettings = typeof ClientSettingsSchema.Type;
 
 /** Labs toggles saved on the client. Full telemetry reports the names of those that are on. */
 export const CLIENT_LABS_SETTING_KEYS = [
-  "boringSidebarEnabled",
-  "boringSidebarMultilineRows",
-  "sidebarThreadGroupTint",
   "threadPopoutWindowsEnabled",
   "keepRunningInTray",
+  "foldBackgroundUpdates",
 ] as const satisfies ReadonlyArray<keyof ClientSettings>;
 export type ClientSettingsPatch = Partial<ClientSettings>;
 
@@ -864,6 +866,10 @@ export function makeProviderSettingsSchema<const Fields extends Schema.Struct.Fi
 export const CodexSettings = makeProviderSettingsSchema(
   {
     setupMode: Schema.optionalKey(Schema.Literals(["managed", "existing"])).pipe(
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    /** The user moved it off its ChatGPT connection, so clients offer the way back. */
+    switchedFromChatGpt: Schema.optionalKey(Schema.Boolean).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
     enabled: Schema.Boolean.pipe(
@@ -1646,7 +1652,7 @@ export const ServerSettings = Schema.Struct({
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  /** Labs beta: prepare new worktrees while typing or, on macOS, clone them from a cached checkout. */
+  /** Prepare new worktrees while typing or, on macOS, clone them from a cached checkout. */
   fastWorktreeCheckout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Labs: deletes tool calls and reasoning of idle threads, and tool output from before a compaction. */
   deleteOldToolCalls: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2876,6 +2882,7 @@ export const ClientSettingsPatch = Schema.Struct({
   composerRichTextEnabled: Schema.optionalKey(Schema.Boolean),
   sendShortcut: Schema.optionalKey(Schema.Literals(["enter", "mod-enter-multiline", "mod-enter"])),
   followUpBehavior: Schema.optionalKey(Schema.Literals(["queue", "steer"])),
+  foldBackgroundUpdates: Schema.optionalKey(Schema.Boolean),
   sideThreadOpenTarget: Schema.optionalKey(SideThreadOpenTarget),
   proactivePanelsEnabled: Schema.optionalKey(Schema.Boolean),
   showSkillsInSlashMenu: Schema.optionalKey(Schema.Boolean),
@@ -2924,4 +2931,5 @@ export const ClientSettingsPatch = Schema.Struct({
   wordWrap: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
   labsWarningAccepted: Schema.optionalKey(Schema.Boolean),
+  hiddenSettingsUnlocked: Schema.optionalKey(Schema.Boolean),
 });

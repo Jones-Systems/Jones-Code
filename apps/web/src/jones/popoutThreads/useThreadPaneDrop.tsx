@@ -11,6 +11,7 @@ import {
 } from "../../components/chat/threadContextDrag";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { profilePaneDropProps, registerProfilePaneDrop } from "../sidebarProfiles/profileDrag";
 import {
   workstreamPaneDropHandlers,
   type WorkstreamReference,
@@ -22,10 +23,11 @@ import { resolveThreadPaneDrop, type ThreadPaneDropTarget } from "./threadPaneDr
 import { useMainThreadRef } from "./useMainThreadRef";
 import "./threadPaneDrop.css";
 
-/** What a thread or a Workstream dropped on a pop-out pane does. */
+/** What a thread, Workstream or profile dropped on a pop-out pane does. */
 export interface PopoutPaneDrop {
   readonly dropThread: (dropped: ScopedThreadRef) => void;
   readonly dropWorkstream: (dropped: WorkstreamReference) => void;
+  readonly dropProfile: (profileId: string) => void;
 }
 
 /**
@@ -76,7 +78,7 @@ function usePopoutDropHandler(slot: PopoutSlotName): (dropped: ScopedThreadRef) 
 }
 
 /**
- * The drop actions for a pop-out slot: a thread or a Workstream dropped on its gutter, header,
+ * The drop actions for a pop-out slot: a thread, Workstream or profile dropped on its gutter, header,
  * notice or transcript takes the slot, trading places with the other slot when that one holds it.
  */
 export function usePopoutPaneDrop(slot: PopoutSlotName): PopoutPaneDrop {
@@ -84,7 +86,10 @@ export function usePopoutPaneDrop(slot: PopoutSlotName): PopoutPaneDrop {
   const dropWorkstream = useStableCallback((dropped: WorkstreamReference) =>
     usePopoutSlotStore.getState().openWorkstreamInSlot(slot, dropped.id),
   );
-  return { dropThread, dropWorkstream };
+  const dropProfile = useStableCallback((profileId: string) =>
+    usePopoutSlotStore.getState().openProfileInSlot(slot, profileId),
+  );
+  return { dropThread, dropWorkstream, dropProfile };
 }
 
 export type ThreadDropSurfaceKind = "main" | "swap" | "gutter";
@@ -107,17 +112,23 @@ export function useThreadDropSurface<Element extends HTMLElement>(input: {
     readonly label: string;
     readonly onDrop: (dropped: WorkstreamReference) => void;
   };
+  /** Also takes a dragged sidebar profile, in the same way. */
+  readonly profile?: {
+    readonly label: string;
+    readonly onDrop: (profileId: string) => void;
+  };
 }) {
   const targetRef = useRef<Element | null>(null);
+  const { workstream, profile } = input;
   const attach = (element: Element | null) => {
     targetRef.current = element;
+    if (element !== null && profile) registerProfilePaneDrop(element, profile.onDrop);
   };
   useThreadContextDrop(targetRef, input.environmentId, input.targetKey, (refs, isActive) => {
     const first = refs[0];
     if (!input.enabled || !isActive() || first === undefined) return;
     input.onDrop(scopeThreadRef(first.environmentId, first.threadId));
   });
-  const { workstream } = input;
   const props = input.enabled
     ? {
         ...threadContextDropTargetProps(),
@@ -126,6 +137,7 @@ export function useThreadDropSurface<Element extends HTMLElement>(input: {
         ...(workstream
           ? workstreamPaneDropHandlers({ label: workstream.label, onDrop: workstream.onDrop })
           : {}),
+        ...(profile ? profilePaneDropProps(profile.label) : {}),
       }
     : {};
   return { attach, props };
@@ -134,7 +146,7 @@ export function useThreadDropSurface<Element extends HTMLElement>(input: {
 /**
  * The drop surface for a chat's transcript; the composer overlay is outside it. The main chat
  * opens a dropped thread and a pop-out swaps it in; drafts and other embedded chats take none.
- * Only a pop-out's transcript takes a dragged Workstream; the main chat leaves it to the composer.
+ * Only a pop-out's transcript takes a dragged Workstream or profile; the main chat leaves it to the composer.
  */
 export function useThreadPaneDrop(input: {
   readonly threadRef: ScopedThreadRef;
@@ -168,6 +180,7 @@ export function useThreadPaneDrop(input: {
             label: gt`Drop to switch Workstream`,
             onDrop: popoutDrop.dropWorkstream,
           },
+          profile: { label: gt`Drop to switch profile`, onDrop: popoutDrop.dropProfile },
         }
       : {}),
   });

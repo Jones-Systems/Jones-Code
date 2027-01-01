@@ -1037,6 +1037,7 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
   );
   return Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerThreadToolkit,
     McpHttpServer.layerProjectRegistration,
     layerScopedStop,
     layerLaunchCancellation,
@@ -1298,8 +1299,11 @@ export const makeLaptop = (
               };
             }),
           ).pipe(Layer.provide(PeerForwarding.layer));
-    const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
-      Layer.provide(layerMcpServerConfig),
+    const layerHere = Layer.merge(
+      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerThreadToolkit,
+    ).pipe(
+      Layer.provide(Layer.merge(layerMcpServerConfig, Layer.mock(ThreadSearch.ThreadSearch)({}))),
       // Its continuity, task, goal and dependency stores read this orchestrator's threads.
       Layer.provide(layerDatabase),
       Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
@@ -1414,12 +1418,24 @@ export const makeLaptop = (
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
       call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
-        server
-          .callTool({ name, arguments: args })
-          .pipe(
-            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.gen(function* () {
+          // This in-process caller receives the result when callTool succeeds.
+          const afterReply: Array<Effect.Effect<void>> = [];
+          const result = yield* server.callTool({ name, arguments: args }).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...scope,
+              afterResponseSent:
+                scope.afterResponseSent ??
+                ((work) =>
+                  Effect.sync(() => {
+                    afterReply.push(work);
+                  })),
+            }),
             Effect.provideService(McpSchema.McpServerClient, mcpClient),
-          ),
+          );
+          if (!result.isError) yield* Effect.all(afterReply, { discard: true });
+          return result;
+        }),
     };
   });
 

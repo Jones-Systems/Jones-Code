@@ -5,6 +5,20 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const disk = vi.hoisted(() => ({ files: new Map<string, string>(), locked: false, uuid: 0 }));
 
+vi.mock("app-t3voice", () => ({
+  T3Voice: class {
+    preferredLocales() {
+      return ["en"];
+    }
+  },
+}));
+vi.mock("nitro-ui-renderer", () => ({ Appearance: { setColorScheme: vi.fn() } }));
+vi.mock("../../state/connectionTraces.ts", () => ({
+  applyLoadedConnectionTraces: vi.fn(),
+  setConnectionTracesEnabled: vi.fn(),
+}));
+vi.mock("../../i18n/messages.ts", () => ({ applyLanguage: vi.fn(), m: String }));
+vi.mock("../../ui/uikit.ts", () => ({ showAlert: async () => {} }));
 vi.mock("../../connection/environmentOwnedData.ts", () => ({
   clearWhenEnvironmentRemoved: () => {},
 }));
@@ -12,11 +26,13 @@ vi.mock("../../connection/storage.ts", () => ({ readSavedComputers: () => null }
 vi.mock("../../platform/native.ts", () => ({
   randomUUID: () => `00000000-0000-4000-8000-${String(++disk.uuid).padStart(12, "0")}`,
   t3Platform: () => ({
-    readCacheFile: async (path: string) => {
+    readCacheFile: async () => undefined,
+    keepCacheFiles: async () => {},
+    readDocumentFile: async (path: string) => {
       if (disk.locked) throw new Error("The phone has not been unlocked since it restarted.");
       return disk.files.get(path);
     },
-    writeCacheFile: async (path: string, contents: string) => {
+    writeDocumentFile: async (path: string, contents: string) => {
       disk.files.set(path, contents);
     },
     removeCacheFiles: async () => {},
@@ -105,4 +121,21 @@ it("keeps the saved review comments when a new one follows a read that failed", 
   await vi.waitFor(() => expect(disk.files.get("review-comments.json")).toContain("src/other.ts"));
   expect(disk.files.get("review-comments.json")).toContain("src/kept.ts");
   expect(comments.readPendingReviewComments(ref("kept"))).toHaveLength(1);
+});
+
+it("retries locked preferences before saving and applies only the edited fields over the recovered file", async () => {
+  const saved = JSON.stringify({ theme: "dark", resizeImageAttachments: true });
+  disk.files.set("preferences.json", saved);
+  disk.locked = true;
+  const preferences = await import("../../state/preferences.ts");
+  await preferences.loadPreferences();
+  await preferences.savePreferences({ resizeImageAttachments: false });
+  expect(disk.files.get("preferences.json")).toBe(saved);
+  disk.locked = false;
+  await preferences.savePreferences({ streamingHapticsEnabled: true });
+  expect(JSON.parse(disk.files.get("preferences.json")!)).toMatchObject({
+    theme: "dark",
+    resizeImageAttachments: false,
+    streamingHapticsEnabled: true,
+  });
 });

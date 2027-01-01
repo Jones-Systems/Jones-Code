@@ -76,14 +76,6 @@
       "to": "packages/contracts/src/jones/guardedThreadSettlement.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/desktopThreadMonitor.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/guardedThreadSettlement.ts"
-    },
-    {
       "from": "packages/contracts/src/ipc.ts",
       "to": "packages/contracts/src/jones/desktopThreadMonitor.ts"
     },

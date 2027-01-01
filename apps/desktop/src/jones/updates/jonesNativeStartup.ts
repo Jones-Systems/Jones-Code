@@ -12,6 +12,7 @@ import {
   type JonesNativeWriterAdmission,
 } from "@t3tools/shared/jones/nativeWriterFence";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
+import { resolveDesktopHome } from "../../app/DesktopHome.ts";
 import { resolveDesktopUserDataOverride } from "../../app/DesktopUserDataOverride.ts";
 
 // Packaged boot.cjs and main.cjs each bundle a copy of this module. Boot admits the owner and
@@ -332,7 +333,7 @@ export function holdJonesDesktopNativeWriterFence(input: {
   desktopOwnerRegistry[desktopOwnerSlot] = undefined;
   if (input.platform !== "darwin") return;
   const explicitHome = input.env.T3CODE_HOME?.trim();
-  const home = explicitHome || NodePath.join(input.homeDirectory, ".t3");
+  const home = resolveDesktopHome(explicitHome, input.homeDirectory, NodePath.join);
   const development = Boolean(input.env.VITE_DEV_SERVER_URL?.trim());
   const legacy = NodePath.join(input.appDataDirectory, "T3 Code (Dev)");
   const profile =

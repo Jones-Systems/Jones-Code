@@ -117,9 +117,9 @@ it("selects and saves a supported Codex evaluator while the configuration subscr
   );
   await expect.element(screen.getByText("Configuration subscription open")).toBeVisible();
   await expect
-    .element(screen.getByRole("button", { name: "Evaluator model", exact: true }))
+    .element(screen.getByRole("button", { name: "Evaluator model: Opus", exact: true }))
     .toBeEnabled();
-  await userEvent.click(screen.getByRole("button", { name: "Evaluator model", exact: true }));
+  await userEvent.click(screen.getByRole("button", { name: "Evaluator model: Opus", exact: true }));
   await userEvent.click(page.getByRole("option", { name: /Sol/ }));
   await userEvent.click(screen.getByRole("button", { name: "Save model", exact: true }));
   await expect

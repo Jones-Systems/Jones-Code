@@ -2,7 +2,10 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ServerConfig } from "@t3tools/contracts/server";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+} from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
@@ -42,7 +45,7 @@ const config = Schema.decodeSync(ServerConfig)({
     otlpTracesEnabled: false,
     otlpMetricsEnabled: false,
   },
-  settings: {},
+  settings: { workflowsEnabled: true, workflowSkippedRunsKept: 18 },
 });
 const environments: EnvironmentPresentation[] = [
   {
@@ -135,4 +138,22 @@ it("shows Boring sidebar device preferences read-only while a project is selecte
   for (const name of ["Boring sidebar (group by project)", "Two-line folder rows"]) {
     expect(screen.getByRole("switch", { name }).element().closest("[inert]")).not.toBeNull();
   }
+});
+
+it("shows the environment's workflow retention value with the server's limits", async () => {
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <LabsSettingsPanel />
+    </SettingsScopeProvider>,
+    { router: "/settings/labs" },
+  );
+
+  const input = screen.getByRole("textbox", { name: "Skipped runs kept" });
+  await expect.element(input).toHaveValue("18");
+  const bounds = input
+    .element()
+    .closest('[data-slot="number-field"]')
+    ?.parentElement?.querySelector<HTMLInputElement>('input[type="number"]');
+  expect(bounds?.min).toBe("0");
+  expect(bounds?.max).toBe(String(MAX_WORKFLOW_SKIPPED_RUNS_KEPT));
 });

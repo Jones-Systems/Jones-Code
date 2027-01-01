@@ -16,13 +16,17 @@ import {
 } from "react";
 
 import { copyThreadReference } from "../../lib/copyThreadReference";
+import { rootStackState } from "../../lib/root-stack-reset";
 
+import { workspaceTabRoutesOf } from "../layout/workspace-overlay-routes";
 import {
   firstWorkspaceDetailOpen,
   workspaceHasColumns,
 } from "../layout/workspace/workspace-selection-store";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { useQuietThreadShell } from "../../state/entities";
+import { threadArrangementOpenAtom } from "../../state/thread-order";
 import type { GitActionProgress } from "../../state/use-vcs-action-state";
 import { GitActionProgressOverlay } from "../threads/GitActionProgressOverlay";
 import { CommandPalette } from "./CommandPalette";
@@ -115,6 +119,7 @@ export function HardwareKeyboardCommandProvider({
     const commands = new Set<HardwareKeyboardCommand>(getRegisteredHardwareKeyboardCommands());
     commands.add("newTask");
     commands.add("commandPalette");
+    commands.add("arrangeThreads");
     if (pathname !== "/" || navigation.canGoBack()) commands.add("back");
     if (activeThreadRef !== null) {
       commands.add("files");
@@ -132,6 +137,12 @@ export function HardwareKeyboardCommandProvider({
       if (command === "commandPalette") {
         setPaletteOpen(true);
         return;
+      }
+      if (command === "focusSearch") {
+        // The list under a sheet or modal stays mounted with its search handler registered.
+        const state = rootStackState(navigation);
+        const routes = state?.routes.slice(0, state.index + 1) ?? [];
+        if (workspaceTabRoutesOf(routes).overlays.length > 0) return;
       }
       if (dispatchHardwareKeyboardCommand(command)) return;
 
@@ -157,6 +168,10 @@ export function HardwareKeyboardCommandProvider({
         return;
       }
 
+      if (command === "arrangeThreads") {
+        appAtomRegistry.set(threadArrangementOpenAtom, true);
+        return;
+      }
       if (command === "newTask") {
         navigation.dispatch(selectWorkspaceDetail({ name: "Thread", params: { draft: {} } }));
         return;

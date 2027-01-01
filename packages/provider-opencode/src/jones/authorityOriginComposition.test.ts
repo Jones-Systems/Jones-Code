@@ -477,7 +477,19 @@ describe("OpenCode session authority and captured origins", () => {
           },
           events: Effect.succeed(Stream.never),
           client: {
-            model: { list: () => Effect.succeed({ data: [] }) },
+            model: {
+              list: () =>
+                Effect.succeed({
+                  data: [
+                    {
+                      id: "synthetic",
+                      providerID: "opencode",
+                      limit: { context: 200_000 },
+                      variants: [],
+                    },
+                  ],
+                }),
+            },
             session: {
               create: () =>
                 Effect.sync(() => {

@@ -250,8 +250,8 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder. The shell hash follows upstream's
-      // Shell query, re-pinned at d36eb1d8.
-      const shellDigest = "1a0851343b99ee4cebd18d2bc212f39869b8e1c14bf7fe04650a5b36354e7039";
+      // Shell query at 5a1954c5, including readable run payloads and unseen permission denials.
+      const shellDigest = "80cad24a0aba12f06da0c8352dda6901e7e24199cb699521e7e9f5103e66e289";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",
@@ -309,6 +309,7 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
           ],
         },
         {
+          // The transport acknowledges after the response is sent, outside the read spans.
           digest: payloadDigest,
           parameters: [
             parentThreadId,
@@ -325,9 +326,6 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
             "orchestrationV2.dispatch.once",
             "orchestrationV2.dispatch.withReceipt",
             "OrchestratorV2.dispatch",
-            "OrchestratorMcpService.readRemoteTask",
-            "OrchestratorMcpService.readTask",
-            "OrchestratorMcpService.taskStatus",
           ],
         },
       ]);
@@ -2409,6 +2407,8 @@ it.effect("a Stop on a task that has its result reaches there after a restart", 
           yield* Ref.set(thread.status, "completed");
           yield* Deferred.succeed(thread.finished, undefined);
           yield* taskResult(before, task.taskId);
+          // The follower may send Stop immediately. Keep it owed until the next laptop starts.
+          yield* Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere"));
           yield* before.threads.stopDelegatedTasks({
             threadId: parentThreadId,
             commandId: CommandId.make("command:stop:laptop-parent-before-restart"),
@@ -2418,6 +2418,7 @@ it.effect("a Stop on a task that has its result reaches there after a restart", 
       );
       expect(yield* Ref.get(thread.interrupted)).toBe(0);
 
+      yield* Ref.set(b.descriptor, box);
       const after = yield* makeLaptop(database, offers, linking);
       expect(yield* after.projections.getOpenRemoteDelegatedTasks).toEqual([
         { parentThreadId, taskId: delegated.taskId },

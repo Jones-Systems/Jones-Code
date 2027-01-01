@@ -84,26 +84,6 @@
       "to": "apps/server/src/jones/ingressProvenance/mcp.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/ingressProvenance.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/messageOriginsRpc.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/destructiveGuardHold.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/attentionInbox.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/attentionInboxRpc.ts"
-    },
-    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/attentionInboxRpc.ts"
     },

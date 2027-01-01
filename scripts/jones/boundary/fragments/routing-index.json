@@ -24,10 +24,6 @@
     {
       "to": "apps/server/src/jones/mcp/routingIndex/tools.ts",
       "from": "apps/server/src/mcp/McpHttpServer.ts"
-    },
-    {
-      "to": "packages/contracts/src/jones/routingIndex.ts",
-      "from": "packages/contracts/src/index.ts"
     }
   ]
 }

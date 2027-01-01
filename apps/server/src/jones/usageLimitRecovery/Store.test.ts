@@ -13,6 +13,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PauseRecord, type PauseRule, type PauseCopy } from "@t3tools/contracts/jones/usagePause";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -325,6 +326,30 @@ describe("Usage pause decisions and receipts", () => {
     expect(preview.trigger).toBeNull();
     expect(holds(here, [preview])).toEqual([]);
   });
+  it("keeps machine-local hubs apart and counts one shared hub account once", () => {
+    const total = (endpoint: string) => {
+      const readings = ["a", "b"].flatMap((id) => {
+        const { usageLimits } = provider("hub", 80);
+        return inventory(
+          EnvironmentId.make(id),
+          [],
+          [
+            {
+              id: UsageLimitSourceId.make("hub"),
+              kind: "http",
+              label: "Hub",
+              endpoint,
+              checkedAt: usageLimits!.checkedAt,
+              accounts: [{ id: "pool", driver, usageLimits: usageLimits! }],
+            },
+          ],
+        ).readings;
+      });
+      return evaluate(here, rule, { readings, bindings: [] }, now).decision.total;
+    };
+    expect(total("http://localhost:8317")).toBe(160);
+    expect(total("https://hub.example.com")).toBe(80);
+  });
   it("restores the original grace clock, rechecks long-running turns and releases only its own stops", () => {
     const record = evaluate(here, rule, read(60, 90), now);
     const [started] = reconcile([record], here, [run]);
@@ -431,7 +456,8 @@ describe("Usage pause admission", () => {
           const sink = yield* Sink.EventSinkV2;
           const outbox = yield* Outbox.EffectOutboxV2;
           const now = yield* DateTime.now;
-          for (const id of ["child", "scheduled"]) {
+          // Recovery resends a workflow step cut off during setup while its run is still preparing.
+          for (const id of ["child", "scheduled", "step"]) {
             const threadId = ThreadId.make(id);
             const runId = RunId.make(id);
             const commandId = CommandId.make(id);
@@ -460,7 +486,9 @@ describe("Usage pause admission", () => {
                 runEvent(
                   "run:" + id,
                   "run.created",
-                  makeRun(threadId, runId, now, { status: "starting" }),
+                  makeRun(threadId, runId, now, {
+                    status: id === "step" ? "preparing" : "starting",
+                  }),
                 ),
               ],
               effects: [
@@ -471,6 +499,7 @@ describe("Usage pause admission", () => {
           expect((yield* observe([])).map((r) => [r.runId, r.pending, r.owner]).sort()).toEqual([
             ["child", 1, 0],
             ["scheduled", 1, 0],
+            ["step", 1, 0],
           ]);
           const claim = outbox.claimNext({ workerId: "fixture", lane: "turns" });
           expect(Option.isNone(yield* claim)).toBe(true);
@@ -483,6 +512,11 @@ describe("Usage pause admission", () => {
           });
           except.push(RunId.make("child"));
           expect(Option.getOrThrow(yield* claim).id).toBe("child");
+          expect(Option.isNone(yield* claim)).toBe(true);
+          expect(Option.getOrThrow(yield* outbox.get("step"))).toMatchObject({
+            status: "pending",
+            attemptCount: 0,
+          });
         }).pipe(Effect.provide(layer));
       }),
   );

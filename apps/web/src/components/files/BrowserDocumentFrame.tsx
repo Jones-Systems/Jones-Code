@@ -2,6 +2,11 @@ import type { WorkspacePdfSession } from "../../jones/filePreview/workspacePdfSe
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts/assistantCitations";
 import { AssistantSelectionMenu } from "../chat/AssistantSelectionMenu";
 import {
+  frameCitationSourceAnchor,
+  withCiteClick,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
+import {
   intersectSelectionRects,
   resolveSelectionToolbarPosition,
   selectionClipRects,
@@ -17,6 +22,7 @@ import {
   type FilePreviewScroll,
   filePreviewRestoreScrollMessage,
   isFilePreviewScrollRestored,
+  isHtmlRenderSelectionScrolled,
   readFilePreviewScroll,
   type HtmlRenderShortcut,
   htmlRenderShortcutsMessage,
@@ -39,9 +45,8 @@ import {
   normalizeEventKey,
 } from "@t3tools/shared/keybindings";
 import {
-  lazy,
+  type MouseEvent,
   type ReactNode,
-  Suspense,
   useContext,
   useEffect,
   useEffectEvent,
@@ -50,6 +55,7 @@ import {
   useState,
 } from "react";
 import { isElectron } from "~/env";
+import { lazyPanel } from "~/lib/lazyPanel";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 import type { PdfViewState } from "./PdfViewer";
@@ -94,9 +100,8 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
 
 export const isPdfPreviewFile = (path: string): boolean => /\.pdf$/i.test(path);
 
-const PdfPreview = lazy(() => import("./PdfPreview"));
-
-const PdfViewer = lazy(() => import("./PdfViewer"));
+const PdfPreview = lazyPanel(() => import("./PdfPreview"), <FileSurfaceLoading />);
+const PdfViewer = lazyPanel(() => import("./PdfViewer"), <FileSurfaceLoading />);
 
 // The document stays mounted while each revision gets a fresh PDF.js document.
 function PdfDocument(props: {
@@ -160,20 +165,18 @@ function PdfDocumentRevision(props: {
   };
   if (props.onRetry)
     return (
-      <Suspense fallback={<FileSurfaceLoading />}>
-        <PdfPreview
-          src={src}
-          title={props.title}
-          onRetry={props.onRetry}
-          reconnects={props.reconnects}
-          initialPosition={pdfSession?.readPosition}
-          onPositionChange={
-            load && pdfSession ? (view) => pdfSession.remember(load, view) : undefined
-          }
-          onOpenLink={openPdfLink}
-          actions={props.actions}
-        />
-      </Suspense>
+      <PdfPreview
+        src={src}
+        title={props.title}
+        onRetry={props.onRetry}
+        reconnects={props.reconnects}
+        initialPosition={pdfSession?.readPosition}
+        onPositionChange={
+          load && pdfSession ? (view) => pdfSession.remember(load, view) : undefined
+        }
+        onOpenLink={openPdfLink}
+        actions={props.actions}
+      />
     );
   return native ? (
     // oxlint-disable-next-line react/iframe-missing-sandbox -- Chromium's PDF plugin requires an unsandboxed frame; src is an exact-file asset grant.
@@ -183,19 +186,17 @@ function PdfDocumentRevision(props: {
       className="block h-full min-h-0 w-full flex-1 border-0 bg-white"
     />
   ) : (
-    <Suspense fallback={<FileSurfaceLoading />}>
-      <PdfViewer
-        src={props.src}
-        title={props.title}
-        isLocalFile={props.isLocalFile}
-        positionKey={props.positionKey}
-        reconnects={props.reconnects}
-        initialView={props.initialView}
-        onViewChange={props.onViewChange}
-        onOpenLink={openPdfLink}
-        actions={props.actions}
-      />
-    </Suspense>
+    <PdfViewer
+      src={props.src}
+      title={props.title}
+      isLocalFile={props.isLocalFile}
+      positionKey={props.positionKey}
+      reconnects={props.reconnects}
+      initialView={props.initialView}
+      onViewChange={props.onViewChange}
+      onOpenLink={openPdfLink}
+      actions={props.actions}
+    />
   );
 }
 
@@ -352,8 +353,8 @@ function FileDocument(props: {
       reveal(next);
     }
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the frames' scroll reports
-  useEffect(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- capture the first scroll report before a fast page can post it
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => onFrameMessage(event);
     view.addEventListener("message", onMessage);
     return () => view.removeEventListener("message", onMessage);
@@ -402,7 +403,9 @@ function FileDocument(props: {
 export function HtmlRenderDocument(props: {
   readonly onSelectionHandled?: () => void;
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
-  readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onCite?:
+    | ((text: string, sourceAnchor?: AssistantCitationSourceAnchor) => boolean)
+    | undefined;
   readonly src: string;
   readonly title: string;
   readonly frameRef?: React.RefObject<HTMLIFrameElement | null>;
@@ -436,13 +439,20 @@ export function HtmlRenderDocument(props: {
     chord: NonNullable<ReturnType<typeof readHtmlRenderKeyDown>>;
     held: KeybindingShortcut;
   } | null>(null);
-  const selectionAction = (action: ((text: string) => boolean) | undefined) =>
-    action &&
-    (() => {
-      if (!selection || !action(selection.text)) return;
-      clearSelection();
-      props.onSelectionHandled?.();
-    });
+  const handleSelection = (handled: boolean | undefined) => {
+    if (!handled) return;
+    clearSelection();
+    props.onSelectionHandled?.();
+  };
+  const cite = (event: MouseEvent<HTMLButtonElement>) => {
+    const frame = frameRef.current;
+    if (!selection || !frame) return;
+    const anchor = frameCitationSourceAnchor(frame, selection);
+    handleSelection(props.onCite?.(selection.text, anchor && withCiteClick(anchor, event)));
+  };
+  const askInSideChat = () => {
+    if (selection) handleSelection(props.onAskInSideChat?.(selection.text));
+  };
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
   const [src] = useState(
@@ -580,7 +590,11 @@ export function HtmlRenderDocument(props: {
     if (props.onCite || props.onAskInSideChat) {
       const selected = readHtmlRenderSelection(event.data);
       if (selected !== undefined) {
-        if (active === frame || (selected === null && !menuRef.current?.contains(active))) {
+        if (
+          active === frame ||
+          (selected === null &&
+            (!menuRef.current?.contains(active) || isHtmlRenderSelectionScrolled(event.data)))
+        ) {
           if (selected === null) clearSelection();
           else setSelectionState({ selection: selected, revision: selected.revision ?? 0 });
         }
@@ -722,8 +736,8 @@ export function HtmlRenderDocument(props: {
               clearSelection();
           }}
           tooLong={!!tooLong}
-          onCite={selectionAction(props.onCite)}
-          onAskInSideChat={selectionAction(props.onAskInSideChat)}
+          onCite={props.onCite && cite}
+          onAskInSideChat={props.onAskInSideChat && askInSideChat}
           dismiss={clearSelection}
         />
       ) : null}

@@ -13,6 +13,7 @@ import type {
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   accountKeyResolver,
+  hubIdentity,
   instanceHubs,
   planUsageWindows,
   windowLimitsModel,
@@ -69,7 +70,7 @@ export function inventory(
     const accounts = source.accounts.map((a) => ({
       key: accountIdentityDigest(
         a.driver,
-        resolve(a) ?? JSON.stringify([source.endpoint ?? source.origin ?? here, source.id, a.id]),
+        resolve(a) ?? JSON.stringify([hubIdentity(here, source), a.id, a.workspaceId ?? null]),
       ),
       driver: a.driver,
       label: a.email ?? a.id,

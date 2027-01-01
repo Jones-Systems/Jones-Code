@@ -223,17 +223,10 @@ const make = Effect.gen(function* () {
       }
       // Named by the move, not the branch, so a repeated move finds the checkout it already made.
       const name = `handoff-${input.handoffId}`;
-      const worktreePath = path.join(parent, path.basename(input.repoRoot), name);
-      if (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true))) {
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "A checkout already sits where this one would go.",
-        });
-      }
       const applied = yield* git
         .apply({
           repoRoot: input.repoRoot,
-          worktreePath,
+          worktreePath: path.join(parent, path.basename(input.repoRoot), name),
           handoffId: input.handoffId,
           bundlePath,
           branch: input.bundle.branch,
@@ -254,7 +247,7 @@ const make = Effect.gen(function* () {
           ),
         );
       return {
-        worktreePath,
+        worktreePath: applied.worktreePath,
         branch: applied.branch,
         undo: applied.undo,
         commit: cleanupPendingUpload,

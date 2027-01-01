@@ -84,7 +84,12 @@ export function startIdleThreadPageSaver(input: {
   readonly connection?: PageSaveConnection;
 }): () => void {
   let seen: ReadonlyMap<string, SeenThread> = new Map();
-  const update = (threads: ReadonlyArray<EnvironmentThreadShell>) => {
+  let previous: ReadonlyArray<EnvironmentThreadShell> = [];
+  const update = (listed: ReadonlyArray<EnvironmentThreadShell>) => {
+    // Streaming updates one row at a time, and a row that kept its object is already in `seen`.
+    const threads = listed.filter((thread, index) => thread !== previous[index]);
+    previous = listed;
+    if (threads.length === 0) return;
     // oxlint-disable-next-line effecttsgo/global-date -- Atom subscriptions run outside an Effect runtime
     const now = new Date().toISOString();
     const result = threadsThatWentIdle(seen, threads, now, (thread) =>

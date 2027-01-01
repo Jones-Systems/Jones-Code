@@ -59,6 +59,8 @@ export function createNotificationHandleRegistry<N extends ClosableNotification,
       if (handles.get(key)?.notification !== notification) return false;
       return handles.delete(key);
     },
+    entries: () => handles.entries(),
+    get: (key: string) => handles.get(key),
     has: (key: string): boolean => handles.has(key),
     size: (): number => handles.size,
   };

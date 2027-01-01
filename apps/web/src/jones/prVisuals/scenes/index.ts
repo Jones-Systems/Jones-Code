@@ -7,6 +7,7 @@ import { commandPalette } from "./commandPalette";
 import { composerWorkstreamPicker } from "./composerWorkstreamPicker";
 import { dispatcherMains } from "./dispatcherMains";
 import { linkedRequests } from "./linkedRequests";
+import { pullRequestVersion } from "./pullRequestVersion";
 import { rightPanelAndDiff } from "./rightPanelAndDiff";
 import { settingsAppearance } from "./settingsAppearance";
 import { settingsStorage } from "./settingsStorage";
@@ -31,6 +32,7 @@ export const SCENE_IDS = [
   "sidebarAllWorkstreams",
   "sidebarProfileIcons",
   "composerWorkstreamPicker",
+  "pullRequestVersion",
   "usagePause",
 ] as const;
 
@@ -50,6 +52,7 @@ export const SCENES = {
   sidebarAllWorkstreams,
   sidebarProfileIcons,
   composerWorkstreamPicker,
+  pullRequestVersion,
   usagePause,
 } satisfies Record<SceneId, VisualScene>;
 

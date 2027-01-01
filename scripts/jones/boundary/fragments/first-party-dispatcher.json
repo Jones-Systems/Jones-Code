@@ -85,10 +85,6 @@
       "to": "packages/contracts/src/jones/dispatcherRpc.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/dispatcher.ts"
-    },
-    {
       "from": "packages/contracts/src/settings.ts",
       "to": "packages/contracts/src/jones/dispatcherSettings.ts"
     },

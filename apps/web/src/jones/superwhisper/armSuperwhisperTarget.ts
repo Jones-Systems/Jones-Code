@@ -21,6 +21,11 @@ import {
 const enterStarts = new Map<symbol, Promise<boolean>>();
 const enterDeliveries = new Map<string, Promise<boolean>>();
 
+export interface SuperwhisperArmOptions {
+  readonly keepCapture?: Promise<boolean> | undefined;
+  readonly recordingIdentity?: string | undefined;
+}
+
 export function superwhisperEnterDeliveryDecision(armId: string): Promise<boolean> | undefined {
   return enterDeliveries.get(armId);
 }
@@ -76,7 +81,7 @@ export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router?: An
 export async function armSuperwhisperTarget(
   target: SuperwhisperTarget,
   router?: AnyRouter,
-  keepCapture?: Promise<boolean>,
+  { keepCapture, recordingIdentity }: SuperwhisperArmOptions = {},
 ) {
   const bridge = getDesktopSuperwhisperBridge();
   if (!bridge) return;
@@ -90,7 +95,11 @@ export async function armSuperwhisperTarget(
     if (target.kind === "draft") {
       useComposerDraftStore.getState().retainDraftThread(DraftId.make(target.draftId));
     }
-    const arm = await bridge.arm({ target, modeProfile: "auto" });
+    const arm = await bridge.arm({
+      target,
+      modeProfile: "auto",
+      ...(recordingIdentity === undefined ? {} : { recordingIdentity }),
+    });
     receiveSuperwhisperArm(arm, true);
     notifySuperwhisperArmEnded(arm, router);
   } catch (error) {

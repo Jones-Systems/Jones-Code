@@ -69,6 +69,9 @@ test("docs-only changes skip package work; all unknown/global/manifest changes s
     "package.json",
     "pnpm-lock.yaml",
     "vite.config.ts",
+    "scripts/lib/cached-tests.ts",
+    "scripts/lib/cli-test-files.ts",
+    "packages/shared/src/testing/workerLimit.ts",
     "apps/web/package.json",
     "packages/shared/src/HostProcess.ts",
     "apps/mobile/deps/example.tgz",
@@ -110,10 +113,17 @@ test("Nitro mobile runs in the package batch when its inputs change", () => {
     "apps/mobile-nitro/src/features/files/fileTree.test.ts",
     "packages/contracts/src/baseSchemas.ts",
     "apps/mobile/src/i18n/translations/en.json",
+    "apps/mobile/src/jones/updates/buildVersion.ts",
+    "apps/mobile/src/jones/updates/jonesUpdates.ts",
   ]) {
     assert.ok(JSON.parse(select([file], packages).test_packages).includes(nitro), file);
   }
-  for (const file of ["apps/mobile/src/app.tsx", "apps/web/src/main.tsx", "docs/README.md"]) {
+  for (const file of [
+    "apps/mobile/src/app.tsx",
+    "apps/mobile/src/jones/updates/actionJournal.ts",
+    "apps/web/src/main.tsx",
+    "docs/README.md",
+  ]) {
     assert.ok(!JSON.parse(select([file], packages).test_packages).includes(nitro), file);
   }
   assert.ok(packageBatch(packages).includes(nitro));
