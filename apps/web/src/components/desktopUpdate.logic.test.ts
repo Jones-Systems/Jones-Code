@@ -7,6 +7,7 @@ import {
   installDesktopUpdate,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
+import { resolveLocalVersionStatusLabel } from "./settings/ConnectionsSettings.logic";
 
 const baseState: DesktopUpdateState = {
   enabled: true,
@@ -28,6 +29,27 @@ const baseState: DesktopUpdateState = {
 };
 
 describe("desktop update button state", () => {
+  it("shows the live download in the passive version label", () => {
+    expect(
+      resolveLocalVersionStatusLabel({
+        ...baseState,
+        status: "downloading",
+        jones: {
+          source: "jones-actions",
+          channel: "jones-main",
+          phase: "downloading",
+          capability: { check: true, download: true, install: false, downloadProgress: 1 },
+          downloadProgress: {
+            receivedBytes: 142 * 1024 ** 2,
+            totalBytes: 269 * 1024 ** 2,
+            bytesPerSecond: 768 * 1024,
+            stalled: false,
+          },
+        },
+      }),
+    ).toBe("Downloading update · 142 MB of 269 MB, 768 KB/s");
+  });
+
   it("explains a restart refused because the downloaded version changed", () => {
     const result = {
       accepted: false,

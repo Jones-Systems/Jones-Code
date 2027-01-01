@@ -2,20 +2,25 @@
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  addPreparingComposerImages,
+  getPreparingComposerImages,
+  removePreparingComposerImages,
+} from "~/components/chat/preparingComposerImages";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { usePendingUserInputAnswers } from "~/questionAttachments";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
-import { act } from "../../../test/render";
+import { dispatchedCommands, ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
+import { act, fakeTimers, stubGlobal } from "../../../test/render";
 import { makeQuestion } from "../questionAnswer/questionAppFixtures";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
 import * as enter from "./enterAppFixtures";
 import { finishQuestionFill } from "./finishQuestionFill";
 import { useSuperwhisperStore } from "./superwhisperStore";
-import { armFixture, deliveryFixture } from "./superwhisperTestFixtures";
+import { armFixture, deliveryFixture, screenshotFixture } from "./superwhisperTestFixtures";
 
 const { button, click, keys, multi, newThread, openRecording, pick, single, text } = enter;
 const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, startApp, visible } = enter;
@@ -63,6 +68,471 @@ it.each<[string, FakeThread, enter.Go, string, typeof holdEnter?]>([
   await enter.expectEnter(app, [arms], press && { press });
   // A narrow, collapsed composer has no idle button, but it shows the capture.
   if (arms === "thread") await visible(enter.waiting());
+});
+
+it.each(["over a thread and side chat", "on the Settings page"])(
+  "Enter in the dock's empty answer box %s records only for the dock's open question",
+  async (where) => {
+    const main = newThread(single(1));
+    const side = { ...newThread(), sideChatOf: main.id, olderSettled: true as const };
+    const waiting = newThread(single(7), single(8));
+    const detect = enter.recording();
+    const settings = where === "on the Settings page";
+    await using app = await openRecording([main, side, waiting], detect, {
+      initialPath: settings ? "/settings/general" : undefined,
+    });
+    if (settings) {
+      await expect.element(enter.composer()).not.toBeInTheDocument();
+    } else {
+      const mainRef = scopeThreadRef(ENVIRONMENT_ID, main.id);
+      await act(() => useRightPanelStore.getState().openThread(mainRef, side.id));
+      await visible(enter.messages(side));
+    }
+    await enter.showQuestionDock(app, waiting);
+    await pick(["Option 7B"], "Option 8A");
+    const field = await enter.dockAnswer();
+    await click(field);
+    expect(document.activeElement).toBe(field);
+    const before = enter.state();
+
+    await holdEnter();
+    await app.armed(enter.questionTarget(waiting, "q-8"));
+    await enter.settle();
+    expect(enter.state()).toEqual(before);
+    expect(detect).toHaveBeenCalledOnce();
+    expect(app.bridge.cancel).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["empty answer box", "mouse-focused option", "failed check"])(
+  "Enter in the popped-out question handles a %s in that window",
+  async (scenario) => {
+    const waiting = newThread(single(7), single(8));
+    const detect = enter.recording();
+    await using app = await openRecording([newThread(single(1)), waiting], detect);
+    using _panelBridge = stubGlobal("jonesAttentionPopout", { onClosed: () => () => {} });
+    using _desktop = stubGlobal("desktopBridge", {
+      ...window.desktopBridge,
+      allowThreadPopout: vi.fn(async () => {}),
+      revealThreadPopout: vi.fn(async () => {}),
+    });
+    using open = vi.spyOn(window, "open");
+    await enter.showQuestionDock(app, waiting, true);
+    const child = await vi.waitFor(() => {
+      const view: Window | null | undefined = open.mock.results[0]?.value;
+      expect(view).toBeTruthy();
+      return view!;
+    });
+    const field = await enter.dockAnswer(child.document);
+    const view = field.ownerDocument.defaultView!;
+    if (scenario === "mouse-focused option") {
+      const option = child.document.querySelector<HTMLButtonElement>(
+        '[data-pending-user-input-card] [role="group"] button[aria-pressed]',
+      )!;
+      await act(() => {
+        option.dispatchEvent(new view.PointerEvent("pointerdown", { bubbles: true }));
+        option.focus();
+        option.click();
+      });
+      await vi.waitFor(() =>
+        expect(child.document.activeElement?.textContent).toContain("Option 8A"),
+      );
+    } else {
+      await act(() => field.focus());
+      expect(child.document.activeElement).toBe(field);
+    }
+    const press = () =>
+      act(() => {
+        const focused = child.document.activeElement!;
+        focused.dispatchEvent(
+          new view.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+        focused.dispatchEvent(new view.KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+      });
+
+    if (scenario === "failed check") detect.mockRejectedValueOnce(new Error("Unreadable"));
+    await press();
+    if (scenario === "failed check") {
+      await vi.waitFor(() => {
+        const notice = field
+          .closest('[data-slot="attention-input-body"]')
+          ?.querySelector('[data-slot="superwhisper-enter-cue"]');
+        expect(notice?.textContent ?? "").toContain("Couldn't check for a Superwhisper recording");
+        expect(notice?.getAttribute("role")).toBe("status");
+        expect(notice?.checkVisibility()).toBe(true);
+      });
+      await app.armed();
+    } else {
+      await app.armed(
+        enter.questionTarget(waiting, scenario === "mouse-focused option" ? "q-8" : "q-7"),
+      );
+    }
+    expect(enter.state()).toMatchObject({ sent: [], notices: 0 });
+    expect(detect).toHaveBeenCalledOnce();
+  },
+);
+
+it("Enter in the dock arms its open question for the recording the desktop saw", async () => {
+  const recordingIdentity = "detected-dock-recording";
+  const detect = vi.fn<enter.Detect>().mockResolvedValue({ available: true, recordingIdentity });
+  const waiting = newThread(single(7), single(8));
+  await using app = await openRecording([newThread(single(1)), waiting], detect);
+  await enter.showQuestionDock(app, waiting);
+  await pick(["Option 7B"], "Option 8A");
+  await click(await enter.dockAnswer());
+
+  const target = enter.questionTarget(waiting, "q-8");
+  const before = enter.state();
+  await holdEnter();
+  await app.armed(target);
+  await enter.settle();
+  expect(enter.state()).toEqual(before);
+  expect(detect).toHaveBeenCalledOnce();
+  expect(app.bridge.arm).toHaveBeenCalledExactlyOnceWith({
+    target,
+    modeProfile: "auto",
+    recordingIdentity,
+  });
+});
+
+it.each([
+  ["message box", inComposer, "thread"],
+  ["answer box", inAnswer, "q-1"],
+] as const)("Enter in the %s arms for the recording the desktop saw", async (_place, go, arm) => {
+  const recordingIdentity = "detected-recording";
+  const detect = vi.fn<enter.Detect>().mockResolvedValue({ available: true, recordingIdentity });
+  await using app = await openRecording([newThread(single(1))], detect);
+  await go();
+  await enter.expectEnter(app, [arm]);
+  expect(app.bridge.arm.mock.calls[0]?.[0].recordingIdentity).toBe(recordingIdentity);
+});
+
+it.each([
+  ["an older desktop", { available: true }],
+  ["a recording already taken", { available: true, taken: true, recordingIdentity: "taken" }],
+] as const)("Enter keeps the identity-free arm for %s", async (_case, check) => {
+  await using app = await openRecording(
+    [newThread()],
+    vi.fn<enter.Detect>().mockResolvedValue(check),
+  );
+  await inComposer();
+  await enter.expectEnter(app, ["thread"]);
+  expect(app.bridge.arm.mock.calls[0]?.[0]).not.toHaveProperty("recordingIdentity");
+});
+
+it("the waveform button still arms without checking for a recording identity", async () => {
+  const detect = vi.fn<enter.Detect>().mockResolvedValue({
+    available: true,
+    recordingIdentity: "detected-recording",
+  });
+  await using app = await openRecording([newThread()], detect);
+  await click(button("Consume Superwhisper recording"));
+  await app.armed("thread");
+  expect(detect).not.toHaveBeenCalled();
+  expect(app.bridge.arm.mock.calls[0]?.[0]).not.toHaveProperty("recordingIdentity");
+});
+
+const itemDrafts = [
+  ["a dragged thread chip", enter.dragThreadIntoComposer],
+  ["a workstream chip", enter.addWorkstream],
+  ["a pasted PR link", enter.pastePullRequest],
+  ["an attached file", enter.addFile],
+  [
+    "mixed items",
+    async (app) => {
+      await enter.dragThreadIntoComposer(app);
+      await enter.addWorkstream(app);
+      await enter.pastePullRequest(app);
+      await enter.addFile(app);
+      await enter.addScreenshot(app);
+    },
+  ],
+] satisfies ReadonlyArray<readonly [string, enter.Go]>;
+
+it.each(
+  itemDrafts.flatMap(
+    ([item, add]) =>
+      [
+        [item, "running", add, enter.recording],
+        [item, "idle", add, enter.noRecording],
+      ] as const,
+  ),
+)(
+  "single Enter starts one capture with %s while Superwhisper is %s",
+  async (item, _state, add, makeDetect) => {
+    const detect = makeDetect();
+    await using app = await openRecording([newThread()], detect);
+    await add(app);
+    await inComposer();
+    const before = enter.composer().element().textContent;
+    await pressEnter();
+    await app.armed("thread");
+    await visible(enter.waiting());
+    expect(detect).toHaveBeenCalledOnce();
+    expect(enter.sent()).toEqual([]);
+    expect(enter.composer().element().textContent).toBe(before);
+    if (item === "mixed items") await visible(button("Remove screenshot.png"));
+  },
+);
+
+it.each([
+  ["in the message box", inComposer, false],
+  ["in the message box with an inline image chip", inComposer, true],
+  ["on the messages", onMessages, false],
+] as const)(
+  "Enter %s attaches a recording to a screenshot-only draft",
+  async (_place, go, inline) => {
+    const detect = enter.recording();
+    await using app = await openRecording([newThread()], detect);
+    await enter.addScreenshot(app, { inline });
+    await go(app);
+    if (go === inComposer && !inline) await keys("   ");
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await pressEnter();
+    await vi.waitFor(() => {
+      expect(enter.sent()).toEqual([]);
+      expect(detect).toHaveBeenCalledOnce();
+    });
+    await visible(enter.waiting());
+    await visible(button("Remove screenshot.png"));
+    if (go === onMessages) await enter.expectEnter(app, ["thread"]);
+    else {
+      await act(() => vi.advanceTimersByTimeAsync(601));
+      await holdEnter();
+      await app.armed("thread");
+      expect(app.bridge.cancel).not.toHaveBeenCalled();
+    }
+    expect(enter.sent()).toEqual([]);
+  },
+);
+
+it.each([
+  ["with typed text during a recording", enter.recording(), "Use this screenshot"],
+  ["when the desktop cannot check for recordings", null, ""],
+] as const)("Enter sends a screenshot once %s", async (_case, detect, prompt) => {
+  await using app = await openRecording([newThread()], detect);
+  const attachmentId = await enter.addScreenshot(app);
+  await inComposer();
+  if (prompt) await keys(prompt);
+  await holdEnter();
+  await vi.waitFor(() => expect(enter.sent()).toEqual(["message.dispatch"]));
+  await enter.settle();
+  expect(enter.sent()).toEqual(["message.dispatch"]);
+  expect(dispatchedCommands().find(({ type }) => type === "message.dispatch")).toMatchObject({
+    attachments: [{ id: attachmentId, type: "image", name: "screenshot.png" }],
+    ...(prompt ? { text: prompt } : {}),
+  });
+  await app.armed();
+  if (detect) expect(detect).not.toHaveBeenCalled();
+});
+
+it("a dragged thread chip with typed words sends on the first Enter", async () => {
+  const detect = enter.recording();
+  await using app = await openRecording([newThread()], detect);
+  await enter.dragThreadIntoComposer(app);
+  await inComposer();
+  await keys("{End} Read this thread");
+  await pressEnter();
+  await vi.waitFor(() => expect(enter.sent()).toEqual(["message.dispatch"]));
+  expect(dispatchedCommands()).toContainEqual(
+    expect.objectContaining({
+      type: "message.dispatch",
+      text: expect.stringContaining("Read this thread"),
+      context: expect.objectContaining({
+        records: expect.arrayContaining([
+          expect.objectContaining({ kind: "thread", threadId: app.thread.id }),
+        ]),
+      }),
+    }),
+  );
+  expect(detect).not.toHaveBeenCalled();
+  await app.armed();
+});
+
+it.each([
+  ["idle", enter.noRecording()],
+  ["recording", enter.recording()],
+  ["starting", enter.noRecording()],
+  ["checking", vi.fn<enter.Detect>()],
+] as const)("double Enter sends the draft once while %s", async (stage, detect) => {
+  const check = Promise.withResolvers<{ available: boolean }>();
+  if (stage === "checking") detect.mockReturnValue(check.promise);
+  await using app = await openRecording([newThread()], detect, { coordinator: true });
+  const starting = Promise.withResolvers<ReturnType<typeof armFixture>>();
+  if (stage === "starting") app.bridge.arm.mockReturnValueOnce(starting.promise);
+  const attachmentId = await enter.addScreenshot(app);
+  await inComposer();
+  using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  await pressEnter();
+  await vi.waitFor(() => expect(detect).toHaveBeenCalledOnce());
+  if (stage !== "checking") await app.armed("thread");
+  const arm =
+    stage === "checking"
+      ? undefined
+      : armFixture(
+          app.bridge.arm.mock.calls[0]![0].target,
+          stage === "starting" ? "pending-enter-arm" : `${app.thread.id}-1`,
+        );
+  const delivery = arm && {
+    ...deliveryFixture(arm.target, `double-enter-${stage}`),
+    armId: arm.armId,
+  };
+  if (delivery && stage !== "starting") {
+    // Even a transcript already offered by the desktop must wait for the pair to finish.
+    await act(() => app.emit({ type: "delivery-ready", delivery }));
+  }
+  expect(enter.sent()).toEqual([]);
+  await pressEnter();
+  await vi.waitFor(() => expect(enter.sent()).toEqual(["message.dispatch"]));
+  if (stage === "starting" && arm) {
+    await act(() => {
+      app.emit({ type: "arm-updated", arm });
+      starting.resolve(arm);
+    });
+  }
+  await act(() => check.resolve({ available: true }));
+  if (arm) {
+    await vi.waitFor(() =>
+      expect(app.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId }),
+    );
+  } else {
+    expect(app.bridge.cancel).not.toHaveBeenCalled();
+    await app.armed();
+  }
+  if (delivery) await act(() => app.emit({ type: "delivery-ready", delivery }));
+  expect(dispatchedCommands()).toContainEqual(
+    expect.objectContaining({
+      type: "message.dispatch",
+      attachments: [
+        expect.objectContaining({ id: attachmentId, type: "image", name: "screenshot.png" }),
+      ],
+    }),
+  );
+  expect(enter.sent()).toEqual(["message.dispatch"]);
+  expect(app.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+});
+
+it.each(["waiting", "recording"] as const)(
+  "double Enter leaves a capture that was already %s alone",
+  async (state) => {
+    await using app = await openRecording([newThread()], enter.recording());
+    await enter.addScreenshot(app);
+    await inComposer();
+    const arm = armFixture({
+      kind: "thread",
+      environmentId: ENVIRONMENT_ID,
+      threadId: app.thread.id,
+    });
+    await act(() =>
+      useSuperwhisperStore
+        .getState()
+        .upsertArm({ ...arm, state: state === "waiting" ? "armed" : "bound" }),
+    );
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await pressEnter();
+    expect(enter.sent()).toEqual([]);
+    await pressEnter();
+    await vi.waitFor(() => expect(enter.sent()).toEqual(["message.dispatch"]));
+    expect(app.bridge.cancel).not.toHaveBeenCalled();
+    expect(useSuperwhisperStore.getState().armsById[arm.armId]).toBeDefined();
+    await app.armed();
+  },
+);
+
+it("double Enter sends a dragged thread chip after its excerpt loads", async () => {
+  const excerpt = Promise.withResolvers<void>();
+  await using app = await openRecording([newThread()], enter.noRecording(), { coordinator: true });
+  app.defer(async () => excerpt.resolve());
+  await enter.dragThreadIntoComposer(app, excerpt.promise);
+  await inComposer();
+  using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  await pressEnter();
+  await app.armed("thread");
+  await pressEnter();
+  await vi.waitFor(() => expect(app.bridge.cancel).toHaveBeenCalledOnce());
+  expect(enter.sent()).toEqual([]);
+  await act(() => excerpt.resolve());
+  await vi.waitFor(() => expect(enter.sent()).toEqual(["message.dispatch"]));
+  expect(dispatchedCommands()).toContainEqual(
+    expect.objectContaining({
+      type: "message.dispatch",
+      context: expect.objectContaining({
+        records: [
+          expect.objectContaining({
+            kind: "thread",
+            threadId: app.thread.id,
+            excerpt: expect.anything(),
+          }),
+        ],
+      }),
+    }),
+  );
+});
+
+it("one Enter sends a fast transcript and screenshot after the double-Enter window", async () => {
+  await using app = await openRecording([newThread()], enter.recording(), { coordinator: true });
+  const attachmentId = await enter.addScreenshot(app);
+  await inComposer();
+  using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  await pressEnter();
+  await app.armed("thread");
+  const { target } = app.bridge.arm.mock.calls[0]![0];
+  const delivery = {
+    ...deliveryFixture(target, "one-enter-early-delivery"),
+    armId: `${app.thread.id}-1`,
+  };
+  await act(() => app.emit({ type: "delivery-ready", delivery }));
+  expect(enter.sent()).toEqual([]);
+  await act(() => vi.advanceTimersByTimeAsync(601));
+  await vi.waitFor(() => expect(enter.sent()).toEqual(["message.dispatch"]));
+  expect(dispatchedCommands()).toContainEqual(
+    expect.objectContaining({
+      type: "message.dispatch",
+      text: delivery.text,
+      attachments: [expect.objectContaining({ id: attachmentId, name: "screenshot.png" })],
+    }),
+  );
+  expect(app.bridge.cancel).not.toHaveBeenCalled();
+});
+
+it.each(["held", "600 ms apart", "after a draft edit"] as const)(
+  "Enter %s never sends a draft containing only a screenshot",
+  async (scenario) => {
+    await using app = await openRecording([newThread()], enter.noRecording());
+    await enter.addScreenshot(app);
+    await inComposer();
+    using _clock = fakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    await (scenario === "held" ? holdEnter() : pressEnter());
+    await app.armed("thread");
+    expect(enter.sent()).toEqual([]);
+    if (scenario === "600 ms apart") {
+      await act(() => vi.advanceTimersByTimeAsync(601));
+      await pressEnter();
+    }
+    if (scenario === "after a draft edit") {
+      await keys(" ");
+      await pressEnter();
+    }
+    await enter.settle();
+    expect(enter.sent()).toEqual([]);
+    expect(app.bridge.cancel).not.toHaveBeenCalled();
+    await visible(button("Remove screenshot.png"));
+  },
+);
+
+it("Enter attaches the recording while a screenshot is still compressing", async () => {
+  await using app = await openRecording([newThread()]);
+  const key = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, app.thread.id));
+  const image = { ...screenshotFixture(`${app.thread.id}-preparing`), hidden: false };
+  app.defer(async () => {
+    await act(() => removePreparingComposerImages(key, new Set([image.id])));
+  });
+  await act(() => addPreparingComposerImages(key, [image]));
+  await inComposer();
+  await holdEnter();
+  await app.armed("thread");
+  expect(getPreparingComposerImages(key)).toEqual([image]);
+  expect(enter.sent()).toEqual([]);
 });
 
 it("Enter does not cancel a capture that is still starting", async () => {

@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { dropPinnedThreadOnWorkstream } from "../jones/workstreams/sidebarThreadDrop";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useState } from "react";
+import { userEvent } from "vite-plus/test/browser";
 import { SidebarPointerSensor } from "./Sidebar.pointer";
 import { act, render, fakeTimers } from "../../test/render";
 
@@ -108,10 +109,27 @@ describe("sidebar pointer lifecycle", () => {
     document.dispatchEvent(pointer("pointerup", { buttons: 0, clientX: 12 }));
     const onClick = vi.fn();
     document.body.addEventListener("click", onClick);
-    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     document.body.removeEventListener("click", onClick);
 
     expect(press.onCancel).not.toHaveBeenCalled();
+    expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it("suppresses the cancelled pointer's click but not a keyboard one", async () => {
+    using _environment = setup();
+    const button = document.body.appendChild(document.createElement("button"));
+    using _button = { [Symbol.dispose]: () => button.remove() };
+    const onClick = vi.fn();
+    button.addEventListener("click", onClick);
+    gesture();
+    document.dispatchEvent(pointer("pointercancel", { buttons: 0 }));
+
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onClick).toHaveBeenCalledOnce();
+
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     expect(onClick).toHaveBeenCalledOnce();
   });
 });
@@ -139,7 +157,7 @@ describe("sidebar pointer viewport boundaries", () => {
     leaveDocument();
     const onClick = vi.fn();
     document.body.addEventListener("click", onClick);
-    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     document.body.removeEventListener("click", onClick);
 
     expect(press.onStart).not.toHaveBeenCalled();

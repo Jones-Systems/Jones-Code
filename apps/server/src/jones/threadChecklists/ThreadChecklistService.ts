@@ -12,6 +12,7 @@ import {
   type ThreadChecklistItem,
   type ThreadChecklistItemDraft,
   type ThreadChecklistItemStatus,
+  type ThreadChecklistRemoveItemInput,
   type ThreadChecklistReorderItemsInput,
   type ThreadChecklistSetTitleInput,
   type ThreadChecklistUpdateItemInput,
@@ -35,6 +36,14 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 const DEFAULT_CHECKLIST_TITLE = "Checklist";
+const LEGACY_UNDO_TTL_MS = 15 * 60_000;
+const LEGACY_UNDO_MAX_LISTS = 64;
+
+export const legacyChecklistStatus = (status: ThreadChecklistItemStatus) =>
+  status === "needs_you" ? "open" : status;
+
+const recoveryKey = (threadId: ThreadId, checklistId: string) =>
+  JSON.stringify([threadId, checklistId]);
 
 interface ChecklistRow {
   readonly thread_id: string;
@@ -53,6 +62,7 @@ interface ChecklistItemRow {
   readonly status: ThreadChecklistItemStatus;
   readonly section: string | null;
   readonly note: string | null;
+  readonly details: string | null;
   readonly position: number;
   readonly restore_after_item_id: string | null;
   readonly restore_index: number | null;
@@ -71,6 +81,7 @@ export interface ThreadChecklistItemPatch {
   readonly status?: ThreadChecklistItemStatus;
   readonly section?: string | null;
   readonly note?: string | null;
+  readonly details?: string | null;
 }
 
 export interface ThreadChecklistBatchAddInput {
@@ -123,6 +134,7 @@ export class ThreadChecklistService extends Context.Service<
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
     readonly addItem: (
       input: ThreadChecklistAddItemInput,
+      options?: { readonly legacyUndo: boolean },
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
     readonly addItems: (
       input: ThreadChecklistBatchAddInput,
@@ -133,11 +145,10 @@ export class ThreadChecklistService extends Context.Service<
     readonly updateItems: (
       input: ThreadChecklistBatchUpdateInput,
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
-    readonly removeItem: (input: {
-      readonly threadId: ThreadId;
-      readonly checklistId?: string;
-      readonly itemId: string;
-    }) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
+    readonly removeItem: (
+      input: ThreadChecklistRemoveItemInput,
+      options?: { readonly legacyUndo: boolean },
+    ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
     readonly removeItems: (
       input: ThreadChecklistBatchRemoveInput,
     ) => Effect.Effect<ThreadChecklist, ThreadChecklistError>;
@@ -177,6 +188,7 @@ const rowToItem = (row: ChecklistItemRow): ThreadChecklistItem => ({
   status: row.status,
   section: row.section,
   note: row.note,
+  details: row.details,
   position: row.position,
   createdAt: IsoDateTime.make(row.created_at),
   updatedAt: IsoDateTime.make(row.updated_at),
@@ -261,7 +273,7 @@ const make = Effect.gen(function* () {
 
   const readItems = Effect.fnUntraced(function* (threadId: ThreadId, checklistId: string) {
     const rows = yield* sql<ChecklistItemRow>`
-      SELECT checklist_id, item_id, text, status, section, note, position,
+      SELECT checklist_id, item_id, text, status, section, note, details, position,
         restore_after_item_id, restore_index, created_at, updated_at, completed_at
       FROM jones_thread_checklist_items
       WHERE thread_id = ${threadId} AND checklist_id = ${checklistId}
@@ -274,7 +286,7 @@ const make = Effect.gen(function* () {
     const headers = yield* readHeaders(threadId);
     if (headers.length === 0) return [];
     const rows = yield* sql<ChecklistItemRow>`
-      SELECT checklist_id, item_id, text, status, section, note, position,
+      SELECT checklist_id, item_id, text, status, section, note, details, position,
         restore_after_item_id, restore_index, created_at, updated_at, completed_at
       FROM jones_thread_checklist_items
       WHERE thread_id = ${threadId}
@@ -334,6 +346,7 @@ const make = Effect.gen(function* () {
     readonly title: string;
     readonly items: ReadonlyArray<ThreadChecklistItem>;
     readonly now: IsoDateTime;
+    readonly legacyRemoval?: ThreadChecklistItem | undefined;
   }) {
     const { threadId, target } = input;
     if (input.items.length > THREAD_CHECKLIST_MAX_ITEMS) {
@@ -390,6 +403,7 @@ const make = Effect.gen(function* () {
           status,
           section,
           note,
+          details,
           position,
           restore_after_item_id,
           restore_index,
@@ -405,6 +419,7 @@ const make = Effect.gen(function* () {
           ${normalized.status},
           ${normalized.section},
           ${normalized.note},
+          ${normalized.details ?? null},
           ${normalized.position},
           ${restorePlacement?.afterItemId ?? null},
           ${restorePlacement?.index ?? null},
@@ -415,7 +430,7 @@ const make = Effect.gen(function* () {
       `;
     }
 
-    return {
+    const checklist = {
       threadId,
       checklistId: target.checklistId,
       title: input.title,
@@ -424,6 +439,7 @@ const make = Effect.gen(function* () {
       createdAt,
       updatedAt: input.now,
     } satisfies ThreadChecklist;
+    return { checklist, legacyRemoval: input.legacyRemoval };
   });
 
   /** Only a subscribed thread has a channel; a later viewer reads the committed state first. */
@@ -432,11 +448,59 @@ const make = Effect.gen(function* () {
     if (Option.isSome(channel)) yield* PubSub.publish(channel.value, threadId);
   }, Effect.scoped);
 
-  /** Runs a write in one transaction, then notifies subscribers of the thread. */
-  const runWrite = <A, E>(threadId: ThreadId, write: Effect.Effect<A, E, never>) =>
+  // Old clients undo by re-adding the projected item. Each resolved list has its own budget.
+  const recentlyRemoved = new Map<
+    string,
+    Map<string, { item: ThreadChecklistItem; expiresAt: number }>
+  >();
+
+  const updateLegacyUndo = (
+    checklist: ThreadChecklist,
+    removed: ThreadChecklistItem | undefined,
+  ) => {
+    const key = recoveryKey(checklist.threadId, checklist.checklistId);
+    const now = Date.parse(checklist.updatedAt);
+    for (const [listKey, entries] of recentlyRemoved) {
+      // Entries are inserted in removal order, with the same TTL.
+      for (const [id, entry] of entries) {
+        if (entry.expiresAt > now) break;
+        entries.delete(id);
+      }
+      // Any successful reuse consumes the entry, including a non-Undo add or upsert.
+      if (listKey === key) {
+        for (const item of checklist.items) entries.delete(item.id);
+      }
+      if (entries.size === 0) recentlyRemoved.delete(listKey);
+    }
+    if (!removed || (removed.status !== "needs_you" && removed.details == null)) return;
+    let entries = recentlyRemoved.get(key);
+    if (!entries) {
+      // At capacity, never evict a different checklist's unexpired Undo.
+      if (recentlyRemoved.size >= LEGACY_UNDO_MAX_LISTS) return;
+      entries = new Map();
+      recentlyRemoved.set(key, entries);
+    }
+    entries.set(removed.id, { item: removed, expiresAt: now + LEGACY_UNDO_TTL_MS });
+    if (entries.size > THREAD_CHECKLIST_MAX_ITEMS) entries.delete(entries.keys().next().value!);
+  };
+
+  /** Update recovery state only after commit, before notifying subscribers. */
+  const runWrite = <E>(
+    write: Effect.Effect<
+      {
+        checklist: ThreadChecklist;
+        legacyRemoval: ThreadChecklistItem | undefined;
+      },
+      E
+    >,
+  ) =>
     sql.withTransaction(write).pipe(
       Effect.mapError(mapStorageError),
-      Effect.tap(() => publish(threadId)),
+      Effect.tap(({ checklist, legacyRemoval }) => {
+        updateLegacyUndo(checklist, legacyRemoval);
+        return publish(checklist.threadId);
+      }),
+      Effect.map(({ checklist }) => checklist),
     );
 
   const draftToItem = (
@@ -451,6 +515,7 @@ const make = Effect.gen(function* () {
       status,
       section: normalizeOptionalText(draft.section),
       note: normalizeOptionalText(draft.note),
+      details: normalizeOptionalText(draft.details),
       position: 0,
       createdAt: now,
       updatedAt: now,
@@ -556,7 +621,6 @@ const make = Effect.gen(function* () {
     input: ThreadChecklistCreateInput,
   ) {
     return yield* runWrite(
-      input.threadId,
       Effect.gen(function* () {
         yield* requireActiveThread(input.threadId);
         const headers = yield* readHeaders(input.threadId);
@@ -600,7 +664,6 @@ const make = Effect.gen(function* () {
     input: ThreadChecklistUpsertInput,
   ) {
     return yield* runWrite(
-      input.threadId,
       Effect.gen(function* () {
         yield* requireActiveThread(input.threadId);
         const now = yield* nowIso();
@@ -690,6 +753,12 @@ const make = Effect.gen(function* () {
             status,
             section,
             note,
+            details:
+              draft.details !== undefined
+                ? normalizeOptionalText(draft.details)
+                : preserveExistingState
+                  ? (matched?.details ?? null)
+                  : null,
             position: index,
             createdAt: matched?.createdAt ?? now,
             updatedAt: now,
@@ -721,9 +790,9 @@ const make = Effect.gen(function* () {
     readonly title: string | undefined;
     readonly drafts: ReadonlyArray<ThreadChecklistItemDraft>;
     readonly position: number | undefined;
+    readonly legacyUndo?: boolean;
   }) =>
     runWrite(
-      input.threadId,
       Effect.gen(function* () {
         yield* requireActiveThread(input.threadId);
         const now = yield* nowIso();
@@ -743,7 +812,27 @@ const make = Effect.gen(function* () {
             return yield* new ThreadChecklistError({ code: "duplicate_item_id" });
           }
           existingIds.add(itemId);
-          added.push(draftToItem(draft, itemId, now));
+          const item = draftToItem(draft, itemId, now);
+          const recovery =
+            input.legacyUndo && draft.id !== undefined && draft.details === undefined
+              ? recentlyRemoved.get(recoveryKey(input.threadId, target.checklistId))?.get(itemId)
+              : undefined;
+          if (
+            recovery &&
+            recovery.expiresAt > Date.parse(now) &&
+            recovery.item.text === item.text &&
+            recovery.item.note === item.note &&
+            recovery.item.section === item.section &&
+            legacyChecklistStatus(recovery.item.status) === item.status
+          ) {
+            added.push({
+              ...item,
+              status: recovery.item.status,
+              details: recovery.item.details ?? null,
+            });
+          } else {
+            added.push(item);
+          }
         }
 
         const nextItems = [...existingItems];
@@ -779,8 +868,10 @@ const make = Effect.gen(function* () {
 
   const addItem = Effect.fn("ThreadChecklistService.addItem")(function* (
     input: ThreadChecklistAddItemInput,
+    options?: { readonly legacyUndo: boolean },
   ) {
     return yield* addItemsAt({
+      legacyUndo: options?.legacyUndo ?? false,
       threadId: input.threadId,
       checklistId: input.checklistId,
       title: input.title,
@@ -791,6 +882,7 @@ const make = Effect.gen(function* () {
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.section !== undefined ? { section: input.section } : {}),
           ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.details !== undefined ? { details: input.details } : {}),
         },
       ],
       position: input.position,
@@ -812,7 +904,6 @@ const make = Effect.gen(function* () {
     input: ThreadChecklistBatchUpdateInput,
   ) {
     return yield* runWrite(
-      input.threadId,
       Effect.gen(function* () {
         const { target, header, items } = yield* readExistingForWrite(
           input.threadId,
@@ -844,6 +935,10 @@ const make = Effect.gen(function* () {
             section:
               patch.section !== undefined ? normalizeOptionalText(patch.section) : item.section,
             note: patch.note !== undefined ? normalizeOptionalText(patch.note) : item.note,
+            details:
+              patch.details !== undefined
+                ? normalizeOptionalText(patch.details)
+                : (item.details ?? null),
             updatedAt: now,
             completedAt: nextCompletedAt,
           });
@@ -873,6 +968,7 @@ const make = Effect.gen(function* () {
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.section !== undefined ? { section: input.section } : {}),
           ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.details !== undefined ? { details: input.details } : {}),
         },
       ],
     });
@@ -880,18 +976,18 @@ const make = Effect.gen(function* () {
 
   const removeItems = Effect.fn("ThreadChecklistService.removeItems")(function* (
     input: ThreadChecklistBatchRemoveInput,
+    legacyUndoItemId?: string,
   ) {
     return yield* runWrite(
-      input.threadId,
       Effect.gen(function* () {
         const { target, header, items } = yield* readExistingForWrite(
           input.threadId,
           input.checklistId,
         );
         const removeSet = new Set(input.itemIds);
-        const existingIds = new Set(items.map((item) => item.id));
+        const existing = byId(items);
         for (const itemId of removeSet) {
-          if (!existingIds.has(itemId)) {
+          if (!existing.has(itemId)) {
             return yield* new ThreadChecklistError({ code: "item_not_found" });
           }
         }
@@ -901,29 +997,32 @@ const make = Effect.gen(function* () {
           target,
           title: header.title,
           items: items.filter((item) => !removeSet.has(item.id)),
+          legacyRemoval:
+            legacyUndoItemId === undefined ? undefined : existing.get(legacyUndoItemId),
           now,
         });
       }),
     );
   });
 
-  const removeItem = Effect.fn("ThreadChecklistService.removeItem")(function* (input: {
-    readonly threadId: ThreadId;
-    readonly checklistId?: string;
-    readonly itemId: string;
-  }) {
-    return yield* removeItems({
-      threadId: input.threadId,
-      ...(input.checklistId !== undefined ? { checklistId: input.checklistId } : {}),
-      itemIds: [input.itemId],
-    });
+  const removeItem = Effect.fn("ThreadChecklistService.removeItem")(function* (
+    input: ThreadChecklistRemoveItemInput,
+    options?: { readonly legacyUndo: boolean },
+  ) {
+    return yield* removeItems(
+      {
+        threadId: input.threadId,
+        ...(input.checklistId !== undefined ? { checklistId: input.checklistId } : {}),
+        itemIds: [input.itemId],
+      },
+      options?.legacyUndo ? input.itemId : undefined,
+    );
   });
 
   const reorderItems = Effect.fn("ThreadChecklistService.reorderItems")(function* (
     input: ThreadChecklistReorderItemsInput,
   ) {
     return yield* runWrite(
-      input.threadId,
       Effect.gen(function* () {
         const { target, header, items } = yield* readExistingForWrite(
           input.threadId,
@@ -974,7 +1073,6 @@ const make = Effect.gen(function* () {
     input: ThreadChecklistSetTitleInput,
   ) {
     return yield* runWrite(
-      input.threadId,
       Effect.gen(function* () {
         yield* requireActiveThread(input.threadId);
         const now = yield* nowIso();
@@ -1022,6 +1120,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapStorageError));
 
     if (cleared !== null) {
+      recentlyRemoved.delete(recoveryKey(threadId, cleared));
       yield* publish(threadId);
       return { threadId, cleared: true, checklistId: cleared } satisfies ThreadChecklistClearResult;
     }

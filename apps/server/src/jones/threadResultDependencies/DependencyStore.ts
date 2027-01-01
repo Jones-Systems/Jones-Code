@@ -7,6 +7,7 @@ import type {
   ThreadResultObservation,
 } from "@t3tools/contracts/jones/threadResultDependency";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -139,19 +140,21 @@ export function makeDependencyStore(
           FROM jones_thread_result_dependencies d
           WHERE ${where}`;
     return rows.map(dependency);
-  });
-  const available = tables("jones_thread_result_dependencies");
+  }, NodeSqliteClient.readOnly);
+  const available = tables("jones_thread_result_dependencies").pipe(NodeSqliteClient.readOnly);
   // Shell cursors include project events. The legacy V2 ledger is not the
   // application high-water mark and cannot qualify quiet reconnect refreshes.
   const sequence = sql<{ sequence: number }>`SELECT COALESCE(MAX(sequence), 0) AS sequence
     FROM orchestration_events INDEXED BY idx_orchestration_events_application_high_water
     WHERE aggregate_kind = 'project' OR (application_event_version = 2 AND aggregate_kind = 'thread')`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows[0]!.sequence),
   );
   const waiterGeneration = (threadId: ThreadId) =>
     sql<{
       generation: number;
     }>`SELECT generation FROM jones_thread_result_fences WHERE origin_environment_id = 'local-waiter' AND operation_id = ${threadId}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => rows[0]?.generation ?? 0),
     );
   // The active shell index needs the same waiter states as the shell roster.
@@ -200,11 +203,12 @@ export function makeDependencyStore(
     return (yield* sql<RequestRow>`SELECT r.* FROM jones_thread_result_requests r WHERE target_thread_id = ${threadId} AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = r.target_thread_id)`).map(
       request,
     );
-  });
+  }, NodeSqliteClient.readOnly);
   const get = (id: string) =>
     selectWithHold(sql`d.dependency_id = ${id}`).pipe(Effect.map((rows) => rows[0]));
   const requestByOperation = (origin: string, operation: string) =>
     sql<RequestRow>`SELECT * FROM jones_thread_result_requests WHERE origin_environment_id = ${origin} AND operation_id = ${operation}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => (rows[0] ? request(rows[0]) : undefined)),
     );
   // Shared by the named duty reads below; planning never changes persisted wake state.
@@ -240,7 +244,9 @@ export function makeDependencyStore(
       }>`SELECT m.message_id, r.run_id, m.thread_id AS message_thread_id, r.thread_id AS run_thread_id, r.status
         FROM orchestration_v2_projection_messages m
         JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
-        WHERE m.message_id IN (SELECT value FROM json_each(${encodeJson(wakeMessageIds)}))`;
+        WHERE m.message_id IN (SELECT value FROM json_each(${encodeJson(wakeMessageIds)}))`.pipe(
+        NodeSqliteClient.readOnly,
+      );
       for (const wake of rows) {
         if (
           wake.message_thread_id === threadId &&
@@ -278,9 +284,10 @@ export function makeDependencyStore(
     }>`SELECT DISTINCT waiter_thread_id AS thread_id FROM jones_thread_result_dependencies WHERE changed_sequence >= ${afterSequence}
       UNION SELECT DISTINCT target_thread_id AS thread_id FROM jones_thread_result_requests WHERE changed_sequence >= ${afterSequence}`;
     return rows.map((row) => ThreadId.make(row.thread_id));
-  });
+  }, NodeSqliteClient.readOnly);
   const fenced = (origin: string, operation: string) =>
     sql`SELECT 1 FROM jones_thread_result_fences WHERE origin_environment_id = ${origin} AND operation_id = ${operation}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => rows.length > 0),
     );
   const fence = Effect.fn("DependencyStore.fence")(function* (origin: string, operation: string) {

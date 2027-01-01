@@ -18,6 +18,7 @@ import {
   readAttachmentUpload,
   refreshExpiredAttachmentUploads,
 } from "../../lib/attachmentUploadQueue";
+import { attachmentUploadFailureText } from "../../lib/attachmentUploadState";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { type ChatMessage } from "../../types";
 import { randomUUID } from "~/lib/utils";
@@ -46,6 +47,7 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
+import { restoreDraftAttachments } from "./restoreDraftAttachments";
 import {
   asKnownContextRecord,
   fileContextReference,
@@ -467,8 +469,7 @@ export function restoreComposerDraft(
     current?.prompt.trim() ? `${current.prompt}\n\n${snapshot.draftText}` : snapshot.draftText,
   );
   store.setReplyTo(draftTarget, current?.replyTo ?? snapshot.replyTo);
-  store.addImages(draftTarget, images);
-  store.addFiles(draftTarget, snapshot.files);
+  restoreDraftAttachments(draftTarget, images, snapshot.files);
   store.setTerminalContexts(
     draftTarget,
     withRestored(current?.terminalContexts, snapshot.terminalContexts, (context) => context.id),
@@ -582,18 +583,15 @@ export function prepareTurnAttachments(input: {
         const uploaded = getUploadedAttachments({ environmentId, images: [attachment] })?.[0];
         if (!uploaded) {
           const upload = readAttachmentUpload(attachment.id);
-          if (
-            upload?.status === "failed" &&
-            upload.environmentId === environmentId &&
-            upload.reason.trim()
-          ) {
-            throw new Error(
-              m(
-                msg`Attachment '${{ name: attachment.name }}' failed to upload: ${{ reason: upload.reason }}`,
-              ),
-            );
-          }
-          throw new Error(m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`));
+          const reason =
+            upload?.status === "failed" && upload.environmentId === environmentId
+              ? attachmentUploadFailureText(upload, m)
+              : "";
+          throw new Error(
+            reason.trim()
+              ? m(msg`Attachment '${{ name: attachment.name }}' failed to upload: ${{ reason }}`)
+              : m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`),
+          );
         }
         return uploaded;
       }

@@ -1,14 +1,19 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Exercises real Node archive/cache I/O with a fixed injected qualification clock.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 
 import {
   JonesActionsClient,
   JonesActionsError,
+  createGhJonesActionsTransport,
   JONES_ACTIONS_RECEIPT_FILE,
   jonesCandidateHandle,
   readJonesArtifactMetadata,
@@ -2840,6 +2845,329 @@ describe("Jones artifact metadata envelope", () => {
   });
 });
 
+describe("gh archive downloads from a loopback server", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function open(totalBytes?: number, contentLength: number | null | undefined = totalBytes) {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
+    const request = Promise.withResolvers<NodeHttp.ServerResponse>();
+    const server = NodeHttp.createServer((_request, response) => request.resolve(response));
+    server.listen(0, "127.0.0.1");
+    await NodeEvents.EventEmitter.once(server, "listening");
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("Missing loopback port");
+    const destination = NodePath.join(await cache(), "archive.zip");
+    // Stand in for gh's HTTP transport. The archive pipeline, timers and child cleanup are real.
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+      require("node:http").get(process.argv[1], { agent: false }, (response) => {
+        response.on("error", () => process.exit(1));
+        response.pipe(process.stdout);
+      }).on("error", () => process.exit(1));
+    `,
+        `http://127.0.0.1:${address.port}/archive`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const closed = NodeEvents.EventEmitter.once(child, "close");
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await Promise.all([closed, stopped]);
+    });
+    const samples: Array<JonesUpdateDownloadProgress | undefined> = [];
+    const controller = new AbortController();
+    const result = createGhJonesActionsTransport(() => child)
+      .download(1, destination, {
+        signal: controller.signal,
+        ...(totalBytes === undefined ? {} : { totalBytes }),
+        onProgress: (sample) => samples.push(sample),
+      })
+      .then(
+        () => ({ completed: true }),
+        (error: unknown) => ({ error }),
+      );
+    const response = await request.promise;
+    response.writeHead(200, contentLength == null ? {} : { "Content-Length": contentLength });
+    response.flushHeaders();
+    return {
+      child,
+      samples,
+      result,
+      cancel: () => controller.abort(),
+      contents: () => NodeFSP.readFile(destination, "utf8"),
+      finish: () => response.end(),
+      write: async (body: string) => {
+        const received = NodeEvents.EventEmitter.once(child.stdout, "data");
+        response.write(body);
+        await received;
+      },
+    };
+  }
+
+  it.each([8, undefined])("reports bytes and rate with total %s", async (totalBytes) => {
+    const transfer = await open(totalBytes);
+    await transfer.write("abcd");
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(transfer.samples).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.samples).toEqual([
+      {
+        receivedBytes: 4,
+        bytesPerSecond: 2,
+        stalled: false,
+        ...(totalBytes === undefined ? {} : { totalBytes }),
+      },
+    ]);
+    await transfer.write("efgh");
+    transfer.finish();
+    expect(await transfer.result).toEqual({ completed: true });
+    expect(await transfer.contents()).toBe("abcdefgh");
+    expect(transfer.samples).toHaveLength(2);
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("completes a moving download after the former 15-minute cutoff", async () => {
+    const transfer = await open();
+    const chunks = 46;
+    for (let index = 0; index < chunks; index++) {
+      await transfer.write("a");
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+    transfer.finish();
+    expect(await transfer.result).toEqual({ completed: true });
+    expect(await transfer.contents()).toBe("a".repeat(chunks));
+    expect(transfer.samples.some((sample) => sample?.stalled)).toBe(false);
+  });
+
+  it("reports a stall at 30 seconds and clears it when data resumes", async () => {
+    const transfer = await open(3);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1, stalled: false });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1, stalled: true });
+    await vi.advanceTimersByTimeAsync(70_000);
+    await transfer.write("b");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 2, stalled: false });
+    await transfer.write("c");
+    transfer.finish();
+    expect(await transfer.result).toEqual({ completed: true });
+  });
+
+  it("stops an idle transfer at two minutes, even before the first byte", async () => {
+    const transfer = await open();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 0, stalled: true });
+    expect(transfer.child.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(transfer.child.signalCode).toBe("SIGTERM");
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops at the idle deadline between progress samples", async () => {
+    const transfer = await open(2);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.child.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.child.killed).toBe(true);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects bytes past the idle deadline even when the timeout callback is delayed", async () => {
+    const transfer = await open(2);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    using _clock = vi.spyOn(performance, "now").mockReturnValue(120_900);
+    await transfer.write("b");
+    transfer.finish();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects a successful EOF past the idle deadline even if every qualified byte arrived", async () => {
+    const transfer = await open(1, null);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.samples.at(-1)).toMatchObject({
+      receivedBytes: 1,
+      totalBytes: 1,
+      stalled: true,
+    });
+    using _clock = vi.spyOn(performance, "now").mockReturnValue(120_900);
+    transfer.finish();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(await transfer.contents()).toBe("a");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects an overrun of the qualified size before EOF or another progress sample", async () => {
+    const transfer = await open(3, 5);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1, totalBytes: 3 });
+    await transfer.write("bcd");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.child.killed).toBe(true);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("integrity") });
+    expect(transfer.samples).toEqual([expect.objectContaining({ receivedBytes: 1 }), undefined]);
+    expect(await transfer.contents()).toBe("a");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels a moving transfer and joins its subprocess", async () => {
+    const transfer = await open(40);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1 });
+    transfer.cancel();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("unavailable") });
+    expect(transfer.child.signalCode).toBe("SIGTERM");
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("gh transport shutdown", () => {
+  const endpoint = `${ROOT}/commits/main`;
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function start(script: string, signal?: AbortSignal) {
+    const child = NodeChildProcess.spawn(process.execPath, ["-e", script], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const events: string[] = [];
+    child.once("exit", () => events.push("exit"));
+    const closed = new Promise<void>((resolve) => {
+      child.once("close", () => {
+        events.push("close");
+        resolve();
+      });
+    });
+    onTestFinished(async () => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed;
+    });
+    const result = createGhJonesActionsTransport(() => child)
+      .api(endpoint, signal)
+      .catch((error: unknown) => {
+        events.push("rejected");
+        return error;
+      });
+    await NodeEvents.EventEmitter.once(child.stdout, "data");
+    return { child, events, result };
+  }
+
+  it("refuses a pre-aborted request before spawning gh", async () => {
+    const spawn = vi.fn(() => {
+      throw new Error("unexpected gh spawn");
+    });
+    await expect(
+      createGhJonesActionsTransport(spawn).api(endpoint, AbortSignal.abort()),
+    ).rejects.toEqual(new JonesActionsError("unavailable"));
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("holds the request until a delayed SIGTERM exit and pipe closure", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const controller = new AbortController();
+    const { child, events, result } = await start(
+      `process.on("SIGTERM", () => setTimeout(() => process.exit(0), 50));
+       setTimeout(() => process.exit(1), 5000);
+       process.stdout.write("ready");`,
+      controller.signal,
+    );
+    controller.abort();
+    expect(await result).toEqual(new JonesActionsError("unavailable"));
+    expect(events).toEqual(["exit", "close", "rejected"]);
+    expect(child.exitCode).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["abort", "deadline"])(
+    "escalates %s to SIGKILL when gh ignores SIGTERM",
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const controller = new AbortController();
+      const { child, events, result } = await start(
+        `process.on("SIGTERM", () => {});
+       setTimeout(() => process.exit(1), 5000);
+       process.stdout.write("ready");`,
+        mode === "abort" ? controller.signal : undefined,
+      );
+      if (mode === "abort") controller.abort();
+      else await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(child.killed).toBe(true);
+      expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
+      expect(events).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toEqual(new JonesActionsError("unavailable"));
+      expect(child.signalCode).toBe("SIGKILL");
+      expect(events).toEqual(["exit", "close", "rejected"]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("bounds the final wait when even SIGKILL produces no exit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const controller = new AbortController();
+    const { child, events, result } = await start(
+      `setTimeout(() => process.exit(1), 5000); process.stdout.write("ready");`,
+      controller.signal,
+    );
+    using kill = vi.spyOn(child, "kill").mockReturnValue(true);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+    expect(events).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual(new JonesActionsError("unavailable"));
+    expect(events).toEqual(["rejected"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("closes inherited pipes on abort even after the direct child exited", async () => {
+    const controller = new AbortController();
+    const descendant = `
+      process.stdout.on("error", () => process.exit(0));
+      setInterval(() => process.stdout.write("."), 10);
+      setTimeout(() => process.exit(1), 5000);`;
+    const { child, events, result } = await start(
+      `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}],
+         { stdio: ["ignore", "inherit", "inherit"] }).unref();
+       process.stdout.write("ready");`,
+      controller.signal,
+    );
+    if (child.exitCode === null) await NodeEvents.EventEmitter.once(child, "exit");
+    expect(events).toEqual(["exit"]);
+    controller.abort();
+    expect(await result).toEqual(new JonesActionsError("unavailable"));
+    expect(events).toEqual(["exit", "close", "rejected"]);
+    expect(child.stdout.readableEnded).toBe(false);
+  });
+});
+
 describe("JonesActionsClient.relation", () => {
   const BASE = "1".repeat(40),
     HEAD = "2".repeat(40),
@@ -2873,6 +3201,23 @@ describe("JonesActionsClient.relation", () => {
     const { client, endpoints } = compare(github({}));
     expect(await client.relation(BASE, HEAD)).toBe("ahead");
     expect(endpoints).toEqual([`${ROOT}/compare/${BASE}...${HEAD}?per_page=1`]);
+  });
+
+  it("forwards cancellation to the compare request and sanitizes abort failures", async () => {
+    const controller = new AbortController();
+    const api = vi.fn<JonesActionsTransport["api"]>(async (_endpoint, signal) => {
+      controller.abort(new Error("private abort detail"));
+      signal?.throwIfAborted();
+      return github({});
+    });
+    const client = new JonesActionsClient({ transport: { ...fixture().transport, api } });
+    await expect(client.relation(BASE, HEAD, controller.signal)).rejects.toEqual(
+      new JonesActionsError("unavailable"),
+    );
+    expect(api).toHaveBeenCalledExactlyOnceWith(
+      `${ROOT}/compare/${BASE}...${HEAD}?per_page=1`,
+      controller.signal,
+    );
   });
 
   it.each([
@@ -3053,4 +3398,16 @@ describe("production desktop workflow selection", () => {
       reason: "unqualified",
     });
   });
+});
+
+it("downloads again after external removal of the same indexed artifact attempt", async () => {
+  const { client } = fixture();
+  const candidate = await available(client);
+  const root = await cache();
+  const first = await client.stage(candidate, root);
+  await NodeFSP.rm(NodePath.dirname(NodePath.dirname(first.payloadPath)), { recursive: true });
+  const next = await client.stage(candidate, root);
+  expect(next.payloadPath).not.toBe(first.payloadPath);
+  expect(next.stagedHandle).toBe(first.stagedHandle);
+  expect(await client.stage(candidate, root)).toEqual(next);
 });

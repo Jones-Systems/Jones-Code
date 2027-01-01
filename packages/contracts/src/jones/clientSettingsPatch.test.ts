@@ -13,6 +13,13 @@ describe("client settings patch decoder", () => {
     );
   });
 
+  it("decodes both values of the hidden settings and background folding preferences", () => {
+    for (const value of [true, false]) {
+      const patch = { hiddenSettingsUnlocked: value, foldBackgroundUpdates: value };
+      expect(decodePatch(patch)).toEqual(patch);
+    }
+  });
+
   it("leaves omitted settings absent instead of filling defaults", () => {
     expect(decodePatch({})).toEqual({});
     expect(decodePatch({ keepRunningInTray: true })).toEqual({ keepRunningInTray: true });

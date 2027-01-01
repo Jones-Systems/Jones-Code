@@ -17,6 +17,7 @@ export interface PiPromptSend {
   readonly providerTurnId: TurnId;
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
+  readonly inlineContextLength?: number;
   readonly steer?: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
 }

@@ -709,6 +709,25 @@ NodeTest.test("checkout paths passed into a production scan helper run fresh", (
   }
 });
 
+NodeTest.test("a production Effect directory entry scan runs fresh with a checkout path", (t) => {
+  const root = repository(t, {
+    "pnpm-lock.yaml": "lockfileVersion: 9\npackages:\n  effect@4.0.0: {}\n",
+    "node_modules/effect/package.json": '{"name":"effect","version":"4.0.0"}',
+    "apps/server/src/feature.test.ts": 'import { list } from "./helper.ts"; list("src");',
+    "apps/server/src/helper.ts": `
+      import * as FileSystem from "effect/FileSystem";
+      export function* list(directory) {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* fs.readDirectoryEntries(directory);
+      }
+    `,
+  });
+  NodeAssert.equal(
+    inspector(root).inspect("src/feature.test.ts").reason,
+    "anchored-path-escape:apps/server/src/feature.test.ts:1",
+  );
+});
+
 NodeTest.test("checkout anchors cannot escape through unknown calls or receivers", (t) => {
   for (const invocation of [
     "helper(import.meta)",

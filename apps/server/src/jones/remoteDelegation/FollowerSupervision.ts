@@ -9,7 +9,7 @@ import { FollowRetrySchedule } from "./retrySchedule.ts";
 export const retry = Effect.fn("RemoteFollowerSupervision.retry")(function* <A, E, R>(
   operation: Effect.Effect<A, E, R>,
   context: {
-    readonly operation: "follow" | "startup" | "questions" | "subscribe" | "scan";
+    readonly operation: "follow" | "startup" | "answers" | "questions" | "subscribe" | "scan";
     readonly taskId?: NodeId;
   },
 ): Effect.fn.Return<A, never, R> {

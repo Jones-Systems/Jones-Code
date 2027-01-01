@@ -358,8 +358,15 @@ it("hides a request from the stack without answering it", async () => {
 it("offers Pop out in the dock and Dock back in the pop-out, and nothing when it cannot", async () => {
   await using inDock = await render(dock());
   await expect.element(inDock.getByRole("button", { name: "Pop out" })).toBeVisible();
-  await using inPopout = await render(dock({ surface: "popout" }));
+  const onTogglePopout = vi.fn();
+  const onHide = vi.fn();
+  await using inPopout = await render(dock({ surface: "popout", onTogglePopout, onHide }));
   await expect.element(inPopout.getByRole("button", { name: "Dock back" })).toBeVisible();
+  await inPopout.getByRole("button", { name: "Close pop-out" }).click();
+  expect(onTogglePopout).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ requestId: "request-a" }),
+  );
+  expect(onHide).not.toHaveBeenCalled();
   await using without = await render(dock({ onTogglePopout: undefined }));
   expect(without.container.querySelector('[data-slot="attention-popout"]')).toBeNull();
 });

@@ -1,4 +1,5 @@
 import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
@@ -214,7 +215,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return policy;
   }, sql.withTransaction);
 
-  const readCurrent = Effect.fn("RoutingPolicyStore.readCurrent")(function* (
+  const inspectEpoch = Effect.fn("RoutingPolicyStore.inspectEpoch")(function* (
     family: ProviderDriverKind,
     now: number,
   ) {
@@ -222,15 +223,29 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     const saved = yield* readPolicy(family);
     if (!saved) return undefined;
     const activeRuleId = activeRoutingRule(saved.policy, now)?.id ?? null;
-    const policy =
-      activeRuleId === saved.activeRuleId
-        ? saved.policy
-        : { ...saved.policy, epoch: saved.policy.epoch + 1 };
-    if (policy !== saved.policy) yield* writePolicy(policy, activeRuleId);
+    return { policy: saved.policy, activeRuleId, changed: activeRuleId !== saved.activeRuleId };
+  });
+
+  const readCurrent = Effect.fn("RoutingPolicyStore.readCurrent")(function* (
+    family: ProviderDriverKind,
+    now: number,
+  ) {
+    const current = yield* inspectEpoch(family, now);
+    if (!current?.changed) return current?.policy;
+    const policy = { ...current.policy, epoch: current.policy.epoch + 1 };
+    yield* writePolicy(policy, current.activeRuleId);
     return policy;
   });
 
-  const readEpoch = Effect.fn("RoutingPolicyStore.readEpoch")(readCurrent, sql.withTransaction);
+  const readEpoch = Effect.fn("RoutingPolicyStore.readEpoch")(function* (
+    family: ProviderDriverKind,
+    now: number,
+  ) {
+    const current = yield* inspectEpoch(family, now).pipe(NodeSqliteClient.readOnly);
+    if (!current?.changed) return current?.policy;
+    // An edit or another reader may have advanced the epoch while we waited for the writer.
+    return yield* sql.withTransaction(readCurrent(family, now));
+  });
 
   const read = Effect.fn("RoutingPolicyStore.read")(function* (
     family: ProviderDriverKind,
@@ -240,12 +255,16 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return policy === undefined ? undefined : { policy, latches: yield* readLatches(family) };
   }, sql.withTransaction);
 
-  const peek = Effect.fn("RoutingPolicyStore.peek")(function* (family: ProviderDriverKind) {
-    if (!(yield* available)) return undefined;
-    const saved = yield* readPolicy(family);
-    if (!saved) return undefined;
-    return { policy: saved.policy, latches: yield* readLatches(family) };
-  }, sql.withTransaction);
+  const peek = Effect.fn("RoutingPolicyStore.peek")(
+    function* (family: ProviderDriverKind) {
+      if (!(yield* available)) return undefined;
+      const saved = yield* readPolicy(family);
+      if (!saved) return undefined;
+      return { policy: saved.policy, latches: yield* readLatches(family) };
+    },
+    sql.withTransaction,
+    NodeSqliteClient.readOnly,
+  );
 
   const evaluate = Effect.fn("RoutingPolicyStore.evaluate")(function* (input: {
     readonly family: ProviderDriverKind;

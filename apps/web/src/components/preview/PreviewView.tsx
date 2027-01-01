@@ -3,7 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import {
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
@@ -106,6 +106,7 @@ import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/Server
 import { cn } from "~/lib/utils";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { usePreviewSession } from "./usePreviewSession";
+import { closePreviewSession } from "./closePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
 import { PreviewFindBar } from "./PreviewFindBar";
@@ -124,6 +125,7 @@ import {
   uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import { observeResize } from "~/lib/observeResize";
+import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { BrowserSessionBar } from "~/jones/browserSession/BrowserSessionBar";
@@ -225,6 +227,8 @@ export function PreviewView({
   const composerRef = useComposerHandleContext();
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
   const open = useAtomCommand(previewEnvironment.open);
+  const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
+  const canClose = useEnvironmentScope(threadRef.environmentId, AuthPreviewOperateScope);
   const environmentLabel = useAtomValue(
     environmentCatalog.catalogValueAtom,
     (catalog) => catalog.entries.get(threadRef.environmentId)?.target.label ?? null,
@@ -291,7 +295,7 @@ export function PreviewView({
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed";
-  const showEmptyState = navStatus._tag === "Idle";
+  const showEmptyState = navStatus._tag === "Idle" && !snapshot?.privateSignIn;
   const controller = desktopOverlay?.controller ?? "none";
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
   const serverLockedAspectRatio = lockedViewportAspectRatio(serverAspectRatio, viewport);
@@ -325,19 +329,22 @@ export function PreviewView({
   );
 
   /** Resolves to the profile of the tab that loaded the URL, or null when nothing opened. */
-  const navigateToResolvedUrl = async (resolvedUrl: string) => {
+  const navigateToResolvedUrl = async (resolvedUrl: string, keepEditableFocus = false) => {
     if (isServerTab) {
+      if (serverInputDisabled) return null;
       if (!(await serverSurfaceRef.current?.navigate(resolvedUrl))) {
         reportNavigationFailure();
         return null;
       }
-      rememberPreviewUrl(threadRef, resolvedUrl);
+      if (isHistoryProfile(activeProfileId)) rememberPreviewUrl(threadRef, resolvedUrl);
       return activeProfileId;
     }
     if (runtimeTabId && previewBridge) {
       await previewBridge.navigate(runtimeTabId, resolvedUrl);
-      rememberPreviewUrl(threadRef, resolvedUrl);
-      focusPreviewPage(runtimeTabId);
+      if (isHistoryProfile(activeProfileId)) rememberPreviewUrl(threadRef, resolvedUrl);
+      // A clicked card unmounts and focus recovery lands in the address field, so there a
+      // focused field does not mean the user is typing.
+      if (!keepEditableFocus || !isEditableFocused()) focusPreviewPage(runtimeTabId);
       return activeProfileId;
     }
     const openPanel = startPanelOpen();
@@ -359,14 +366,14 @@ export function PreviewView({
       : null;
   };
 
-  // Incognito visits stay out of the project's persisted history.
+  // Neither recents nor persisted history should remember a sign-in address.
   const isHistoryProfile = (profileId: string | null) =>
-    profileId !== null && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
+    !snapshot?.privateSignIn && profileId !== null && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
 
   const handleSubmitUrl = async (next: string) => {
     try {
       const resolved = resolveAddressBarInput(next, resolveSearchUrlTemplate(getClientSettings()));
-      if (isHistoryProfile(await navigateToResolvedUrl(resolved))) {
+      if (isHistoryProfile(await navigateToResolvedUrl(resolved, true))) {
         recordVisitForThread(threadRef, resolved);
       }
     } catch (error) {
@@ -970,6 +977,7 @@ export function PreviewView({
           return;
         case "focus-url":
           urlInputRef.current?.focus();
+          urlInputRef.current?.select();
           return;
         case "zoom-in":
           handleZoomIn();
@@ -1012,6 +1020,8 @@ export function PreviewView({
   const desktopSlotShown = Boolean(
     runtimeTabId && snapshot && !isServerTab && !showEmptyState && previewBridge,
   );
+  const pageUnavailable =
+    showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents);
   const pageOverlays = (
     <>
       {runtimeTabId &&
@@ -1065,19 +1075,17 @@ export function PreviewView({
         onRefresh={() => void handleRefresh()}
         onStopLoading={() => void handleStopLoading()}
         onSubmit={(next) => void handleSubmitUrl(next)}
-        onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
+        onOpenInBrowser={tabId && url ? handleOpenInBrowser : undefined}
         onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
-        captureDisabled={!desktopOverlay || isUnreachable}
+        captureDisabled={recordingRuntimeTabId === null && pageUnavailable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
           tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
         }
-        pictureInPictureDisabled={
-          showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
-        }
+        pictureInPictureDisabled={pageUnavailable}
         onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
         pickActive={pickActive}
-        pickDisabled={!tabId || isUnreachable}
+        pickDisabled={!pickActive && pageUnavailable}
         pickDisabledReason={
           isUnreachable
             ? gt`Page didn't load. Pick is unavailable until the page renders`
@@ -1096,7 +1104,12 @@ export function PreviewView({
                   ? gt`Take control before changing the agent's page.`
                   : blocked
               }
-              privateSignIn={privateSignIn}
+              privateSignIn={
+                privateSignIn?.active &&
+                (control?.canOperate === false || control?.controller === "unclaimed")
+                  ? null
+                  : privateSignIn
+              }
               profileLabel={identity ? [identity.profile, host].join(" · ") : null}
               findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
                 context: { previewFocus: true },
@@ -1127,6 +1140,8 @@ export function PreviewView({
           desktopAgent={controller === "agent"}
           tunnelHost={remoteDesktop && moveTarget === "server" ? serverBrowserName : null}
           privateSignIn={snapshot.privateSignIn === true}
+          privateWarning={privateSignIn?.warning}
+          canClose={canClose}
           busy={privateSignIn?.busy}
           profileHost={serverBrowser ? serverBrowserName : host}
           profiles={browserDefaults.profiles.filter((profile) => profile.id !== activeProfileId)}
@@ -1139,6 +1154,15 @@ export function PreviewView({
           }
           onAction={(action) => {
             switch (action) {
+              case "closeTab":
+                if (canClose)
+                  void closePreviewSession({
+                    closePreview,
+                    snapshot,
+                    tabId: snapshot.tabId,
+                    threadRef,
+                  });
+                return;
               case "openOnHost":
                 return openOnOtherHost();
               case "endPrivateSignIn":
@@ -1229,6 +1253,7 @@ export function PreviewView({
             configuredUrls={configuredUrls}
             recentEntries={recentHistoryEntries}
             onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
+            openDisabled={serverInputDisabled}
             onOpenUrl={(next) => void handleOpenServerUrl(next)}
           />
         ) : null}

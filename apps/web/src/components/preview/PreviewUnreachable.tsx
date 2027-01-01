@@ -81,12 +81,18 @@ export function PreviewUnreachable({
           <T>This site can&rsquo;t be reached</T>
         </h1>
         <p className="text-sm leading-relaxed text-muted-foreground">
-          <T>
-            <span className="font-semibold text-foreground">
-              <Var>{host}</Var>
-            </span>
-            : <Var>{friendly}</Var>.
-          </T>
+          {host ? (
+            <T>
+              <span className="font-semibold text-foreground">
+                <Var>{host}</Var>
+              </span>
+              : <Var>{friendly}</Var>.
+            </T>
+          ) : (
+            <T>
+              <Var>{friendly}</Var>.
+            </T>
+          )}
         </p>
 
         {showDetails ? (

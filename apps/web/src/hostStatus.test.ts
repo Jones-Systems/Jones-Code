@@ -264,9 +264,13 @@ describe("host status metrics", () => {
     [100, 100.4, "100%", "healthy"],
     [100, 100.5, "101%", "warning"],
     [100, 101, "101%", "warning"],
-    [100, 157, "157%", "warning"],
-    [100, 200, "200%", "warning"],
-    [100, 200.4, "200%", "warning"],
+    [100, 150, "150%", "warning"],
+    [100, 150.4, "150%", "warning"],
+    [100, 150.5, "151%", "elevated"],
+    [100, 151, "151%", "elevated"],
+    [100, 157, "157%", "elevated"],
+    [100, 200, "200%", "elevated"],
+    [100, 200.4, "200%", "elevated"],
     [100, 200.5, "201%", "critical"],
     [100, 201, "201%", "critical"],
   ] as const)(
@@ -285,7 +289,9 @@ describe("host status metrics", () => {
   it.each([
     [0, "healthy"],
     [49.9, "healthy"],
-    [50, "warning"],
+    [50, "healthy"],
+    [65, "healthy"],
+    [65.1, "warning"],
     [75, "warning"],
     [75.1, "elevated"],
     [90, "elevated"],
@@ -327,10 +333,10 @@ describe("host status metrics", () => {
       health: "unavailable",
     });
   });
-  it.each(["mini", "home"] as const)(
-    "shows combined swap instead of low RAM alarms on %s",
-    (id) => {
-      const mac = { ...available, id, availableMemoryBytes: 0, swapIoBytesPerSecond: 0 };
+  describe.each(["mini", "home"] as const)("%s swap I/O", (id) => {
+    const mac = { ...available, id, availableMemoryBytes: 0, swapIoBytesPerSecond: 0 };
+
+    it("shows combined swap even when available RAM is low", () => {
       expect(hostStatusMetrics(mac)).toMatchObject({
         ram: "0.0 MB/s",
         ramHealth: "healthy",
@@ -338,14 +344,6 @@ describe("host status metrics", () => {
       });
       expect(hostStatusMetrics(mac).tooltipLines).toContain("RAM 0 GB available of 16 GB");
       expect(hostStatusMetrics(mac).tooltipLines).toContain("Swap I/O 0.0 MB/s");
-      expect(hostStatusMetrics({ ...mac, swapIoBytesPerSecond: 10 * 1024 ** 2 })).toMatchObject({
-        ramHealth: "healthy",
-      });
-      expect(hostStatusMetrics({ ...mac, swapIoBytesPerSecond: 10.01 * 1024 ** 2 })).toMatchObject({
-        ram: "10.0 MB/s",
-        ramHealth: "warning",
-        health: "warning",
-      });
       expect(hostStatusMetrics({ ...mac, cpuDemandPercent: 250 })).toMatchObject({
         cpuHealth: "critical",
         ramHealth: "healthy",
@@ -358,8 +356,33 @@ describe("host status metrics", () => {
         health: "healthy",
       });
       expect(hostStatusMetrics(olderMac).detail).toContain("Swap I/O unavailable");
-    },
-  );
+    });
+
+    it.each([
+      [0, "0.0", "healthy"],
+      [100, "100.0", "healthy"],
+      [100.04, "100.0", "healthy"],
+      [100.05, "100.1", "warning"],
+      [100.1, "100.1", "warning"],
+      [200, "200.0", "warning"],
+      [200.04, "200.0", "warning"],
+      [200.05, "200.1", "elevated"],
+      [200.1, "200.1", "elevated"],
+      [300, "300.0", "elevated"],
+      [300.04, "300.0", "elevated"],
+      [300.05, "300.1", "critical"],
+      [300.1, "300.1", "critical"],
+      [350, "350.0", "critical"],
+    ] as const)("colors %s MB/s from the displayed reading", (swapMB, shownSwapMB, health) => {
+      const metrics = hostStatusMetrics({
+        ...mac,
+        swapIoBytesPerSecond: Math.round(swapMB * 1024 ** 2),
+      });
+      const reading = `${shownSwapMB} MB/s`;
+      expect(metrics).toMatchObject({ ram: reading, ramHealth: health, health });
+      expect(metrics.tooltipLines).toContain(`Swap I/O ${reading}`);
+    });
+  });
   it.each(["vps", "test", "mini"] as const)(
     "colors %s yellow below 5%% free storage and red below 3%% free storage",
     (id) => {

@@ -8,18 +8,21 @@ import { useQuestionCaptures } from "./questionCaptures";
 import { MAX_QUESTION_MARKS, setQuestionMarks } from "./questionMarks";
 import { useSuperwhisperStore } from "./superwhisperStore";
 
+/** The button is how Enter finds the question for the visible answer field. */
+export const questionCaptureTargets = new WeakMap<HTMLButtonElement, SuperwhisperQuestionTarget>();
+
 /** The recorder button on one question: start here, move here, or take this question back out. */
 export function pressQuestionCapture(
   target: SuperwhisperQuestionTarget,
   router?: AnyRouter,
-  pressedAt = Date.now(),
+  recordingIdentity?: string,
 ) {
   const key = getSuperwhisperTargetKey(target);
-  const mark = { questionId: target.questionId, pressedAt };
+  const mark = { questionId: target.questionId, pressedAt: Date.now() };
   const capture = useQuestionCaptures.getState().captures[key];
   if (!capture) {
     setQuestionMarks(key, { armId: null, marks: [mark] });
-    void armSuperwhisperTarget(target, router);
+    void armSuperwhisperTarget(target, router, { recordingIdentity });
     return;
   }
   const { phase, marks } = capture;

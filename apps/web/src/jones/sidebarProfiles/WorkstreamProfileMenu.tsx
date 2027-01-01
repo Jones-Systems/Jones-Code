@@ -25,7 +25,10 @@ export function WorkstreamProfileMenu({
         <ProfileRadioItems
           profiles={profiles}
           value={current}
-          onChange={(id) => void putWorkstreamInProfile(workstream, id)}
+          allowUnassigned={false}
+          onChange={(id) => {
+            if (id !== null) void putWorkstreamInProfile(workstream, id);
+          }}
         />
       </MenuSubPopup>
     </MenuSub>

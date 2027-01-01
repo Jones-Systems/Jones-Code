@@ -493,7 +493,13 @@ export function RunningAgentsPill({
       </Popover>
       {hasJarvisControl ? (
         <Menu open={menuOpen} onOpenChange={setMenuOpen}>
-          <MenuPopup anchor={pillRef} side="bottom" align="start" aria-label={gt`Jarvis controls`}>
+          <MenuPopup
+            ref={focusJarvisMenu}
+            anchor={pillRef}
+            side="bottom"
+            align="start"
+            aria-label={gt`Jarvis controls`}
+          >
             {jarvisStatus.availability === "offline" ? (
               <MenuItem
                 disabled={controlPending}
@@ -513,6 +519,11 @@ export function RunningAgentsPill({
       ) : null}
     </>
   );
+}
+
+function focusJarvisMenu(menu: HTMLDivElement | null) {
+  // Let Base UI record the return target, then catch arrow keys before its next-frame focus.
+  if (menu) queueMicrotask(() => menu.focus({ preventScroll: true }));
 }
 
 function ConnectedJarvisMenuItems({

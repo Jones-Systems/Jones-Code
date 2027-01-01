@@ -40,14 +40,6 @@
     {
       "from": "apps/web/src/routes/__root.tsx",
       "to": "apps/web/src/jones/attentionNotifications/AttentionNotificationCoordinator.tsx"
-    },
-    {
-      "from": "apps/web/src/routes/__root.tsx",
-      "to": "apps/web/src/jones/attentionNotifications/AttentionPanelWindow.tsx"
-    },
-    {
-      "from": "apps/web/src/routes/__root.tsx",
-      "to": "apps/web/src/jones/attentionNotifications/attentionPanelBridge.ts"
     }
   ]
 }

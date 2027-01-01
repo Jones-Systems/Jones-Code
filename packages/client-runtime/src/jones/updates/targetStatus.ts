@@ -1,4 +1,5 @@
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { M } from "gt-i18n";
 import type { JonesUpdateObservation } from "./jonesUpdates.ts";
 import {
   jonesCandidatePresentation,
@@ -66,6 +67,7 @@ export function jonesCheckOutcome(state: JonesUpdateState | null) {
 
 export interface JonesTargetStatusOptions {
   readonly canOperate?: boolean;
+  readonly resolve?: M;
   readonly targetSource?: string;
   readonly planId?: string;
   /** Client-observed receipt time; a package check timestamp is not a connection last-seen time. */
@@ -157,7 +159,9 @@ export function jonesTargetStatus(
                 ? observation.freshness === "unsupported"
                   ? "Updates unsupported"
                   : "Waiting for update status"
-                : jonesUpdatePresentation(state).message;
+                : jonesUpdatePresentation(state, options.resolve, {
+                    showDownloadProgress: fresh && capability?.downloadProgress === 1,
+                  }).message;
   return {
     headline,
     ...(operation?.message === undefined && observation.message === undefined

@@ -23,8 +23,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveClaudeLaunchOptions } from "../jones/provider/claudeLaunchOptions.ts";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as LaunchedChild from "../process/launchedChild.ts";
 import * as SpawnWorker from "../process/SpawnWorker.ts";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -62,6 +60,8 @@ import {
 import {
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
+  claudeLaunchArgSettingsScope,
+  claudeSettingSources,
   readClaudeLaunchArgSettings,
   readClaudeSettingsEnv,
   SkillOverrides,
@@ -226,12 +226,6 @@ const CLAUDE_VERSION_CHECK_TIMEOUT_MS = 20_000;
 export const CLAUDE_VERSION_CHECK_TIMED_OUT =
   "Claude Agent CLI is installed but failed to run. Timed out while running command.";
 
-const CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES = [
-  "user",
-  "project",
-  "local",
-] as const satisfies ReadonlyArray<SettingSource>;
-
 /**
  * The SDK's own spawn forks the whole server on Linux and hands libuv the workspace as cwd, so a
  * mount that stops answering freezes the server. The server's spawner launches the CLI from the
@@ -278,6 +272,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly spawnVia: LaunchedChild.Spawn | "launcher-thread" | undefined;
   readonly autoRouting?: boolean;
   readonly settingsFile?: string | undefined;
+  readonly settingSources?: SettingSource[];
 }): ClaudeQueryOptions {
   const { spawnVia } = input;
   return {
@@ -294,7 +289,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     persistSession: false,
     pathToClaudeCodeExecutable: input.executablePath,
     abortController: input.abortController,
-    settingSources: input.autoRouting ? [] : [...CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES],
+    settingSources: input.autoRouting ? [] : (input.settingSources ?? claudeSettingSources()),
     // Keep settings for slash-command discovery, but disable hooks so health checks do not run SessionStart repeatedly.
     settings: input.settingsFile ?? {
       ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
@@ -351,6 +346,10 @@ export type ClaudeCapabilitiesProbe = {
   /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
   readonly settingsBaseUrl?: string;
 };
+
+/** Claude Code names an environment token, from its settings too, as the source of its login. */
+const usesOauthToken = ({ tokenSource }: Pick<ClaudeCapabilitiesProbe, "tokenSource">) =>
+  tokenSource === "CLAUDE_CODE_OAUTH_TOKEN";
 
 function claudeEffectiveBaseUrl(settings: { readonly effective?: unknown } | undefined) {
   const env =
@@ -555,6 +554,7 @@ const CLAUDE_LAUNCH_ARG_AUTH_ENV = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_OAUTH_TOKEN",
 ] as const;
 
 // Claude Code drops the whole --settings layer, disableAllHooks included, over any value these
@@ -583,13 +583,7 @@ const readClaudeLaunchArgProbeSettings = Effect.fn("readClaudeLaunchArgProbeSett
   FileSystem.FileSystem | Path.Path
 > {
   const path = yield* Path.Path;
-  const override = resolveClaudeLaunchOptions(claudeSettings).settingsOverride;
-  if (override === undefined)
-    return { authEnv: {}, enabledPlugins: undefined, skillOverrides: undefined };
-  const { kind, value } = override;
-  const machineWide =
-    kind === "inline" ||
-    (value.length > 0 && path.isAbsolute(expandHomePath(value, yield* HostProcess.HomeDirectory)));
+  const machineWide = (yield* claudeLaunchArgSettingsScope(claudeSettings)) === "instance";
   const settings = yield* readClaudeLaunchArgSettings({
     settings: claudeSettings,
     cwd: cwd ?? null,
@@ -627,6 +621,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
   cwd?: string,
   includeStatus: boolean | "usageOnly" = true,
   autoRoutingAccess?: Effect.Effect<boolean>,
+  launchSettings?: Effect.Success<ReturnType<typeof readClaudeLaunchArgProbeSettings>>,
 ) {
   const autoRouting = autoRoutingAccess !== undefined;
   const includeUsage = includeStatus !== false;
@@ -649,7 +644,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
       authEnv: launchAuthEnv,
       enabledPlugins: launchPlugins,
       skillOverrides: launchSkillOverrides,
-    } = yield* readClaudeLaunchArgProbeSettings(claudeSettings, cwd);
+    } = launchSettings ?? (yield* readClaudeLaunchArgProbeSettings(claudeSettings, cwd));
     // The routing probe loads no plugins or skill overrides.
     const enabledPlugins = autoRouting ? undefined : launchPlugins;
     const skillOverrides = autoRouting ? undefined : launchSkillOverrides;
@@ -723,6 +718,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
             managedMcpConfig,
             spawnVia,
             autoRouting,
+            settingSources: claudeSettingSources(claudeSettings.launchArgs),
             settingsFile,
           }),
         });
@@ -1131,7 +1127,11 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const usageLimits =
     usage?.limits ?? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
   const resetCredits =
-    resolveResetCredits && !usageLimits.unavailable && parsedVersion
+    resolveResetCredits &&
+    capabilities.subscriptionType &&
+    !usesOauthToken(capabilities) &&
+    !usageLimits.unavailable &&
+    parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
   if (usage) captureLimitNames?.(usage.names);
@@ -1210,4 +1210,4 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
   },
 );
 
-export { probeClaudeCapabilities };
+export { probeClaudeCapabilities, readClaudeLaunchArgProbeSettings };

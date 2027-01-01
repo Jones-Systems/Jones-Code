@@ -115,7 +115,7 @@ describe("linked message origin", () => {
   it.each([
     "",
     "!invalid!",
-    "a".repeat(4097),
+    "a".repeat(6145),
     `${header}=`,
     `${header},${header}`,
     rawHeader({ ...origin, schemaVersion: "future" }),
@@ -123,7 +123,7 @@ describe("linked message origin", () => {
     rawHeader({ ...origin, environmentId: "x".repeat(257) }),
     rawHeader({ ...origin, environmentId: "source\ninjected" }),
     rawHeader({ ...origin, environmentId: "   " }),
-    rawHeader({ ...origin, thread: { threadId: "x".repeat(257) } }),
+    rawHeader({ ...origin, thread: { threadId: "x".repeat(4097) } }),
     ...["\u0000", "\u007f", "\u0085", "\u202e", "\u2028", "\u2029", "\ud800"].map((control) =>
       rawHeader({ ...origin, thread: { threadId: `thread${control}id` } }),
     ),
@@ -134,13 +134,24 @@ describe("linked message origin", () => {
     expect(withLinkedMessageOrigin(scope, value)).toBeUndefined();
   });
 
+  it("preserves a long delegated thread ID through authenticated origin binding", () => {
+    const threadId = "thread:delegated-task:".padEnd(4096, "a");
+    const encoded = encodeLinkedMessageOrigin({
+      ...origin,
+      thread: { threadId, title: "題".repeat(512) },
+    });
+    expect(withLinkedMessageOrigin(scope, encoded)?.client?.remoteOrigin?.thread?.threadId).toBe(
+      threadId,
+    );
+  });
+
   it("keeps the whole-envelope bound for individually valid Unicode fields", () => {
-    const oversized = encodeLinkedMessageOrigin({
+    const oversized = rawHeader({
       ...origin,
       environmentId: "源".repeat(256),
-      thread: { threadId: "線".repeat(256), title: "題".repeat(512) },
+      thread: { threadId: "線".repeat(1024), title: "題".repeat(512) },
     });
-    expect(oversized.length).toBeGreaterThan(4096);
+    expect(oversized.length).toBeGreaterThan(6144);
     expect(withLinkedMessageOrigin(scope, oversized)).toBeUndefined();
   });
 

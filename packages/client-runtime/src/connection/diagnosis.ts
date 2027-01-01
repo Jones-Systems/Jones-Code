@@ -47,6 +47,7 @@ export interface ConnectionDiagnosisInput {
     "status" | "endpointFailure" | "endpointStatus" | "offlineReason"
   > | null;
   readonly clientVersion?: string | undefined;
+  /** From the last connection; the host may have been updated since. */
   readonly serverVersion?: string | null | undefined;
 }
 
@@ -163,6 +164,9 @@ function headline(
     case "device":
       return resolve(msg("This device could not prepare the connection"));
     case "relay":
+      if (failure?.reason === "timeout") {
+        return resolve(msg`${{ host: T3_CONNECT_NAME }} did not answer in time`);
+      }
       return failure?.reason === "authentication"
         ? resolve(msg("T3 Connect did not accept this device's sign-in"))
         : resolve(msg("This device can't reach T3 Connect"));
@@ -320,6 +324,13 @@ function steps(
         resolve(msg`If it keeps failing, remove ${{ host }} from this device and add it again.`),
       ];
     case "relay":
+      if (failure?.reason === "timeout") {
+        return [
+          resolve(msg("Wait a few minutes. T3 Code retries on its own.")),
+          resolve(msg("A VPN, firewall, or ad blocker on this device can block T3 Connect.")),
+          resolve(msg("Try another network, or add a direct route such as a Tailscale address.")),
+        ];
+      }
       return failure?.reason === "authentication"
         ? [resolve(msg("Sign out of T3 Connect and sign in again."))]
         : [
@@ -496,11 +507,14 @@ export function presentConnectionDiagnosis(
       ? null
       : DateTime.formatIso(DateTime.makeUnsafe(input.state.retryAt)),
   );
-  add("Route", relayPath ? "T3 Connect" : "Direct");
-  add("App version", input.clientVersion);
-  add("Host version", input.serverVersion);
-  add("Error", failure?.detail);
-  add("Trace ID", failure?.traceId);
+  add(
+    resolve(msg({ context: "diagnostics field label" })`Route`),
+    relayPath ? "T3 Connect" : resolve(msg({ context: "connection route" })`Direct`),
+  );
+  add(resolve(msg("App version")), input.clientVersion);
+  add(resolve(msg("Last known host version")), input.serverVersion);
+  add(resolve(msg({ context: "diagnostics field label" })`Error`), failure?.detail);
+  add(resolve(msg("Trace ID")), failure?.traceId);
   facts.push(...connectionSessionFacts(input.state));
 
   return {

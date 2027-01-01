@@ -1,9 +1,17 @@
+import { it as effectIt } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { QualifiedQuotaMap } from "@t3tools/contracts/providerQueue";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect, it } from "vite-plus/test";
 
+import { layerReaderDatabase, traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 import { isNativeCodexAutoRoute } from "../../provider/CodexProvider.ts";
 import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
 import type { ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
@@ -934,6 +942,74 @@ describe("family routing policies", () => {
     exclude: [],
     rules: [{ id: "burn", label: "Burn-down", enabled: true, phases, onComplete: "hold", ...rule }],
   });
+
+  effectIt.effect(
+    "routes standalone policy reads to SQLite readers while a writer edits the rule",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+        const { queries, trace } = traceSqlRouting();
+        expect(yield* store.readEpoch(family, monday).pipe(trace)).toBeUndefined();
+        const edit = policy([phase("first", [steven])]);
+        const saved = yield* store.save(edit, 0, monday);
+        expect(yield* store.readEpoch(family, monday).pipe(trace)).toEqual(saved);
+        expect(yield* store.peek(family).pipe(trace)).toEqual({ policy: saved, latches: [] });
+        expect(new Set(queries.map((row) => row.connection))).toEqual(new Set(["reader"]));
+
+        const start = yield* Deferred.make<void>();
+        const reader = yield* Deferred.await(start).pipe(
+          Effect.andThen(store.readEpoch(family, monday)),
+          Effect.forkChild,
+        );
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const next = yield* store.save({ ...edit, rules: [] }, saved.revision, monday);
+            expect(yield* store.readEpoch(family, monday)).toEqual(next);
+            expect((yield* store.peek(family))?.policy).toEqual(next);
+            yield* Deferred.succeed(start, undefined);
+            expect(yield* Fiber.join(reader)).toEqual(saved);
+          }),
+        );
+        expect((yield* store.readEpoch(family, monday))?.revision).toBe(2);
+      }).pipe(Effect.provide(layerReaderDatabase)),
+  );
+
+  effectIt.effect("rechecks a timed rule on the writer and persists each epoch change once", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+      const edit = policy([phase("first", [steven])], {
+        startsAt: DateTime.formatIso(DateTime.makeUnsafe(monday)),
+        expiresAt: DateTime.formatIso(DateTime.makeUnsafe(tuesday)),
+      });
+      const saved = yield* store.save(edit, 0, monday - 1);
+      const stable = traceSqlRouting();
+      expect(yield* store.readEpoch(family, monday - 1).pipe(stable.trace)).toEqual(saved);
+      expect(stable.queries.map((row) => row.connection)).toEqual(["reader"]);
+
+      const transition = traceSqlRouting();
+      const activated = yield* Effect.all(
+        [store.readEpoch(family, monday), store.readEpoch(family, monday)],
+        { concurrency: 2 },
+      ).pipe(transition.trace);
+      expect(activated.map((value) => value?.epoch)).toEqual([2, 2]);
+      const writes = transition.queries.filter(({ query }) =>
+        query.includes("INSERT INTO jones_account_routing_policies"),
+      );
+      expect(writes.map((row) => row.connection)).toEqual(["writer"]);
+      expect(
+        transition.queries.some(
+          ({ query, connection }) =>
+            connection === "writer" && query.includes("FROM jones_account_routing_policies"),
+        ),
+      ).toBe(true);
+      expect((yield* store.peek(family))?.policy).toEqual({ ...saved, epoch: 2 });
+      expect((yield* store.readEpoch(family, tuesday))?.epoch).toBe(3);
+      expect((yield* store.peek(family))?.policy).toEqual({ ...saved, epoch: 3 });
+      expect((yield* store.readEpoch(family, tuesday + 1))?.epoch).toBe(3);
+    }).pipe(Effect.provide(layerReaderDatabase)),
+  );
 
   const account = (
     instance: string,

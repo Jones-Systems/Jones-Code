@@ -1,9 +1,10 @@
-export const SIDEBAR_DRAG_DISTANCE = 6;
 import { type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { type SensorProps, type UniqueIdentifier } from "@dnd-kit/core";
 import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
 import { isPressMove } from "../lib/pressPointer";
+
+export const SIDEBAR_DRAG_DISTANCE = 6;
 
 type Options = {
   distance: number;
@@ -11,6 +12,11 @@ type Options = {
   touchNone?: boolean;
   cancelOnViewportExit?: (active: UniqueIdentifier) => boolean;
   onAttach?: (sensor: SidebarPointerSensor) => void;
+  /**
+   * Start only on a second move in a row past `distance`. In macOS fullscreen on a second display,
+   * Electron follows a press near the top edge with one move far from the pointer (electron#55100).
+   */
+  ignoreLoneMove?: boolean;
   onFinish: (started: boolean) => void;
   /** Return true to claim the move and hide this position from sorting. */
   onMove?: (point: { x: number; y: number }) => boolean;
@@ -36,6 +42,7 @@ export class SidebarPointerSensor {
   readonly cancelOnViewportExit: boolean;
   private phase: "pending" | "dragging" | "finished" = "pending";
   private movesPastSlop = 0;
+  private movesPastDistance = 0;
   private readonly pointer: PointerEvent;
   private readonly document: Document;
   private readonly window: Window;
@@ -70,7 +77,9 @@ export class SidebarPointerSensor {
     this.document.removeEventListener("click", this.suppressClick, { capture: true });
     this.document.removeEventListener("pointerdown", this.clearClickSuppression, { capture: true });
   };
-  private suppressClick = (event: Event) => {
+  private suppressClick = (event: MouseEvent) => {
+    // Keyboard and assistive clicks have no click count; only the gesture's own click is dropped.
+    if (event.detail === 0) return;
     event.stopPropagation();
     this.clearClickSuppression();
   };
@@ -99,10 +108,12 @@ export class SidebarPointerSensor {
         y: event.clientY - this.pointer.clientY,
       };
       const distance = Math.hypot(offset.x, offset.y);
+      this.movesPastDistance =
+        distance > this.props.options.distance ? this.movesPastDistance + 1 : 0;
       const starts =
         this.pointer.pointerType === "touch" && !this.props.options.touchNone
           ? distance > TOUCH_SLOP && ++this.movesPastSlop > TOUCH_MOVES_BEFORE_DRAG
-          : distance > this.props.options.distance;
+          : this.movesPastDistance > (this.props.options.ignoreLoneMove ? 1 : 0);
       if (!starts) {
         this.props.onPending(
           this.props.active,

@@ -598,7 +598,8 @@ it.each([
     `apps/attempts/stage-Ab12cd/${handle}`,
   ])
     await NodeFSP.mkdir(NodePath.join(root, folder), { mode: 0o700 });
-  await NodeFSP.writeFile(NodePath.join(copy, "partial"), "preserve these bytes");
+  // Keep the synthetic copy private even under a group-writable umask.
+  await NodeFSP.writeFile(NodePath.join(copy, "partial"), "preserve these bytes", { mode: 0o600 });
   const worker = NodePath.join(attempt, "worker.json");
   if (condition !== "unknown-worker")
     await NodeFSP.writeFile(
@@ -639,7 +640,7 @@ it.each([
   }
   if (condition === "ready-framework") {
     const versions = NodePath.join(copy, framework);
-    await NodeFSP.mkdir(NodePath.join(versions, "A"), { recursive: true });
+    await NodeFSP.mkdir(NodePath.join(versions, "A"), { recursive: true, mode: 0o700 });
     await NodeFSP.symlink("A", NodePath.join(versions, "Current"));
   }
   const shim = `
@@ -674,7 +675,8 @@ except scope['Stop'] as problem:
   const before = await files(home);
   const ready = condition === "ready" || condition === "ready-framework";
   if (ready) {
-    expect(python(shim, condition, rescueTool, ...args).status).toBe(0);
+    const preview = python(shim, condition, rescueTool, ...args);
+    expect(preview.status, preview.stderr).toBe(0);
     expect(await files(home)).toEqual(before);
   }
   const result = python(shim, condition, rescueTool, ...args, "--apply");

@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, NodeId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
@@ -37,6 +37,7 @@ function fixture(
     readonly receiptMismatch?: boolean;
     readonly changedBeforeReadback?: boolean;
     readonly queuePromotion?: boolean;
+    readonly parent?: { readonly id: string; readonly task: string };
   } = {},
 ) {
   const original = {
@@ -69,7 +70,7 @@ function fixture(
           status: "accepted",
           commandType: change.queuePromotion ? "queue.start" : "message.dispatch",
           threadId,
-          resultSequence: change.receiptMismatch ? 3 : 2,
+          resultSequence: change.receiptMismatch || change.parent ? 3 : 2,
         }),
     },
     sink: {
@@ -77,7 +78,27 @@ function fixture(
         Stream.fromIterable(
           change.queuePromotion
             ? [event(2, "run.updated", { ...run, status: "starting" })]
-            : [event(1, "run.created", run), event(2, "run-attempt.created", attempt)],
+            : [
+                event(1, "run.created", run),
+                event(2, "run-attempt.created", attempt),
+                ...(change.parent
+                  ? [
+                      {
+                        sequence: 3,
+                        commandId,
+                        event: {
+                          type: "subagent.updated",
+                          threadId: change.parent.id,
+                          payload: {
+                            id: change.parent.task,
+                            origin: "app_owned",
+                            childThreadId: threadId,
+                          },
+                        },
+                      },
+                    ]
+                  : []),
+              ],
         ),
     },
     refusals: {
@@ -115,6 +136,27 @@ it.effect(
         ]),
       );
     }),
+);
+
+it.effect("only the admitted resume can own its delegated parent's receipt", () =>
+  Effect.gen(function* () {
+    const parent = { id: "parent", task: "task" };
+    const owner = { commandId, parentId: parent.id };
+    const child = { ...run, delegatedTaskId: NodeId.make(parent.task) };
+    const prove = makeUnsentStartProof(fixture({ parent }));
+    assert.isTrue(yield* prove(child, [attempt], owner));
+    assert.isFalse(yield* prove(child, [attempt]));
+    assert.isFalse(yield* prove(child, [attempt], { ...owner, parentId: "other" }));
+    assert.isFalse(
+      yield* prove(child, [attempt], { ...owner, commandId: CommandId.make("other") }),
+    );
+    assert.isFalse(
+      yield* prove({ ...child, delegatedTaskId: NodeId.make("other") }, [attempt], owner),
+    );
+    assert.isFalse(
+      yield* makeUnsentStartProof(fixture({ parent, claimed: true }))(child, [attempt], owner),
+    );
+  }),
 );
 
 it.effect("certifies a queued promotion only with its accepted zero-claim start", () =>

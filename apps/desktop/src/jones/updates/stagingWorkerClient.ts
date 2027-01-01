@@ -1,6 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns forked preparation processes outside Effect fibers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import {
+  readJonesUpdateDownloadProgress,
+  type JonesUpdateDownloadProgress,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import { JonesActionsError } from "@t3tools/shared/jones/jonesActions";
 import type { JonesStagingJob, JonesStagingJobResults } from "./stagingJobs.ts";
 import {
@@ -8,6 +12,7 @@ import {
   JonesStagingStopped,
   JonesStagingExitUnproved,
   type JonesStagingWorkerMessage,
+  type JonesStagingWorkerFailure,
 } from "./stagingWorkerProtocol.ts";
 
 const JOB_TIMEOUT_MS = 45 * 60_000;
@@ -66,17 +71,25 @@ export function forkJonesStagingChild(
     },
   };
 }
-function rebuildFailure(error: {
-  readonly name: string;
-  readonly message: string;
-  readonly code?: string;
-  readonly reason?: JonesActionsError["reason"];
-}): Error {
-  if (error.reason !== undefined) return new JonesActionsError(error.reason);
+function rebuildFailure(error: JonesStagingWorkerFailure): Error {
+  if (error.cause?.artifactReady === true && typeof error.cause.category === "string") {
+    const cause = Object.assign(new Error(error.cause.category.slice(0, 128)), {
+      code: error.cause.code,
+    });
+    return Object.assign(new Error("App preparation failed.", { cause }), {
+      name: "JonesAppPreparationError",
+    });
+  }
+  if (error.reason !== undefined) {
+    const failure = new JonesActionsError(error.reason);
+    if (error.cause?.code !== undefined) Object.assign(failure, { code: error.cause.code });
+    return failure;
+  }
   if (error.name === "JonesStagingStopped") return new JonesStagingStopped();
   const failure = new Error(error.message.slice(0, 512));
   failure.name = error.name.slice(0, 64);
-  if (error.code !== undefined) Object.assign(failure, { code: error.code });
+  const code = error.cause?.code ?? error.code;
+  if (code !== undefined) Object.assign(failure, { code });
   return failure;
 }
 export type JonesPreparationCancel =
@@ -85,16 +98,19 @@ export type JonesPreparationCancel =
   | "not-running"
   | "not-stoppable-phase"
   | "exit-unproved";
+interface JonesStagingWorkerHooks {
+  readonly onDownloadProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
+  readonly onStarted?: (worker: {
+    readonly pid: number;
+    readonly processGroup: number;
+  }) => Promise<void>;
+}
+
 export interface JonesStagingWorker {
   readonly run: <K extends JonesStagingJob["kind"]>(
     job: Extract<JonesStagingJob, { readonly kind: K }>,
     onVerifying?: () => void | Promise<void>,
-    options?: {
-      readonly onStarted?: (worker: {
-        readonly pid: number;
-        readonly processGroup: number;
-      }) => Promise<void>;
-    },
+    options?: JonesStagingWorkerHooks,
   ) => Promise<JonesStagingJobResults[K]>;
   readonly cancel: (token: string) => Promise<JonesPreparationCancel>;
   readonly reaped: (token: string) => boolean;
@@ -174,12 +190,7 @@ export function createJonesStagingWorker(
   const execute = (
     job: JonesStagingJob,
     onVerifying?: () => void | Promise<void>,
-    hooks?: {
-      readonly onStarted?: (worker: {
-        readonly pid: number;
-        readonly processGroup: number;
-      }) => Promise<void>;
-    },
+    hooks?: JonesStagingWorkerHooks,
   ) => {
     let current: Running | undefined;
     const outcome = new Promise<unknown>((resolve, reject) => {
@@ -253,7 +264,13 @@ export function createJonesStagingWorker(
         if (running === target) running = undefined;
         if (target.hasResult) resolve(target.value);
         else if (target.admitted && child.pid !== undefined)
-          reject(new JonesStagingExitUnproved({ pid: child.pid, processGroup: child.pid }, true));
+          reject(
+            new JonesStagingExitUnproved(
+              { pid: child.pid, processGroup: child.pid },
+              true,
+              target.failure,
+            ),
+          );
         else
           reject(
             target.stopRequested
@@ -334,6 +351,20 @@ export function createJonesStagingWorker(
                   }
                 }
               });
+          }
+        } else if (
+          message.type === "download-progress" &&
+          target.kind === "prepare" &&
+          !target.stopRequested &&
+          !target.admitted
+        ) {
+          const progress = readJonesUpdateDownloadProgress(message.progress);
+          if (message.progress === null || progress !== undefined) {
+            try {
+              hooks?.onDownloadProgress?.(progress);
+            } catch {
+              // A progress observer cannot affect stage admission.
+            }
           }
         } else if (message.type === "result") {
           target.hasResult = true;

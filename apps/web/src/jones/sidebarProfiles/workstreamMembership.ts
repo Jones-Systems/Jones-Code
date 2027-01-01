@@ -59,7 +59,16 @@ export function keepWorkInProfile<C extends PersonalWorkstreamsController>(contr
       return joinProfile(await controller.createAndAssign(thread, name), profileId);
     },
     assign: async (thread: PersonalThreadRef, workstreamId: string | null) => {
-      const profileId = workstreamId === null ? profileOf(thread) : null;
+      // The server can carry a saved membership over to a loose thread. The
+      // display fallback has no stored membership for it to carry over.
+      const profileId =
+        workstreamId === null
+          ? threadProfileId(
+              appAtomRegistry.get(sidebarProfilesController.state),
+              appAtomRegistry.get(controller.state),
+              thread,
+            )
+          : null;
       if (profileId === null) return controller.assign(thread, workstreamId);
       const release = sidebarProfilesController.holdThreads([thread], profileId);
       try {
@@ -84,21 +93,24 @@ function joinProfile(
 }
 
 /** Says where a new Workstream went when the selected profile does not show it. */
-function announceHiddenWorkstream(name: string, profileId: string | null): void {
+function announceHiddenWorkstream(
+  { id, name }: { id: string; name: string },
+  savedProfileId: string | null,
+): void {
   const active = readActiveSidebarProfile();
+  const { profiles, profileIdByWorkstreamId } = readSidebarProfiles();
+  const profileId = profileIdByWorkstreamId.get(id) ?? savedProfileId;
   if (active === null || active.id === profileId) return;
-  const profile = readSidebarProfiles().profiles.find((entry) => entry.id === profileId)?.name;
+  const profile = profiles.find((entry) => entry.id === profileId)?.name;
+  if (profile === undefined) return;
   const toast = toastManager.add(
     stackedThreadToast({
       type: "success",
-      title:
-        profile === undefined
-          ? m(msg`${{ name }} was created without a profile`)
-          : m(msg`${{ name }} was created in ${{ profile }}`),
+      title: m(msg`${{ name }} was created in ${{ profile }}`),
       actionProps: {
-        children: profile === undefined ? m(msg("Show All")) : m(msg`Show ${{ profile }}`),
+        children: m(msg`Show ${{ profile }}`),
         onClick: () => {
-          selectSidebarProfile(profile === undefined ? null : profileId);
+          selectSidebarProfile(profileId);
           toastManager.close(toast);
         },
       },
@@ -122,7 +134,7 @@ export function createWorkstreamsIn<C extends PersonalWorkstreamsController>(
         result,
         profileId,
         result.ok && options?.announceHidden
-          ? () => announceHiddenWorkstream(result.value.name, profileId)
+          ? () => announceHiddenWorkstream(result.value, profileId)
           : undefined,
       );
     },

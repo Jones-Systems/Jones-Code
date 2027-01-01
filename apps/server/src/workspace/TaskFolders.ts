@@ -237,14 +237,14 @@ export class TaskFolders extends Context.Service<
     /** The task folder that is, or contains, `target`. */
     readonly find: (target: string) => Effect.Effect<TaskFolder | null, TaskFolderError>;
     /**
-     * Removes repository worktrees, then the project folder, then the links and the folder.
-     * `inspect` may keep a checkout with a reason. Forced removal requires a separate
-     * preservation owner. `forget` drops the record, shrinking it to what was kept.
+     * Remove nested checkouts first. Keep the full record for resume unless forgetting.
+     * Teardown inspection leaves files for the layout command. Force needs a preservation owner.
      */
     readonly remove: (input: {
       readonly root: string;
       readonly force: boolean;
       readonly forget: boolean;
+      readonly resumeBranch?: string | null | undefined;
       /** Anything but permitted leaves the project's teardown command out. */
       readonly projectCommands: ProjectCommandsNow;
       readonly deleteBranch?: string | undefined;
@@ -963,7 +963,7 @@ const make = Effect.gen(function* () {
       const selected = new Map<string, ProjectTrackedFolder>();
       for (const requested of input.repositories) {
         const requestedPath = path.resolve(requested.path);
-        const folder = classified.find((candidate) => candidate.path === requestedPath);
+        const folder = classified.find((candidate) => samePath(candidate.path, requestedPath));
         // A submodule comes with its repository's worktree; clients cannot tell one apart.
         if (folder?.submodule === true) continue;
         if (folder === undefined || !folder.git || folder.path === projectRoot) {
@@ -1342,13 +1342,29 @@ const make = Effect.gen(function* () {
         yield* assertDestination(taskFolder.root, checkout.worktreePath, "remove");
       yield* assertDestination(taskFolder.root, taskFolder.projectPath, "remove");
 
+      // A layout can only recreate these checkouts on the thread's branch.
+      const usesLayout =
+        input.resumeBranch !== undefined &&
+        (yield* worktreeLayout(taskFolder.projectRoot))?.create !== undefined;
+      const resumeBranch = usesLayout ? undefined : input.resumeBranch;
       const verdict = Effect.fnUntraced(function* (
         checkout: TaskFolderCheckout,
         phase: "teardown" | "remove",
       ) {
         const keep =
           input.inspect === undefined ? null : (yield* input.inspect(checkout, phase)).keep;
-        return keep ?? (yield* checkoutRemovalReason(checkout));
+        if (keep !== null) return keep;
+        if (!usesLayout || !input.resumeBranch) return yield* checkoutRemovalReason(checkout);
+        const holder = yield* gitDriver
+          .readBranchWorktree(checkout.repositoryPath, input.resumeBranch)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (holder === null) return "could not check the thread's branch";
+        if (
+          holder !== "" &&
+          (yield* comparable(holder)) !== (yield* comparable(checkout.worktreePath))
+        )
+          return "thread's branch is checked out in another worktree";
+        return yield* checkoutRemovalReason(checkout);
       });
       const plan = yield* teardown.prepare({
         folder: taskFolder,
@@ -1442,7 +1458,10 @@ const make = Effect.gen(function* () {
           }
           yield* verifyCleanupOwner;
           if (original !== undefined) yield* teardown.assertCheckout(original, false);
-          yield* removeCheckout(checkout);
+          const removal = removeCheckout(checkout);
+          yield* resumeBranch === undefined
+            ? removal
+            : git.removeKeepingHead({ path: target, branch: resumeBranch }, removal);
           if ((yield* lstatIfPresent(target)) !== null) {
             kept.push({ path: target, reason: "files remain after Git removed the worktree" });
             return false;
@@ -2050,6 +2069,22 @@ const make = Effect.gen(function* () {
           return yield* refuse("The thread's task folder binding changed.");
         const protectedPath = yield* registeredPathReason(taskFolder.root);
         if (protectedPath !== null) return yield* refuse(protectedPath);
+        const project = yield* readProject("add-repository", taskFolder.projectId);
+        if (!samePath(project.workspaceRoot, taskFolder.projectRoot))
+          return yield* refuse("The project checkout changed since the task folder was created.");
+        const requestedPath = path.resolve(input.repositoryPath);
+        const folder = (yield* trackedFolders(project)).find((candidate) =>
+          samePath(path.resolve(candidate.path), requestedPath),
+        );
+        if (folder === undefined)
+          return yield* refuse(`"${input.repositoryPath}" is not a tracked folder of the project.`);
+        const repositoryPath = path.resolve(folder.path);
+        if (!(yield* isRepository(repositoryPath)))
+          return yield* refuse(`"${input.repositoryPath}" is not a Git repository.`);
+        if (yield* isSubmodule(repositoryPath))
+          return yield* refuse(`${folder.name} is a submodule, so it comes with its repository.`);
+        if (taskFolder.repositories.some((entry) => samePath(entry.repositoryPath, repositoryPath)))
+          return yield* refuse(`${folder.name} already has a worktree in this thread.`);
         // The thread's record lags a rename of its branch, so a checkout says which one it is.
         const checkedOut = taskFolder.projectIsWorktree
           ? taskFolder.projectPath
@@ -2064,21 +2099,6 @@ const make = Effect.gen(function* () {
                 );
         if (branch === null) return yield* refuse("The worktree no longer has a branch.");
         yield* assertReady({ taskFolder, branch });
-        const project = yield* readProject("add-repository", taskFolder.projectId);
-        if (!samePath(project.workspaceRoot, taskFolder.projectRoot))
-          return yield* refuse("The project checkout changed since the task folder was created.");
-        const repositoryPath = path.resolve(input.repositoryPath);
-        const folder = (yield* trackedFolders(project)).find(
-          (candidate) => path.resolve(candidate.path) === repositoryPath,
-        );
-        if (folder === undefined)
-          return yield* refuse(`"${input.repositoryPath}" is not a tracked folder of the project.`);
-        if (!(yield* isRepository(repositoryPath)))
-          return yield* refuse(`"${input.repositoryPath}" is not a Git repository.`);
-        if (yield* isSubmodule(repositoryPath))
-          return yield* refuse(`${folder.name} is a submodule, so it comes with its repository.`);
-        if (taskFolder.repositories.some((entry) => entry.repositoryPath === repositoryPath))
-          return yield* refuse(`${folder.name} already has a worktree in this thread.`);
         if (!isWithinRoot(path, repositoryPath, taskFolder.anchor))
           return yield* refuse(
             `${folder.name} lies outside the folders this thread's worktree was laid out for. Start a new worktree thread to include it.`,

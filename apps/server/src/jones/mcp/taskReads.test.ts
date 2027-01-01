@@ -109,6 +109,8 @@ const serviceLayer = (
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           recoveredQuestionPending: () => Effect.succeed(false),
+          delegatedWaitState: (_, { subagents }) =>
+            Effect.succeed({ limitedRunIds: new Set<RunId>(), subagents }),
           readRemoteTaskObservation: () => Effect.undefined,
           ...management,
         }),
@@ -396,6 +398,7 @@ describe("MCP task read selection", () => {
                 messageRoles: ["user"],
                 omitSettledLeafNodes: true,
                 omitSettledSubagents: true,
+                providerThreadsWithPendingBackgroundTasksOnly: true,
               });
               controlReads += 1;
             } else {
@@ -505,7 +508,12 @@ describe("MCP task read selection", () => {
           "runtimeRequests",
           "nodes",
         ],
-        options: { messageRoles: ["user"], omitSettledLeafNodes: true, omitSettledSubagents: true },
+        options: {
+          messageRoles: ["user"],
+          omitSettledLeafNodes: true,
+          omitSettledSubagents: true,
+          providerThreadsWithPendingBackgroundTasksOnly: true,
+        },
       };
       const resultRead: ReadCall = {
         threadId: childId,
@@ -614,6 +622,7 @@ describe("MCP task read selection", () => {
               messageRoles: ["user"],
               omitSettledLeafNodes: true,
               omitSettledSubagents: true,
+              providerThreadsWithPendingBackgroundTasksOnly: true,
             },
           },
           // A running follow-up has no result to derive yet, so its transcript stays unread.
@@ -671,9 +680,22 @@ describe("MCP task read selection", () => {
         });
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          const error = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
-          assert.equal(error.code, "orchestration_error");
-          const result = yield* service.taskStatus(scope, taskId);
+          const responses: Array<Effect.Effect<void>> = [];
+          const sent: McpThreadInvocationScope = {
+            ...scope,
+            afterResponseSent: (work) =>
+              Effect.sync(() => {
+                responses.push(work);
+              }),
+          };
+          const first = yield* service.taskStatus(sent, taskId);
+          assert.equal(first.summary, "Remote result");
+          assert.lengthOf(commands, 0);
+          yield* responses[0]!;
+          assert.lengthOf(commands, 1);
+          const result = yield* service.taskStatus(sent, taskId);
+          assert.lengthOf(commands, 1);
+          yield* responses[1]!;
           assert.equal(result.summary, "Remote result");
           assert.equal(result.status, "completed");
         }).pipe(Effect.provide(layer));

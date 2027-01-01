@@ -104,10 +104,6 @@
       "to": "packages/contracts/src/jones/deviceMedia.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/deviceMedia.ts"
-    },
-    {
       "from": "packages/contracts/src/ipc.ts",
       "to": "packages/contracts/src/jones/deviceMedia.ts"
     }

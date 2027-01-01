@@ -73,7 +73,14 @@ export const make = Effect.gen(function* () {
     );
     const magicDnsName =
       tailscaleStatus?.running === false ? null : (tailscaleStatus?.magicDnsName ?? null);
-    const hostAddresses = [...(yield* yield* HostProcess.Addresses)];
+    // Resolving the Mac's own .local name can hold the process at exit. The
+    // SSH probe already has the addresses it needs on the local interfaces.
+    const hostAddresses =
+      (yield* HostProcess.Platform) === "darwin"
+        ? Object.values((yield* HostProcess.NetworkInterfaces)()).flatMap(
+            (entries) => entries?.map(({ address }) => address) ?? [],
+          )
+        : [...(yield* yield* HostProcess.Addresses)];
     // Status lists only IPv4; take the tailnet IPv6 address from the interfaces.
     const tailnetAddresses = new Set([
       ...(tailscaleStatus?.tailnetIpv4Addresses ?? []),

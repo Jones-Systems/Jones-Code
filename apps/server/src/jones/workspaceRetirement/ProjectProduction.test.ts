@@ -1,21 +1,26 @@
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
-import { acquireFixture } from "./Conformance.testkit.ts";
+import { afterEach, vi } from "vite-plus/test";
+import * as CompletionObservation from "./CompletionObservation.ts";
+import { ownedFixture } from "./Conformance.testkit.ts";
 import * as ProjectProduction from "./ProjectProduction.ts";
 import { outputObligations } from "./ProducerFinalizer.ts";
-import { binding } from "./OutputAttestation.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 it.effect.each(["succeeded", "failed", "cancelled"] as const)(
-  "generic project script finalizes %s once without requiring optional provenance",
+  "generic project script requests a %s record once even when capture is unavailable",
   (status) =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
+      // CompletionObservation.test.ts exercises publication and reaping with a real worker.
+      const capture = vi.spyOn(CompletionObservation, "recordCompletion").mockReturnValue({
+        status: "unavailable",
+        reason: "metadata_deadline",
+      });
       yield* Effect.acquireUseRelease(
-        Effect.promise(acquireFixture),
+        Effect.promise(ownedFixture),
         ({ worktree }) =>
           Effect.gen(function* () {
             const finish = yield* ProjectProduction.begin({
@@ -25,20 +30,23 @@ it.effect.each(["succeeded", "failed", "cancelled"] as const)(
             });
             yield* finish(status);
             yield* finish("cancelled");
+            expect(capture).toHaveBeenCalledExactlyOnceWith({
+              schema: "workspace-output-observation/v1",
+              producer: "jones-project-setup",
+              owner: "fixture",
+              worktree,
+              status,
+              proofStatus: "deferred",
+              roots: [],
+              lineage: { threadId: "fixture" },
+              omittedEnrichment: ["output_roots_not_declared"],
+            });
             const obligations = yield* Effect.promise(() => outputObligations(worktree));
             expect(obligations).toHaveLength(0);
-            const bound = yield* Effect.promise(() => binding(worktree));
-            const directory = path.join(bound.git_dir, "workspace-completions");
-            const names = yield* fs.readDirectory(directory);
-            expect(names).toHaveLength(1);
-            const record = JSON.parse(yield* fs.readFileString(path.join(directory, names[0]!)));
-            expect(record.status).toBe(status);
-            expect(record.proofStatus).toBe("deferred");
-            expect(record.lineage.threadId).toBe("fixture");
           }),
-        ({ base }) => fs.remove(base, { recursive: true, force: true }),
+        ({ release }) => Effect.promise(release),
       );
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }),
 );
 it.effect("optional production recording never prevents a project script from running", () =>
   Effect.gen(function* () {

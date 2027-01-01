@@ -1348,6 +1348,7 @@ export function createInstallPlanCoordinator(options: {
                     : "refused",
             at: now(),
             ...(result.held ? { code: result.heldCode ?? "exit-unproved" } : {}),
+            ...(result.failureMessage === undefined ? {} : { message: result.failureMessage }),
           },
           result.held,
           result.createdStagedHandle,

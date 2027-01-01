@@ -28,6 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
+import { create } from "zustand";
 
 import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
@@ -59,7 +60,11 @@ import {
   usePrimaryEnvironmentId,
   useConnectedEnvironmentIds,
 } from "../state/environments";
-import { ensureEnvironmentScope, readEnvironmentScope } from "../state/session";
+import {
+  ensureEnvironmentScope,
+  readEnvironmentScope,
+  useEnvironmentScope,
+} from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -71,7 +76,7 @@ import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 import { SidebarProvider, useSidebar } from "./ui/sidebar";
-import { readLocalApi } from "../localApi";
+import { createLocalApi, readLocalApi } from "../localApi";
 import { createWorkspaceFocusController } from "../lib/workspaceFocus";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 
@@ -340,27 +345,30 @@ it("keeps unrelated projects filtered out when a thread outside the filter opens
     openedThread,
     threadShell(unrelated.id, 2),
   ]);
-  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  // Like the router, a route change notifies the sidebar. It does not wait for its parent to render.
+  const route = create<{ target: ReturnType<typeof useThreadRouteTarget> }>(() => ({
+    target: null,
+  }));
+  vi.mocked(useThreadRouteTarget).mockImplementation(() => route((state) => state.target));
   stack.defer(() => vi.mocked(useProjects).mockRestore());
   stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
   stack.defer(() => vi.mocked(useThreadRouteTarget).mockRestore());
   const routeReveal = { observedKey: null, pendingKey: null };
-  const sidebar = () => (
+  await using screen = await render(
     <SidebarProvider>
       <Sidebar routeReveal={routeReveal} />
-    </SidebarProvider>
+    </SidebarProvider>,
   );
-
-  await using screen = await render(sidebar());
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Thread 2")).not.toBeInTheDocument();
 
-  vi.mocked(useThreadRouteTarget).mockReturnValue({
-    kind: "server",
-    threadRef: scopeThreadRef(openedThread.environmentId, openedThread.id),
+  route.setState({
+    target: {
+      kind: "server",
+      threadRef: scopeThreadRef(openedThread.environmentId, openedThread.id),
+    },
   });
-  await screen.rerender(sidebar());
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).not.toEqual([]);
   await expect.element(screen.getByText("Thread 2")).not.toBeInTheDocument();
@@ -2080,6 +2088,8 @@ describe("sidebar thread group collapse", () => {
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {
     using stack = new DisposableStack();
+    vi.mocked(readLocalApi).mockReturnValue(createLocalApi());
+    stack.defer(() => vi.mocked(readLocalApi).mockRestore());
     for (const key of ["t3code:sidebar:collapsed-groups", "t3code:sidebar:snoozed-expanded"]) {
       const previous = window.localStorage.getItem(key);
       stack.defer(() =>
@@ -2153,6 +2163,20 @@ describe("sidebar thread group collapse", () => {
     await userEvent.click(heading("snoozed"));
     await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "true");
     expect(heading("active").getAttribute("aria-expanded")).toBe("true");
+
+    // A bulk delete must spare selected rows the heading hides.
+    const selection = useThreadSelectionStore.getState();
+    stack.defer(() => selection.clearSelection());
+    const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    for (const id of ["active-1", "snoozed-1"]) {
+      await userEvent.click(screen.getByText(id, { exact: true }), { modifiers: [modifier] });
+    }
+    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(2);
+    await userEvent.click(heading("snoozed"));
+    await expect.element(heading("snoozed")).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(screen.getByText("active-1", { exact: true }), { button: "right" });
+    await expect.element(page.getByText("Delete (1)", { exact: true })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
   });
 });
 
@@ -2263,5 +2287,90 @@ describe("sidebar thread project name", () => {
     await expect
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
+  });
+});
+
+describe("sidebar rename", () => {
+  it("keeps the row while it is renamed, and ends the rename when the row leaves", async () => {
+    using stack = new DisposableStack();
+    const workingExpandedKey = "t3code:sidebar:working-expanded";
+    const workingExpanded = localStorage.getItem(workingExpandedKey);
+    localStorage.setItem(workingExpandedKey, "false");
+    stack.defer(() =>
+      workingExpanded === null
+        ? localStorage.removeItem(workingExpandedKey)
+        : localStorage.setItem(workingExpandedKey, workingExpanded),
+    );
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const proj = project("t3code");
+    const idle = threadShell(proj.id, 0);
+    const other = threadShell(proj.id, 1);
+    const running: EnvironmentThreadShell = {
+      ...idle,
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-active"),
+        providerInstanceId: idle.providerInstanceId,
+        providerName: null,
+        lastError: null,
+        updatedAt: "2026-01-01T00:05:00.000Z",
+      },
+    };
+    for (const scope of [vi.mocked(readEnvironmentScope), vi.mocked(useEnvironmentScope)]) {
+      scope.mockReturnValue(true);
+      stack.defer(() => scope.mockRestore());
+    }
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useSidebarServers).mockReturnValue(
+      new Map([
+        [proj.environmentId, { environment: { capabilities: { repositoryIdentity: false } } }],
+      ]),
+    );
+    stack.defer(() => vi.mocked(useSidebarServers).mockRestore());
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    const show = (...threads: EnvironmentThreadShell[]) => {
+      vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+      return (
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      );
+    };
+    await using screen = await render(show(idle, other));
+    const row = (thread: EnvironmentThreadShell) =>
+      screen.container.querySelector<HTMLElement>(`[data-sidebar-row="local:${thread.id}"]`);
+    const title = screen.getByRole("textbox", { name: "Thread title" });
+    const rename = async (thread: EnvironmentThreadShell) => {
+      await vi.waitFor(() => expect(row(thread)).not.toBeNull());
+      await act(() => row(thread)!.focus());
+      await userEvent.keyboard("{F2}");
+      await expect.element(title).toHaveFocus();
+    };
+
+    await rename(idle);
+    await userEvent.keyboard("New");
+    await screen.rerender(show(running, other));
+    await userEvent.keyboard("er");
+    await expect.element(title).toHaveValue("Newer");
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(row(idle)).toBeNull());
+
+    await rename(other);
+    await screen.rerender(show(running, { ...other, archivedAt: "2026-01-02T00:00:00.000Z" }));
+    await vi.waitFor(() => expect(row(other)).toBeNull());
+    await screen.rerender(show(running, other));
+    await vi.waitFor(() => expect(row(other)).not.toBeNull());
+    expect(title.query()).toBeNull();
   });
 });

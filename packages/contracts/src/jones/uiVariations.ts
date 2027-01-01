@@ -50,6 +50,9 @@ export const UiVariationMetadataSchema = Schema.Struct({
   updatedAt: Schema.optionalKey(Schema.String),
   branch: Schema.optionalKey(Schema.String),
   commit: Schema.optionalKey(Schema.String),
+  anchorCommit: Schema.optionalKey(Schema.String),
+  sourceCommit: Schema.optionalKey(Schema.String),
+  bundleSha256: Schema.optionalKey(Schema.String),
   source: Schema.optionalKey(Schema.String),
 });
 export type UiVariationMetadata = typeof UiVariationMetadataSchema.Type;
@@ -70,6 +73,7 @@ export type UiVariationEntry = typeof UiVariationEntrySchema.Type;
 export const UiVariationsSnapshotSchema = Schema.Struct({
   variationsDir: Schema.String,
   activeVariationId: Schema.NullOr(UiVariationIdSchema),
+  activeVariationUpdatedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   activeCustomFrontend: Schema.NullOr(Schema.String),
   variations: Schema.Array(UiVariationEntrySchema),
 });

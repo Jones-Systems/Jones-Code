@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
-import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { getAppModelOptionsForInstance } from "../../modelSelection";
 import { resolveProviderInstanceShortcut } from "./ProviderInstanceShortcuts";
 import { resolveComposerShortcutRailsVisibility } from "./composerShortcutRails";
 import { providerShortcutLabelColor } from "./providerShortcutLabelColor";
-import { resolveModelEffortShortcutRows, withShortcutEffort } from "./composerModelEffortShortcuts";
 
 const instanceId = ProviderInstanceId.make("codex_personal");
 const entry = deriveProviderInstanceEntries([
@@ -261,8 +260,8 @@ const roomy = {
   formWidth: 900,
   hostWidth: 1000,
   conversationHeight: 700,
-  groupWidths: [116, 200],
-  groupHeights: [80, 80],
+  accountWidth: 116,
+  accountHeight: 80,
 };
 
 describe("composer shortcut rails availability", () => {
@@ -274,7 +273,7 @@ describe("composer shortcut rails availability", () => {
   );
 
   it.each([332, 331, 200, 116])(
-    "keeps groups available for wrapping at host width %i",
+    "keeps account shortcuts available at host width %i",
     (hostWidth) => {
       expect(resolveComposerShortcutRailsVisibility({ ...roomy, hostWidth })).toBe(true);
     },
@@ -292,8 +291,8 @@ describe("composer shortcut rails availability", () => {
     { hostWidth: 0 },
     { conversationHeight: 0 },
     { eligible: false },
-    { groupWidths: [] },
-    { groupHeights: [0] },
+    { accountWidth: 0 },
+    { accountHeight: 0 },
   ])("retains unavailable or unmounted controls outside the tab order: %j", (change) => {
     expect(resolveComposerShortcutRailsVisibility({ ...roomy, ...change })).toBe(false);
   });
@@ -359,120 +358,5 @@ describe("provider shortcut capacity colors", () => {
         "white",
       );
     }
-  });
-});
-
-const shortcutInstanceId = ProviderInstanceId.make("shortcut-account");
-function model(
-  slug: string,
-  values = ["medium", "high", "xhigh"],
-  isLegacy = false,
-): ServerProviderModel {
-  return {
-    slug,
-    name: slug,
-    isCustom: false,
-    isLegacy,
-    capabilities: {
-      optionDescriptors: [
-        {
-          id: slug.includes("claude") ? "effort" : "reasoningEffort",
-          label: "Effort",
-          type: "select",
-          options: values.map((id) => ({ id, label: id })),
-        },
-      ],
-    },
-  };
-}
-function rows(driver: string, models: ServerProviderModel[]) {
-  return resolveModelEffortShortcutRows({
-    driverKind: ProviderDriverKind.make(driver),
-    instanceId: shortcutInstanceId,
-    models,
-  });
-}
-describe("model effort shortcuts", () => {
-  it("resolves exact Codex families without rewriting provider-owned aliases", () => {
-    const result = rows("codex", [
-      model("gpt-6"),
-      model("gpt-6.1-sol"),
-      model("gpt-6-astra"),
-      model("openai.gpt-6.2-sol"),
-      model("gpt-6.2-astra"),
-      model("gpt-6.3-astra"),
-    ]);
-    expect(result?.map((row) => row.model)).toEqual(["openai.gpt-6.2-sol", "gpt-6.3-astra"]);
-    expect(result?.flatMap((row) => row.cells).every((cell) => cell.disabledReason === null)).toBe(
-      true,
-    );
-  });
-  it("selects current Claude families with full support before latest version, ignoring legacy and context variants", () => {
-    const result = rows("claudeAgent", [
-      model("claude-opus-5"),
-      model("claude-opus-5-5"),
-      model("claude-opus-6", ["high"]),
-      model("claude-opus-7", undefined, true),
-      model("claude-opus-8-1m"),
-      model("claude-sonnet-5-5"),
-    ]);
-    expect(result?.map((row) => row.model)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
-  });
-  it("disables absent families and unsupported efforts rather than replacing them", () => {
-    const result = rows("codex", [model("gpt-6.2-sol", ["medium", "high"]), model("gpt-6-astra")]);
-    expect(result?.[0]?.cells.map((cell) => !!cell.disabledReason)).toEqual([false, false, true]);
-    expect(result?.[1]?.model).toBeUndefined();
-    expect(
-      result?.[1]?.cells.every((cell) => cell.disabledReason?.includes("isn't available")),
-    ).toBe(true);
-    expect(rows("cursor", [])).toBeNull();
-  });
-  it("fails closed on absent target metadata and missing account identity", () => {
-    const target = { ...model("gpt-6.2-sol"), capabilities: null };
-    expect(rows("codex", [target])?.[0]?.cells.every((cell) => cell.disabledReason)).toBe(true);
-    expect(
-      resolveModelEffortShortcutRows({
-        driverKind: ProviderDriverKind.make("codex"),
-        models: [model("gpt-6.2-sol")],
-      })?.[0]?.cells.every((cell) => cell.disabledReason),
-    ).toBe(true);
-  });
-  it("builds one explicit target selection without accepting a fallback or unsupported effort", () => {
-    const selection = {
-      instanceId: shortcutInstanceId,
-      model: "gpt-6-astra",
-      options: [
-        { id: "reasoningEffort", value: "medium" },
-        { id: "fastMode", value: true },
-      ],
-    };
-    const models = [model("gpt-6-astra")];
-    expect(
-      withShortcutEffort(selection, "gpt-6-astra", models, {
-        id: "reasoningEffort",
-        value: "xhigh",
-      }),
-    ).toEqual({
-      ...selection,
-      options: [
-        { id: "fastMode", value: true },
-        { id: "reasoningEffort", value: "xhigh" },
-      ],
-    });
-    expect(
-      withShortcutEffort(selection, "gpt-6.1-sol", models, {
-        id: "reasoningEffort",
-        value: "high",
-      }),
-    ).toBeNull();
-    expect(
-      withShortcutEffort(selection, selection.model, models, {
-        id: "reasoningEffort",
-        value: "max",
-      }),
-    ).toBeNull();
-    expect(
-      withShortcutEffort(selection, selection.model, [], { id: "reasoningEffort", value: "high" }),
-    ).toBeNull();
   });
 });

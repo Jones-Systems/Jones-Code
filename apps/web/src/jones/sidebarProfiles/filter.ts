@@ -9,7 +9,6 @@ import {
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DraftId, DraftSessionState } from "../../composerDraftStore";
 
 type Assignments = Pick<PersonalWorkstreamsState, "assignmentsByThreadKey">;
@@ -72,28 +71,26 @@ export function listedThreadProfileId(
  * How many of a profile's threads this client does not hold. The server counts older settled
  * threads by project only, so this bounds that count for one profile.
  */
-export function unheldProfileThreadCount(input: {
+export function unheldProfileThreadCounts(input: {
   readonly profiles: SidebarProfilesState;
   readonly workstreams: Assignments;
-  readonly profileId: string;
   readonly heldThreads: readonly EnvironmentThreadShell[];
   readonly excludedEnvironmentIds: ReadonlySet<string>;
-}): number {
-  const { profiles, workstreams, profileId } = input;
-  const members = new Set<string>();
+}) {
+  const { profiles, workstreams } = input;
+  const unheld = new Map<string, number>();
+  const held = new Set(input.heldThreads.map(personalThreadKey));
+  const countMissing = (key: string, id: string | undefined) => {
+    if (id === undefined || held.has(key)) return;
+    const [environmentId] = JSON.parse(key) as [string, string];
+    if (!input.excludedEnvironmentIds.has(environmentId)) unheld.set(id, (unheld.get(id) ?? 0) + 1);
+  };
+
   for (const [key, id] of profiles.profileIdByThreadKey)
-    if (id === profileId && workstreams.assignmentsByThreadKey.get(key)?.workstreamId == null)
-      members.add(key);
+    if (workstreams.assignmentsByThreadKey.get(key)?.workstreamId == null) countMissing(key, id);
   for (const [key, { workstreamId }] of workstreams.assignmentsByThreadKey)
-    if (workstreamId && profiles.profileIdByWorkstreamId.get(workstreamId) === profileId)
-      members.add(key);
-  for (const thread of input.heldThreads) members.delete(personalThreadKey(thread));
-  let count = 0;
-  for (const key of members) {
-    const [environmentId] = JSON.parse(key) as [EnvironmentId, string];
-    if (!input.excludedEnvironmentIds.has(environmentId)) count++;
-  }
-  return count;
+    if (workstreamId) countMissing(key, profiles.profileIdByWorkstreamId.get(workstreamId));
+  return unheld;
 }
 
 export interface ProfileMark {

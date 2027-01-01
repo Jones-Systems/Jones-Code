@@ -8,6 +8,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
@@ -18,11 +19,20 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
-import { BearerConnectionProfile, type ConnectionCatalogEntry } from "../../connection/catalog.ts";
+import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  BearerConnectionRegistration,
+  type ConnectionCatalogEntry,
+} from "../../connection/catalog.ts";
 import * as Connectivity from "../../connection/connectivity.ts";
 import * as ConnectionDriver from "../../connection/driver.ts";
 import {
+  AVAILABLE_CONNECTION_STATE,
   BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -30,7 +40,9 @@ import {
   SshConnectionTarget,
   type ConnectionAttemptError,
   type PreparedConnection,
+  type SupervisorConnectionState,
 } from "../../connection/model.ts";
+import * as EnvironmentRegistry from "../../connection/registry.ts";
 import * as ConnectionResolver from "../../connection/resolver.ts";
 import { connectionRoutes, entryWithRoutes } from "../../connection/routes.ts";
 import * as EnvironmentSupervisor from "../../connection/supervisor.ts";
@@ -38,6 +50,12 @@ import * as ConnectionWakeups from "../../connection/wakeups.ts";
 import { CloudSession, type CloudSessionIdentity } from "../../platform/capabilities.ts";
 import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import * as RpcSession from "../../rpc/session.ts";
+import { createEnvironmentCatalogAtoms } from "../../state/connections.ts";
+import {
+  createEnvironmentQueryAtomFamily,
+  environmentConnectionAtom,
+} from "../../state/runtime.ts";
+import { makeFakePlatform } from "../../../testkit/FakePlatform.ts";
 
 const environmentId = EnvironmentId.make("connect-recovery-test");
 const preferred = new RelayConnectionTarget({ environmentId, label: "Recovery test" });
@@ -90,6 +108,11 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
   const released: Array<PreparedConnection> = [];
   const closures: Array<Deferred.Deferred<never, ConnectionTransientError>> = [];
   const driver = yield* ConnectionDriver.make.pipe(
+    Effect.provideService(Connectivity.Connectivity, {
+      status: Effect.succeed("online" as const),
+      changes: Stream.never,
+    }),
+    Effect.provideService(ConnectionWakeups.ConnectionWakeups, { changes: Stream.never }),
     Effect.provideService(RemoteEnvironmentAuthorization, unusedAuthorization),
     Effect.provideService(ConnectionResolver.ConnectionResolver, {
       prepare: (catalog) =>
@@ -137,6 +160,7 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
                     } as ServerConfig)
                   : Effect.die("No learning in this test."),
                 subscribeServerConfig: () => Stream.die("No config stream in this test."),
+                socketOpened: Effect.void,
                 ready: Effect.void,
                 probe: options?.probe ?? Effect.void,
                 inboundFrames: Effect.succeed(0),
@@ -830,5 +854,222 @@ describe("EnvironmentSupervisor wake recovery", () => {
         expect(h.sockets).toHaveLength(4);
         expect(yield* h.state).toMatchObject({ phase: "connected", attempt: 1 });
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+});
+
+describe("live supervisor acquisition and shared connection state", () => {
+  const LIVE_ENVIRONMENT_ID = EnvironmentId.make("environment-live-fast-path");
+  const LIVE_CONNECTION_ID = "bearer:live-fast-path";
+  const EMPTY_CONFIG = {
+    environment: { capabilities: {} },
+  } as unknown as ServerConfig;
+
+  it.effect(
+    "does not block registry.run behind a pending followServerLabel persistence write",
+    () =>
+      Effect.gen(function* () {
+        const platform = yield* makeFakePlatform();
+        const driver = Layer.succeed(
+          ConnectionDriver.ConnectionDriver,
+          ConnectionDriver.ConnectionDriver.of({
+            connect: (catalogEntry) =>
+              Effect.succeed({
+                prepared: {
+                  environmentId: catalogEntry.target.environmentId,
+                  label: catalogEntry.target.label,
+                  httpBaseUrl: "https://live.example.test",
+                  socketUrl: "wss://live.example.test/ws",
+                  httpAuthorization: null,
+                  target: catalogEntry.target,
+                },
+                session: {
+                  client: {} as WsRpcProtocolClient,
+                  initialConfig: Effect.succeed(EMPTY_CONFIG),
+                  subscribeServerConfig: () => Stream.never,
+                  socketOpened: Effect.void,
+                  ready: Effect.void,
+                  probe: Effect.void,
+                  inboundFrames: Effect.succeed(0),
+                  awaitingReply: Effect.succeed(false),
+                  closed: Effect.never,
+                },
+                refusedRouteIds: [],
+              }),
+            preflight: () => Effect.succeed("silent"),
+            checkHost: () => Effect.succeed("unchecked"),
+          }),
+        );
+
+        const registry = yield* EnvironmentRegistry.make.pipe(
+          Effect.provide(Layer.mergeAll(platform.makeLayer(), driver)),
+        );
+
+        const target = new BearerConnectionTarget({
+          environmentId: LIVE_ENVIRONMENT_ID,
+          label: "Initial label",
+          connectionId: LIVE_CONNECTION_ID,
+        });
+        yield* registry.register(
+          new BearerConnectionRegistration({
+            target,
+            profile: new BearerConnectionProfile({
+              connectionId: LIVE_CONNECTION_ID,
+              environmentId: LIVE_ENVIRONMENT_ID,
+              label: "Initial label",
+              httpBaseUrl: "https://live.example.test",
+              wsBaseUrl: "wss://live.example.test",
+            }),
+            credential: new BearerConnectionCredential({ token: "token" }),
+          }),
+        );
+
+        const liveSupervisor = yield* registry.run(
+          LIVE_ENVIRONMENT_ID,
+          EnvironmentSupervisor.EnvironmentSupervisor,
+        );
+
+        const setRoutesStarted = yield* Deferred.make<void>();
+        const releaseSetRoutes = yield* Deferred.make<void>();
+        platform.storage.beforeSetRoutes = () =>
+          Deferred.succeed(setRoutesStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseSetRoutes)),
+          );
+
+        const labelUpdateFiber = yield* registry
+          .followServerLabel(LIVE_ENVIRONMENT_ID, "Server reported label")
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(setRoutesStarted);
+
+        // Must acquire the live supervisor without waiting behind `followServerLabel`'s storage I/O.
+        const acquiredDuringLabelSave = yield* registry.run(
+          LIVE_ENVIRONMENT_ID,
+          EnvironmentSupervisor.EnvironmentSupervisor,
+        );
+        expect(acquiredDuringLabelSave).toBe(liveSupervisor);
+
+        yield* Deferred.succeed(releaseSetRoutes, undefined);
+        const updated = yield* Fiber.join(labelUpdateFiber);
+        expect(Option.isSome(updated)).toBe(true);
+        expect(Option.getOrThrow(updated).target.label).toBe("Server reported label");
+
+        const acquiredAfterLabelSave = yield* registry.run(
+          LIVE_ENVIRONMENT_ID,
+          EnvironmentSupervisor.EnvironmentSupervisor,
+        );
+        expect(acquiredAfterLabelSave).toBe(liveSupervisor);
+      }),
+  );
+
+  it.effect(
+    "keeps environmentConnectionAtom warm when catalog stateAtom is mounted and preserves stateAtom identity on session-only changes",
+    () =>
+      Effect.gen(function* () {
+        const connectedState: SupervisorConnectionState = {
+          ...AVAILABLE_CONNECTION_STATE,
+          desired: true,
+          network: "online",
+          phase: "connected",
+          attempt: 1,
+          generation: 1,
+        };
+        const firstSession = {
+          initialConfig: Effect.succeed(EMPTY_CONFIG),
+        } as unknown as RpcSession.RpcSession;
+        const secondSession = {
+          initialConfig: Effect.succeed(EMPTY_CONFIG),
+        } as unknown as RpcSession.RpcSession;
+
+        const stateRef = yield* SubscriptionRef.make(connectedState);
+        const sessionRef = yield* SubscriptionRef.make(Option.some(firstSession));
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: new BearerConnectionTarget({
+            environmentId: LIVE_ENVIRONMENT_ID,
+            label: "Warm environment",
+            connectionId: LIVE_CONNECTION_ID,
+          }),
+          state: stateRef,
+          session: sessionRef,
+          prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+
+        let followStreamCalls = 0;
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          _environmentId,
+          effect,
+        ) => Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          _environmentId,
+          stream,
+        ) =>
+          Stream.suspend(() => {
+            followStreamCalls += 1;
+            return Stream.provideService(
+              stream,
+              EnvironmentSupervisor.EnvironmentSupervisor,
+              supervisor,
+            );
+          });
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          followStream,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        const runtime = Atom.runtime(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry),
+        );
+        const catalog = createEnvironmentCatalogAtoms(runtime);
+        const atoms = AtomRegistry.make();
+        const stateAtom = catalog.stateAtom(LIVE_ENVIRONMENT_ID);
+        const unmountState = atoms.mount(stateAtom);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            unmountState();
+            atoms.dispose();
+          }),
+        );
+        yield* Effect.yieldNow;
+
+        const initialStateResult = atoms.get(stateAtom);
+        expect(AsyncResult.isSuccess(initialStateResult)).toBe(true);
+        if (AsyncResult.isSuccess(initialStateResult)) {
+          expect(initialStateResult.value).toBe(connectedState);
+        }
+
+        const connectionResult = atoms.get(environmentConnectionAtom(runtime, LIVE_ENVIRONMENT_ID));
+        expect(AsyncResult.isSuccess(connectionResult)).toBe(true);
+        if (AsyncResult.isSuccess(connectionResult)) {
+          expect(connectionResult.value?.[0]).toBe(connectedState);
+          expect(Option.getOrUndefined(connectionResult.value?.[1] ?? Option.none())).toBe(
+            firstSession,
+          );
+        }
+
+        let queryExecutions = 0;
+        const queryFamily = createEnvironmentQueryAtomFamily(runtime, {
+          label: "test.warm-connection-query",
+          staleTimeMs: 60_000,
+          execute: () =>
+            Effect.sync(() => {
+              queryExecutions += 1;
+              return "ready";
+            }),
+        });
+        const queryAtom = queryFamily({ environmentId: LIVE_ENVIRONMENT_ID, input: undefined });
+        const unmountQuery = atoms.mount(queryAtom);
+        yield* Effect.addFinalizer(() => Effect.sync(unmountQuery));
+        const queryValue = yield* AtomRegistry.getResult(atoms, queryAtom, {
+          suspendOnWaiting: true,
+        });
+        expect(queryValue).toBe("ready");
+        expect(queryExecutions).toBe(1);
+        expect(followStreamCalls).toBe(1);
+
+        yield* SubscriptionRef.set(sessionRef, Option.some(secondSession));
+        yield* Effect.yieldNow;
+        expect(atoms.get(stateAtom)).toBe(initialStateResult);
+      }),
   );
 });

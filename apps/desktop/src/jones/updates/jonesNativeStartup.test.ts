@@ -7,8 +7,11 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { expect, it } from "vite-plus/test";
+import * as NativeWriterFence from "@t3tools/shared/jones/nativeWriterFence";
+import * as Option from "effect/Option";
+import { expect, it, vi } from "vite-plus/test";
 import desktopPackage from "../../../package.json" with { type: "json" };
+import { resolveDesktopBaseDir, resolveDesktopStateDir } from "../../app/DesktopStatePaths.ts";
 import {
   currentJonesDesktopOwner,
   holdJonesDesktopNativeWriterFence,
@@ -21,6 +24,47 @@ import { JonesNativeStartupRefusal } from "@t3tools/shared/jones/nativeWriterFen
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 
 const nativePlatform = HostProcess.Platform.defaultValue();
+
+const fixtureHome = NodePath.resolve("fixture-home");
+it.each([
+  [undefined, NodePath.join(fixtureHome, ".t3")],
+  ["", NodePath.join(fixtureHome, ".t3")],
+  ["   ", NodePath.join(fixtureHome, ".t3")],
+  ["~", fixtureHome],
+  [" ~/Jones ", NodePath.join(fixtureHome, "Jones")],
+  ["~\\Jones", NodePath.join(fixtureHome, "Jones")],
+  ["relative", "relative"],
+  [NodePath.resolve("absolute"), NodePath.resolve("absolute")],
+] as const)("checks ownership of the desktop state for T3CODE_HOME=%s", (value, expected) => {
+  using fence = vi
+    .spyOn(NativeWriterFence, "holdJonesNativeWriterFence")
+    .mockReturnValue(undefined);
+  const t3Home = Option.fromUndefinedOr(value);
+  const joinPath = NodePath.join;
+  const baseDir = resolveDesktopBaseDir({ homeDirectory: fixtureHome, joinPath, t3Home });
+  expect(baseDir).toBe(expected);
+  for (const isDevelopment of [false, true]) {
+    holdJonesDesktopNativeWriterFence({
+      platform: "darwin",
+      env: {
+        T3CODE_HOME: value,
+        VITE_DEV_SERVER_URL: isDevelopment ? "http://localhost" : undefined,
+      },
+      homeDirectory: fixtureHome,
+      appDataDirectory: fixtureHome,
+      version: "fixture",
+      metadata: {},
+    });
+    const stateDir = resolveDesktopStateDir({ baseDir, isDevelopment, joinPath, t3Home });
+    expect(stateDir).toBe(joinPath(expected, isDevelopment && !value?.trim() ? "dev" : "userdata"));
+    expect(fence).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        home: baseDir,
+        databasePath: joinPath(stateDir, "statev2.sqlite"),
+      }),
+    );
+  }
+});
 
 it("starts without touching the profile on platforms without a native writer fence", () => {
   const input = {

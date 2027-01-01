@@ -65,14 +65,11 @@ function derive(): QuestionCapturesState {
   return { supported: supported && questionTargets, captures };
 }
 
-/**
- * Every question card reads its recording from here. The main window derives it from the
- * recorder; the pop-out window, which has no recorder access, receives it from the main window.
- */
+/** Inline, docked and portal cards share the main renderer's recorder. */
 export const useQuestionCaptures = create<QuestionCapturesState>(derive);
 
 /** Most recorder updates change no question, so cards re-render only for a real difference. */
-export function applyQuestionCaptures(next: QuestionCapturesState) {
+function applyQuestionCaptures(next: QuestionCapturesState) {
   if (JSON.stringify(next) !== JSON.stringify(useQuestionCaptures.getState())) {
     useQuestionCaptures.setState(next);
   }
