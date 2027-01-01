@@ -30,6 +30,11 @@ import type * as RuntimeAttachment from "../jones/runtime/CurrentThreadRuntimeAt
 import { makeSessionResidencyObserver } from "../jones/runtime/ProviderSessionResidency.ts";
 import type * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import { selectTransferBindings } from "../jones/providerRetirement/transferBindings.ts";
+import * as TransferPreflight from "../jones/providerRetirement/transferPreflight.ts";
+import {
+  CurrentTransferSource,
+  transferSourceReplaced,
+} from "../jones/providerRetirement/transferSource.ts";
 import {
   launchPredecessors,
   makeProviderRecoveryPublication,
@@ -434,6 +439,11 @@ export interface ProviderSessionManagerV2Shape {
     readonly threadId: ThreadId;
     readonly providerSessionId: ProviderSessionId;
     readonly runtimeGeneration: string | undefined;
+  }) => Effect.Effect<boolean>;
+  /** Jones: false while a live session holds this thread and could never prove it let go. */
+  readonly canProveThreadTransfer?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerSessionId: ProviderSessionId;
   }) => Effect.Effect<boolean>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
@@ -925,6 +935,7 @@ export const layerWithOptions = (
       >();
       // Jones: what each runtime of this process ever bound, for proving a lost writer absent.
       const writerPresence = makeWriterPresence();
+      const transferRefusals = TransferPreflight.makeTransferRefusals();
       const originalThreadLoads = new WeakMap<
         ProviderAdapterSessionRuntime,
         Map<ThreadId, OriginalThreadLoad>
@@ -1545,9 +1556,11 @@ export const layerWithOptions = (
         readonly instanceId: ProviderInstanceId;
         readonly source?: object | undefined;
       }) =>
-        readDestinationKey(input.instanceId).pipe(
-          Effect.flatMap((destinationKey) =>
-            retirements.blocks({ ...input, destinationKey })
+        Effect.all([readDestinationKey(input.instanceId), Ref.get(sessions)]).pipe(
+          Effect.flatMap(([destinationKey, entries]) =>
+            retirements.blocks({ ...input, destinationKey }) ||
+            // Jones: a source that refused to hand the thread over still holds its writer.
+            transferRefusals.blocks(entries.values(), input)
               ? Effect.fail(
                   new ProviderSessionOpenError({
                     instanceId: input.instanceId,
@@ -7438,6 +7451,22 @@ export const layerWithOptions = (
             entry.runtime,
             projection.providerThreads,
           );
+          // Jones: refuse while the source still owns the thread. Once it is detached, a writer
+          // that cannot prove its exit blocks every later agent on this thread.
+          const refuse = (reason: TransferPreflight.ProviderTransferRefused["reason"]) => {
+            transferRefusals.retain(entry.runtime, input.threadId);
+            return new TransferPreflight.ProviderTransferRefused({
+              providerSessionId: input.providerSessionId,
+              reason,
+            });
+          };
+          const originals = (yield* CurrentTransferSource) ?? options?.expectedBindings;
+          if (entry.attachedThreadIds.has(input.threadId)) {
+            if (transferSourceReplaced(originals, bindings))
+              return yield* refuse("source_replaced");
+            if (!TransferPreflight.canProveTransfer(entry, input.threadId))
+              return yield* refuse("exit_unprovable");
+          }
           const loadedKey =
             options === undefined
               ? entry.loadedProviderThreadKeyByThread.get(input.threadId)
@@ -7456,6 +7485,21 @@ export const layerWithOptions = (
                 }),
               { concurrency: 1, discard: true },
             );
+          // Another agent can load while the old turn is being interrupted.
+          const refuseIfReplaced = Effect.gen(function* () {
+            const fresh = yield* projectionStore.getThreadRecords(input.threadId, [
+              "providerThreads",
+            ]);
+            const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+            if (
+              live?.attachedThreadIds.has(input.threadId) === true &&
+              transferSourceReplaced(
+                bindings,
+                selectTransferBindings(input, entry.runtime, fresh.providerThreads).bindings,
+              )
+            )
+              return yield* refuse("source_replaced");
+          });
           // Capture exclusivity and publish its attachment fence in the same synchronous transition.
           const captured = yield* threadAttachment.withLock(
             threadAttachmentKey(input),
@@ -7515,7 +7559,7 @@ export const layerWithOptions = (
                   idleThreadUnloads,
                 }),
               ];
-            }),
+            }).pipe((capture) => refuseIfReplaced.pipe(Effect.andThen(capture))),
           );
           if (captured === "ordinary") return false;
           if (captured === undefined || "pending" in captured) {
@@ -7600,13 +7644,10 @@ export const layerWithOptions = (
                 });
                 // Jones: without a per-thread retirement, closing the thread's own session is the
                 // proof, but only for an adapter that can confirm its processes exited.
-                const processesExited = entry.runtime.closedProcessesExited;
-                const closesWithSession =
-                  retire === undefined &&
-                  record.sessionWide &&
-                  !entry.supportsMultipleProviderThreads &&
-                  processesExited !== undefined &&
-                  entry.runtime.backgroundTasksEndWithProcess === true;
+                const closesWithSession = TransferPreflight.closeProvesTransfer(
+                  entry,
+                  record.sessionWide,
+                );
                 if (closesWithSession) {
                   // The close alone must not admit the replacement: the exit proof and the
                   // cleanup below come after it.
@@ -7621,7 +7662,7 @@ export const layerWithOptions = (
                   // The release returns before a slow close ends.
                   if (
                     !(yield* scopeClosures.closedSuccessfully(entry.scope, { wait: true })) ||
-                    !(yield* processesExited)
+                    !(yield* entry.runtime.closedProcessesExited ?? Effect.succeed(false))
                   )
                     return yield* Effect.fail(
                       "The previous provider session did not close cleanly.",
@@ -7872,9 +7913,14 @@ export const layerWithOptions = (
                     ...retirement,
                     awaitRetired: Effect.uninterruptibleMask((restore) =>
                       Effect.gen(function* () {
-                        retirementFiber ??= yield* restore(observeRetirement!).pipe(
-                          Effect.forkIn(layerScope),
-                        );
+                        // A failed observation stopped nothing, so the next caller observes again.
+                        if (
+                          retirementFiber === undefined ||
+                          retirementFiber.pollUnsafe()?._tag === "Failure"
+                        )
+                          retirementFiber = yield* restore(observeRetirement!).pipe(
+                            Effect.forkIn(layerScope),
+                          );
                         return yield* restore(Fiber.join(retirementFiber));
                       }),
                     ),
@@ -7964,6 +8010,17 @@ export const layerWithOptions = (
                 retirementPending: retirements.pendingFor(input),
                 runtime: entry?.runtime,
               });
+            }),
+          ),
+        canProveThreadTransfer: (input) =>
+          Ref.get(sessions).pipe(
+            Effect.map((entries) => {
+              const entry = entries.get(sessionKey(input.providerSessionId));
+              return (
+                entry === undefined ||
+                !entry.attachedThreadIds.has(input.threadId) ||
+                TransferPreflight.canProveTransfer(entry, input.threadId)
+              );
             }),
           ),
         captureCurrentThreadRuntimeStop,
@@ -8840,6 +8897,33 @@ export const layerWithOptions = (
               yield* detachForTransfer(input);
               return;
             }
+            // Jones: a switch accepted for an earlier agent never controls the one that replaced it
+            // on this session.
+            const originals = yield* CurrentTransferSource;
+            const leavesNewerAgent = Effect.gen(function* () {
+              const entry = (yield* Ref.get(sessions)).get(key);
+              if (originals === undefined || !entry?.attachedThreadIds.has(input.threadId))
+                return false;
+              const threads = yield* projectionStore
+                .getThreadRecords(input.threadId, ["providerThreads"])
+                .pipe(Effect.option);
+              if (
+                Option.isNone(threads) ||
+                !transferSourceReplaced(
+                  originals,
+                  selectTransferBindings(input, entry.runtime, threads.value.providerThreads)
+                    .bindings,
+                )
+              )
+                return false;
+              transferRefusals.retain(entry.runtime, input.threadId);
+              yield* Effect.logInfo("orchestration-v2.driver-session.detach-source-replaced", {
+                providerSessionId: input.providerSessionId,
+                threadId: input.threadId,
+              });
+              return true;
+            });
+            if (yield* leavesNewerAgent) return;
             if (currentEntry !== undefined) {
               const projection = yield* projectionStore
                 .getThreadRecords(input.threadId, ["runs", "providerThreads"])
@@ -8887,7 +8971,13 @@ export const layerWithOptions = (
                   expectedLoadedKey: decision.loadedKey,
                   expectedBindings,
                   conversationKey: decision.conversationKey,
-                }))
+                }).pipe(
+                  Effect.catchIf(
+                    (error) =>
+                      TransferPreflight.findTransferRefusal(error)?.reason === "source_replaced",
+                    () => Effect.succeed(true),
+                  ),
+                ))
               )
                 return;
             }
@@ -9033,6 +9123,7 @@ export const layerWithOptions = (
                 updated,
               ] as const;
             }).pipe(Effect.tap(revokeDetached), Effect.uninterruptible);
+            if (yield* leavesNewerAgent) return;
             // Keep the source attached until it confirms release. Hold the same attachment
             // lock through detach so a new load cannot be removed by the old handoff.
             const detachResult =

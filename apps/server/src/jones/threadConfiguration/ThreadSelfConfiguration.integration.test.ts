@@ -202,6 +202,7 @@ function scenario<E>(
   source?: {
     readonly driver: "codex" | "claude-code";
     readonly capabilities: OrchestrationV2ProviderCapabilities;
+    readonly cannotProveExit?: true;
   },
   preparing = false,
   transactionRace?: "configuration_changed" | "execution_changed",
@@ -244,14 +245,25 @@ function scenario<E>(
         capabilities: new Set(["orchestration"]),
       };
       const targetId = ProviderInstanceId.make("target-provider");
+      const sourceAdapter = makeRestartAdapter(
+        state,
+        source?.capabilities ?? (pooled ? CodexProviderCapabilities : undefined),
+        providerInstanceId,
+        restartRequired,
+        source === undefined ? driver : ProviderDriverKind.make(source.driver),
+      );
       const adapters = [
-        makeRestartAdapter(
-          state,
-          source?.capabilities ?? (pooled ? CodexProviderCapabilities : undefined),
-          providerInstanceId,
-          restartRequired,
-          source === undefined ? driver : ProviderDriverKind.make(source.driver),
-        ),
+        source?.cannotProveExit === true
+          ? {
+              ...sourceAdapter,
+              openSession: (input: Parameters<typeof sourceAdapter.openSession>[0]) =>
+                sourceAdapter
+                  .openSession(input)
+                  .pipe(
+                    Effect.map(({ retireThreadForTransfer: _unsupported, ...session }) => session),
+                  ),
+            }
+          : sourceAdapter,
         ...(target === undefined
           ? []
           : [
@@ -935,6 +947,72 @@ it.live("owner provider selection can leave an active Claude run on the next sen
     undefined,
     false,
     { driver: "claude-code", capabilities: ClaudeProviderCapabilities },
+  ),
+);
+
+it.live("a switch away from a provider that cannot prove its exit waits for the turn", () =>
+  scenario(
+    "owner-leaves-unprovable",
+    false,
+    ({ threadId, state }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* Worker.OrchestrationEffectWorkerV2;
+        const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const ownerSelection: ModelSelection = {
+          ...replacement,
+          instanceId: ProviderInstanceId.make("target-provider"),
+        };
+        yield* orchestrator
+          .dispatch({
+            ...messageCommand(threadId, "owner-leaves-unprovable:send"),
+            modelSelection: ownerSelection,
+            modelSelectionExplicit: true,
+            dispatchMode: { type: "steer_active", targetRunId: active.id },
+          })
+          .pipe(withOwnerSelectionIngress);
+        yield* worker.drain();
+        const waiting = yield* orchestrator.getThreadProjection(threadId);
+        const untouched = yield* Ref.get(state);
+        assert.lengthOf(untouched.interrupted ?? [], 0);
+        assert.lengthOf(untouched.detached ?? [], 0);
+        assert.equal(untouched.closedSessionCount, 0);
+        assert.deepEqual(
+          waiting.runs.map((run) => run.status),
+          ["running", "queued"],
+        );
+        const held = yield* Effect.forkScoped(
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(
+              (event) => event.type === "run.updated" && event.payload.queueHeld === true,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          ),
+        );
+        yield* finishActive(state);
+        yield* Fiber.join(held);
+        yield* worker.drain();
+        const kept = yield* Ref.get(state);
+        assert.lengthOf(kept.interrupted ?? [], 0);
+        assert.lengthOf(kept.started, 1, "no second agent while the source is open");
+        assert.equal(kept.closedSessionCount, 0);
+        const sessions = yield* Sessions.ProviderSessionManagerV2;
+        yield* sessions.close(kept.started[0]!.sessionId);
+        const done = yield* observeRun(threadId, 2, "completed");
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("owner-leaves-unprovable:resume"),
+          threadId,
+        });
+        yield* Fiber.join(done);
+        yield* worker.drain();
+        assert.deepEqual((yield* Ref.get(state)).started[1]?.selection, ownerSelection);
+      }),
+    { driver: "codex", compatible: false },
+    undefined,
+    false,
+    { driver: "claude-code", capabilities: ClaudeProviderCapabilities, cannotProveExit: true },
   ),
 );
 
