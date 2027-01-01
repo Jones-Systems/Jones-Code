@@ -225,6 +225,40 @@ const recorded = Effect.fnUntraced(function* (
 });
 
 describe("automatic queue hold recorded provenance", () => {
+  it("forgets a resumed Stop but carries a later Stop across replacement rewinds", () => {
+    const f = fixture();
+    const stop = CommandId.make("stop");
+    const first = CommandId.make("first-rewind");
+    const next = CommandId.make("replacement-rewind");
+    const events = [
+      ...f.events.slice(0, 3),
+      update(4, f.held, "run.updated", stop),
+      update(5, { ...f.queued, queueHeld: false }, "run.updated", CommandId.make("resume")),
+      update(6, f.held, "run.updated", first),
+      update(8, f.held, "run.updated", next),
+    ];
+    const receipts = [
+      { command_id: stop, command_type: "thread.stop", result_sequence: 40 },
+      { command_id: first, command_type: "checkpoint.rollback", result_sequence: 60 },
+      { command_id: next, command_type: "checkpoint.rollback", result_sequence: 80 },
+    ];
+    const released = () => [
+      ...classifyAutomaticQueueHolds({
+        events,
+        receipts,
+        candidates: [f.held],
+        recovery: { type: "rewindEdit", requestId: next },
+      }),
+    ];
+    expect(released()).toEqual([f.held.id]);
+    receipts.push({
+      command_id: CommandId.make("later-stop"),
+      command_type: "thread.stop",
+      result_sequence: 70,
+    });
+    expect(released()).toEqual([]);
+  });
+
   it("an edit releases only the current rewind's holds and never undoes a later Stop", () => {
     const f = fixture();
     const first = CommandId.make("first-rewind");

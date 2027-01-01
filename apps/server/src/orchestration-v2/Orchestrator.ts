@@ -11831,7 +11831,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           continuationFailedBeforePrompt(
             source,
             projection.providerTurns,
-            yield* refusedStarts.read(source.threadId),
+            yield* refusedStarts.read(source.threadId).pipe(mapDispatchError(command)),
           )
         ) ||
         projection.thread.providerInstanceId !== source.providerInstanceId ||

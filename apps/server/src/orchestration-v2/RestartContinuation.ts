@@ -1,3 +1,4 @@
+import type * as SqlError from "effect/sql/SqlError";
 import {
   failedTurnContinuationDelayMs,
   isOutageFailure,
@@ -213,7 +214,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
   function* (input: {
     readonly threadId: ThreadId;
     readonly sourceRunId: RunId;
-    readonly refusedStarts?: Effect.Effect<ReadonlySet<RunAttemptId>>;
+    readonly refusedStarts?: Effect.Effect<ReadonlySet<RunAttemptId>, SqlError.SqlError>;
     readonly processLossCount?: number;
     readonly continueWithoutPreference?: boolean;
     readonly unheldQueuedRunIds?: ReadonlyArray<RunId>;

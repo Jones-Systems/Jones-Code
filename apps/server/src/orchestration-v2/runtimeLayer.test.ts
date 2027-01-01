@@ -11533,10 +11533,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   // Draining a shared worker also starts other fixtures' pending continuations.
-  it.effect.each([false, true])(
+  it.effect.each(["retry", "stopped", "read failure"] as const)(
     "restarts a continuation that failed before its prompt, unless stopped (%s)",
-    (stopped) =>
+    (scenario) =>
       Effect.gen(function* () {
+        const stopped = scenario === "stopped";
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -11716,6 +11717,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           });
         }
         yield* TestClock.adjust("61 seconds");
+        if (scenario === "read failure") {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`ALTER TABLE jones_refused_starts RENAME COLUMN attempt_id TO hidden_attempt_id`;
+          yield* worker.drain();
+          assert.deepEqual(yield* retriesOf, [], "never resend without refusal proof");
+          const retry = yield* (yield* EffectOutbox.EffectOutboxV2).get(
+            `effect:restart-continuation:${continuation.id}`,
+          );
+          assert.equal(Option.getOrUndefined(retry)?.status, "pending");
+          yield* sql`ALTER TABLE jones_refused_starts RENAME COLUMN hidden_attempt_id TO attempt_id`;
+          yield* TestClock.adjust("1 minute");
+        }
         yield* worker.drain();
         assert.lengthOf(yield* retriesOf, stopped ? 0 : 1);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),

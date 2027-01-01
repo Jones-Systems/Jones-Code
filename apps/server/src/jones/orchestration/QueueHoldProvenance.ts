@@ -224,7 +224,8 @@ export function classifyAutomaticQueueHolds(input: {
       ) {
         // A replacement rewind repeats only the earlier rewind's holds. A repeated
         // true write cannot take ownership of a Stop or an unexplained hold.
-        trace.hold = { sequence, rewind };
+        // Keep the uninterrupted interval so an intervening Stop still wins.
+        trace.hold = { sequence: trace.hold?.sequence ?? sequence, rewind };
       } else if (
         trace.hold?.rewind !== undefined &&
         origin?.command_type === "provider-runtime.reconcile"
@@ -313,15 +314,17 @@ export function classifyAutomaticQueueHolds(input: {
   if (recovery.type === "rewindEdit") {
     for (const current of input.candidates) {
       const trace = traces.get(current.id);
+      const hold = trace?.hold;
       if (
-        trace?.hold?.rewind === recovery.requestId &&
+        trace !== undefined &&
+        hold?.rewind === recovery.requestId &&
         sameIdentity(trace.run, current) &&
         current.status === "queued" &&
         current.queueHeld === true &&
         !input.receipts.some(
           (receipt) =>
             ["thread.stop", "run.interrupt"].includes(receipt.command_type) &&
-            (receipt.result_sequence === 0 || receipt.result_sequence >= trace.birth),
+            (receipt.result_sequence === 0 || receipt.result_sequence >= hold.sequence),
         )
       )
         result.add(current.id);
