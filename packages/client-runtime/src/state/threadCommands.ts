@@ -29,6 +29,7 @@ import { msg } from "gt-i18n";
 
 import { translatableMessage } from "../errors/translatable.ts";
 import { type IssuingObserver, observeIssuing } from "../jones/preparedThreadTurn.ts";
+import { limitLaunchReply, limitPreparation, startInLane } from "../jones/stalledSends.ts";
 import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import { type EnvironmentShellState, shellCommandHistoryInvalidated } from "./environmentShells.ts";
@@ -112,6 +113,9 @@ export type LoadEarlierThreadHistoryInput = {
   readonly runId?: RunId | null;
 };
 
+/** A send can wait minutes for its server, so these leave the thread's lane once they stall. */
+const STALLING_COMMANDS = new Set(["prepare-turn", "dispatch-prepared-turn", "start-turn"]);
+
 export function createThreadEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<
     | EnvironmentRegistry
@@ -131,15 +135,15 @@ export function createThreadEnvironmentAtoms<R, E>(
   const inThreadOrder = <Input, A, CE>(
     command: AtomCommand<Target<Input>, A, CE>,
     threadOf: (input: Input) => ThreadId,
+    mayStall = false,
   ): AtomCommand<Target<Input>, A, CE | E> => ({
     label: command.label,
     run: (registry, target) =>
-      ThreadCommandQueue.ThreadCommandQueue.use((queue) =>
-        queue.serial(
-          { environmentId: target.environmentId, threadId: threadOf(target.input) },
-          command.run(registry, target),
-        ),
-      ).pipe(provideAtomRuntime(registry, runtime)),
+      ThreadCommandQueue.ThreadCommandQueue.use((queue) => {
+        const thread = { environmentId: target.environmentId, threadId: threadOf(target.input) };
+        const work = command.run(registry, target);
+        return mayStall ? startInLane(queue.serial, thread, work) : queue.serial(thread, work);
+      }).pipe(provideAtomRuntime(registry, runtime)),
   });
   type CommandServices =
     | EnvironmentSupervisor.EnvironmentSupervisor
@@ -168,6 +172,7 @@ export function createThreadEnvironmentAtoms<R, E>(
         execute,
       }),
       threadOf,
+      STALLING_COMMANDS.has(name),
     );
   }
 
@@ -242,12 +247,13 @@ export function createThreadEnvironmentAtoms<R, E>(
   const dispatchPreparedTurn = Effect.fn("ThreadCommands.dispatchPreparedTurn")((
     input: PreparedThreadTurn & IssuingObserver,
   ) => {
-    const send = observeIssuing(input, dispatchPreparedThreadTurn(input));
+    const request = dispatchPreparedThreadTurn(input);
     if (
       input.method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
       input.payload.type !== "message.dispatch"
     )
-      return send;
+      return observeIssuing(input, limitLaunchReply(request));
+    const send = observeIssuing(input, request);
     const { threadId, messageId, dispatchMode } = input.payload;
     const deliveryIntent =
       "deliveryIntent" in input.payload ? input.payload.deliveryIntent : undefined;
@@ -403,7 +409,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     setInteractionMode: threadCommand("set-interaction-mode", setThreadInteractionMode),
     setToolOverrides: threadCommand("set-tool-overrides", setThreadToolOverrides),
     prepareTurn: threadCommand("prepare-turn", (input: StartThreadTurnInput) =>
-      prepareThreadTurn(input),
+      limitPreparation(prepareThreadTurn(input)),
     ),
     dispatchPreparedTurn: threadCommand(
       "dispatch-prepared-turn",

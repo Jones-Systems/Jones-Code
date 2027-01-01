@@ -5,9 +5,11 @@ import type {
   AttachmentDeleteInput,
 } from "@t3tools/contracts/assets";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as TestClock from "effect/testing/TestClock";
 
 import type { AtomCommand } from "./runtime.ts";
 import {
@@ -91,6 +93,41 @@ describe("runAttachmentUploadCycle", () => {
       expect(aborted).toBe(true);
       expect(removeCalls).toEqual(["pending-cancelled"]);
     }),
+  );
+
+  it.effect.each(["cancelled", "timed out"] as const)(
+    "gives up an unanswered allocation that is %s, and deletes it if it arrives later",
+    (ending) =>
+      Effect.gen(function* () {
+        removeCalls.length = 0;
+        const reply = yield* Deferred.make<AttachmentCreateUploadUrlResult>();
+        const cycle = yield* Effect.forkChild(
+          runAttachmentUploadCycle({
+            registry,
+            createUploadUrl: { label: "test:stalled", run: () => Deferred.await(reply) },
+            remove,
+            environmentId,
+            upload: uploadInput,
+            resolveUploadUrl: () => "https://environment.test/upload",
+            transport: () => Effect.die("an abandoned upload must not transfer"),
+          }),
+          { startImmediately: true },
+        );
+        if (ending === "cancelled") yield* Fiber.interrupt(cycle);
+        else {
+          yield* TestClock.adjust("30 seconds");
+          expect(yield* Fiber.join(cycle)).toMatchObject({ status: "failed", step: "mint" });
+        }
+        expect(removeCalls).toEqual([]);
+
+        yield* Deferred.succeed(reply, {
+          attachmentId: "pending-late",
+          relativeUrl: "/late",
+          expiresAt: 1,
+        });
+        yield* Effect.yieldNow;
+        expect(removeCalls).toEqual(["pending-late"]);
+      }),
   );
 
   it.effect("keeps the minted id on transfer failure so the caller can retry or release", () =>

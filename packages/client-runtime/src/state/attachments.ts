@@ -12,6 +12,8 @@ import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import { GENERIC_MIME_TYPES, imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -68,6 +70,9 @@ const notConnected = () =>
     reason: "transport",
     ...translatableDetail(msg("The environment is not connected.")),
   });
+
+/** Sends wait for uploads and only a few run at once, so one unanswered request cannot hold them. */
+const MINT_TIMEOUT = "30 seconds";
 
 const requestError = (cause: Cause.Cause<unknown>): unknown =>
   isLostTransportCause(cause) ? notConnected() : Cause.squash(cause);
@@ -150,7 +155,8 @@ export type AttachmentUploadCycleResult =
 /**
  * Mints an upload slot and sends the bytes. A failure keeps the minted id in the result so the
  * caller decides between retry and release. Interrupting the cycle aborts the transfer and
- * deletes the fresh mint, including when the interruption arrives while minting.
+ * deletes the fresh mint. A mint that is still unanswered is given up at once, and deleted if its
+ * answer arrives later.
  */
 export function runAttachmentUploadCycle<E, RE, TE>(input: {
   readonly registry: AtomRegistry.AtomRegistry;
@@ -164,12 +170,40 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
 }): Effect.Effect<AttachmentUploadCycleResult> {
   return Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
-      const minted = yield* Effect.exit(
-        input.createUploadUrl.run(input.registry, {
-          environmentId: input.environmentId,
-          input: input.upload,
-        }),
+      const minting = yield* Effect.forkDetach(
+        Effect.interruptible(
+          input.createUploadUrl.run(input.registry, {
+            environmentId: input.environmentId,
+            input: input.upload,
+          }),
+        ),
+        { startImmediately: true },
       );
+      const abandon = Fiber.join(minting).pipe(
+        Effect.map(({ attachmentId }) =>
+          deletePendingAttachmentUpload({
+            registry: input.registry,
+            remove: input.remove,
+            environmentId: input.environmentId,
+            attachmentId,
+          }),
+        ),
+        Effect.ignoreCause,
+        Effect.forkDetach({ startImmediately: true }),
+      );
+      const answered = yield* restore(
+        Fiber.await(minting).pipe(Effect.timeoutOption(MINT_TIMEOUT)),
+      ).pipe(Effect.onInterrupt(() => abandon));
+      if (Option.isNone(answered)) {
+        yield* abandon;
+        return {
+          status: "failed",
+          step: "mint",
+          attachmentId: null,
+          error: notConnected(),
+        } as const;
+      }
+      const minted = answered.value;
       if (Exit.isFailure(minted)) {
         return {
           status: "failed",

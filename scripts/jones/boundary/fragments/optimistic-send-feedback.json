@@ -3,6 +3,7 @@
   "feature": "optimistic-send-feedback",
   "jonesOwnedPaths": [
     "apps/web/src/jones/pendingSends/",
+    "packages/client-runtime/src/jones/stalledSends.ts",
     "packages/client-runtime/src/operations/jonesPreparedTurn.ts"
   ],
   "hookPaths": [
@@ -126,6 +127,10 @@
     {
       "from": "packages/client-runtime/src/state/threadCommands.ts",
       "to": "packages/client-runtime/src/jones/preparedThreadTurn.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/threadCommands.ts",
+      "to": "packages/client-runtime/src/jones/stalledSends.ts"
     }
   ]
 }

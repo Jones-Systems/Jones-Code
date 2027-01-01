@@ -258,7 +258,11 @@ but only selected read bodies use background reader admission. These resources a
   tails/watchers from overlapping uncharged replacement generations.
 - On the client, most thread commands, Send and Stop included, share one serial
   lane per environment and thread. Mutations therefore dispatch in submission
-  order, and a slow command delays that thread's next Send. Earlier-history loads
+  order, and a slow command delays that thread's next Send. A send gives up the
+  lane after 5 seconds without an answer, so Stop can pass it; a later send can
+  then arrive first. Preparing a send ends after 2 minutes. A launch without an
+  answer by then is reported as unknown but not cancelled. Allocating an upload
+  ends after 30 seconds, which frees its slot. Earlier-history loads
   have their own lane, because a page can take two sequential HTTP requests. VCS
   commands serialize per working directory.
 
