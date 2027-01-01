@@ -8781,6 +8781,107 @@ it("distinguishes an attached hidden element, a visible element and a detached e
   }
 });
 
+// Jones: these exercise the real host queue, takeover and privacy with this file's fake page.
+it.effect(
+  "receipts follow the browser's result through a human takeover and disappear in private sign-in and on close",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, broker, tabId } = yield* ready;
+        const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+        const started = Promise.withResolvers<void>();
+        const finish = Promise.withResolvers<Record<string, unknown>>();
+        const session = contexts[0]!.sessions[0]!;
+        session.send.mockImplementationOnce(async () => {
+          started.resolve();
+          return finish.promise;
+        });
+        const lookup = { tabId, actionId: "pending" };
+        const request = {
+          scope,
+          ...lookup,
+          operation: "evaluate" as const,
+          input: { expression: "pending()" },
+        };
+        const action = broker.invokeAction(request);
+        const running = yield* action.pipe(Effect.forkScoped);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => finish.resolve({ result: { value: "done" } })),
+        );
+        yield* Effect.promise(() => started.promise);
+        const takeover = yield* viewer.input({ type: "takeControl" }).pipe(Effect.forkScoped);
+        let control = yield* Queue.take(viewer.output);
+        while (control._tag !== "control" || control.controller !== "you")
+          control = yield* Queue.take(viewer.output);
+        expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "running" });
+        expect(yield* action).toEqual({ receipt: { state: "running" } });
+        const rejected = { ...request, actionId: "blocked" };
+        yield* broker.invokeAction(rejected).pipe(Effect.flip);
+        expect(yield* broker.actionStatus(scope, rejected)).toEqual({
+          state: "failed",
+          errorCode: "humanControl",
+        });
+        finish.resolve({ result: { value: "done" } });
+        expect(yield* Fiber.join(running)).toEqual({ result: "done" });
+        yield* Fiber.join(takeover);
+        expect(yield* action).toEqual({ receipt: { state: "completed" } });
+        const other = asSession("other");
+        expect(yield* broker.actionStatus(other, lookup)).toEqual({ state: "unknown" });
+        const refused = yield* broker.invokeAction({ ...request, scope: other }).pipe(Effect.flip);
+        expect(
+          yield* broker
+            .invokeAction({ ...request, scope: other, actionId: "new" })
+            .pipe(Effect.flip),
+        ).toMatchObject({ message: refused.message });
+        yield* viewer.input({ type: "releaseControl" });
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+        expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "unknown" });
+        expect(yield* action.pipe(Effect.flip)).toMatchObject({ message: refused.message });
+        expect(
+          yield* broker
+            .invokeAction({ ...request, input: { expression: "different()" } })
+            .pipe(Effect.flip),
+        ).toMatchObject({ message: refused.message });
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+        expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "completed" });
+        yield* broker.invoke({ scope, tabId, operation: "close", input: {} });
+        expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "unknown" });
+        expect(yield* action.pipe(Effect.flip)).toMatchObject({ message: refused.message });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a restart never routes an old tab's action to the new default tab", () =>
+  Effect.gen(function* () {
+    const action = {
+      scope,
+      actionId: "nav",
+      operation: "navigate" as const,
+      input: { url: "https://example.test/" },
+    };
+    const old = yield* Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      yield* broker.invokeAction({ ...action, tabId });
+      expect(yield* broker.actionStatus(scope, { ...action, tabId })).toEqual({
+        state: "completed",
+      });
+      return tabId;
+    }).pipe(Effect.provide(layer));
+    yield* Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      expect(tabId).not.toBe(old);
+      const page = contexts.at(-1)!.page;
+      const before = page.goto.mock.calls.length;
+      expect(yield* broker.actionStatus(scope, { ...action, tabId: old })).toEqual({
+        state: "unknown",
+      });
+      expect(yield* broker.invokeAction({ ...action, tabId: old }).pipe(Effect.flip)).toMatchObject(
+        { code: "action_tab_unavailable" },
+      );
+      expect(page.goto).toHaveBeenCalledTimes(before);
+    }).pipe(Effect.provide(layer));
+  }),
+);
 it("does not infer a restart from malformed IDs or retain unbounded close history", () => {
   const gone = makeGoneTabs();
   gone.remember("first", "owner");
@@ -8788,3 +8889,321 @@ it("does not infer a restart from malformed IDs or retain unbounded close histor
   for (let i = 0; i < 256; i++) gone.remember(String(i), "owner");
   expect(gone.reason("first", "owner", "tab_1_not-an-epoch", "epoch")).toBe("unknown");
 });
+
+it.effect.each(["ordinary", "dialog", "timeout"] as const)(
+  "click receipt needs a browser acknowledgement (%s)",
+  (mode) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker, tabId } = yield* ready;
+        const page = contexts[0]!.page;
+        const clicked = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => clicked.resolve()));
+        const click = vi.fn(async () => {
+          if (mode === "timeout") throw new DOMException("stalled", "TimeoutError");
+          if (mode === "dialog") {
+            queueMicrotask(() =>
+              page.emit("dialog", {
+                type: () => "alert",
+                message: () => "unrelated",
+                defaultValue: () => "",
+                accept: async () => {},
+                dismiss: async () => {},
+              }),
+            );
+            await clicked.promise;
+          }
+        });
+        page.locator.mockReturnValue({
+          scrollIntoViewIfNeeded: async () => {},
+          boundingBox: async () => null,
+          count: async () => 1,
+          click,
+        });
+        const lookup = { tabId, actionId: "save" };
+        const act = broker.invokeAction({
+          scope,
+          ...lookup,
+          operation: "click",
+          input: { locator: "#save" },
+        });
+        if (mode === "timeout") {
+          expect(yield* act.pipe(Effect.flip)).toMatchObject({
+            reason: expect.stringContaining("Click dispatch is unknown"),
+          });
+        } else yield* act;
+        const receipt = { state: mode === "ordinary" ? "completed" : "unknown" };
+        expect(yield* broker.actionStatus(scope, lookup)).toEqual(receipt);
+        expect(yield* act).toEqual({ receipt });
+        expect(click).toHaveBeenCalledTimes(1);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("navigation receipt stays unknown before a nonblocking navigation commits", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const navigation = Promise.withResolvers<void>();
+      initialNavigation = () => navigation.promise;
+      yield* Effect.addFinalizer(() => Effect.sync(() => navigation.resolve()));
+      const lookup = { tabId, actionId: "next" };
+      yield* broker.invokeAction({
+        scope,
+        ...lookup,
+        operation: "navigate",
+        input: { url: "https://example.test/", readiness: "none" },
+      });
+      expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "unknown" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("evaluation receipt stays unknown after private sign-in interrupts the reply", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser, tabId } = yield* ready;
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => finish.resolve()));
+      contexts[0]!.sessions[0]!.send.mockImplementationOnce(async () => {
+        started.resolve();
+        await finish.promise;
+        return { result: { value: true } };
+      });
+      const lookup = { tabId, actionId: "evaluate" };
+      const pending = yield* broker
+        .invokeAction({
+          scope,
+          ...lookup,
+          operation: "evaluate",
+          input: { expression: "change()" },
+        })
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Effect.promise(() => started.promise);
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      finish.resolve();
+      expect(yield* Fiber.join(pending)).toMatchObject({ reason: "privateSignInInterrupted" });
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+      expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "unknown" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "closing sessions frees receipt slots even while an unrelated launch blocks the event stream",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { broker, tabId } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const launched = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        using _gate = vi
+          .spyOn(manager, "markHeadless")
+          .mockImplementationOnce(() =>
+            Deferred.succeed(launched, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          );
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined));
+        yield* manager.open({ threadId, runtime: "server" });
+        yield* Deferred.await(launched);
+        let current = tabId;
+        for (let i = 0; i <= 64; i++) {
+          if (i) {
+            const opened = yield* broker.invoke<PreviewAutomationStatus>({
+              scope,
+              operation: "open",
+              input: { reuseExistingTab: false, show: false },
+            });
+            current = PreviewTabId.make(opened.tabId!);
+          }
+          yield* broker.invokeAction({
+            scope,
+            tabId: current,
+            actionId: "same",
+            operation: "evaluate",
+            input: { expression: "1" },
+          });
+          yield* broker.invoke({ scope, tabId: current, operation: "close", input: {} });
+        }
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "an eligible successor has its own receipts but cannot reuse a previous session's ID",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* ServerBrowser.ServerBrowser;
+        yield* Effect.yieldNow;
+        const broker = yield* Broker.PreviewAutomationBroker;
+        const first = yield* startAgent();
+        const opened = yield* invokeAs(first.scope)<PreviewAutomationStatus>("open", {
+          reuseExistingTab: false,
+          show: false,
+        });
+        const tabId = PreviewTabId.make(opened.tabId!);
+        const action = {
+          tabId,
+          actionId: "used",
+          operation: "evaluate" as const,
+          input: { expression: "act()" },
+        };
+        yield* broker.invokeAction({ ...action, scope: first.scope });
+        yield* first.end;
+        const second = yield* startAgent();
+        const ownTab = invokeAs(second.scope);
+        const own = yield* ownTab<PreviewAutomationStatus>("open", {
+          reuseExistingTab: false,
+          show: false,
+        });
+        expect(own.tabId).not.toBe(tabId);
+        expect(yield* broker.actionStatus(second.scope, action)).toEqual({ state: "unknown" });
+        expect(
+          yield* broker.invokeAction({ ...action, scope: second.scope }).pipe(Effect.flip),
+        ).toMatchObject({ code: "action_id_conflict" });
+        // The refused ID must not make this session the owner of two tabs.
+        expect(yield* ownTab<string>("evaluate")).toBe("evaluated");
+        const inherited = invokeAs(second.scope, tabId);
+        expect((yield* inherited<PreviewAutomationStatus>("status")).control?.ownedByCaller).toBe(
+          false,
+        );
+        yield* inherited("snapshot");
+        const next = { ...action, scope: second.scope, actionId: "new" };
+        const send = contexts[0]!.sessions[0]!.send;
+        send.mockClear();
+        const results = yield* Effect.all([broker.invokeAction(next), broker.invokeAction(next)], {
+          concurrency: 2,
+        });
+        expect(results).toContainEqual({ result: "evaluated" });
+        expect(results).toContainEqual({
+          receipt: { state: expect.stringMatching(/^(running|completed)$/) },
+        });
+        expect(
+          send.mock.calls.filter(
+            ([method, input]) =>
+              method === "Runtime.evaluate" &&
+              (input as { expression?: string }).expression === action.input.expression,
+          ),
+        ).toHaveLength(1);
+        expect(yield* broker.actionStatus(second.scope, next)).toEqual({ state: "completed" });
+        expect(yield* broker.actionStatus(second.scope, action)).toEqual({ state: "unknown" });
+      }),
+    ).pipe(Effect.provide(handoffLayer)),
+);
+
+it.live("Chromium acknowledges locator and coordinate clicks exactly once per receipt", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { page, tabId, site } = yield* privateChromium;
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const navigation = { tabId, actionId: "navigate" };
+      yield* broker.invokeAction({
+        scope,
+        ...navigation,
+        operation: "navigate",
+        input: { url: site },
+      });
+      expect(yield* broker.actionStatus(scope, navigation)).toEqual({ state: "completed" });
+      yield* Effect.promise(() =>
+        page.setContent(
+          '<button style="position:fixed;inset:0" onclick="this.textContent=Number(this.textContent)+1">0</button>',
+        ),
+      );
+      for (const input of [{ locator: "button" }, { x: 20, y: 20 }]) {
+        const lookup = { tabId, actionId: input.locator ?? "point" };
+        const click = broker.invokeAction({ scope, ...lookup, operation: "click", input });
+        yield* click;
+        expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "completed" });
+        expect(yield* click).toEqual({ receipt: { state: "completed" } });
+      }
+      expect(yield* Effect.promise(() => page.locator("button").textContent())).toBe("2");
+      const stale = { tabId, actionId: "stale" };
+      yield* broker
+        .invokeAction({
+          scope,
+          ...stale,
+          operation: "click",
+          input: { locator: "aria-ref=missing" },
+        })
+        .pipe(Effect.flip);
+      expect(yield* broker.actionStatus(scope, stale)).toEqual({
+        state: "failed",
+        errorCode: "staleRef",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["ordinary", "sign-in during acceptance", "sign-in within claim"] as const)(
+  "dialog receipts never answer twice or report completion across private sign-in (%s)",
+  (scenario) => {
+    const handoff = TabHandoff.makeTabHandoff();
+    const factory = vi.spyOn(TabHandoff, "makeTabHandoff").mockReturnValueOnce(handoff);
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, broker, tabId } = yield* ready;
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => resume.resolve()));
+        const pause = () => {
+          entered.resolve();
+          return resume.promise;
+        };
+        using claim = vi.spyOn(handoff, "claim");
+        const accept = vi.fn(pause);
+        const showDialog = () =>
+          contexts[0]!.page.emit("dialog", {
+            type: () => "confirm",
+            message: () => "Continue?",
+            defaultValue: () => "",
+            accept,
+            dismiss: async () => {},
+          });
+        if (scenario === "sign-in within claim") claim.mockReturnValueOnce(Effect.promise(pause));
+        else showDialog();
+        const lookup = { tabId, actionId: "confirm" };
+        const answer = broker.invokeAction({
+          scope,
+          ...lookup,
+          operation: "dialog",
+          input: { accept: true },
+        });
+        const running = yield* answer.pipe(Effect.result, Effect.forkScoped);
+        yield* Effect.promise(() => entered.promise);
+        expect(yield* answer).toEqual({ receipt: { state: "running" } });
+        const status = broker.actionStatus(scope, lookup);
+        if (scenario !== "ordinary") {
+          yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+          expect(yield* status).toEqual({ state: "unknown" });
+          expect(yield* answer.pipe(Effect.flip)).toMatchObject({ code: "action_tab_unavailable" });
+        }
+        if (scenario === "sign-in within claim") {
+          yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+          // Release must not briefly expose "running" while the old claim is still blocked.
+          expect(yield* status).toEqual({ state: "unknown" });
+          showDialog();
+        }
+        resume.resolve();
+        const result = yield* Fiber.join(running);
+        if (scenario === "ordinary") {
+          expect(result).toMatchObject({ _tag: "Success" });
+          showDialog();
+        } else {
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            failure: { reason: "privateSignInInterrupted" },
+          });
+          if (scenario === "sign-in during acceptance")
+            yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+        }
+        const receipt = { state: scenario === "ordinary" ? "completed" : "unknown" };
+        expect(yield* status).toEqual(receipt);
+        expect(yield* answer).toEqual({ receipt });
+        expect(accept).toHaveBeenCalledTimes(scenario === "sign-in within claim" ? 0 : 1);
+        expect(claim).toHaveBeenCalledTimes(1);
+      }),
+    ).pipe(Effect.provide(layer), Effect.ensuring(Effect.sync(() => factory.mockRestore())));
+  },
+);

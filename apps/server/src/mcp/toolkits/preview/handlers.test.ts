@@ -3,7 +3,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PreviewTabId } from "@t3tools/contracts/preview";
-import type { PreviewAutomationRequest } from "@t3tools/contracts/previewAutomation";
+import {
+  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
+  type PreviewAutomationRequest,
+} from "@t3tools/contracts/previewAutomation";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -13,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import { ActionReceipts } from "../../../jones/previewActions/ActionReceipts.ts";
 import { createPendingAttachmentId } from "../../../attachmentStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -248,3 +252,99 @@ describe("claimPreviewRecording", () => {
     ),
   );
 });
+
+// Jones: exercise receipt encoding and the existing per-action decoder together.
+it.effect(
+  "the toolkit returns only a bounded receipt, never the original page result or error text",
+  () =>
+    Effect.gen(function* () {
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      const { environmentId } = yield* McpInvocationContext.McpInvocationContext;
+      const clientId = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
+      const lookup = { tabId: PreviewTabId.make("tab"), actionId: "submit" };
+      const ledger = new ActionReceipts(() => true);
+      const connected = yield* Deferred.make<void>();
+      const events = yield* broker.connect({ clientId, environmentId }, { actionReceipts: ledger });
+      const requests: PreviewAutomationRequest[] = [];
+      yield* Stream.runForEach(events, (event) => {
+        if (event.type === "connected") return Deferred.succeed(connected, undefined);
+        const { request } = event;
+        requests.push(request);
+        const outcome =
+          request.operation === "navigate"
+            ? {
+                ok: false,
+                error: {
+                  _tag: "PreviewAutomationTimeoutError",
+                  message: "sensitive page",
+                  detail: { reason: "private URL" },
+                },
+              }
+            : { ok: true, result: { private: "page" } };
+        if (outcome.ok) ledger.begin(request);
+        ledger.finish(request, outcome);
+        return broker.respond({
+          clientId,
+          connectionId: event.connectionId,
+          requestId: request.requestId,
+          ...outcome,
+        });
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(connected);
+      const toolkit = yield* PreviewStandardToolkit.pipe(
+        Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+      );
+      const call = (
+        name: "preview_act" | "preview_status" | "preview_navigate" | "preview_evaluate",
+        args: unknown,
+      ) =>
+        toolkit.handle(name, args as never).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((results) => results.at(-1)!.encodedResult),
+        );
+      const input = { ...lookup, action: "type", text: "fixture passphrase" };
+      expect(
+        yield* call("preview_act", {
+          action: "type",
+          text: input.text,
+          actionId: lookup.actionId,
+        }).pipe(Effect.asVoid, Effect.flip),
+      ).toMatchObject({ code: "invalid_request" });
+      expect(
+        yield* call("preview_status", { actionId: lookup.actionId }).pipe(
+          Effect.asVoid,
+          Effect.flip,
+        ),
+      ).toMatchObject({ code: "invalid_request" });
+      yield* call("preview_act", input);
+      expect(yield* call("preview_status", lookup)).toEqual({ state: "completed" });
+      expect(yield* call("preview_act", input)).toEqual({ state: "completed" });
+      for (const change of [{ text: "changed" }, { action: "press", key: "Enter" }]) {
+        const conflict = yield* call("preview_act", { ...input, ...change }).pipe(
+          Effect.asVoid,
+          Effect.flip,
+        );
+        expect(conflict).toMatchObject({ code: "action_id_conflict" });
+        expect(JSON.stringify(conflict)).not.toContain("passphrase");
+      }
+      const failed = { ...lookup, actionId: "nav" };
+      const navigate = call("preview_navigate", { ...failed, url: "https://example.test" });
+      yield* navigate.pipe(Effect.asVoid, Effect.flip);
+      const failure = { state: "failed", errorCode: "timeout" };
+      expect(yield* call("preview_status", failed)).toEqual(failure);
+      expect(yield* navigate).toEqual(failure);
+      const evaluate = call("preview_evaluate", {
+        ...lookup,
+        actionId: "eval",
+        expression: "document.title",
+      });
+      expect(yield* evaluate).toEqual({ value: { private: "page" } });
+      expect(yield* evaluate).toEqual({ state: "completed" });
+      expect(requests.map(({ operation, input }) => ({ operation, input }))).toEqual([
+        { operation: "type", input: { text: input.text } },
+        { operation: "navigate", input: { url: "https://example.test" } },
+        { operation: "evaluate", input: { expression: "document.title" } },
+      ]);
+    }).pipe(withPreviewScope),
+);

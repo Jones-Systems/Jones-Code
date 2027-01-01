@@ -36,10 +36,10 @@
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"358437869472219e4f392a0e14303550e3c8e46e20e4425933ad152952fbf0a5","name":"pool_drain"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"e6dae82fe96b5be3fce659101be55863d6b309de540d8a902c9a0e1040459598","name":"pool_set_target"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"946d1a5e3cf57b47a947cd20ec8ba82fc94af534b10c607bdafb7746d05d1138","name":"pool_status"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"bb79db03eca91930d778049a847680fd66261720d13041c5bc3f38ed4ed51c8f","name":"preview_act"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"0e354beeb50292ebc0da8ef1baef3ee7c942534c32df6672bb0ed268c7e3bfe1","name":"preview_dialog"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"ac279f5c4aed0e37a7994bf55626a3bb29bca32133679c6055fa9c1399792c85","name":"preview_evaluate"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"5c883f7be4a9028a1c0e1a772c23d80466a55dd4d7b138ea8f512bbd033bb4f8","name":"preview_navigate"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"5e711f0bee2249e5ea8825ad51d5df1aa73760bd6cf2be35a1949c490e3617ac","name":"preview_act"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"cbaba5e193010ee6af835478c4f95d9eab5d808bb72cc1bb05ac4b894943e0b0","name":"preview_dialog"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"cf9372e3f6f5b5c25c2538b921fdb21cadefe822b40fd9dfbbc0d477f2948e33","name":"preview_evaluate"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"47e0884fa594aa3c0a540f272f9de4da217ea67f0a71a7a7f1e76caa39dfb4df","name":"preview_navigate"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"e4b504f3d783e4500c50e3515ee0b4d12aa66efcc0e9e84f80fb78d2d58aef6e","name":"preview_open"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9192dd83638450d76ec3edfac6ff0fb29de713499fc2fb3b30f45b003be4213e","name":"preview_private_sign_in"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9192dd83638450d76ec3edfac6ff0fb29de713499fc2fb3b30f45b003be4213e","name":"preview_recording_start"}
@@ -49,7 +49,7 @@
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"76d0b5eab762ba05cab0413902178578b5c01134428198c26ba43a419f71d853","name":"preview_select_tab"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"31c100bbfecf30fa8312fddfa218f01047424120c798ab2ffd84274a7806dc0b","name":"preview_set_appearance"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"48b6361b14fcfb5e26ab71f72dac363cc6fa63881250bfa3afe70839a38cf3c9","name":"preview_snapshot"}
-{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"9192dd83638450d76ec3edfac6ff0fb29de713499fc2fb3b30f45b003be4213e","name":"preview_status"}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"a0bd602e9d3f03fa8833fd2ad25960b641f649a91979223a17a97cf1c2c84bb3","name":"preview_status"}
 {"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"bd0665e4a4aa77a9642c56ea65e8388aed4608cff0e7930e47fc6f54f78fcf2b","name":"preview_wait_for"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"efa39cf4f9194369afa21e2f856fe7183acdcdef3b8cb229b6f77130eafc9bd5","name":"pull_request_create"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"f9aa5b190e3e0e423a84b336c4e76f5859734f5521b102075748fef975f7d365","name":"pull_request_list"}

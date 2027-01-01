@@ -1,3 +1,4 @@
+import { PreviewActionRefusal } from "@t3tools/contracts/jones/previewActions";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewAutomationError } from "@t3tools/contracts/previewAutomation";
 import * as Context from "effect/Context";
@@ -27,11 +28,12 @@ const codes = {
   PreviewAutomationRecordingDeadlineExpiredError: "recordingDeadlineExpired",
 } as const satisfies Record<PreviewAutomationError["_tag"], string>;
 
+const isActionRefusal = Schema.is(PreviewActionRefusal);
 const isPreviewError = Schema.is(PreviewAutomationError);
 const isOrchestratorError = Schema.is(OrchestratorMcpFailure);
 
 export const previewFailureCode = (error: unknown) => {
-  if (isOrchestratorError(error)) return error.code;
+  if (isOrchestratorError(error) || isActionRefusal(error)) return error.code;
   if (!isPreviewError(error)) return "unknown";
   // Timeout and execution reasons can contain arbitrary text. Only control reasons are closed.
   if (error._tag === "PreviewAutomationControlInterruptedError" && error.reason)

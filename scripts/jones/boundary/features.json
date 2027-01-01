@@ -4,6 +4,20 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "preview-action-receipts",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/McpHttpServer.test.ts",
+        "apps/server/src/mcp/ToolFailures.test.ts",
+        "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
+        "apps/server/src/mcp/toolkits/preview/handlers.test.ts",
+        "apps/server/src/mcp/toolkits/preview/tools.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts"
+      ],
+      "scope": "The broker reserves a caller's action ID before offering a request. The in-process browser reports completion independently of the caller and checks live tab ownership and privacy. The MCP schemas and handlers expose optional IDs and a read-only lookup. Receipt tests reuse the broker and toolkit fixtures in their existing suites. ServerBrowser.test.ts owns the fake browser needed for takeover, privacy, close and restart. Manager releases IDs at session close. ServerBrowserPage distinguishes a confirmed click from a dialog. The catalog and context budget reflect the schema changes. No stored or host wire format changes."
+    },
+    {
       "id": "simulator-apps",
       "tests": [
         "apps/server/src/jones/device/installedSimulatorApps.test.ts",

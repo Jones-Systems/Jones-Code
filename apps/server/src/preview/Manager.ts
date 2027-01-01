@@ -40,6 +40,7 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 interface ServerTabRuntime {
+  readonly sessionClosed?: (threadId: string, tabId: string) => void;
   readonly privateEpoch?: (key: string) => symbol | undefined;
   readonly privateOwner?: (key: string) => string | null | undefined;
   readonly inheritPrivacy?: (snapshot: PreviewSessionSnapshot) => void;
@@ -603,6 +604,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         let revision = state.revision;
         for (const target of targets) {
           if (!sessions.delete(compositeKey(target.threadId, target.tabId))) continue;
+          // A stalled page launch can block the browser's event consumer indefinitely.
+          runtime?.sessionClosed?.(target.threadId, target.tabId);
           revision += 1;
           eventsToEmit.push({
             type: "closed",

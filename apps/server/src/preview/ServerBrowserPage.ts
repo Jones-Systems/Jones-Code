@@ -1125,14 +1125,14 @@ export const click = async (
   input: PreviewAutomationClickInput,
   /** Left out when nobody sees the cursor. */
   pointer?: PointerReporter,
-): Promise<void> => {
+): Promise<boolean> => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
   await interruptedPressReleased(page, remaining);
   const locator = targetLocator(page, input);
   try {
-    await clickTarget(page, locator, input, remaining, pointer);
+    return await clickTarget(page, locator, input, remaining, pointer);
   } catch (cause) {
     throw locator === null ? cause : await namedTargetTimeout("click", locator, cause);
   }
@@ -1179,7 +1179,12 @@ const clickTarget = async (
     locator === null
       ? page.mouse.click(input.x ?? 0, input.y ?? 0, options)
       : locator.click({ ...options, timeout: timeout() });
-  await orDialog(page, clicked, Function.constVoid);
+  // A dialog can come from unrelated page work. Only a resolved click confirms dispatch.
+  return orDialog(
+    page,
+    clicked.then(() => true),
+    () => false,
+  );
 };
 
 type FocusCandidate = EventTarget & {

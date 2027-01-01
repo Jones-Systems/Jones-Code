@@ -82,6 +82,9 @@ export const makeTabHandoff = () => {
 
     ownerEnded: (control: SessionControl) => stateOf(control).ownerEnded,
 
+    /** Read-only eligibility check. A refused action must leave the tab with its current owner. */
+    succeeds,
+
     /** Hands a tab whose agent session ended to `callerId`. Never while a person has control. */
     claim: Effect.fn("TabHandoff.claim")(function* (control: SessionControl, callerId: string) {
       const ownerId = control.agentId;

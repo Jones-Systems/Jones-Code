@@ -624,6 +624,12 @@ it.effect("advertises the compact input schema for every registered tool", () =>
 
 it.effect("keeps preview errors machine-readable with and without the snapshot adapter", () =>
   Effect.gen(function* () {
+    const lookup = { tabId: "tab", actionId: "one" };
+    const denied = yield* callTool("preview_act", { ...lookup, action: "click", x: 1, y: 2 });
+    expect(denied.structuredContent).toEqual({ error: { code: "action_tab_unavailable" } });
+    const receipt = yield* callTool("preview_status", lookup);
+    expect(receipt.isError).not.toBe(true);
+    expect(receipt.content[0]).toMatchObject({ text: expect.stringContaining("unknown") });
     for (const name of ["preview_status", "preview_snapshot"]) {
       const result = yield* callTool(name, {});
       expect(result.isError).toBe(true);

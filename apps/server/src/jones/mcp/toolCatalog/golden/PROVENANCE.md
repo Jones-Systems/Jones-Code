@@ -24,6 +24,11 @@ one tool, sorted by name:
 ## Provenance
 
 Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`52dbdbd3fc` into browser action receipts at `279100266a`. The catalog contains
+203 tools. Only the optional `actionId` on `preview_status`, `preview_act`,
+`preview_navigate`, `preview_dialog` and `preview_evaluate` differs from `main`.
+
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
 `bc96fe2c3d` into checklist subtasks. Only `t3_thread_checklist_update`
 changes, adding nullable `parentId` to items and updates.
 
@@ -34,6 +39,11 @@ target a single skill attempt (`t3_queue`), preserve message context and sender
 on a linked handoff (`t3_thread_import`), and filter out local subagents
 (`t3_thread_list`). The `t3_thread_launch` attachment description now specifies
 fresh upload IDs. The eight-attachment limit stays in place.
+
+Regenerated in write mode on 2026-12-27 EST from `fdf55a2a3e` plus browser
+action receipts. The optional `actionId` changed the schemas of
+`preview_status`, `preview_act`, `preview_navigate`, `preview_dialog` and
+`preview_evaluate`.
 
 Regenerated in write mode on 2026-12-27 EST while merging `main` at
 `fc9fcf9f3e` into `f0f41ba5c0`. The catalog contains 203 tools. The two

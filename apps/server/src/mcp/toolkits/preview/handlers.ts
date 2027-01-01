@@ -118,6 +118,55 @@ const invokeTargeted = <A extends object>(
   );
 };
 
+const missingActionTab = () =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: "actionId requires an explicit tabId.",
+  });
+
+// An identified retry returns only the receipt. In particular, never fetch an icon or re-read
+// the page to reconstruct the missing result.
+const invokeIdentified = Effect.fn("PreviewToolkit.invokeIdentified")(function* <A>(
+  operation: PreviewAutomationOperation,
+  input: { readonly tabId?: PreviewTabId | undefined; readonly [key: string]: unknown },
+  actionId: string,
+  timeoutMs?: number,
+) {
+  const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+  yield* refuseSecretRefInput({ ...input, actionId });
+  const { tabId, ...operationInput } = input;
+  if (tabId === undefined) return yield* missingActionTab();
+  const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+  return yield* broker.invokeAction<A>({
+    scope,
+    operation,
+    input: operationInput,
+    actionId,
+    tabId,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  });
+});
+
+const invokeMutation = <A extends object>(
+  operation: PreviewAutomationOperation,
+  {
+    actionId,
+    ...input
+  }: {
+    readonly actionId?: string | undefined;
+    readonly tabId?: PreviewTabId | undefined;
+    readonly [key: string]: unknown;
+  },
+  timeoutMs?: number,
+) =>
+  actionId === undefined
+    ? invokeTargeted<A>(operation, input, timeoutMs)
+    : invokeIdentified<A>(operation, input, actionId, timeoutMs).pipe(
+        Effect.map((response) =>
+          "receipt" in response ? response.receipt : { ...response.result },
+        ),
+      );
+
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
@@ -196,13 +245,22 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
 
 const handlers = {
   preview_dialog: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationStatus>("dialog", input),
+    invokeMutation<PreviewAutomationStatus>("dialog", input),
   ),
   preview_private_sign_in: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("privateSignIn", input),
   ),
   preview_status: McpToolAccess.readsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationStatus>("status", input ?? {}),
+    Effect.gen(function* () {
+      if (input?.actionId === undefined)
+        return yield* invokeTargeted<PreviewAutomationStatus>("status", input ?? {});
+      const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+      yield* refuseSecretRefInput(input);
+      const { tabId, actionId } = input;
+      if (tabId === undefined) return yield* missingActionTab();
+      const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+      return yield* broker.actionStatus(scope, { tabId, actionId });
+    }),
   ),
   preview_select_tab: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("selectTab", input),
@@ -227,7 +285,7 @@ const handlers = {
     }),
   ),
   preview_navigate: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
+    invokeMutation<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
   ),
   preview_resize: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
@@ -277,21 +335,27 @@ const handlers = {
             ),
       ),
       Effect.flatMap((decoded) =>
-        invokeTargeted<object>(
+        invokeMutation<object>(
           action,
-          decoded,
+          { ...decoded, actionId: input.actionId },
           "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
         ),
       ),
     ),
   ),
-  preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
-    invoke<unknown>("evaluate", input, undefined, tabId).pipe(
-      Effect.map(({ result, toolIcon }) => ({
-        value: result ?? null,
-        ...(toolIcon ? { toolIcon } : {}),
-      })),
-    ),
+  preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, actionId, ...input }) =>
+    actionId !== undefined
+      ? invokeIdentified<unknown>("evaluate", { tabId, ...input }, actionId).pipe(
+          Effect.map((response) =>
+            "receipt" in response ? response.receipt : { value: response.result ?? null },
+          ),
+        )
+      : invoke<unknown>("evaluate", input, undefined, tabId).pipe(
+          Effect.map(({ result, toolIcon }) => ({
+            value: result ?? null,
+            ...(toolIcon ? { toolIcon } : {}),
+          })),
+        ),
   ),
   preview_wait_for: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<object>("waitFor", input, input.timeoutMs),

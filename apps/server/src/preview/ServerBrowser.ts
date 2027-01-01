@@ -106,6 +106,7 @@ import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { ActionReceipts } from "../jones/previewActions/ActionReceipts.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -963,6 +964,7 @@ const make = Effect.gen(function* () {
       if (tab.control.controller !== null || tab.closing) throw new BrowserControlInterrupted();
     },
     changed: (tab, isPrivate) => {
+      if (isPrivate) actionReceipts.interruptForSignIn(tab.threadId, tab.tabId);
       tab.lastReport = null;
       for (const viewer of tab.viewers) {
         if (isPrivate) viewer.sequence.beginPrivateSignIn();
@@ -971,6 +973,32 @@ const make = Effect.gen(function* () {
       broadcastControl(tab);
     },
   });
+  const receiptControl = (threadId: string, tabId: string) => {
+    const key = tabKey(threadId, tabId);
+    const tab = tabs.get(key);
+    return tab && !tab.closing && tab.control.isOpen && !privacy.isPrivate(key)
+      ? tab.control
+      : undefined;
+  };
+  const actionReceipts = new ActionReceipts(
+    (threadId, tabId, agentSessionId, predecessor) => {
+      const control = receiptControl(threadId, tabId);
+      return (
+        !!control &&
+        (control.agentMayAct(agentSessionId) ||
+          (control.agentId === predecessor && !control.held && control.controller === null))
+      );
+    },
+    ({ threadId, tabId, agentSessionId }) => {
+      const control = receiptControl(threadId, tabId);
+      const owner = control?.agentId;
+      if (!owner || owner === agentSessionId || control.held || control.controller !== null)
+        return Effect.undefined;
+      return handoff
+        .succeeds(agentSessionId, owner)
+        .pipe(Effect.map((eligible) => (eligible ? owner : undefined)));
+    },
+  );
   const pendingTabs = new Map<
     string,
     {
@@ -3272,8 +3300,11 @@ const make = Effect.gen(function* () {
         message: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
         reason: "dialogPending",
       });
+    let committed = false;
     const navigation = settleOnAuth(tab, () =>
-      tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" }),
+      tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" }).then(() => {
+        committed = true;
+      }),
     );
     if (readiness === "none") {
       tab.control.track(navigation);
@@ -3310,7 +3341,8 @@ const make = Effect.gen(function* () {
       });
     await ServerBrowserPage.orDialog(tab.page, loaded, Function.constVoid);
     assertNavigationSucceeded(tab);
-    return !!retry && !tab.dialog;
+    // A dialog or HTTP challenge may have ended the wait before Chromium committed.
+    return committed ? !!retry && !tab.dialog : undefined;
   };
 
   const withCaptureLock = <A>(tab: ServerTab, operation: () => Promise<A>): Promise<A> => {
@@ -3846,6 +3878,7 @@ const make = Effect.gen(function* () {
             message: "Enter HTTP sign-in credentials in the Browser panel.",
             reason: "dialogPending",
           });
+        actionReceipts.begin(request);
         await resolveDialog(tab, { dialogId, accept, promptText, authChallengeId });
         check();
         return statusWithTitle(tab, request.agentSessionId);
@@ -4248,6 +4281,7 @@ const make = Effect.gen(function* () {
     // that wakes up, counts against it.
     const timeoutMs = Math.max(1, Math.floor(deadlineMs - performance.now()));
     const input: unknown = { ...(request.input as object), timeoutMs };
+    actionReceipts.begin(request);
     switch (request.operation) {
       case "navigate": {
         const navigateInput = request.input as PreviewAutomationNavigateInput;
@@ -4261,6 +4295,7 @@ const make = Effect.gen(function* () {
             deadlineMs - request.timeoutMs,
           ),
         );
+        if (reloaded === undefined) actionReceipts.unconfirmed(request);
         return statusWithTitle(
           tab,
           request.agentSessionId,
@@ -4442,11 +4477,13 @@ const make = Effect.gen(function* () {
           ...(loadError ? { url: loadError.url, loadError, title: "" } : {}),
         };
       }
-      case "click":
-        await recordAction(tab, "click", () =>
+      case "click": {
+        const confirmed = await recordAction(tab, "click", () =>
           ServerBrowserPage.click(tab.page, input as PreviewAutomationClickInput, pointerFor(tab)),
         );
+        if (!confirmed) actionReceipts.unconfirmed(request);
         return undefined;
+      }
       case "hover":
         return recordAction(tab, "hover", () =>
           ServerBrowserPage.hover(tab.page, input as PreviewAutomationHoverInput, pointerFor(tab)),
@@ -4560,6 +4597,7 @@ const make = Effect.gen(function* () {
           },
         }),
       }),
+      Effect.tap((outcome) => Effect.sync(() => actionReceipts.finish(request, outcome))),
       Effect.flatMap((outcome) =>
         broker.respond({
           clientId: SERVER_HOST_CLIENT_ID,
@@ -5728,6 +5766,7 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
   yield* manager.registerRuntime({
+    sessionClosed: (threadId, tabId) => actionReceipts.close(threadId, tabId),
     privateOwner: privacy.owner,
     privateEpoch: privacy.epoch,
     inheritPrivacy: (snapshot) => {
@@ -5801,7 +5840,7 @@ const make = Effect.gen(function* () {
         environmentId,
         supportedOperations: [...PREVIEW_AUTOMATION_SERVER_OPERATIONS],
       },
-      { preferred: true },
+      { preferred: true, actionReceipts },
     )
     .pipe(
       Effect.flatMap((events) =>
