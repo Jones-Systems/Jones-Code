@@ -269,8 +269,9 @@ function isArchivedFolder(id: string, cutoffMs: number): boolean {
   return timestamp !== null && timestamp < cutoffMs - FOLDER_CLOCK_SKEW_MS;
 }
 
+/** Whole milliseconds, because `sameFile` explains why the birth time is not exact. */
 function folderKey(stats: NodeFS.Stats): string {
-  return `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
+  return `${stats.dev}:${stats.ino}:${Math.round(stats.birthtimeMs)}`;
 }
 
 function wavFingerprint(wavStats: RecordingFolder["files"]["wavStats"]): string {
