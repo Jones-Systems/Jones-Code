@@ -8,7 +8,9 @@
   ],
   "hookPaths": [
     "apps/web/src/components/ThreadRouteView.tsx",
-    "apps/web/src/lib/draftHasUnsentWork.ts"
+    "apps/web/src/lib/draftHasUnsentWork.ts",
+    "packages/client-runtime/src/state/attachments.test.ts",
+    "packages/client-runtime/src/state/attachments.ts"
   ],
   "tombstones": [],
   "allowedImports": [
