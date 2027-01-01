@@ -48,7 +48,6 @@ import { toastManager } from "~/components/ui/toast";
 import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useFileContextMenu } from "~/fileContextMenu";
-import { lazyPanel } from "~/lib/lazyPanel";
 import { cn } from "~/lib/utils";
 import { focusFullscreenVideo } from "~/lib/videoFullscreenFocus";
 
@@ -57,6 +56,7 @@ import { localFileUrl } from "./archiveImageUrl";
 import { BinaryFilePreview } from "./BinaryFilePreview";
 import { previewFailureText } from "./previewFailureMessages";
 import { PreviewImage } from "./PreviewImage";
+import ReadOnlySourcePreview from "./ReadOnlySourcePreviewPanel";
 import { AudioPreview, browserCanPlayAudio } from "./AudioPreview";
 import { BrowserDocumentFrame } from "./BrowserDocumentFrame";
 import { LargeTextPreview } from "./LargeTextPreview";
@@ -74,11 +74,6 @@ import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
 
 const MermaidFilePreview = lazy(() =>
   import("./MermaidFilePreview").then((module) => ({ default: module.MermaidFilePreview })),
-);
-
-export const ReadOnlySourcePreview = lazyPanel(
-  () => import("./ReadOnlySourcePreview"),
-  <FileSurfaceLoading className="p-4" />,
 );
 
 const STALE_URL_MS = 5 * 60_000;

@@ -35,7 +35,6 @@ import {
   CircleDotIcon,
   Smartphone,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   FileDiff,
   Files,
@@ -2046,7 +2045,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       size="icon-xs"
                       variant="ghost"
                     >
-                      <ChevronLeft />
+                      <ChevronRight className="rotate-180" />
                     </Button>
                   </span>
                 }

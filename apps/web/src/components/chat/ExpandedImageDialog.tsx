@@ -2,7 +2,6 @@ import { memo, useRef, useState, type ReactNode, type KeyboardEvent } from "reac
 import { flushSync } from "react-dom";
 import { useGT } from "gt-react";
 import {
-  ChevronLeftIcon,
   ChevronRightIcon,
   ImageIcon,
   MessageSquarePlusIcon,
@@ -347,7 +346,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             disabled={editing && editStatus.dirty}
             onClick={() => navigateImage(-1)}
           >
-            <ChevronLeftIcon className="size-5" />
+            <ChevronRightIcon className="size-5 rotate-180" />
           </Button>
         )}
         <MediaActions source={actionsSource} showTooltip={false}>

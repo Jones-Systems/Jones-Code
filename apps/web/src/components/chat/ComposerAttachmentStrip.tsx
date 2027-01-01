@@ -43,10 +43,11 @@ import {
   shouldAnimateSnapShotArrival,
 } from "../../lib/snapShotAnimation";
 import { cn } from "~/lib/utils";
+import { lazyPanel } from "~/lib/lazyPanel";
 import { getRestingComposerImagePreviewCounts } from "../composerFooterLayout";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import { AttachmentFilePreview } from "../files/AttachmentFilePreview";
 import { passFindToCode } from "../files/FilePreviewDialog";
+import { FileSurfaceLoading } from "../files/fileSurfaceChrome";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { Button } from "../ui/button";
@@ -74,6 +75,15 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAssetUrlState } from "../../assets/assetUrls";
 import { COMPOSER_FILE_PREVIEW_DIALOG_ID } from "../../lib/previewFocus";
 import { primaryServerKeybindingsAtom } from "~/state/server";
+
+// The composer is eager, but the file viewers are only needed when a preview opens.
+const AttachmentFilePreview = lazyPanel(
+  async () => {
+    const { AttachmentFilePreview } = await import("../files/AttachmentFilePreview");
+    return { default: AttachmentFilePreview };
+  },
+  <FileSurfaceLoading />,
+);
 
 function ComposerAttachmentUploadProgress({
   id,

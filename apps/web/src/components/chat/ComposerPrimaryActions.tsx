@@ -13,7 +13,7 @@ import {
 import { msg, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
-  ChevronLeftIcon,
+  ChevronRightIcon,
   Minimize2Icon,
   PlayIcon,
   CornerUpRightIcon,
@@ -418,7 +418,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               disabled={pendingAction.isResponding}
               aria-label={gt`Previous question`}
             >
-              <ChevronLeftIcon className="size-3.5" />
+              <ChevronRightIcon className="size-3.5 rotate-180" />
             </Button>
           ) : (
             <Button

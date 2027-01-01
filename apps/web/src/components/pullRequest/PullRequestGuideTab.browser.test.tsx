@@ -37,7 +37,8 @@ const { diffAtom, shown } = await vi.hoisted(async () => {
           "@@ -1,3 +1,3 @@",
           "-before()",
           `+${shown.addition}`,
-          " one()",
+          "-one()",
+          "+  one()",
           " two()",
           "",
         ].join("\n"),
@@ -347,16 +348,17 @@ describe("a line comment in the code tab", () => {
     await expect.element(input).toHaveValue("Unsent review note");
   });
 
-  it("brings back a half-typed line comment after the whitespace view changed", async () => {
+  it("keeps a half-typed line comment open when showing whitespace changes", async () => {
     await using opened = await openCodeTab();
     const { screen, input, pickFirstLine } = opened;
     await pickFirstLine();
     await input.fill("Unsent review note");
 
     await screen.getByRole("button", { name: "Show whitespace changes" }).click();
-    await expect.element(input).not.toBeInTheDocument();
-
-    await pickFirstLine();
+    await expect
+      .element(screen.getByRole("button", { name: "Hide whitespace changes" }))
+      .toBeVisible();
+    await expect.element(input).toBeVisible();
     await expect.element(input).toHaveValue("Unsent review note");
   });
 

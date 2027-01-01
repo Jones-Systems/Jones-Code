@@ -7,7 +7,7 @@ import {
   resolveReviewCommentSectionTitle,
 } from "@t3tools/shared/reviewCommentFormat";
 import { isThreadContextAvailable } from "@t3tools/shared/composerContextReferences";
-import { ReadOnlySourcePreview } from "./files/AttachmentFilePreview";
+import ReadOnlySourcePreview from "./files/ReadOnlySourcePreviewPanel";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type {
