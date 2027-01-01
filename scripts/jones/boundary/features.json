@@ -1876,13 +1876,15 @@
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
+        "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
         "packages/provider-pi/src/server/adapter.test.ts",
         "packages/provider-pi/src/server/jones/adapterSuite.test.ts"
       ],
-      "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
+      "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. Claude keeps buffered results through transient reader admission failures and checks the original wake token before dispatch. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
     },
     {
       "id": "recovery-start-parent-stop",
