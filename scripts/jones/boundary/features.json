@@ -1876,13 +1876,15 @@
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
+        "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
         "packages/provider-pi/src/server/adapter.test.ts",
         "packages/provider-pi/src/server/jones/adapterSuite.test.ts"
       ],
-      "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. A prompt whose start a crash cut stays visible as not confirmed sent and is never resent; a steering restart no worker claimed returns held, and an unclaimed workspace continuation starts again. Registered by UnsentStartRecovery.integration.test.ts. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
+      "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. A prompt whose start a crash cut stays visible as not confirmed sent and is never resent; a steering restart no worker claimed returns held, and an unclaimed workspace continuation starts again. Registered by UnsentStartRecovery.integration.test.ts. Claude keeps buffered results through transient reader admission failures and checks the original wake token before dispatch. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
     },
     {
       "id": "recovery-start-parent-stop",
@@ -5315,7 +5317,7 @@
         "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.test.ts",
         "apps/desktop/src/backend/DesktopBackendManager.test.ts"
       ],
-      "scope": "Timed scheduled tasks start on time and fail visibly. The poll scan only claims due tasks and dispatches them through a bounded, single-flight dispatcher, so one stalled task never delays another. A timed dispatch is bounded at 90 seconds with the stage it stopped in; a failure before dispatch is recorded with a retry time, and a run stuck running with no in-process owner is recovered. A timed run the update fence refuses is restored untouched and replays under its occurrence's command id, while webhook deliveries keep their durable hold. Fixed-time grace is judged when the dispatch starts. Scheduled wakes skip the worker batch cap but still honor a macOS swap hold, the scheduler reports busy sources and clock jumps, MCP summaries add run diagnostics, and the macOS desktop holds an App Nap guard while its local backend runs."
+      "scope": "Timed scheduled tasks start on time and fail visibly. The poll scan only claims due tasks and dispatches them through a bounded, single-flight dispatcher, so one stalled task never delays another. A timed dispatch is bounded at 90 seconds with the stage it stopped in; a failure before dispatch is recorded with a retry time, and a run stuck running with no in-process owner is recovered. A one-time run whose command receipt cannot be read during that recovery stays pending and is checked again on the next scan, without spending or resending it. A timed run the update fence refuses is restored untouched and replays under its occurrence's command id, while webhook deliveries keep their durable hold. Fixed-time grace is judged when the dispatch starts. Scheduled wakes skip the worker batch cap but still honor a macOS swap hold, the scheduler reports busy sources and clock jumps, MCP summaries add run diagnostics, and the macOS desktop holds an App Nap guard while its local backend runs."
     },
     {
       "id": "live-subscription-state",
@@ -5706,6 +5708,17 @@
         "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
       ],
       "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
+    },
+    {
+      "id": "mobile-outbox-durability",
+      "tests": [
+        "apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+        "apps/mobile/src/state/use-composer-drafts.test.ts"
+      ],
+      "scope": "The Expo app saves a sent message to its outbox before the saved draft lets go of the text, keeps queued messages in the order they were sent whatever the clock does, and turns an unsent message into a listed draft when its thread was deleted elsewhere. Nitro storage is separate and unchanged."
     }
   ]
 }

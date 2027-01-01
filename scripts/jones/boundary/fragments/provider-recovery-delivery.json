@@ -9,6 +9,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/ProviderContinuationService.ts",
+      "to": "apps/server/src/jones/orchestration/ClaudeWakeRead.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
       "to": "apps/server/src/jones/orchestration/DelegatedWakeDelivery.ts"
     },
