@@ -34,8 +34,8 @@ import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/Codex
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
-import { captureExclusiveSource } from "../providerRetirement/exclusiveSource.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "./testkit.ts";
+import { captureExclusiveSource } from "../providerRetirement/exclusiveSource.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
