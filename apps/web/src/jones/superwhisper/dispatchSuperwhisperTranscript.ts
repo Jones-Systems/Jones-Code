@@ -50,6 +50,7 @@ import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRout
 import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
 import {
+  captureWasSentByHand,
   readDeliveryRecord,
   recordDeliveryStep,
   type CaptureInsertedRange,
@@ -61,6 +62,12 @@ import {
   recordComposerCursor,
   superwhisperCursorKeyForComposerTarget,
 } from "./composerCursor";
+import {
+  countRefusedLateTranscript,
+  holdLateTranscript,
+  removeLateTranscript,
+  type LateTranscript,
+} from "./lateTranscriptReview";
 import { deliverQuestionTranscript, isQuestionDelivery } from "./deliverQuestionTranscript";
 import { readRemovedThread } from "./finishQuestionFill";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
@@ -301,6 +308,19 @@ function locateTranscript(
   return { kind: "taken" };
 }
 
+/** The draft was recorded for one computer and now starts its thread on another. */
+function movedEnvironment(
+  { target: recorded }: SuperwhisperDeliveryPayload,
+  target: ComposerThreadTarget,
+): boolean {
+  if (recorded.kind !== "draft" || recorded.environmentId === undefined) return false;
+  const environmentId =
+    typeof target === "string"
+      ? useComposerDraftStore.getState().getDraftSession(target)?.environmentId
+      : target.environmentId;
+  return environmentId !== undefined && environmentId !== recorded.environmentId;
+}
+
 /** Composer content for a transcript-only replay or an empty box after confirmation. */
 function draftWithPromptOnly(
   draft: ComposerThreadDraftState | null,
@@ -329,7 +349,9 @@ function draftWithPromptOnly(
 
 async function sendTranscript(
   delivery: SuperwhisperDeliveryPayload,
-  { router, sendTurn }: DispatchOptions,
+  { router, sendTurn }: Pick<DispatchOptions, "router" | "sendTurn">,
+  /** The owner reviewed this recording and sends it as a message of its own. */
+  review?: LateTranscript,
 ) {
   const originalTarget = composerTargetForSuperwhisper(delivery.target);
   const initialTarget = resolveTarget(originalTarget);
@@ -351,7 +373,8 @@ async function sendTranscript(
     return;
   }
   const store = useComposerDraftStore.getState();
-  const blocked = () => useSuperwhisperStore.getState().isDeliveryBlocked(delivery);
+  // The desktop was told about a reviewed recording when it was put aside.
+  const blocked = () => !review && useSuperwhisperStore.getState().isDeliveryBlocked(delivery);
   if (blocked()) return;
   if (
     useSuperwhisperStore
@@ -380,7 +403,11 @@ async function sendTranscript(
   // taking the draft snapshot. A replay of a previous send may have an unrelated draft.
   const draftKey = composerTargetKey(target);
   let draftWorkReady = true;
-  if (readDeliveryRecord(delivery).step === "waiting" && pendingDraftWork.has(draftKey)) {
+  if (
+    !review &&
+    readDeliveryRecord(delivery).step === "waiting" &&
+    pendingDraftWork.has(draftKey)
+  ) {
     draftWorkReady = await waitForDraftWork(draftKey, blocked);
     if (blocked()) return;
     const live = resolveTarget(originalTarget);
@@ -406,9 +433,33 @@ async function sendTranscript(
     );
     return;
   }
+  const { step } = readDeliveryRecord(delivery);
+  const moved = movedEnvironment(delivery, target);
+  if (
+    !review &&
+    step !== "drafted" &&
+    (moved || (step === "waiting" && captureWasSentByHand(delivery.armId)))
+  ) {
+    if (typeof target === "string") store.retainDraftThread(target);
+    holdLateTranscript(delivery, target);
+    useSuperwhisperStore.getState().recordAutoSentFolder(delivery.folderId, delivery.deliveryId);
+    toastManager.add(
+      superwhisperTargetToast({
+        type: "warning",
+        title: m(msg("Late Superwhisper recording needs review")),
+        description: moved
+          ? m(msg("Its draft moved to another computer. Nothing was sent."))
+          : m(msg("You sent the message before the recording arrived. Nothing else was sent.")),
+        router,
+        target,
+        fallbackLabel: delivery.target.label,
+      }),
+    );
+    return;
+  }
   const stored = store.getComposerDraft(target);
   const written = stored?.prompt ?? "";
-  const located = locateTranscript(written, delivery);
+  const located = review ? { kind: "sending" as const } : locateTranscript(written, delivery);
   if (located.kind === "taken" || (located.kind === "sending" && removed === "archived")) {
     const [title, description] = interruptedSendText();
     toastManager.add(
@@ -469,7 +520,9 @@ async function sendTranscript(
     return;
   }
 
-  const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+  const messageId = MessageId.make(
+    `superwhisper:${delivery.deliveryId}${review?.refusedSends ? `:${review.refusedSends}` : ""}`,
+  );
   const watchedSession = typeof target === "string" ? store.getDraftSession(target) : null;
   const watchedRef =
     typeof target !== "string"
@@ -499,7 +552,10 @@ async function sendTranscript(
   /** Takes the transcript back out of the draft, if a failed send turns out to have arrived. */
   let removeKept: (() => void) | undefined;
   try {
+    const movedError = () =>
+      new Error(m(msg("The draft moved to another computer. Review it and send again.")));
     if (!draftWorkReady) throw draftChangedError();
+    if (!review && moved) throw movedError();
     const heldForImages = alone ? null : holdComposerSend(target);
     if (heldForImages) {
       const result = await heldForImages;
@@ -518,6 +574,7 @@ async function sendTranscript(
       if (live === null) return;
       target = live;
       recoveryTarget = live;
+      if (!review && movedEnvironment(delivery, live)) throw movedError();
       if (!alone) assertDraftUnchanged(draft, store.getComposerDraft(target));
     }
     const session = typeof target === "string" ? store.getDraftSession(target) : null;
@@ -563,6 +620,7 @@ async function sendTranscript(
       const accept = () => {
         if (accepted) return;
         accepted = true;
+        if (review) removeLateTranscript(delivery.deliveryId);
         useSuperwhisperStore
           .getState()
           .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
@@ -662,7 +720,7 @@ async function sendTranscript(
             clearComposerCursor(target);
             clearComposerCursor(originalTarget);
           }
-          recordDeliveryStep(delivery, "sending");
+          if (!review) recordDeliveryStep(delivery, "sending");
           pendingSends.whenAccepted(ref.environmentId, ref.threadId, messageId, accept);
         },
       });
@@ -675,7 +733,16 @@ async function sendTranscript(
     if (!submitted && (blocked() || leftToHandSend())) return;
     recover?.(error);
     const live = resolveLiveComposerDraftTarget(recoveryTarget);
-    if (alone && !accepted && live !== null) {
+    if (review) {
+      const { environmentId, threadId } = watchedRef ?? {};
+      const entry =
+        environmentId && threadId && pendingSends.get(environmentId, threadId, messageId);
+      if (entry && entry.delivery === "failed") {
+        pendingSends.dismiss(entry.key);
+        countRefusedLateTranscript(delivery.deliveryId);
+      }
+    }
+    if (alone && !review && !accepted && live !== null) {
       const before = store.getComposerDraft(live)?.prompt ?? "";
       const kept = appendTranscript(before, delivery.text);
       store.setPrompt(live, kept);
@@ -689,7 +756,7 @@ async function sendTranscript(
       superwhisperTargetToast({
         type: "error",
         title:
-          live === null
+          live === null || review
             ? m(msg("Couldn't send Superwhisper recording"))
             : m(msg("Couldn't send Superwhisper recording. Kept in draft.")),
         description: thrownErrorMessage(error, m) ?? undefined,
@@ -714,6 +781,14 @@ async function sendTranscript(
       }
     }
   }
+}
+
+/** Sends a reviewed recording by itself. The composer's own draft stays as it is. */
+export function sendLateTranscriptAlone(
+  review: LateTranscript,
+  options: Pick<DispatchOptions, "router" | "sendTurn">,
+) {
+  return sendTranscript(review.delivery, options, review);
 }
 
 export async function dispatchSuperwhisperTranscript(
