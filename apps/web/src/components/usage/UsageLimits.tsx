@@ -1,3 +1,4 @@
+import { UsagePause } from "../../jones/usagePause/UsagePause";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -464,5 +465,13 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} everywhere={presentations} now={now} />;
+  const origin = [...selected].find(
+    ([, p]) => p.serverConfig?.environment.capabilities.usagePauseRules,
+  )?.[0];
+  return (
+    <>
+      {origin ? <UsagePause key={origin} environmentId={origin} /> : null}
+      <UsageLimitsPooled presentations={selected} everywhere={presentations} now={now} />
+    </>
+  );
 }

@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`bc96fe2c3d` into the usage pause change. The catalog adds one link-only
+`t3_pause_replica` tool. Existing inputs and visibility are unchanged.
+
 Regenerated in write mode on 2026-12-31 EST while merging T3 `5a1954c53dde`
 into Jones `4ff1fa7d8e9d`. All 203 tools keep their visibility. Optional inputs
 identify a dialog (`preview_dialog`), choose settlement (`pull_request_merge`),

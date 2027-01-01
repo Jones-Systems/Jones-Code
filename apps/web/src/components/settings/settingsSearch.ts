@@ -664,6 +664,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("usage quota rate limit reset wake recover continue")],
   },
   {
+    id: "pause-rules",
+    title: msg("Pause rules"),
+    to: "/settings/threads",
+    searchTerms: [msg("usage limits combined account floor preview pause resume machines")],
+  },
+  {
     id: "auto-resume-limited-threads",
     title: msg("Resume after usage limits"),
     to: "/settings/threads",
@@ -2019,7 +2025,7 @@ const SETTINGS_SUBSECTIONS = {
   },
   "usage-limits": {
     title: msg("Usage limits"),
-    rows: ["auto-resume-limited-threads", "snooze-limited-threads"],
+    rows: ["pause-rules", "auto-resume-limited-threads", "snooze-limited-threads"],
   },
   "auto-settle": {
     title: msg("Auto-settle"),

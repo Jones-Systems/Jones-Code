@@ -2048,6 +2048,21 @@ export function createServerEnvironmentAtoms<R, E>(
     welcome,
     updateOutcome,
     legacyThreadMigration,
+    pauseSendAnyway: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:pause-send-anyway",
+      tag: WS_METHODS.providerPauseSendAnyway,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId]),
+      },
+    }),
+    pauseReport: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:pause-report",
+      tag: WS_METHODS.providerPauseReport,
+      staleTimeMs: 2_000,
+      refreshIntervalMs: 10_000,
+      idleTtlMs: 0,
+    }),
     consumeResetCredit: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:consume-reset-credit",
       tag: WS_METHODS.providerConsumeResetCredit,

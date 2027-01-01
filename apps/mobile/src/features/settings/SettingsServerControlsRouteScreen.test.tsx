@@ -16,6 +16,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     worktree: { texts: null as WorktreeTexts | null },
     selects: new Map<string, (id: string) => void>(),
     updateSettings: vi.fn(),
+    config: {},
     alert: vi.fn(),
     targets: [] as ReturnType<typeof environment>[],
     /** Known computers a write cannot reach: offline, or connected without their settings yet. */
@@ -49,7 +50,7 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => AsyncResult.success({}),
+  useAtomValue: (atom: unknown) => (atom === mocks.config ? null : AsyncResult.success({})),
   useAtomSet: () => () => {},
 }));
 vi.mock("../../state/preferences", () => ({
@@ -75,7 +76,11 @@ vi.mock("../../state/session", () => ({
     ),
 }));
 vi.mock("../../state/server", () => ({
-  serverEnvironment: { updateSettings: {}, settingsValueAtom: () => null },
+  serverEnvironment: {
+    updateSettings: {},
+    configValueAtom: () => mocks.config,
+    settingsValueAtom: () => null,
+  },
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => null } }));
 vi.mock("../../state/environments", () => ({

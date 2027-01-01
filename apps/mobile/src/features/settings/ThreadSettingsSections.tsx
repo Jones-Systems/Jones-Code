@@ -1,3 +1,4 @@
+import { UsagePause } from "../../jones/usagePause/UsagePause";
 import { backgroundCompactionDescription } from "@t3tools/client-runtime/contract-labels";
 import {
   hiddenSettingInUse,
@@ -224,12 +225,16 @@ export function AutoSettleSettingsRows(props: {
           title={gt`Usage limits`}
           footer={gt`Snoozed threads continue only if resuming is on. You can cancel a resume in its thread.`}
         >
-          {switchRow(
-            "autoResumeLimitedThreads",
-            "clock",
-            gt`Resume threads`,
-            gt`When their limits reset`,
-          )}
+          {/* One row, so an environment without rules gets no stray divider. */}
+          <View>
+            <UsagePause environmentId={reference.environment.environmentId} />
+            {switchRow(
+              "autoResumeLimitedThreads",
+              "clock",
+              gt`Resume threads`,
+              gt`When their limits reset`,
+            )}
+          </View>
           {switchRow(
             "snoozeLimitedThreads",
             "alarm",

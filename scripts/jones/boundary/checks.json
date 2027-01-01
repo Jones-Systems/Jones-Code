@@ -8703,6 +8703,20 @@
         "vp run --filter @t3tools/mobile typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-usage-pause",
+      "tests": [
+        "apps/server/src/jones/usageLimitRecovery/Store.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/web/src/jones/usage/usageComposition.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/usageLimitRecovery/Store.test.ts apps/server/src/jones/settings/AgentSettingsService.test.ts apps/server/src/jones/settings/AgentSettingsPolicy.test.ts apps/web/src/jones/usage/usageComposition.browser.test.tsx",
+        "vp exec effect-tsgo vp lint apps/server/src/jones/usagePause apps/web/src/jones/usagePause apps/mobile/src/jones/usagePause apps/server/src/jones/usageLimitRecovery/Store.test.ts apps/web/src/jones/usage/usageComposition.browser.test.tsx packages/contracts/src/jones/usagePause.ts packages/client-runtime/src/jones/usagePause.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

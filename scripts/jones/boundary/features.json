@@ -5721,6 +5721,16 @@
         "apps/mobile/src/state/use-composer-drafts.test.ts"
       ],
       "scope": "The Expo app saves a sent message to its outbox before the saved draft lets go of the text, keeps queued messages in the order they were sent whatever the clock does, and turns an unsent message into a listed draft when its thread was deleted elsewhere. Nitro storage is separate and unchanged."
+    },
+    {
+      "id": "usage-pause",
+      "tests": [
+        "apps/server/src/jones/usageLimitRecovery/Store.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsService.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts",
+        "apps/web/src/jones/usage/usageComposition.browser.test.tsx"
+      ],
+      "scope": "Usage pause rules use the pooled account resolver, a link-only replica tool, a durable local record and the V2 start claim and wake predicates. Shared settings, capability, RPC, server composition and renderer hooks expose the feature to independently upgraded clients. Settings agents can stage proposals. The read-only mobile view and PR visual scenes share the desktop account and receipt contract."
     }
   ]
 }

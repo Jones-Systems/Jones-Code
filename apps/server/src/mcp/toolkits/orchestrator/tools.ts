@@ -1,3 +1,4 @@
+import { replicaTool as pauseReplica } from "../../../jones/usagePause/replica.ts";
 import { TimerTool, ReplicaTool } from "../../../jones/scheduledTasks/timers/tools.ts";
 import { DocumentSectionsTool } from "../../../jones/documentSections/tool.ts";
 import { LinkedSendReceiptTool } from "../../../jones/peerTransport/SendOriginTool.ts";
@@ -502,6 +503,7 @@ export const OrchestratorToolkit = Toolkit.make(
   RequestSecretTool,
   TimerTool,
   ReplicaTool,
+  pauseReplica,
   CreateThreadsTool,
   ThreadListTool,
   ThreadReadTool,

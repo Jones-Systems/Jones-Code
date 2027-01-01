@@ -6,6 +6,7 @@
     "./thread-message-jump": "./src/threadMessageJump.ts",
     "./html-render-citation": "./src/htmlRenderCitation.ts",
     "./access-matrix": "./src/accessMatrix.ts",
+    "./jones/usage-pause": "./src/jones/usagePause.ts",
     "./jones/dispatcher": {
       "types": "./src/jones/dispatcher/deriveDispatcherFailureRecovery.ts",
       "default": "./src/jones/dispatcher/deriveDispatcherFailureRecovery.ts"

@@ -1,3 +1,4 @@
+import { UsagePause } from "../../jones/usagePause/UsagePause";
 import { useEnvironmentSymbol } from "../../state/environmentSymbol";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -390,12 +391,17 @@ function UsageScreen(props: {
               {accessPrompts.length > 0 ? (
                 <UsageAccessCard prompts={accessPrompts} />
               ) : showingLimits ? (
-                <UsageLimitsSection
-                  now={limits.now}
-                  failedLabels={limits.failedLabels}
-                  selectedEnvironmentIds={selectedEnvironmentIds}
-                  wide={wide}
-                />
+                <>
+                  {selectedEnvironments.map(({ environmentId }) => (
+                    <UsagePause key={environmentId} environmentId={environmentId} />
+                  ))}
+                  <UsageLimitsSection
+                    now={limits.now}
+                    failedLabels={limits.failedLabels}
+                    selectedEnvironmentIds={selectedEnvironmentIds}
+                    wide={wide}
+                  />
+                </>
               ) : (
                 <>
                   {wide ? null : (

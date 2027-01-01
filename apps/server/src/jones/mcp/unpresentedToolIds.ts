@@ -6,6 +6,7 @@
 export type JonesUnpresentedT3McpToolId =
   | "bulletproof_timer"
   | "t3_timer_replica"
+  | "t3_pause_replica"
   | "device_fill"
   | "device_open_app"
   | "device_press"

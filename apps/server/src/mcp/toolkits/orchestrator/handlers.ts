@@ -1,3 +1,4 @@
+import { replicaHandler as pauseReplica } from "../../../jones/usagePause/replica.ts";
 import { timerHandler, replicaHandler } from "../../../jones/scheduledTasks/timers/tools.ts";
 import { lookupSendReceiptHandler } from "../../../jones/remoteDelegation/SendIngressHandler.ts";
 import { linkedSendReceiptHandler } from "../../../jones/peerTransport/SendOriginTool.ts";
@@ -178,6 +179,7 @@ export const handlers = {
   ),
   bulletproof_timer: timerHandler,
   t3_timer_replica: replicaHandler,
+  t3_pause_replica: pauseReplica,
   schedule_task: McpToolAccess.either(
     (input) => input.scheduledTaskId === undefined,
     McpToolAccess.startsThreads(

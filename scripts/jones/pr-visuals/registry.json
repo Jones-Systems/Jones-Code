@@ -149,6 +149,12 @@
       "title": "Composer Workstream picker",
       "defaultThemes": ["dark", "light"],
       "covers": ["apps/web/src/jones/composer/*Workstream*.tsx"]
+    },
+    {
+      "id": "usagePause",
+      "title": "Pause rules and machine receipts",
+      "defaultThemes": ["dark", "light"],
+      "covers": ["apps/web/src/jones/usagePause/**"]
     }
   ]
 }

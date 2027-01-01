@@ -381,8 +381,8 @@ it.effect(
       Effect.gen(function* () {
         const agent = yield* Agent.AgentSettingsService;
         const list = yield* agent.read({});
-        expect(list.entries).toHaveLength(91);
-        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(84);
+        expect(list.entries).toHaveLength(92);
+        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(85);
         for (const [key, access] of Object.entries(agentSettingsPolicy)) {
           if (access === "read_write") continue;
           const code = access === "read_only" ? "read_only" : "excluded_setting";
@@ -498,4 +498,36 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect("agents can propose a pause but cannot change, release or erase a human rule", () =>
+  withSettings(
+    Effect.gen(function* () {
+      const agent = yield* Agent.AgentSettingsService;
+      const rule = {
+        id: "codex",
+        driver: ProviderDriverKind.make("codex"),
+        floor: 150,
+        fallback: 50,
+        expected: [],
+        mode: "on" as const,
+        allow: [],
+      };
+      const settings = yield* Settings.ServerSettingsService;
+      yield* settings.updateSettings({ usagePauseRules: { rules: [rule], proposal: null } });
+      const proposal = { driver: rule.driver, floor: 120, fallback: null };
+      const proposed = yield* agent.update({ set: { usagePauseRules: { proposal } } });
+      expect(values(proposed).usagePauseRules).toEqual({ rules: [rule], proposal });
+      for (const value of [
+        { rules: [], proposal: null },
+        { proposal: { ...proposal, floor: -1 } },
+      ]) {
+        expect((yield* Effect.flip(agent.update({ set: { usagePauseRules: value } }))).code).toBe(
+          "invalid_value",
+        );
+      }
+      const reset = yield* agent.update({ reset: ["usagePauseRules"] });
+      expect(values(reset).usagePauseRules).toEqual({ rules: [rule], proposal: null });
+    }),
+  ),
 );

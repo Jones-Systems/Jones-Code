@@ -337,7 +337,7 @@ const nativeReport = (provider: ServerProvider): AccountReport => {
 };
 
 // Include every enabled login, even unreadable workspaces.
-function accountKeyResolver(reports: Iterable<AccountReport>) {
+export function accountKeyResolver(reports: Iterable<AccountReport>) {
   const workspaces = new Map<string, Set<string>>();
   for (const report of reports) {
     const key = accountKey(report.driver, report.email, report.usageLimits);
@@ -395,7 +395,10 @@ export const isResetStillOffered = (everywhere: LimitPresentations, target: Rese
   isStillOffered(everywhere, accountKeys(limitAccountKeyResolver(everywhere)), target);
 
 // Source ids are environment-local, so only a remote endpoint names the same hub across environments.
-function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnapshot): string {
+export function hubIdentity(
+  environmentId: EnvironmentId,
+  source: UsageLimitSourceSnapshot,
+): string {
   // The server supplies canonical endpoints; native URL polyfills can misparse IPv6 hosts.
   const endpoint = source.endpoint;
   const host = endpoint?.match(/^https?:\/\/(\[[\da-f:.]+\]|[^:/?#@]+)(?::\d+)?(?:\/|$)/)?.[1];

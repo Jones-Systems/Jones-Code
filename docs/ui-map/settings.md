@@ -120,6 +120,17 @@ of unrelated server/project state. Avoid storage cleanup, update installation,
 provider login and scheduled execution as navigation fixtures. When a safe
 fixture/reset is absent, leave that journey blocked rather than weakening it.
 
+### Pause rules
+
+In **Threads → Usage limits**, preview a combined floor and optional fallback,
+inspect the machine confirmations, then turn on the rule. Expand **Details**
+to see the readings and affected threads. In a held chat, **Send anyway**
+applies to the selected owner turn. **Resume and turn off rule** ends the rule.
+Choose **Turn on** to use the same limits again. The
+[web controls](../../apps/web/src/jones/usagePause/PausePanel.tsx) also
+appear alongside pooled limits. The
+[phone view](../../apps/mobile/src/jones/usagePause/UsagePause.tsx) is read-only.
+
 ## Evidence record
 
 Source check: **2026-10-20**, Jones Code

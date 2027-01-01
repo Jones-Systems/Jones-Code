@@ -378,6 +378,18 @@ const make = Effect.gen(function* () {
                   : new AgentSettingsError({ code: "invalid_value", key, cause }),
             });
             break;
+          // Only a person using Settings can activate a proposal or change existing holds.
+          case "usagePauseRules":
+            if (
+              !doReset &&
+              (!isRecord(value) || Object.keys(value).length !== 1 || !("proposal" in value))
+            )
+              return yield* new AgentSettingsError({ code: "invalid_value", key });
+            patch[key] = {
+              rules: current.usagePauseRules.rules,
+              proposal: doReset ? null : isRecord(value) ? value.proposal : null,
+            };
+            break;
           case "usagePriceOverrides":
           case "usageModelAliases":
             patch[key] = doReset
