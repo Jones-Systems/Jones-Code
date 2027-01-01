@@ -25,6 +25,7 @@ import Migration from "../persistence/Migrations/139_JonesConversationWorkspace.
 import { readerPoolOptions } from "../serverParallelism/persistenceOptions.ts";
 import WorktreeLookupIndex from "../../persistence/Migrations/142_ThreadWorktreeLookupIndex.ts";
 import { describeBackgroundBlocker } from "./backgroundBlocker.ts";
+import { makeConversationFolderFixture } from "./ConversationFolder.testkit.ts";
 import * as Policy from "./ConversationPolicy.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -230,6 +231,9 @@ it.effect(
           const first = yield* service.startTurn(input.threadId, "turn:first");
           assert.isNotNull(first);
           assert.include(first!.context, "AGENTS.md");
+          assert.notInclude(first!.context, "continuationPrompt");
+          assert.include(first!.context, "resumes automatically");
+          assert.include(first!.context, "attach early");
           yield* Effect.promise(async () => {
             await NodeFSP.writeFile(NodePath.join(repo, "AGENTS.md"), "second instructions\n");
             git(repo, "add", ".");
@@ -406,3 +410,181 @@ it("bounds the list and hides an ID that is not a plain identifier", () => {
     "Blocked by session session:1 (claudeAgent): monitor a, monitor b, an unnamed monitor and 2 more.",
   );
 });
+const parent = "parent";
+const child = "child";
+const idle = () => Effect.succeed(false);
+const prepare = (
+  fixture: Effect.Success<ReturnType<typeof makeConversationFolderFixture>>,
+  threadId = parent,
+  sessionCwd: string | null = null,
+) => fixture.policy.prepareTurnDirectory({ threadId, sessionCwd, hasBackgroundWork: idle });
+
+it.effect("keeps a folder that can still host the turn", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeConversationFolderFixture(parent);
+    const unchanged = { previousPath: null, replaced: null };
+    assert.deepEqual(yield* prepare(fixture), unchanged);
+    // A session opened elsewhere, such as one shared with another thread, is not ours to retire.
+    assert.deepEqual(yield* prepare(fixture, parent, "/another/thread"), unchanged);
+    assert.deepEqual(yield* fixture.policy.lookup(parent), fixture.binding);
+    // A settled thread reopens in the folder settlement removed.
+    assert.equal(yield* fixture.policy.dispose(parent, false), "disposed");
+    assert.deepEqual(yield* prepare(fixture), unchanged);
+    assert.equal(
+      (yield* fixture.policy.startTurn(parent, "run:reopened"))!.binding.path,
+      fixture.binding.path,
+    );
+    assert.deepEqual(yield* fixture.obligations, []);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["leftover", "settled leftover", "missing", "replaced", "symlink"] as const)(
+  "moves the thread to a new empty folder: %s",
+  (fault) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeConversationFolderFixture(parent);
+      const old = fixture.binding.path;
+      if (fault === "leftover" || fault === "settled leftover")
+        yield* fixture.write(old, "owner-note", "keep");
+      if (fault === "settled leftover")
+        assert.equal(yield* fixture.policy.dispose(parent, false), "conversation_dir_nonempty");
+      if (fault === "missing") yield* Effect.promise(() => NodeFSP.rmdir(old));
+      if (fault === "replaced" || fault === "symlink")
+        yield* Effect.promise(async () => {
+          await NodeFSP.rename(old, `${old}-moved`);
+          if (fault === "symlink") return NodeFSP.symlink(`${old}-moved`, old);
+          await NodeFSP.mkdir(old);
+          await NodeFSP.writeFile(`${old}/owner-note`, "keep");
+        });
+      assert.isTrue(
+        (yield* Effect.exit(fixture.policy.startTurn(parent, "run:1")))._tag === "Failure",
+      );
+
+      const result = yield* prepare(fixture);
+      assert.equal(result.previousPath, old);
+      assert.equal(result.replaced?.path, old);
+      const turn = yield* fixture.policy.startTurn(parent, "run:1");
+      const next = turn!.binding.path;
+      assert.notEqual(next, old);
+      assert.deepEqual(yield* fixture.list(next), []);
+      assert.notInclude(turn!.context, old);
+      assert.isTrue(yield* fixture.policy.acceptsCwd(parent, next));
+      assert.isFalse(yield* fixture.policy.acceptsCwd(parent, old));
+      assert.deepEqual(
+        (yield* fixture.obligations).map(({ path, thread_id }) => ({ path, thread_id })),
+        [{ path: old, thread_id: parent }],
+      );
+      if (fault !== "missing" && fault !== "symlink")
+        assert.equal(yield* fixture.read(old, "owner-note"), "keep");
+      if (fault === "symlink")
+        assert.isTrue((yield* Effect.promise(() => NodeFSP.lstat(old))).isSymbolicLink());
+
+      // A start interrupted after the move still learns which session to retire.
+      assert.deepEqual(yield* prepare(fixture, parent, old), {
+        previousPath: old,
+        replaced: null,
+      });
+      assert.deepEqual(yield* prepare(fixture, parent, next), {
+        previousPath: null,
+        replaced: null,
+      });
+    }).pipe(Effect.scoped),
+);
+
+it.effect("reopens a settled folder once its leftover files are gone", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeConversationFolderFixture(parent);
+    const old = fixture.binding.path;
+    yield* fixture.write(old, "owner-note", "keep");
+    yield* fixture.policy.dispose(parent, false);
+    yield* Effect.promise(() => NodeFSP.unlink(`${old}/owner-note`));
+    assert.isNull((yield* prepare(fixture)).replaced);
+    assert.equal((yield* fixture.policy.startTurn(parent, "run:1"))!.binding.path, old);
+    assert.isTrue(yield* fixture.policy.acceptsCwd(parent, old));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("moves every idle thread that shares the folder and waits for a working one", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeConversationFolderFixture(parent);
+    const old = fixture.binding.path;
+    yield* fixture.addThread(child);
+    yield* fixture.policy.inherit(child, parent);
+    yield* fixture.policy.startTurn(child, "run:child");
+    yield* fixture.write(old, "owner-note", "keep");
+
+    for (const status of ["starting", "running", "waiting"]) {
+      yield* fixture.setRun(child, "run:child", status);
+      const error = yield* prepare(fixture).pipe(Effect.flip);
+      assert.equal(error.reason, "shared_directory_busy");
+    }
+    yield* fixture.setRun(child, "run:child", "completed");
+    const error = yield* fixture.policy
+      .prepareTurnDirectory({
+        threadId: parent,
+        sessionCwd: null,
+        hasBackgroundWork: (threadId) => Effect.succeed(threadId === child),
+      })
+      .pipe(Effect.flip);
+    assert.equal(error.reason, "shared_directory_busy");
+    assert.equal((yield* fixture.policy.lookup(child))!.path, old);
+    assert.deepEqual(yield* fixture.obligations, []);
+    assert.lengthOf(yield* fixture.folders, 1);
+
+    // Two sharers starting together must not refuse each other: neither has taken the folder.
+    yield* fixture.setRun(child, "run:child-next", "starting");
+    yield* fixture.setRun(parent, "run:parent", "starting");
+    const results = yield* Effect.all([prepare(fixture), prepare(fixture, child)], {
+      concurrency: 2,
+    });
+    assert.lengthOf(
+      results.filter((result) => result.replaced !== null),
+      1,
+    );
+    const next = (yield* fixture.policy.lookup(parent))!;
+    assert.notEqual(next.path, old);
+    assert.equal((yield* fixture.policy.lookup(child))!.path, next.path);
+    assert.deepEqual(yield* fixture.policy.sharing(parent), [child, parent]);
+    assert.isTrue(yield* fixture.policy.acceptsCwd(child, next.path));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps an unfinished worktree handoff valid after the folder is replaced", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeConversationFolderFixture(parent);
+    const old = fixture.binding.path;
+    const record = yield* fixture.policy.reserveHandoff({
+      threadId: parent,
+      requestId: "attach",
+      request: "request",
+      commit: fixture.binding.commit,
+      baseRef: fixture.binding.baseRef,
+      startedFromOrigin: false,
+    });
+    yield* fixture.write(old, "owner-note", "keep");
+    yield* prepare(fixture);
+    const next = (yield* fixture.policy.lookup(parent))!.path;
+    assert.notEqual(next, old);
+    assert.deepEqual(yield* fixture.policy.readHandoff(parent), record);
+    yield* fixture.policy.markAttached(parent);
+    assert.equal(yield* fixture.policy.dispose(parent, true), "disposed");
+    assert.deepEqual(yield* prepare(fixture), { previousPath: null, replaced: null });
+    assert.equal(yield* fixture.read(old, "owner-note"), "keep");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("removes the unused new folder when the move cannot be saved", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeConversationFolderFixture(parent);
+    const old = fixture.binding.path;
+    yield* fixture.write(old, "owner-note", "keep");
+    yield* fixture.sql`CREATE TRIGGER fixture_refuses_move BEFORE UPDATE ON jones_conversation_bindings
+      BEGIN SELECT RAISE(ABORT, 'fixture refuses move'); END`;
+    yield* prepare(fixture).pipe(Effect.flip);
+    assert.lengthOf(yield* fixture.folders, 1);
+    assert.deepEqual(yield* fixture.obligations, []);
+    assert.equal((yield* fixture.policy.lookup(parent))!.path, old);
+    yield* fixture.sql`DROP TRIGGER fixture_refuses_move`;
+    assert.equal((yield* prepare(fixture)).replaced?.path, old);
+  }).pipe(Effect.scoped),
+);

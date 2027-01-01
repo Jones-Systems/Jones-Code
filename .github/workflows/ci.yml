@@ -530,7 +530,8 @@ jobs:
     needs: linux_changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # A full run takes about 15 minutes; the server-swap-cli suite alone takes over 10.
+    timeout-minutes: 25
     steps:
       - name: Checkout
         shell: bash

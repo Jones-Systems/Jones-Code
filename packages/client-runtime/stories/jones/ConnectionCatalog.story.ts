@@ -12,6 +12,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import type { ConnectionCatalogEntry } from "../../src/connection/catalog.ts";
 import { orchestrationProtocolCompatibilityError } from "../../src/connection/compatibility.ts";
 import { RelayConnectionTarget } from "../../src/connection/model.ts";
+import { EnvironmentSupervisor } from "../../src/connection/supervisor.ts";
 import * as Persistence from "../../src/platform/persistence.ts";
 import {
   connectionCompatibilityRouteBinding,
@@ -483,6 +484,72 @@ describe("Spec: Jones update compatibility hints keep a saved Off choice", () =>
     );
   });
 });
+
+it.effect(
+  "keeps live RPC responsive during a route save and honors a queued reorder on restart",
+  () => {
+    const first = "https://first.example.test";
+    const second = "https://second.example.test";
+    const box = Story.Host.define("env-route-save", {
+      label: "Route save",
+      httpBaseUrl: first,
+      aliasOrigins: [second],
+    });
+    const catalog = makeJonesCatalogStorage();
+    const saving = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    return Story.make({
+      name: "jones-delayed-route-save",
+      hosts: [box],
+      connection: { routeOrder: "saved" },
+      seedStorage: seed(catalog, []),
+    })(
+      Story.Client.registerBearer(box, { connectionId: "first" }),
+      Story.Client.awaitConnected(box),
+      doStep("hold the next route save", (state) =>
+        Effect.gen(function* () {
+          yield* state.storage.awaitLastConnectedRoute(box.environmentId, "first");
+          catalog.beforeRouteSave = () =>
+            Deferred.succeed(saving, undefined).pipe(Effect.andThen(Deferred.await(release)));
+        }),
+      ),
+      Story.Client.registerBearer(box, { connectionId: "second", httpBaseUrl: second }),
+      Story.Client.awaitConnected(box),
+      doStep("probe while storage is held, then reorder before releasing it", (state) =>
+        Effect.gen(function* () {
+          yield* Deferred.await(saving);
+          expect((yield* state.currentPrepared(box.environmentId))?.httpBaseUrl).toBe(second);
+          const reorder = yield* state
+            .registry()
+            .reorderRoutes(box.environmentId, ["first", "second"])
+            .pipe(Effect.forkScoped);
+          yield* state.registry().run(
+            box.environmentId,
+            Effect.gen(function* () {
+              const supervisor = yield* EnvironmentSupervisor;
+              const session = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+              yield* session.probe;
+            }),
+          );
+          expect(reorder.pollUnsafe()).toBeUndefined();
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(reorder);
+        }),
+      ),
+      Story.Client.awaitConnected(box),
+      expectStep("the new order wins in storage", (state) =>
+        state.storage.awaitLastConnectedRoute(box.environmentId, "first"),
+      ),
+      Story.Client.restart(),
+      Story.Client.awaitConnected(box),
+      expectStep("restart uses the first route", (state) =>
+        Effect.gen(function* () {
+          expect((yield* state.currentPrepared(box.environmentId))?.httpBaseUrl).toBe(first);
+        }),
+      ),
+    );
+  },
+);
 
 describe("Spec: Jones saved environment order", () => {
   const boxes = [

@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as CliError from "effect/cli/CliError";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no free-space query.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -25,6 +26,7 @@ import { checkMigrations, checkDatabaseFile, isDatabaseBusy } from "./Migrations
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { fileSystemBlockSize } from "../fileSystemBlockSize.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 
@@ -34,6 +36,10 @@ export class DatabaseMissingError extends Schema.TaggedError<DatabaseMissingErro
 ) {
   override get message() {
     return "No existing T3 Code database was found in this data directory.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -51,6 +57,10 @@ export class DatabaseInUseError extends Schema.TaggedError<DatabaseInUseError>()
       return `Stop T3 Code server process ${this.pid}${this.serviceManaged ? "" : ", which the background service did not start,"} before repairing the database.`;
     }
     return "Stop the T3 Code server and desktop app, including any version before 0.1.0, before repairing the database.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -139,6 +149,10 @@ export class DatabaseInsufficientSpaceError extends Schema.TaggedError<DatabaseI
 ) {
   override get message() {
     return `Reclaiming needs ${formatDatabaseBytes(this.neededBytes)} of free disk space in ${this.directory}. ${formatDatabaseBytes(this.freeBytes)} is free.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -617,7 +631,7 @@ const readVolume = Effect.fn("DatabaseMaintenance.readVolume")(function* (direct
     try: () => NodeFSP.statfs(directory),
     catch: checkError,
   });
-  return { dev, freeBytes: stats.bavail * stats.bsize };
+  return { dev, freeBytes: stats.bavail * fileSystemBlockSize(stats) };
 });
 
 /**

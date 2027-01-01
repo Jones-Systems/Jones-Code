@@ -31,6 +31,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ServerConfig from "../../config.ts";
@@ -66,7 +67,7 @@ const layerCheckpointRollbackService = CheckpointRollbackService.layer.pipe(
       layerNoTaskFolders,
       Layer.mock(ServerConfig.ServerConfig)({ worktreesDir: "/synthetic-worktrees" } as never),
       ServerSettings.layerTest(),
-      Layer.mock(GitWorkflow.GitWorkflowService)({}),
+      Layer.mock(GitWorkflow.GitWorkflowService)({ forgetWorktreeHead: () => Effect.void }),
       Layer.mock(ProjectStore.ProjectStoreV2)({ get: () => Effect.succeed(unrelatedProject) }),
     ),
   ),
@@ -192,6 +193,9 @@ it.effect.each([
   { order: "cleanup-first", restoreFiles: false, leavesFolder: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, shared: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: "occupied" },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: "checkout" },
+  { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: "restore" },
   // Grok ACP threads: the adapter is gone, or a cursor instance took over its id.
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, provider: "retired" },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, provider: "reused" },
@@ -252,7 +256,21 @@ it.effect.each([
       rootNodes: [],
       providerTurns: [],
     } as unknown as ProjectionStore.ProjectionCheckpointRollbackContext;
+    const warnings: unknown[] = [];
+    const writeNewFile = Effect.gen(function* () {
+      yield* fileSystem.makeDirectory(worktreePath, { recursive: true });
+      yield* fileSystem.writeFileString(path.join(worktreePath, "new.txt"), "new work");
+    });
     const testLayer = CheckpointRollbackService.layer.pipe(
+      Layer.provide(
+        Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (from, to) =>
+            createFails === "restore" && to === worktreePath
+              ? writeNewFile.pipe(Effect.andThen(fileSystem.rename(from, to)))
+              : fileSystem.rename(from, to),
+        }),
+      ),
       Layer.provide(
         Layer.mergeAll(
           ThreadCommandExecutor.layer,
@@ -267,6 +285,8 @@ it.effect.each([
             },
           }),
           Layer.mock(GitWorkflow.GitWorkflowService)({
+            findSavedWorktreeHead: () => Effect.succeed(null),
+            forgetWorktreeHead: () => Effect.void,
             pruneWorktrees: (input) =>
               Effect.sync(() => {
                 assert.deepEqual(input, { cwd: workspaceRoot, path: worktreePath, branch });
@@ -281,14 +301,21 @@ it.effect.each([
                 });
                 calls.push("create");
                 if (provider === "reconciled") registeredDrivers.set("grok", "cursor");
-                if (createFails) return yield* Effect.die("the branch is gone");
+                if (createFails === "occupied") yield* writeNewFile.pipe(Effect.orDie);
+                if (createFails && createFails !== "checkout")
+                  return yield* Effect.die("the branch is gone");
                 yield* fileSystem
                   .makeDirectory(path.join(worktreePath, ".git"), { recursive: true })
                   .pipe(Effect.orDie);
+                if (createFails === "checkout" || provider === "reconciled")
+                  yield* writeNewFile.pipe(Effect.orDie);
+                if (createFails === "checkout") return yield* Effect.die("checkout failed");
                 return {} as never;
               }),
           }),
           Layer.mock(CheckpointService.CheckpointServiceV2)({
+            repositoryScopesIfReadable: () => Effect.succeed([]),
+            validateRestore: () => Effect.void,
             discardRepositorySnapshots: () => Effect.void,
             restore: () =>
               Effect.gen(function* () {
@@ -414,15 +441,44 @@ it.effect.each([
         }
         return;
       }
+      if (provider === "reconciled" || typeof createFails === "string") {
+        if (provider === "reconciled") {
+          const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+          assert.equal(error._tag, "CheckpointRollbackExecutionError");
+        } else {
+          assert.equal((yield* Fiber.join(rollback).pipe(Effect.exit))._tag, "Failure");
+        }
+        assert.deepEqual(calls, ["cleanup", "prune", "create"]);
+        const parent = path.dirname(worktreePath);
+        const entries = (yield* fileSystem.readDirectory(parent)).filter((name) =>
+          name.startsWith(".t3-replaced-"),
+        );
+        assert.lengthOf(entries, 1);
+        const saved = path.join(parent, entries[0]!, "folder");
+        assert.equal(yield* fileSystem.readFileString(path.join(saved, "unsaved.txt")), "keep");
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(worktreePath, "new.txt")),
+          "new work",
+        );
+        assert.equal(
+          yield* fileSystem.exists(path.join(worktreePath, ".git")),
+          provider === "reconciled" || createFails === "checkout",
+        );
+        const warning = warnings.find(
+          (message) => Array.isArray(message) && message[1]?.setAside === saved,
+        );
+        assert.equal(
+          Array.isArray(warning) && warning[0],
+          createFails === "restore"
+            ? "Could not restore the original worktree folder"
+            : "Worktree path occupied, original folder preserved",
+        );
+        return;
+      }
       if (provider !== undefined) {
         const error = yield* Fiber.join(rollback).pipe(Effect.flip);
         assert.equal(error._tag, "CheckpointRollbackExecutionError");
-        // No session or snapshot restore, and the folder is as it was: never checked out, or
-        // its checkout replaced by the set-aside files once the session refused to open.
-        assert.deepEqual(
-          calls,
-          provider === "reconciled" ? ["cleanup", "prune", "create"] : ["cleanup"],
-        );
+        assert.deepEqual(calls, ["cleanup"]);
         assert.deepEqual(yield* fileSystem.readDirectory(worktreePath), ["unsaved.txt"]);
         assert.equal(
           yield* fileSystem.readFileString(path.join(worktreePath, "unsaved.txt")),
@@ -432,7 +488,7 @@ it.effect.each([
         return;
       }
       if (createFails) {
-        yield* Fiber.join(rollback).pipe(Effect.exit);
+        assert.equal((yield* Fiber.join(rollback).pipe(Effect.exit))._tag, "Failure");
         assert.deepEqual(calls, ["cleanup", "prune", "create"]);
         assert.equal(
           yield* fileSystem.readFileString(path.join(worktreePath, "unsaved.txt")),
@@ -472,7 +528,14 @@ it.effect.each([
       } else {
         assert.lengthOf(setAside, 0);
       }
-    }).pipe(Effect.provide(testLayer));
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          testLayer,
+          Logger.layer([Logger.make(({ message }) => void warnings.push(message))]),
+        ),
+      ),
+    );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -534,8 +597,10 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
               get: () => Effect.succeedSome({ workspaceRoot } as never),
             }),
             layerNoTaskFolders,
-            Layer.mock(GitWorkflow.GitWorkflowService)({}),
+            Layer.mock(GitWorkflow.GitWorkflowService)({ forgetWorktreeHead: () => Effect.void }),
             Layer.mock(CheckpointService.CheckpointServiceV2)({
+              repositoryScopesIfReadable: () => Effect.succeed([]),
+              validateRestore: () => Effect.void,
               discardRepositorySnapshots: () => Effect.void,
               restore: () =>
                 Deferred.succeed(restoreEntered, undefined).pipe(
@@ -557,6 +622,7 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
               getRestoreIsolationThreads: () => Effect.succeed({ threads: [], peers: [] }),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+              checkCompatible: () => Effect.void,
               open: () =>
                 Deferred.succeed(openEntered, undefined).pipe(
                   Effect.andThen(Deferred.await(release)),
@@ -875,6 +941,8 @@ const seedRollbackHistory = Effect.fnUntraced(function* (
         ThreadCommandExecutor.layer,
         layerIdAllocator,
         Layer.mock(CheckpointService.CheckpointServiceV2)({
+          repositoryScopesIfReadable: () => Effect.succeed([]),
+          validateRestore: () => Effect.void,
           restore: ({ targets }) =>
             Effect.sync(() => {
               restored.push(
@@ -916,6 +984,7 @@ const seedRollbackHistory = Effect.fnUntraced(function* (
             ),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+          checkCompatible: () => Effect.void,
           open: (input) =>
             (input.revalidateStartAdmission ?? Effect.die("Missing rollback admission")).pipe(
               Effect.mapError(

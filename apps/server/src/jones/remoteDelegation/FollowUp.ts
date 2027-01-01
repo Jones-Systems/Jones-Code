@@ -413,10 +413,16 @@ export const make = Effect.gen(function* () {
       if ((yield* findExisting) !== undefined) return yield* pending();
       yield* store.recordDirectSend(environmentId, directKey);
     });
+    // A queue or restart can create separate work before the first child finishes.
+    // A steer stays with its current task. An awaited send has its own result owner.
+    const separateWork =
+      capture.arguments.resultRequest === undefined &&
+      (capture.arguments.mode === "queue" || capture.arguments.mode === "restart");
     const followUpNeeded = Effect.gen(function* () {
       if (yield* directSendRecorded) return false;
       const children = (yield* parentTasks).filter(isThere);
-      if (children.some((task) => task.result !== null)) return true;
+      if ((separateWork && children.length > 0) || children.some((task) => task.result !== null))
+        return true;
       // Claim the direct route before transmission. A retry must keep it after the child settles.
       if (children.length > 0) yield* recordDirect;
       return false;
@@ -510,7 +516,8 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         const siblings = parent.subagents.filter(isThere);
-        if (!siblings.some((task) => task.result !== null)) return yield* pending();
+        if (!separateWork && !siblings.some((task) => task.result !== null))
+          return yield* pending();
         const previous = siblings.toSorted(
           (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
         )[0];
@@ -527,7 +534,11 @@ export const make = Effect.gen(function* () {
           return yield* denied(
             "Follow-up requires the current owning parent run and its finished child; nothing was sent.",
           );
-        if (previous.result === null && !(yield* store.isRecordedTask(previous.id)))
+        if (
+          !separateWork &&
+          previous.result === null &&
+          !(yield* store.isRecordedTask(previous.id))
+        )
           return yield* pending();
         yield* port.assertParentCaller(caller, run.id);
         yield* refuseUnsolicitedSupervision(parent.thread, input.targetModes);
@@ -815,6 +826,8 @@ export const make = Effect.gen(function* () {
   });
   return {
     byTask: store.byTask,
+    answerGeneration: store.answerGeneration,
+    recordAnswer: store.recordAnswer,
     prepare,
     send,
     reconcile,

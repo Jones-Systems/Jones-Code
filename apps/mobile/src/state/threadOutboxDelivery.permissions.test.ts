@@ -130,6 +130,8 @@ vi.mock("./shell", () => ({ environmentShell: {} }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: state.pendingTaskConfirm }));
+vi.mock("../features/voice-input/VoiceInputProvider", () => ({ voiceInputAtom: {} }));
+vi.mock("./shell", () => ({ environmentShell: {} }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
   const { appAtomRegistry } = await import("./atom-registry");
@@ -184,7 +186,10 @@ vi.mock("./threads", async () => {
       setInteractionMode: state.command(Effect, state.interaction),
     },
     observeMobileAutomaticLaunch: state.command(Effect, state.observeAuto),
-    environmentThreadShells: { threadShellsAtom: state.threadShells },
+    environmentThreadShells: {
+      threadShellsAtom: state.threadShells,
+      threadShellAtom: () => Atom.make(null),
+    },
     threadFamilies: {
       mount: state.familyMount,
       familyAtom: () => Atom.make(AsyncResult.success({})),
@@ -313,6 +318,7 @@ import {
   dispatchingQueuedMessageIdsAtom,
   editingQueuedMessageIdsAtom,
   threadOutboxShellStatusesAtom,
+  retryingQueuedMessageIdsAtom,
 } from "./use-thread-outbox";
 
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
@@ -320,6 +326,7 @@ import { threadComposerErrorsAtom } from "./thread-composer-error";
 import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { cloudOutboxArchiveFencesAtom } from "./use-composer-drafts";
+import { editPendingThreadMessage } from "./edit-pending-thread-message";
 import { workspaceConnections } from "./workspace";
 import { orchestratorRequest } from "../jones/mobileOrchestrator/draft";
 import { dispatcherOutboxFallbacksAtom } from "../jones/mobileOrchestrator/dispatcherOutboxFallbacks";
@@ -1118,6 +1125,58 @@ describe("queued task operation access", () => {
     ).toHaveLength(1);
   });
 
+  it.each([false, true])(
+    "retries removal of an accepted reroute without resending or blocking the next message (restart: %s)",
+    async (restart) => {
+      const { request, mini } = dispatcherOutage();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      state.cleanups.push(() => vi.useRealTimers());
+      await state.manager.enqueue(request);
+      state.removeStoredMessage.mockRejectedValueOnce(new Error("Disk unavailable"));
+      const backingOff = Promise.withResolvers<void>();
+      const release = appAtomRegistry.subscribe(retryingQueuedMessageIdsAtom, (ids) => {
+        if (ids[request.messageId]) backingOff.resolve();
+      });
+      const beforeDelivery = state.cleanups.length;
+      startDelivery();
+      await backingOff.promise.finally(release);
+
+      const accepted = savedMessage(request.messageId);
+      expect(accepted.environmentId).toBe(mini);
+      expect(queuedThreadDeliveryStatus(accepted)).toBe("accepted");
+      expect(sendingMessageIds()).toEqual([request.messageId]);
+      expect(await editPendingThreadMessage(accepted)).toBe(false);
+      const next = message({
+        commandId: CommandId.make("next"),
+        messageId: MessageId.make("next"),
+        createdAt: "2026-12-08T00:00:00.000Z",
+      });
+      await state.manager.enqueue(next);
+      expect(state.start).toHaveBeenCalledOnce();
+
+      if (restart) {
+        state.cleanups.splice(beforeDelivery).forEach((dispose) => dispose());
+        appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, {});
+        state.restartManager();
+        expect(await state.manager.load()).toBe(true);
+      }
+      const drained = Promise.withResolvers<void>();
+      const stop = appAtomRegistry.subscribe(dispatchingQueuedMessageIdsAtom, (ids) => {
+        if (!ids[next.messageId] && remaining().length === 0) drained.resolve();
+      });
+      if (restart) startDelivery();
+      else vi.advanceTimersByTime(threadOutboxRetryDelayMs(1));
+      await drained.promise.finally(stop);
+      expect(state.start.mock.calls.map(([call]) => call.input.payload.commandId)).toEqual([
+        request.commandId,
+        next.commandId,
+      ]);
+      expect(remaining()).toEqual([]);
+      expect(state.records.size).toBe(0);
+      expect(sendingMessageIds()).toEqual([]);
+    },
+  );
+
   it("keeps older slot requests pinned during an override and resumes fallback after clearing it", async () => {
     const { request, mini } = dispatcherOutage();
     const preferences = mobilePreferencesAtom as Atom.Writable<
@@ -1630,9 +1689,19 @@ describe("queued task launches", () => {
     await settled.promise.finally(release);
   }
 
-  it("resends an unedited launch instead of handing its text back", async () => {
-    await loseLaunchReply(queuedTask());
+  it("resends an unedited launch from its Unsent row instead of handing its text back", async () => {
+    const queued = queuedTask();
+    await loseLaunchReply(queued);
+    const retrying = () => appAtomRegistry.get(retryingQueuedMessageIdsAtom);
+    let retryingDuringResend = {};
+    state.start.mockImplementationOnce(async () => {
+      retryingDuringResend = retrying();
+      return AsyncResult.success({});
+    });
     await fireRetry();
+
+    expect(retryingDuringResend).toEqual({ [queued.messageId]: true });
+    expect(retrying()).toEqual({});
 
     expect(state.draftText).toBe("Keep this draft separate");
     // The resend reuses the launch's command and message ids, so the server replays it.
@@ -1797,7 +1866,12 @@ describe("issued request persistence", () => {
       throw new Error("Disk unavailable");
     });
 
-    await runDrain();
+    const backingOff = Promise.withResolvers<void>();
+    const release = appAtomRegistry.subscribe(retryingQueuedMessageIdsAtom, (ids) => {
+      if (ids[queued.messageId]) backingOff.resolve();
+    });
+    startDelivery();
+    await backingOff.promise.finally(release);
     expect(savedMessage(queued.messageId).issuance).toMatchObject({
       state: "issued",
       evidence: { kind: "dispatch", status: "accepted" },
@@ -1903,6 +1977,33 @@ describe("queued delivery timing", () => {
     finishFirst.resolve(AsyncResult.success({}));
     await allDelivered.promise.finally(release);
     expect(state.start).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hand a sent message back for editing while its removal is retried", async () => {
+    setOperateGrant("secondary", true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.cleanups.push(() => vi.useRealTimers());
+    const backingOff = Promise.withResolvers<void>();
+    const release = appAtomRegistry.subscribe(retryingQueuedMessageIdsAtom, (ids) => {
+      if (Object.keys(ids).length > 0) backingOff.resolve();
+    });
+    state.removeStoredMessage.mockRejectedValueOnce(new Error("The file could not be deleted"));
+    const sent = message();
+    await state.manager.enqueue(sent);
+    startDelivery();
+    await backingOff.promise.finally(release);
+
+    expect(await editPendingThreadMessage(sent)).toBe(false);
+    const retained = savedMessage(sent.messageId);
+    expect(retained).toMatchObject({
+      ...sent,
+      issuance: { state: "issued", evidence: { kind: "dispatch", status: "accepted" } },
+    });
+    expect(remaining()).toEqual([retained]);
+
+    await deliveryAfter(() => void vi.advanceTimersByTimeAsync(1_000));
+    expect(remaining()).toEqual([]);
+    expect(state.start).toHaveBeenCalledOnce();
   });
 
   it("sends another thread's message while one thread's send is still running", async () => {

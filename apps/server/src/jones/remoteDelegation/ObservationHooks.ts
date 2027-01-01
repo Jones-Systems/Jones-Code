@@ -27,15 +27,20 @@ import { GOAL_STOP } from "./BlockingQuestions.ts";
 import { isTerminalStatus, terminalRetentionCutoffMillis } from "./shared.ts";
 
 type Questions = RemoteBlockingQuestions["requests"];
+export const questionNoticePrefix = (
+  parentThreadId: ThreadId,
+  taskId: NodeId,
+  child: Pick<RemoteTaskObservation, "environmentId" | "threadId">,
+) =>
+  [parentThreadId, taskId, child.environmentId, child.threadId].map(encodeURIComponent).join(":") +
+  ":";
+
 export const questionNoticeKey = (
   parentThreadId: ThreadId,
   taskId: NodeId,
   observation: RemoteTaskObservation,
   requestId: Questions[number]["requestId"],
-) =>
-  [parentThreadId, taskId, observation.environmentId, observation.threadId, requestId]
-    .map(encodeURIComponent)
-    .join(":");
+) => questionNoticePrefix(parentThreadId, taskId, observation) + encodeURIComponent(requestId);
 
 /** One thing a remote task needs from its delegating thread, and the wake that says so. */
 export type RemoteNotice = Questions[number] &
@@ -87,7 +92,7 @@ const noticeText = (taskId: NodeId, observation: RemoteTaskObservation, notice: 
     };
   const situation =
     notice.kind === "message"
-      ? `Delegated task ${taskId} asked a question in linked environment ${observation.environmentId} and its result waits for the answer.`
+      ? `Delegated task ${taskId} asked a question in linked environment ${observation.environmentId}. The task can finish before you answer. Answering can start a follow-up task.`
       : `Delegated task ${taskId} is blocked on a question in linked environment ${observation.environmentId}.`;
   return {
     text: `${situation} Read it with t3_pending_request action read using ${where}, requestId ${notice.requestId}. Answer through t3_pending_request action respond with those same IDs when the answer follows from the task or the user's instructions; otherwise ask the user. If it is no longer pending, it was answered or dismissed.`,

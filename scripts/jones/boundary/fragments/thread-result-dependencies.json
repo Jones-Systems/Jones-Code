@@ -137,10 +137,6 @@
       "to": "packages/client-runtime/src/jones/threadResultDependencies/shellRefresh.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/threadResultDependency.ts"
-    },
-    {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/threadResultDependency.ts"
     },

@@ -28,8 +28,18 @@ export function useComposerShortcutRails(input: {
   accountGroupRef: RefObject<HTMLDivElement | null>;
   eligible: boolean;
   contentKey: unknown;
+  onOverlayHeightChange?: ((height: number) => void) | undefined;
 }) {
-  const { host, workspace, formRef, bandRef, accountGroupRef, eligible, contentKey } = input;
+  const {
+    host,
+    workspace,
+    formRef,
+    bandRef,
+    accountGroupRef,
+    eligible,
+    contentKey,
+    onOverlayHeightChange,
+  } = input;
   const [layout, setLayout] = useState({ visible: false, height: 0 });
   const measure = () => {
     const form = formRef.current;
@@ -88,5 +98,27 @@ export function useComposerShortcutRails(input: {
     };
   }, [host, workspace, formRef, bandRef, accountGroupRef, measure]);
 
-  return { visible: eligible && layout.visible, height: eligible ? layout.height : 0 };
+  const visible = eligible && layout.visible;
+  const height = eligible ? layout.height : 0;
+  const publishedOverlayRef = useRef<{
+    readonly host: HTMLDivElement;
+    readonly height: number;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish overlay height synchronously after shortcut rail height changes commit so ChatView does not wait for an async ResizeObserver frame.
+  useLayoutEffect(() => {
+    if (!host || !onOverlayHeightChange) return;
+    const previous = publishedOverlayRef.current;
+    if (previous === null && height === 0) {
+      publishedOverlayRef.current = { host, height: 0 };
+      return;
+    }
+    if (previous !== null && previous.host === host && previous.height === height) return;
+    publishedOverlayRef.current = { host, height };
+    const overlay = host.closest<HTMLElement>("[data-chat-composer-overlay]");
+    if (!overlay) return;
+    onOverlayHeightChange(overlay.getBoundingClientRect().height);
+  }, [host, height, onOverlayHeightChange]);
+
+  return { visible, height };
 }

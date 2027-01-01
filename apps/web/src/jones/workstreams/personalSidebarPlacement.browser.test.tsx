@@ -14,6 +14,10 @@ import type { PersonalWorkstreamsState } from "@t3tools/client-runtime/jones/wor
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { derivePhysicalProjectKeyFromPath } from "@t3tools/client-runtime/state/project-grouping";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -47,6 +51,7 @@ import { usePersonalWorkstreams } from "~/state/workstreamsPersonal";
 import { useThreadSelectionStore } from "~/threadSelectionStore";
 import { useUiStateStore } from "~/uiStateStore";
 import {
+  answerRpc,
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -65,6 +70,8 @@ import {
   SettlementNotificationToastContent,
   SingleSettlementToastBody,
 } from "../settlementNotifications/SettlementNotificationToastContent";
+import { fakeProfile, fakeProfileServer } from "../sidebarProfiles/fakeProfiles.test-support";
+import { SELECTED_SIDEBAR_PROFILE_KEY, selectSidebarProfile } from "../sidebarProfiles/state";
 import { THREAD_STATUS_FILTER_SESSION_KEY } from "../threadStatusFilter/useThreadStatusFilter";
 import { showPersonalPositionWaiting } from "./personalNotifications";
 import { personalGroupCollapsedKey } from "./personalSidebarOrder";
@@ -117,9 +124,28 @@ const makeThread = (id: string, fields: Partial<FakeThread> = {}): FakeThread =>
   ...threadWithHistory(id, 0),
   ...fields,
 });
+const workAndHome = {
+  profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("home", "Home", "a1")],
+  threads: { "1-work": "work", "2-home": "home", "3-work": "work", "4-home": "home" },
+};
+const activePane = () => document.querySelector<HTMLElement>("[data-profile-pane]:not([inert])");
+
+async function selectProfile(name: "All" | "Work" | "Home") {
+  await page
+    .getByRole("group", { name: "Sidebar profiles" })
+    .getByRole("button", { name: name === "All" ? "Show All" : new RegExp(`^Show ${name}\\b`) })
+    .click();
+  await vi.waitFor(() => {
+    expect(activePane()).toHaveAttribute(
+      "data-profile-pane",
+      name === "All" ? "" : name.toLowerCase(),
+    );
+    expect(document.querySelector("[data-profile-shield]")).toHaveAttribute("hidden");
+  });
+}
 
 function lane(id: string | null) {
-  return [...document.querySelectorAll<HTMLElement>("[data-native-workstream]")].find(
+  return [...(activePane()?.querySelectorAll<HTMLElement>("[data-native-workstream]") ?? [])].find(
     (section) => section.dataset.nativeWorkstream === JSON.stringify(id),
   );
 }
@@ -136,7 +162,7 @@ function row(id: string, pinned = false) {
   const key = pinned
     ? scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(id)))
     : JSON.stringify([ENVIRONMENT_ID, id]);
-  const element = [...document.querySelectorAll<HTMLElement>(selector)].find(
+  const element = [...(activePane()?.querySelectorAll<HTMLElement>(selector) ?? [])].find(
     (entry) => entry.dataset[attribute] === key,
   );
   if (!element) throw new Error(`Missing row ${id}`);
@@ -310,6 +336,7 @@ async function withSidebar(
     linkAlphaProject = false,
     canCreate = false,
     viewportHeight = 1000,
+    profiles,
   }: {
     threads: FakeThread[];
     assignments: Readonly<Record<string, string>>;
@@ -322,6 +349,7 @@ async function withSidebar(
     linkAlphaProject?: boolean;
     canCreate?: boolean;
     viewportHeight?: number;
+    profiles?: Parameters<typeof fakeProfileServer>[1];
   },
   inspect: (fixture: {
     assign: Mock<WorkstreamAssign>;
@@ -467,6 +495,28 @@ async function withSidebar(
         }
       : {}),
   });
+  using profileResources = new DisposableStack();
+  if (profiles) {
+    const profileServer = fakeProfileServer(ENVIRONMENT_ID, profiles);
+    const selected = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+    const cacheKey = `jones.sidebar-profiles.snapshot.v1:${ENVIRONMENT_ID}`;
+    const cached = localStorage.getItem(cacheKey);
+    profileResources.defer(() => {
+      selectSidebarProfile(selected);
+      if (cached === null) localStorage.removeItem(cacheKey);
+      else localStorage.setItem(cacheKey, cached);
+    });
+    selectSidebarProfile(null);
+    profileResources.use(answerRpc("sidebarProfiles.subscribe", profileServer.subscribe));
+    profileResources.use(answerRpc("sidebarProfiles.put", profileServer.put));
+    await updateFakeServerConfig((config) => ({
+      ...config,
+      environment: {
+        ...config.environment,
+        capabilities: { ...config.environment.capabilities, sidebarProfiles: { version: 1 } },
+      },
+    }));
+  }
   placements.length = 0;
   const finishDrop = async () => {
     await vi.waitFor(() => expect(placements).toHaveLength(1));
@@ -1047,6 +1097,188 @@ it("refuses to rekey a filtered sibling, then places U1 after A2 when revealed",
       await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "u1", "a3"]));
       await remount();
       await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "u1", "a3"]));
+    },
+  );
+});
+
+it("saves keyless Unassigned order in a profile and keeps the other profile's order", async () => {
+  const original = ["1-work", "2-home", "3-work", "4-home"];
+  await withSidebar(
+    {
+      threads: original.map((id) => makeThread(id)),
+      assignments: {},
+      profiles: workAndHome,
+    },
+    async ({ assign, finishDrop, replaySavedOrder }) => {
+      await vi.waitFor(() => expect(rows(null)).toEqual(original));
+      await selectProfile("Work");
+      await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "3-work"]));
+
+      expect(await dropAt(row("1-work"), row("3-work"), true)).toBe(true);
+      const saved = await finishDrop();
+      expect({ saved, rejectionNotices: positionNotice().elements().length }).toEqual({
+        saved: true,
+        rejectionNotices: 0,
+      });
+      expect(assign).not.toHaveBeenCalled();
+      expect(activeWrites().map(({ threadId }) => threadId)).toContain("1-work");
+      await replaySavedOrder();
+      await vi.waitFor(() => expect(rows(null)).toEqual(["3-work", "1-work"]));
+
+      await selectProfile("All");
+      await vi.waitFor(() => expect(rows(null)).toEqual(["2-home", "3-work", "1-work", "4-home"]));
+    },
+  );
+});
+
+it.each(["All", "Work"] as const)(
+  "saves order on %s past a keyless sibling that a status filter hides",
+  async (profile) => {
+    const working = threadWithHistory("4-home", 1);
+    sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, JSON.stringify("hide-working"));
+    using _status = {
+      [Symbol.dispose]() {
+        sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
+      },
+    };
+    await withSidebar(
+      {
+        threads: [
+          makeThread("1-work"),
+          makeThread("2-home"),
+          makeThread("3-work"),
+          { ...working, runs: [{ ...working.runs[0]!, status: "running", completedAt: null }] },
+        ],
+        assignments: {},
+        profiles: workAndHome,
+      },
+      async ({ finishDrop, replaySavedOrder }) => {
+        await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "2-home", "3-work"]));
+        await selectProfile(profile);
+        if (profile === "Work")
+          await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "3-work"]));
+
+        expect(await dropAt(row("1-work"), row("3-work"), true)).toBe(true);
+        expect(await finishDrop()).toBe(true);
+        expect(positionNotice().elements()).toHaveLength(0);
+        await replaySavedOrder();
+        await selectProfile("All");
+        await vi.waitFor(() => expect(rows(null)).toEqual(["2-home", "3-work", "1-work"]));
+      },
+    );
+  },
+);
+
+it.each(["All", "Work"] as const)("saves keyless Unassigned pin order on %s", async (profile) => {
+  const original = ["1-work", "2-home", "3-work", "4-home"];
+  const threads = original.map((id) => makeThread(id, { pinnedAt: DateTime.makeUnsafe(at) }));
+  const saved: string[] = [];
+  await withSidebar({ threads, assignments: {}, profiles: workAndHome }, async () => {
+    // Each pin write must reach the live roster before the next guarded write.
+    using _pinProjection = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      (command: OrchestrationV2Command) =>
+        Effect.promise(async () => {
+          if (command.type !== "thread.pin.reorder") throw new Error("Expected a pin order write");
+          const index = threads.findIndex(({ id }) => id === command.threadId);
+          threads[index] = { ...threads[index]!, pinOrderKey: command.orderKey };
+          await refreshFakeShell();
+          saved.push(command.threadId);
+          return { sequence: saved.length };
+        }),
+    );
+    await vi.waitFor(() => expect(rows(null)).toEqual(original));
+    await selectProfile(profile);
+    if (profile === "Work")
+      await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "3-work"]));
+
+    expect(await dropAt(row("1-work"), row("3-work"), true)).toBe(true);
+    const reordered = ["2-home", "3-work", "1-work", "4-home"];
+    await vi.waitFor(() => {
+      expect(saved).toContain("1-work");
+      expect(rows(null)).toEqual(profile === "All" ? reordered : ["3-work", "1-work"]);
+    });
+    await selectProfile("All");
+    await vi.waitFor(() => expect(rows(null)).toEqual(reordered));
+  });
+});
+
+it("keeps an assigned and then unassigned thread in the selected profile", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("1-work", { activeOrderKey: "d" }),
+        makeThread("3-work", { activeOrderKey: "n" }),
+        makeThread("2-home", { activeOrderKey: "t" }),
+        makeThread("anchor", { activeOrderKey: "m" }),
+      ],
+      assignments: { anchor: "alpha" },
+      profiles: { ...workAndHome, workstreams: { alpha: "work" } },
+    },
+    async ({ assign, finishDrop, replaySavedOrder }) => {
+      await selectProfile("Work");
+      await vi.waitFor(() => {
+        expect(rows(null)).toEqual(["1-work", "3-work"]);
+        expect(rows("alpha")).toEqual(["anchor"]);
+      });
+
+      expect(await dropAt(row("1-work"), row("anchor"), true)).toBe(true);
+      expect(await finishDrop()).toBe(true);
+      await replaySavedOrder();
+      await vi.waitFor(() => {
+        expect(rows(null)).toEqual(["3-work"]);
+        expect(rows("alpha")).toEqual(["anchor", "1-work"]);
+      });
+
+      expect(await dropAt(row("1-work"), row("3-work"))).toBe(true);
+      expect(await finishDrop()).toBe(true);
+      await replaySavedOrder();
+      await vi.waitFor(() => {
+        expect(rows(null)).toEqual(["1-work", "3-work"]);
+        expect(rows("alpha")).toEqual(["anchor"]);
+      });
+      expect(assign.mock.calls.map(([thread, workstream]) => [thread.id, workstream])).toEqual([
+        ["1-work", "alpha"],
+        ["1-work", null],
+      ]);
+      expect(positionNotice().elements()).toHaveLength(0);
+    },
+  );
+});
+
+it("reorders after switching profiles with Workstreams unavailable and the other panes mounted", async () => {
+  await withSidebar(
+    {
+      threads: ["1-work", "2-home", "3-work", "4-home"].map((id) => makeThread(id)),
+      assignments: {},
+      profiles: workAndHome,
+      workstreamsReady: false,
+    },
+    async ({ replaySavedOrder }) => {
+      await selectProfile("Home");
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll("[data-profile-pane][inert]")).toHaveLength(2),
+      );
+      await selectProfile("Work");
+      expect(lane(null)).toBeUndefined();
+      const source = row("1-work", true);
+      const destination = row("3-work", true);
+      for (const card of [source, destination]) {
+        const { x, y, width, height } = card.getBoundingClientRect();
+        expect(
+          document.elementFromPoint(x + width / 2, y + height / 2)?.closest("[data-profile-pane]"),
+        ).toBe(activePane());
+      }
+
+      await dropAt(source, destination, true);
+      await vi.waitFor(() =>
+        expect(activeWrites().map(({ threadId }) => threadId)).toContain("1-work"),
+      );
+      await replaySavedOrder();
+      await vi.waitFor(() =>
+        expect(row("3-work", true).nextElementSibling).toBe(row("1-work", true)),
+      );
+      expect(positionNotice().elements()).toHaveLength(0);
     },
   );
 });
@@ -2130,7 +2362,9 @@ async function showNotice(ids: readonly string[], onOpen = vi.fn()) {
 
 /** The browser sends a click after a release over the pressed title. */
 const click = (element: HTMLElement) =>
-  act(() => element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+  act(() =>
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })),
+  );
 
 it.each([{ ids: ["s1"] }, { ids: ["s1", "s2"] }])(
   "drags a settled thread out of a notice listing $ids",

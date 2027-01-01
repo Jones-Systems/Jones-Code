@@ -46,6 +46,19 @@ function blockDescription(block: SuperwhisperEnterBlock) {
   }
 }
 
+export function superwhisperEnterCueContent(block: SuperwhisperEnterBlock, questionOnly = false) {
+  return {
+    title:
+      block === "unknown"
+        ? m(msg("Couldn't check for a Superwhisper recording"))
+        : m(msg("Superwhisper recording not attached")),
+    description:
+      questionOnly && block === "unavailable"
+        ? m(msg("No message was sent. The recording is still available in Superwhisper."))
+        : blockDescription(block),
+  };
+}
+
 /** One short notice. A repeated press replaces it instead of stacking another. */
 export function showSuperwhisperEnterCue(
   block: SuperwhisperEnterBlock,
@@ -54,11 +67,7 @@ export function showSuperwhisperEnterCue(
   toastManager.add({
     ...stackedThreadToast({
       type: "warning",
-      title:
-        block === "unknown"
-          ? m(msg("Couldn't check for a Superwhisper recording"))
-          : m(msg("Superwhisper recording not attached")),
-      description: blockDescription(block),
+      ...superwhisperEnterCueContent(block),
       data: {
         threadRef:
           target.kind === "draft"

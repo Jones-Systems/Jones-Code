@@ -41,6 +41,7 @@ import {
   fileAttachmentCapabilityBlockReason,
 } from "../../components/chat/composerAttachmentFiles";
 import { getComposerPromptInjectionState } from "../../components/chat/composerProviderState";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
 import { countPreparingComposerImages } from "../../components/chat/preparingComposerImages";
 import { resolveComposerProviderModel } from "../../components/chat/useComposerProviderModel";
 import { threadHandoffSendBlockReason } from "../../components/chat/ThreadHandoffBanner";
@@ -99,7 +100,9 @@ async function prepareWorkspace(
           vcsEnvironment.refreshStatus,
           {
             environmentId: project.environmentId,
-            input: { cwd: project.workspaceRoot },
+            // Only `isRepo` is read. A full refresh fetches the remote, which holds the send for
+            // seconds while the transcript already sits in the draft.
+            input: { cwd: project.workspaceRoot, localOnly: true },
           },
           { reportFailure: false },
         )
@@ -318,7 +321,8 @@ export async function prepareSuperwhisperTurn(args: {
       throw new Error(m(msg("The workspace folder could not be accessed.")));
     }
   }
-  if (countPreparingComposerImages(composerTargetKey(target)) > 0) {
+  const draftKey = composerTargetKey(target);
+  if (pendingDraftWork.has(draftKey) || countPreparingComposerImages(draftKey) > 0) {
     throw new Error(m(msg("Attachments are still preparing. Review the draft and send again.")));
   }
 

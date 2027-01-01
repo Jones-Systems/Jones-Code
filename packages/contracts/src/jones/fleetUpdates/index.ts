@@ -1,4 +1,6 @@
 export {
+  isJonesCodeGitHubRepository,
+  JONES_CODE_REPOSITORY,
   JonesSourceIdentity,
   readJonesBuildSource,
   JonesBuildStartedAt,

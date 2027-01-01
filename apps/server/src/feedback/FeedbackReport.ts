@@ -228,6 +228,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 profile create",
   "t3 profile rename",
   "t3 profile recolor",
+  "t3 profile icon",
   "t3 profile reorder",
   "t3 profile delete",
   "t3 profile assign",

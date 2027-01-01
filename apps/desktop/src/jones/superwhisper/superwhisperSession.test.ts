@@ -65,6 +65,12 @@ interface SimulatedFolder {
   wavMtimeMs: number | null;
   finished: boolean;
 }
+/** A folder with the dates it had elsewhere, before it was moved into the recordings folder. */
+interface MovedFolder extends Pick<Dictation, "id" | "startMs" | "seconds"> {
+  readonly holds?: "transcript" | "unformatted" | "audio" | "nothing";
+  /** Whether it was copied, so that only its files keep their dates. */
+  readonly copied?: boolean;
+}
 const endOf = ({ startMs, seconds }: Dictation) => startMs + seconds * 1_000 + 300;
 const doneAt = (dictation: Dictation) => endOf(dictation) + (dictation.transcribeMs ?? 2_000);
 
@@ -138,10 +144,10 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     ),
   );
 
-  const put = async (id: string, file: string, data: string | Buffer) => {
+  const put = async (id: string, file: string, data: string | Buffer, writtenMs = wall()) => {
     const temporary = NodePath.join(homeDir, `${id}-${file}`);
     await NodeFSP.writeFile(temporary, data);
-    await NodeFSP.utimes(temporary, wall() / 1_000, wall() / 1_000);
+    await NodeFSP.utimes(temporary, writtenMs / 1_000, writtenMs / 1_000);
     await NodeFSP.rename(temporary, NodePath.join(dir, id, file));
   };
   const create = async (id: string) => {
@@ -212,6 +218,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     sleep: (ms: number) => {
       asleepMs += ms;
     },
+    startImport,
     /** "a" is the message box of thread a, and "a?" a question in it. */
     arm: (to: string) => {
       const thread = { environmentId: EnvironmentId.make("session"), threadId: to[0]! };
@@ -250,6 +257,52 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
       finishAt(end + (dictation.transcribeMs ?? 2_000), dictation, id, () => {
         if (seconds > 270 && importAtMs === undefined) toImport.push(dictation);
       });
+    },
+    /** Moves a folder in at once, as a rename on the same disk does. */
+    moveIn: async ({ id, startMs, seconds, holds = "transcript", copied }: MovedFolder) => {
+      const from = NodePath.join(homeDir, `elsewhere-${id}`);
+      const to = NodePath.join(dir, id);
+      const wavMtimeMs = START + startMs + seconds * 1_000 + 300;
+      const doneMs = wavMtimeMs + 2_000;
+      const place = async (file: string, data: string | Buffer, writtenMs: number) => {
+        await NodeFSP.writeFile(NodePath.join(from, file), data);
+        await NodeFSP.utimes(NodePath.join(from, file), writtenMs / 1_000, writtenMs / 1_000);
+      };
+      await NodeFSP.mkdir(from);
+      if (holds !== "nothing") await place("output.wav", wav(seconds), wavMtimeMs);
+      if (holds === "audio") await place("meta.json", JSON.stringify(EARLY_META), wavMtimeMs);
+      if (holds === "transcript" || holds === "unformatted") {
+        const said = { rawResult: id, result: id, duration: seconds * 1_000, processingTime: 900 };
+        const mode =
+          holds === "transcript"
+            ? { modeName: "Voice" }
+            : { modeName: "Custom", languageModelName: "Model" };
+        await place("meta.json", JSON.stringify({ ...EARLY_META, ...said, ...mode }), doneMs);
+      }
+      const finished = holds === "transcript";
+      births.set(to, copied ? wall() : START + startMs);
+      folders.set(id, {
+        id,
+        mtimeMs: START + startMs,
+        wavMtimeMs: holds === "nothing" ? null : wavMtimeMs,
+        finished,
+      });
+      await NodeFSP.rename(from, to);
+    },
+    /** Only the first `seconds` of the audio have been copied so far. */
+    copyAudio: (id: string, seconds: number) => put(id, "output.wav", wav(seconds)),
+    finishCopy: async ({ id, startMs, seconds }: MovedFolder) => {
+      const doneMs = START + startMs + seconds * 1_000 + 2_300;
+      const said = { rawResult: id, duration: seconds * 1_000, modeName: "Voice" };
+      await put(id, "output.wav", wav(seconds), doneMs - 2_000);
+      await put(id, "meta.json", JSON.stringify({ ...EARLY_META, ...said }), doneMs);
+      Object.assign(folders.get(id)!, { finished: true, wavMtimeMs: doneMs - 2_000 });
+    },
+    /** Superwhisper goes on with a recording that is already there. */
+    resume: (id: string, startMs: number, seconds: number) => {
+      const recording = { id, startMs, seconds };
+      at(startMs, () => writeAudio(id, seconds));
+      finishAt(startMs + 2_000, recording, id);
     },
     /** Runs until `end`, scanning at least every two seconds and after everything that happens. */
     runUntil: Effect.fnUntraced(function* (end: number) {
@@ -409,6 +462,53 @@ describe("a simulated Superwhisper session", () => {
   it.effect.each(Array.from({ length: 25 }, (_, seed) => seed))(
     "sends every recording once, to its own thread (seed %s)",
     (seed) => Effect.map(playSession(seed), (wrong) => assert.deepEqual(wrong, [])).pipe(simulated),
+  );
+
+  it.effect("sends nobody another thread's words after a sleep during Jarvis's import", () =>
+    Effect.gen(function* () {
+      const [session] = yield* playSession(1077);
+      // The import can no longer be proven to be A's, so A gets its first transcript and is told.
+      assert.deepEqual(
+        new Map(session?.sent),
+        new Map([
+          ["a", "one"],
+          ["b", "two"],
+        ]),
+      );
+      assert.deepEqual(session?.failed, []);
+      assert.deepEqual(session?.warned, ["a"]);
+    }).pipe(simulated),
+  );
+
+  it.effect.each([
+    { name: "holds an import of an unknown recording", known: false },
+    { name: "passes over the import of a known one", known: true },
+  ])("$name that the computer slept through", ({ known }) =>
+    Effect.gen(function* () {
+      const session = yield* makeSession();
+      const source = { id: "source", startMs: 1_000, seconds: 300, importEmptyMs: 3_000 };
+      if (known) session.dictate({ ...source, importAtMs: 340_000 });
+      else session.at(340_000, () => session.startImport(source));
+      session.at(341_000, () => session.sleep(480_000));
+      session.dictate({ id: "mine", startMs: 380_000, seconds: 30 });
+      yield* session.runUntil(330_000);
+      yield* session.arm("b");
+      yield* session.runUntil(700_000);
+      assert.deepEqual(session.sent, known ? [["b", "mine"]] : []);
+      assert.deepEqual(session.failed, known ? [] : ["b"]);
+    }).pipe(simulated),
+  );
+
+  it.effect("still sends a recording that the computer slept through", () =>
+    Effect.gen(function* () {
+      const session = yield* makeSession();
+      session.dictate({ id: "mine", startMs: 5_000, seconds: 60 });
+      session.at(8_000, () => session.sleep(480_000));
+      yield* session.runUntil(6_000);
+      yield* session.arm("a");
+      yield* session.runUntil(200_000);
+      assert.deepEqual(session.sent, [["a", "mine"]]);
+    }).pipe(simulated),
   );
 
   it.effect.each([
@@ -648,6 +748,88 @@ describe("a simulated Superwhisper session", () => {
     const outcome = { sent: [["a", "mine"] as const], warned: ["a"] };
     return play([earlier, mine], [[7_500_000, "a"]], outcome, { endMs: 8_300_000 });
   });
+});
+
+describe("a folder moved in while a thread waits", () => {
+  const HOURS_AGO = -3 * 3_600_000;
+  const fresh = { id: "fresh", startMs: 40_000, seconds: 30 };
+  type Session = Effect.Success<ReturnType<typeof makeSession>>;
+  /** Arms thread A after 10 s, and checks what it got in the end. */
+  const waits = (prepare: (session: Session) => void, sent: Outcome["sent"] = [["a", "fresh"]]) =>
+    Effect.gen(function* () {
+      const session = yield* makeSession();
+      prepare(session);
+      yield* session.runUntil(10_000);
+      yield* session.arm("a");
+      yield* session.runUntil(400_000);
+      assert.deepEqual(session.sent, [...sent]);
+      assert.deepEqual(session.failed, sent.length === 0 ? ["a"] : []);
+    }).pipe(simulated);
+
+  it.effect.each([
+    { name: "a transcript from hours ago", startMs: HOURS_AGO },
+    { name: "a transcript finished 20 s before", startMs: -22_300 },
+    { name: "a copy of a transcript from hours ago", startMs: HOURS_AGO, copied: true },
+    { name: "a transcript that was never formatted", startMs: HOURS_AGO, holds: "unformatted" },
+    { name: "audio that was never transcribed", startMs: HOURS_AGO, holds: "audio" },
+    { name: "a recording cancelled before its first files", startMs: HOURS_AGO, holds: "nothing" },
+  ] as const)("passes over $name and sends what is said next", ({ name: _name, ...moved }) =>
+    waits((session) => {
+      session.at(20_000, () => session.moveIn({ id: "old", seconds: 10, ...moved }));
+      session.dictate(fresh);
+    }),
+  );
+
+  it.effect("sends nothing when nothing is said after a whole history was moved in", () =>
+    waits((session) => {
+      for (const index of [0, 1, 2]) {
+        const startMs = HOURS_AGO + index * 60_000;
+        session.at(20_000, () => session.moveIn({ id: `old-${index}`, startMs, seconds: 10 }));
+      }
+    }, []),
+  );
+
+  it.effect("sends the running recording, not the history moved in beside it", () =>
+    waits((session) => {
+      session.dictate({ ...fresh, startMs: 5_000 });
+      session.at(12_000, () => session.moveIn({ id: "old", startMs: HOURS_AGO, seconds: 10 }));
+    }),
+  );
+
+  it.effect("passes over a transcript that is still being copied when it is first seen", () =>
+    waits((session) => {
+      const old = { id: "old", startMs: HOURS_AGO, seconds: 10 };
+      session.at(20_000, () => session.moveIn({ ...old, holds: "nothing", copied: true }));
+      // Until a file is complete, it has the time of the copy.
+      session.at(21_000, () => session.copyAudio("old", 1));
+      session.at(22_000, () => session.finishCopy(old));
+      session.dictate(fresh);
+    }),
+  );
+
+  it.effect("sends a paused recording that goes on after it was moved in", () =>
+    waits(
+      (session) => {
+        const old = { id: "old", startMs: -60_000, seconds: 20, holds: "audio" } as const;
+        session.at(20_000, () => session.moveIn(old));
+        session.resume("old", 50_000, 40);
+      },
+      [["a", "old"]],
+    ),
+  );
+
+  it.effect.each([
+    { name: "back an hour", restoredAtMs: null },
+    { name: "back an hour until it was transcribed", restoredAtMs: 73_000 },
+  ])("sends what is said after the clock was set $name", ({ restoredAtMs }) =>
+    waits((session) => {
+      session.at(15_000, () => session.adjustClock(-3_600_000));
+      if (restoredAtMs !== null) {
+        session.at(restoredAtMs, () => session.adjustClock(3_600_000));
+      }
+      session.dictate(fresh);
+    }),
+  );
 });
 
 describe("isImportedRecording", () => {

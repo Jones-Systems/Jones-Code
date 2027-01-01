@@ -12,6 +12,7 @@ import {
   JonesStagingStopped,
   JonesStagingExitUnproved,
   type JonesStagingWorkerMessage,
+  type JonesStagingWorkerFailure,
 } from "./stagingWorkerProtocol.ts";
 
 const JOB_TIMEOUT_MS = 45 * 60_000;
@@ -70,17 +71,25 @@ export function forkJonesStagingChild(
     },
   };
 }
-function rebuildFailure(error: {
-  readonly name: string;
-  readonly message: string;
-  readonly code?: string;
-  readonly reason?: JonesActionsError["reason"];
-}): Error {
-  if (error.reason !== undefined) return new JonesActionsError(error.reason);
+function rebuildFailure(error: JonesStagingWorkerFailure): Error {
+  if (error.cause?.artifactReady === true && typeof error.cause.category === "string") {
+    const cause = Object.assign(new Error(error.cause.category.slice(0, 128)), {
+      code: error.cause.code,
+    });
+    return Object.assign(new Error("App preparation failed.", { cause }), {
+      name: "JonesAppPreparationError",
+    });
+  }
+  if (error.reason !== undefined) {
+    const failure = new JonesActionsError(error.reason);
+    if (error.cause?.code !== undefined) Object.assign(failure, { code: error.cause.code });
+    return failure;
+  }
   if (error.name === "JonesStagingStopped") return new JonesStagingStopped();
   const failure = new Error(error.message.slice(0, 512));
   failure.name = error.name.slice(0, 64);
-  if (error.code !== undefined) Object.assign(failure, { code: error.code });
+  const code = error.cause?.code ?? error.code;
+  if (code !== undefined) Object.assign(failure, { code });
   return failure;
 }
 export type JonesPreparationCancel =
@@ -255,7 +264,13 @@ export function createJonesStagingWorker(
         if (running === target) running = undefined;
         if (target.hasResult) resolve(target.value);
         else if (target.admitted && child.pid !== undefined)
-          reject(new JonesStagingExitUnproved({ pid: child.pid, processGroup: child.pid }, true));
+          reject(
+            new JonesStagingExitUnproved(
+              { pid: child.pid, processGroup: child.pid },
+              true,
+              target.failure,
+            ),
+          );
         else
           reject(
             target.stopRequested

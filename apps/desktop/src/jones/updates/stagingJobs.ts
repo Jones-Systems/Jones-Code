@@ -3,9 +3,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+import { excludePlanReferences } from "./stageSweep.ts";
 import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   JonesActionsClient,
+  inspectJonesStageIndex,
+  retireMissingJonesStageIndex,
   JONES_ACTIONS_DOWNLOAD_WORKER_FILE,
   JONES_ACTIONS_RECEIPT_FILE,
   validateJonesStagedArtifact,
@@ -65,6 +69,7 @@ export interface JonesStagingJobResults {
 }
 
 export interface JonesStagingHooks {
+  readonly onArtifactReady?: () => void;
   readonly onVerifying?: () => void | Promise<void>;
   readonly onDownloadProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
   readonly admit?: () => Promise<void>;
@@ -86,6 +91,7 @@ export async function prepareJonesStage(
     boot === undefined ? undefined : { pid: process.pid, bootSession: boot.session },
     hooks.onDownloadProgress === undefined ? undefined : { onProgress: hooks.onDownloadProgress },
   );
+  hooks.onArtifactReady?.();
   const app = await (hooks.stageApp ?? stageJonesMacApp)(
     artifact,
     roots.apps,
@@ -810,6 +816,193 @@ function validateNativeReference(
   }
 }
 
+const decodeActiveInstall = Schema.decodeUnknownSync(JonesActiveInstall);
+const decodeInstallIntent = Schema.decodeUnknownSync(JonesInstallIntent);
+const sha256 = (raw: string) => NodeCrypto.createHash("sha256").update(raw).digest("hex");
+
+type SpentStage = {
+  transaction: string;
+  selection: string;
+  digest: string;
+  attempt: string;
+  binding: ReturnType<typeof decodeAttemptReference>;
+  app: JonesStagedMacApp;
+};
+
+/**
+ * Follow the native helper's next_active binding backwards. Only a resumed ancestor beyond
+ * the running install and its rollback can release its exact selection. Unknown or broken
+ * links, including manual boundaries, grant no exception to the ordinary reference scan.
+ */
+async function spentStage(
+  root: string,
+  device: number,
+  handle: string,
+  manifest: unknown,
+): Promise<SpentStage | undefined> {
+  try {
+    let active = decodeActiveInstall(manifest);
+    if (
+      !NodeUtil.isDeepStrictEqual(manifest, active) ||
+      root !== NodePath.join(active.home, "runtime", "jones-updates")
+    )
+      return;
+    const transactions = NodePath.join(root, "transactions");
+    await ownedDirectory(transactions, device);
+    const seen = new Set<string>();
+    while (seen.size < MAX_ENTRIES) {
+      const id = active.transactionId;
+      if (!HANDLE.test(id) || id !== active.generation || seen.has(id)) return;
+      seen.add(id);
+      const transaction = NodePath.join(transactions, id);
+      await ownedDirectory(transaction, device);
+      const read = async (name: string) =>
+        nativeReferenceObject(
+          JSON.parse(
+            (await boundedRecord(NodePath.join(transaction, name), device, MAX_RECORD_BYTES)).raw,
+          ),
+        );
+      const journal = await read("journal.json");
+      const intent = await read("intent.json");
+      requireWarmJonesInstallIntent(intent);
+      const { staged, expected, transactionId } = decodeInstallIntent(intent);
+      // Match warm_intent_shape and the native inventory before accepting a chain link.
+      if (
+        Object.keys(intent).some(
+          (key) =>
+            ![
+              "protocol",
+              "transactionId",
+              "expected",
+              "staged",
+              "continuationReceipt",
+              "processes",
+              "listener",
+              "stateRecovery",
+            ].includes(key),
+        ) ||
+        (intent.stateRecovery !== undefined && intent.stateRecovery !== "clone-required") ||
+        !NodeUtil.isDeepStrictEqual(intent.expected, expected) ||
+        !NodeUtil.isDeepStrictEqual(intent.staged, staged) ||
+        ((await optionalInfo(NodePath.join(transaction, "activation-request.json"))) &&
+          !NodeUtil.isDeepStrictEqual(await read("activation-request.json"), intent))
+      )
+        return;
+      if (
+        journal.phase !== "resumed" ||
+        journal.recoveryReserveCleanup !== undefined ||
+        journal.pairedState !== NodePath.join(transaction, "previous-pair") ||
+        journal.phaseBeforeBlock !== undefined ||
+        !NodeUtil.isDeepStrictEqual(journal.intent, intent) ||
+        transactionId !== id ||
+        expected.generation === id ||
+        !NodeUtil.isDeepStrictEqual(active, {
+          ...expected,
+          transactionId: id,
+          generation: id,
+          version: staged.version,
+          sourceSha: staged.sourceSha,
+          sourceTree: staged.sourceTree,
+          appDigest: staged.appDigest,
+          executablePath: NodePath.join(
+            expected.appPath,
+            NodePath.relative(staged.appPath, staged.executablePath),
+          ),
+        }) ||
+        (await optionalInfo(NodePath.join(transaction, "retirement-intent.json")))
+      )
+        return;
+      // The helper durably publishes this exact grant before recording resumed.
+      if (
+        !NodeUtil.isDeepStrictEqual(await read("commit-grant.json"), {
+          protocol: 1,
+          startupGateProtocol: 1,
+          generation: id,
+          transactionId: id,
+          stagedHandle: staged.handle,
+          version: staged.version,
+          sourceSha: staged.sourceSha,
+          sourceTree: staged.sourceTree,
+          listener: intent.listener,
+          home: expected.home,
+          profile: expected.profile,
+          databasePath: expected.databasePath,
+          environmentId: expected.environmentId,
+        })
+      )
+        return;
+      if (staged.handle === handle) {
+        if (seen.size <= 2 || seen.has(expected.generation)) return;
+        const claim = await read("prepare-intent.json");
+        const selection = claim.selectionPath;
+        const digest = claim.selectionSha256;
+        if (
+          typeof selection !== "string" ||
+          typeof digest !== "string" ||
+          NodePath.dirname(selection) !== NodePath.join(root, "staging") ||
+          !/^[a-f0-9]{40}-[a-f0-9]{64}\.json$/.test(NodePath.basename(selection)) ||
+          !NodePath.basename(selection).startsWith(expected.sourceSha + "-") ||
+          claim.stagedHandle !== handle ||
+          claim.home !== expected.home ||
+          claim.profile !== expected.profile ||
+          claim.environmentId !== expected.environmentId ||
+          claim.databasePath !== expected.databasePath ||
+          !NodeUtil.isDeepStrictEqual(await read("prepare-dispatched.json"), claim) ||
+          !NodeUtil.isDeepStrictEqual(await read("continuation.json"), { ...claim, prepared: true })
+        )
+          return;
+        const binding = {
+          protocol: 1,
+          transactionId: id,
+          stagedHandle: handle,
+          selectionPath: selection,
+          selectionSha256: digest,
+          expected,
+        } as const;
+        const attempt = NodePath.join(
+          root,
+          "attempt-selections",
+          sha256(selection + "\n" + digest) + ".json",
+        );
+        return { transaction, selection, digest, attempt, binding, app: staged };
+      }
+      active = expected;
+    }
+  } catch {
+    // A failure to prove history must never turn a mention into permission to delete.
+    return;
+  }
+}
+
+function spentReference(history: SpentStage, file: string, raw: string, value: unknown) {
+  if (file === history.selection && sha256(raw) === history.digest) {
+    const selection = decodeStageReference(value);
+    return (
+      selection.home === history.binding.expected.home &&
+      selection.installedSource === history.binding.expected.sourceSha &&
+      selection.currentVersion === history.binding.expected.version &&
+      NodeUtil.isDeepStrictEqual(selection.active, history.binding.expected) &&
+      NodeUtil.isDeepStrictEqual(selection.app, history.app)
+    );
+  }
+  if (file === history.attempt) return NodeUtil.isDeepStrictEqual(value, history.binding);
+  if (NodePath.dirname(file) !== history.transaction) return false;
+  // Only these validated records describe the already activated candidate.
+  return [
+    "intent.json",
+    "activation-request.json",
+    "journal.json",
+    "prepare-intent.json",
+    "prepare-request.json",
+    "prepare-dispatched.json",
+    "continuation.json",
+    "trial-descriptor.json",
+    "trial-receipt.json",
+    "commit-grant.json",
+    "resume-dispatched.json",
+  ].includes(NodePath.basename(file));
+}
+
 /** Only an interpretable record can prove that a handle is unrelated. */
 async function recordMentions(
   file: string,
@@ -819,6 +1012,7 @@ async function recordMentions(
   device?: number,
   nativeContext?: NativeReferenceContext,
   source?: string,
+  history?: SpentStage,
 ): Promise<boolean> {
   const requireRecord = (info: NodeFS.Stats) => {
     if (
@@ -839,7 +1033,8 @@ async function recordMentions(
     const value: unknown = JSON.parse(raw);
     // Normalize before matching so escaped keys and values still retain their handles.
     const recordText = JSON.stringify(value);
-    if (recordText.includes(handle) || (source !== undefined && recordText.includes(source)))
+    if (source !== undefined && recordText.includes(source)) return true;
+    if (recordText.includes(handle) && (!history || !spentReference(history, file, raw, value)))
       return true;
     if (format === "stage") decodeStageReference(value);
     else if (format === "attempt") decodeAttemptReference(value);
@@ -855,8 +1050,8 @@ async function recordMentions(
 }
 
 /**
- * True when any selection, attempt, transaction or retired preparation names the handle. A
- * mention, however indirect, keeps the payload: those records are activation evidence.
+ * References pin both payloads unless they belong to the exact spent selection and transaction.
+ * Partial downloads have a separate source check and never take the history exception.
  */
 async function handleReferenced(
   updatesRoot: string,
@@ -864,6 +1059,31 @@ async function handleReferenced(
   source?: string,
 ): Promise<boolean> {
   const device = (await ownedDirectory(updatesRoot)).dev;
+  const runtime = NodePath.dirname(updatesRoot);
+  const manifest = await readActiveManifest(runtime, device);
+  if (manifest && JSON.stringify(manifest).includes(handle)) return true;
+  if (
+    source === undefined &&
+    !(await excludePlanReferences(updatesRoot, device, new Set([handle]))).length
+  )
+    return true;
+  const history =
+    source === undefined && manifest
+      ? await spentStage(updatesRoot, device, handle, manifest)
+      : undefined;
+  if (history) {
+    const saved = NodePath.join(runtime, "jones-active-install.json.superseded");
+    if (await optionalInfo(saved)) {
+      const prior = decodeActiveInstall(
+        JSON.parse((await boundedRecord(saved, device, MAX_RECORD_BYTES)).raw),
+      );
+      if (
+        prior.generation === history.binding.transactionId ||
+        prior.generation === history.binding.expected.generation
+      )
+        return true;
+    }
+  }
   // `selections` belongs to the bundled server's qualified runtime; a mention there still counts.
   for (const [name, format] of [
     ["staging", "stage"],
@@ -881,6 +1101,7 @@ async function handleReferenced(
           device,
           undefined,
           source,
+          history,
         )
       )
         return true;
@@ -920,17 +1141,26 @@ async function handleReferenced(
             device,
             context,
             source,
+            history,
           )
         )
           return true;
       }
       finalizeNativeReferences(context, directory, updatesRoot);
+      if (
+        directory === history?.transaction &&
+        (!context.consistent ||
+          !context.resumedJournal ||
+          !context.modernClaim ||
+          context.trial?.stagedHandle !== handle)
+      )
+        return true;
     }
   }
   // Manual installs are a sibling store, not warm update transactions. Unknown
   // or unfinished receipts pin staging rather than making their payload disposable.
   const manualRoot = NodePath.join(NodePath.dirname(updatesRoot), "jones-manual-installs");
-  const activeGeneration = await readActiveGeneration(NodePath.dirname(updatesRoot), device);
+  const activeGeneration = manifest?.generation;
   for (const entry of await boundedEntries(manualRoot, device)) {
     const directory = NodePath.join(manualRoot, entry);
     await ownedDirectory(directory, device);
@@ -968,7 +1198,8 @@ async function handleReferenced(
       const superseded =
         receipt.phase === "launched" &&
         receipt.recoveryReserveCleanup !== "held" &&
-        activeGeneration !== undefined &&
+        typeof activeGeneration === "string" &&
+        activeGeneration !== "" &&
         activeGeneration !== entry;
       if (mentioned && (!superseded || source !== undefined)) return true;
       if (receipt.phase !== "launched")
@@ -981,7 +1212,7 @@ async function handleReferenced(
 }
 
 /** The active generation, or undefined when it cannot be read: then every receipt pins. */
-async function readActiveGeneration(runtime: string, device: number): Promise<string | undefined> {
+async function readActiveManifest(runtime: string, device: number) {
   try {
     const file = await NodeFSP.open(
       NodePath.join(runtime, "jones-active-install.json"),
@@ -993,9 +1224,7 @@ async function readActiveGeneration(runtime: string, device: number): Promise<st
         return undefined;
       if (info.size > MAX_RECORD_BYTES) return undefined;
       const value = nativeReferenceObject(JSON.parse(await file.readFile("utf8")));
-      return typeof value.generation === "string" && value.generation !== ""
-        ? value.generation
-        : undefined;
+      return value;
     } finally {
       await file.close();
     }
@@ -1013,7 +1242,7 @@ type CleanupMarker = {
   readonly rootIdentity: Identity;
   readonly handle: string;
   readonly target: string;
-  readonly targetIdentity: Identity;
+  readonly targetIdentity: Identity | null;
   readonly parentIdentity: Identity;
   readonly completion: Completion;
   readonly index: { readonly identity: Identity; readonly raw: string } | null;
@@ -1314,15 +1543,17 @@ function decodeMarker(raw: string, root: string, handle: string): CleanupMarker 
     value.root !== root ||
     value.handle !== handle ||
     !validIdentity(value.rootIdentity) ||
-    !validIdentity(value.targetIdentity) ||
+    (value.targetIdentity !== null && !validIdentity(value.targetIdentity)) ||
     !validIdentity(value.parentIdentity)
   )
     throw new Error("Invalid cleanup marker.");
   const completion = completionRecord(JSON.stringify(value.completion), root, handle);
   if (
     value.target !== targetOf(root, completion) ||
-    value.targetIdentity.uid !== value.rootIdentity.uid ||
-    value.targetIdentity.dev !== value.rootIdentity.dev ||
+    (value.targetIdentity === null
+      ? !value.index || value.target === completion.directory
+      : value.targetIdentity.uid !== value.rootIdentity.uid ||
+        value.targetIdentity.dev !== value.rootIdentity.dev) ||
     value.parentIdentity.uid !== value.rootIdentity.uid ||
     value.parentIdentity.dev !== value.rootIdentity.dev
   )
@@ -1366,7 +1597,7 @@ async function discoverCleanup(
   receipt: string,
   pinned?: CleanupMarker,
 ): Promise<CleanupMarker | undefined> {
-  const rootInfo = await ownedDirectory(root);
+  const rootInfo = await ownedDirectory(root, (await ownedDirectory(NodePath.dirname(root))).dev);
   for (const name of await boundedEntries(root, rootInfo.dev)) {
     if (name !== "attempts" && name !== "completed" && !HANDLE.test(name))
       throw new Error("Unexplained entry in staging root.");
@@ -1431,12 +1662,25 @@ async function discoverCleanup(
   if (completion === undefined) return undefined;
   if (pinned !== undefined) throw new Error("Another legacy target holds cleanup.");
   const target = targetOf(root, completion);
-  const targetInfo = await ownedDirectory(target, rootInfo.dev);
-  await ownedDirectory(completion.directory, rootInfo.dev);
-  await requireAttemptLayout(root, completion, false);
-  await boundedRecord(NodePath.join(completion.directory, receipt), rootInfo.dev, 131072);
-  await requirePayloadLayout(completion.directory, receipt);
-  await requireRemovablePayload(target, rootInfo.dev);
+  const parentIdentity = identity(await ownedDirectory(NodePath.dirname(target), rootInfo.dev));
+  const targetInfo = await optionalInfo(target);
+  if (!targetInfo) {
+    const stale = await inspectJonesStageIndex(root, handle);
+    if (
+      !index ||
+      !stale?.missing ||
+      !sameIdentity(stale.info, index.identity) ||
+      stale.raw !== index.raw
+    )
+      throw new Error("Missing cleanup target without an exact stale index.");
+  } else {
+    await ownedDirectory(target, rootInfo.dev);
+    await ownedDirectory(completion.directory, rootInfo.dev);
+    await requireAttemptLayout(root, completion, false);
+    await boundedRecord(NodePath.join(completion.directory, receipt), rootInfo.dev, 131072);
+    await requirePayloadLayout(completion.directory, receipt);
+    await requireRemovablePayload(target, rootInfo.dev);
+  }
   return {
     schema: 1,
     purpose: "jones-stage-cleanup",
@@ -1444,8 +1688,8 @@ async function discoverCleanup(
     rootIdentity: identity(rootInfo),
     handle,
     target,
-    targetIdentity: identity(targetInfo),
-    parentIdentity: identity(await ownedDirectory(NodePath.dirname(target), rootInfo.dev)),
+    targetIdentity: targetInfo ? identity(targetInfo) : null,
+    parentIdentity,
     completion,
     index,
   };
@@ -1466,7 +1710,7 @@ async function removePinnedPayload(marker: CleanupMarker) {
   let bytes = 0;
   if (targetInfo !== undefined) {
     await ownedDirectory(target, rootInfo.dev);
-    if (!sameIdentity(targetInfo, marker.targetIdentity))
+    if (!marker.targetIdentity || !sameIdentity(targetInfo, marker.targetIdentity))
       throw new Error("Cleanup target identity changed.");
     await requireAttemptLayout(root, marker.completion, true);
     bytes = await requireRemovablePayload(target, rootInfo.dev);
@@ -1490,7 +1734,12 @@ async function removePinnedPayload(marker: CleanupMarker) {
         record.raw !== marker.index.raw
       )
         throw new Error("A conflicting completion index holds cleanup.");
-      await NodeFSP.unlink(index);
+      if (marker.targetIdentity === null)
+        await retireMissingJonesStageIndex(root, handle, {
+          ...marker.index.identity,
+          raw: marker.index.raw,
+        });
+      else await NodeFSP.unlink(index);
     }
     // Also required on replay when the unlink succeeded but its sync did not.
     await syncDirectory(completed);

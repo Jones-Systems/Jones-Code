@@ -1,4 +1,8 @@
 import * as Console from "effect/Console";
+import {
+  sameSidebarProfileIcon,
+  type SidebarProfileIcon,
+} from "@t3tools/contracts/jones/sidebarProfiles";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Argument from "effect/cli/Argument";
@@ -6,7 +10,13 @@ import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 
 import { projectLocationFlags } from "../../cli/config.ts";
-import { jsonFlag, printJson, reportThreadErrors, withThreadTools } from "../../cli/thread.ts";
+import {
+  jsonFlag,
+  printJson,
+  reportThreadErrors,
+  ThreadUsageError,
+  withThreadTools,
+} from "../../cli/thread.ts";
 import * as Profiles from "./commands.ts";
 
 const common = {
@@ -44,7 +54,7 @@ type Flags = {
 const run = (
   flags: Flags,
   tool: "t3_profiles_list" | "t3_profile_create" | "t3_profile_update" | "t3_profile_members_set",
-  args: Readonly<Record<string, unknown>> = {},
+  args: Readonly<Record<string, unknown>> & { readonly icon?: SidebarProfileIcon | null } = {},
 ) =>
   withThreadTools(flags, (tools) =>
     Effect.gen(function* () {
@@ -63,11 +73,30 @@ const run = (
                   : (yield* list).sequence,
             };
       const result = yield* tools.call(tool, { ...target, ...guard, ...args }, Profiles.Receipt);
+      if (
+        args.icon !== undefined &&
+        !result.profiles.some(
+          (profile) => profile.id === args.id && sameSidebarProfileIcon(profile.icon, args.icon),
+        )
+      ) {
+        return yield* new ThreadUsageError({
+          detail:
+            "This server did not save the profile icon. Check that it supports profile icons.",
+        });
+      }
       return yield* output(result);
     }),
   ).pipe(reportThreadErrors);
 
 const color = (value: string) => (value === "none" ? null : value.toUpperCase());
+const iconDescription =
+  "Use a Lucide name, emoji: followed by an emoji, or none to use the first letter.";
+const icon = (value: string): SidebarProfileIcon | null =>
+  value === "none"
+    ? null
+    : value.startsWith("emoji:")
+      ? { kind: "emoji", emoji: value.slice("emoji:".length).trim() }
+      : { kind: "lucide", name: value.trim() };
 
 export const profileCommand = Command.make("profile").pipe(
   Command.withDescription("Manage sidebar profiles on this or a linked server."),
@@ -81,6 +110,7 @@ export const profileCommand = Command.make("profile").pipe(
       name: Argument.String("name"),
       id: Flag.String("id"),
       color: Flag.String("color").pipe(Flag.optional),
+      icon: Flag.String("icon").pipe(Flag.optional, Flag.withDescription(iconDescription)),
     }).pipe(
       Command.withDescription("Create a profile. Reuse the same --id and settings when retrying."),
       Command.withHandler((flags) =>
@@ -88,6 +118,7 @@ export const profileCommand = Command.make("profile").pipe(
           id: flags.id,
           name: flags.name.trim(),
           ...(Option.isSome(flags.color) ? { color: color(flags.color.value) } : {}),
+          ...(Option.isSome(flags.icon) ? { icon: icon(flags.icon.value) } : {}),
         }),
       ),
     ),
@@ -100,6 +131,12 @@ export const profileCommand = Command.make("profile").pipe(
       Command.withDescription("Set a '#RRGGBB' color or use none for Automatic."),
       Command.withHandler((flags) =>
         run(flags, "t3_profile_update", { id: flags.id, color: color(flags.color) }),
+      ),
+    ),
+    Command.make("icon", { ...guarded, id, icon: Argument.String("icon") }).pipe(
+      Command.withDescription(iconDescription),
+      Command.withHandler((flags) =>
+        run(flags, "t3_profile_update", { id: flags.id, icon: icon(flags.icon) }),
       ),
     ),
     Command.make("reorder", { ...guarded, id, position: Argument.Int("position") }).pipe(

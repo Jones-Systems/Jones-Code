@@ -1,5 +1,5 @@
 import * as JonesRemoteRuntime from "../jones/remoteDelegation/Runtime.ts";
-import type { EnvironmentId, NodeId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, NodeId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 import type {
   OrchestratorMcpFailure,
@@ -12,6 +12,7 @@ import type {
   OrchestratorMcpRemoteWaitReason,
   OrchestratorMcpTaskCancelResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { DelegatedTaskStopUnconfirmed } from "@t3tools/contracts/jones/remoteTaskObservation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -30,6 +31,10 @@ export class RemoteDelegation extends Context.Service<
     readonly unboundWaitReason: (
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<OrchestratorMcpRemoteWaitReason | undefined>;
+    /** Why a Stop this finished task owes its linked environment is not confirmed, if known. */
+    readonly unconfirmedStop: (
+      task: OrchestrationV2Subagent,
+    ) => Effect.Effect<DelegatedTaskStopUnconfirmed | undefined>;
     readonly observe: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
@@ -52,15 +57,17 @@ export class RemoteDelegation extends Context.Service<
       OrchestratorMcpFailure
     >;
     /**
-     * A `t3_thread_send` there that started or queued a run on the thread of
-     * one of this thread's tasks that has its result: like a follow-up to a
-     * finished child here, that run is a new task, whose id the send returns.
-     * Any other send is returned as it came.
+     * Records a new task when a send, or an answer to a question (`answeredRequestId`), started
+     * or queued a run on the thread of one of this thread's tasks, as a follow-up to a child
+     * here does. Anything else is returned as it came. So is an answer to a question of a task
+     * that is still open, since that task waits for the answer's run too.
      */
     readonly followUp: (
       scope: McpInvocationContext.McpInvocationScope,
       environmentId: EnvironmentId,
-      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId">,
+      request: Pick<OrchestratorMcpThreadSendInput, "message" | "clientRequestId"> & {
+        readonly answeredRequestId?: RuntimeRequestId;
+      },
       sent: OrchestratorMcpThreadSendResult,
     ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
     /**

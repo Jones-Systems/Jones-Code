@@ -5,6 +5,7 @@ import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   decodeOrDiscardOrchestrationCache,
   lastConnectedRoutesFromCatalog,
+  markDpopTunnelFailedInCatalog,
   putRemoteDpopTokenInCatalog,
   listConnectionCompatibilityHints,
   catalogCompatibilityRouteBinding,
@@ -25,7 +26,9 @@ import {
   putConnectionCredentialInCatalog,
   removeConnectionCredentialFromCatalog,
   Persistence,
+  StoredServerConfig,
   ThreadTriageOutboxStore,
+  decodeStoredServerConfig,
   decodeStoredShellRows,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
@@ -50,7 +53,6 @@ import {
 import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persistence";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { VcsListRefsResult } from "@t3tools/contracts/git";
-import { ServerConfig } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -85,12 +87,6 @@ const QUERY_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 const QUERY_PRUNE_BATCH_ROWS = 32;
 const QUERY_PRUNE_BATCH_BYTES = 1024 * 1024;
 const CATALOG_KEY = "document";
-const StoredServerConfig = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
-  environmentId: EnvironmentId,
-  config: ServerConfig,
-});
-const StoredServerConfigJson = Schema.fromJsonString(StoredServerConfig);
 const StoredVcsRefs = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   environmentId: EnvironmentId,
@@ -115,8 +111,7 @@ const encodeConnectionCatalogDocument = Schema.encodeEffect(ConnectionCatalogDoc
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeStoredShellSnapshot = (raw: string) =>
   decodeJson(raw).pipe(Effect.flatMap(decodeStoredShellRows));
-const decodeStoredServerConfig = Schema.decodeUnknownEffect(StoredServerConfigJson);
-const encodeStoredServerConfig = Schema.encodeEffect(StoredServerConfigJson);
+const encodeStoredServerConfig = Schema.encodeEffect(Schema.fromJsonString(StoredServerConfig));
 const decodeStoredVcsRefs = Schema.decodeUnknownEffect(StoredVcsRefsJson);
 const encodeStoredVcsRefs = Schema.encodeEffect(StoredVcsRefsJson);
 
@@ -1160,7 +1155,7 @@ export const layer = Layer.effectContext(
     const threadWriteOrder = makeThreadCacheWriteOrder();
 
     const targetStore = Persistence.ConnectionTargetStore.of({
-      list: catalog.read.pipe(
+      list: catalog.readStored.pipe(
         Effect.map((document) => document.targets),
         Effect.mapError((cause) => persistenceError("list-targets", cause)),
       ),
@@ -1170,6 +1165,10 @@ export const layer = Layer.effectContext(
       ),
       listRemoved: catalog.readStored.pipe(
         Effect.map((document) => document.removedEnvironmentIds ?? []),
+        Effect.mapError((cause) => persistenceError("list-targets", cause)),
+      ),
+      listUnlisted: catalog.readStored.pipe(
+        Effect.map((document) => document.unlistedEnvironmentIds ?? []),
         Effect.mapError((cause) => persistenceError("list-targets", cause)),
       ),
       listPinned: catalog.read.pipe(
@@ -1286,6 +1285,10 @@ export const layer = Layer.effectContext(
           ),
         ),
       put: (token) => catalog.update((document) => putRemoteDpopTokenInCatalog(document, token)),
+      markTunnelFailed: (environmentId, tunnelUrl) =>
+        catalog.update((document) =>
+          markDpopTunnelFailedInCatalog(document, environmentId, tunnelUrl),
+        ),
       remove: (environmentId) =>
         catalog.update((document) => ({
           ...document,
@@ -1348,13 +1351,8 @@ export const layer = Layer.effectContext(
                 return Effect.succeedNone;
               }
               return serverConfigReuse.load(environmentId, raw, (text) =>
-                decodeStoredServerConfig(text).pipe(
+                decodeStoredServerConfig(text, environmentId).pipe(
                   Effect.mapError((cause) => persistenceError("load-server-config", cause)),
-                  Effect.map((stored) =>
-                    stored.environmentId === environmentId
-                      ? Option.some(stored.config)
-                      : Option.none(),
-                  ),
                 ),
               );
             }),

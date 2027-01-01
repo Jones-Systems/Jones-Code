@@ -109,25 +109,29 @@ describe("AddEnvironmentDialog", () => {
     });
   });
 
-  it("splits a pasted pairing URL into host and code fields", async () => {
-    using _bridge = setup();
-    await using _screen = await render(<Owner />);
+  it.each(["Host", "Pairing code"])(
+    "splits a pairing URL pasted into %s into host and code fields",
+    async (field) => {
+      using _bridge = setup();
+      await using _screen = await render(<Owner />);
 
-    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
-    const host = page.getByRole("textbox", { name: "Host", exact: true });
-    const clipboardData = new DataTransfer();
-    clipboardData.setData("text/plain", "https://devbox.example.com/pair#token=SYNTHETIC");
-    host
-      .element()
-      .dispatchEvent(
-        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
-      );
+      await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+      const host = page.getByRole("textbox", { name: "Host", exact: true });
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "https://devbox.example.com/pair#token=SYNTHETIC");
+      page
+        .getByRole("textbox", { name: field, exact: true })
+        .element()
+        .dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
 
-    await expect.element(host).toHaveValue("https://devbox.example.com");
-    await expect
-      .element(page.getByRole("textbox", { name: "Pairing code" }))
-      .toHaveValue("SYNTHETIC");
-  });
+      await expect.element(host).toHaveValue("https://devbox.example.com");
+      await expect
+        .element(page.getByRole("textbox", { name: "Pairing code" }))
+        .toHaveValue("SYNTHETIC");
+    },
+  );
 
   it("pairs with a machine chosen elsewhere only if it answers as that machine", async () => {
     using _bridge = setup();

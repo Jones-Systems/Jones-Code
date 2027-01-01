@@ -1615,8 +1615,7 @@ describe("Codex inline handoff rejection recovery", () => {
                     if (
                       failStopRead &&
                       id === threadId &&
-                      fields.length === 1 &&
-                      fields[0] === "turnItems" &&
+                      fields.some((field) => field === "turnItems") &&
                       filter?.turnItemTypes?.length === 1 &&
                       filter.turnItemTypes[0] === "run_interrupt_request"
                     ) {

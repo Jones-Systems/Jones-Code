@@ -15,6 +15,7 @@ import {
 } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
+import { PullRequestVersionStatus } from "~/jones/pullRequestReads/PullRequestVersionStatus";
 import { pullRequestEnvironment, useSharedPullRequestSummary } from "~/state/pullRequests";
 import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 import { useEnvironmentQuery } from "~/state/query";
@@ -193,6 +194,7 @@ export function PullRequestLinkPreview({
                     )}
                   </div>
                 )}
+                <PullRequestVersionStatus open={open} card={card} preview={previewQuery} />
               </div>
             )}
           </div>

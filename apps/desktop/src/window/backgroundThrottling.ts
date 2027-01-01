@@ -17,6 +17,5 @@ export function holdBackgroundThrottlingOff(
   holds.set(contents, reasons);
   if (held) reasons.add(reason);
   else reasons.delete(reason);
-  // The visible thread monitor holds its own lease on this page; it wins while it is shown.
   setMonitorAwareBackgroundThrottling(contents, reasons.size === 0);
 }

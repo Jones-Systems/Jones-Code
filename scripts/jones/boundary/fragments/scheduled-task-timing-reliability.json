@@ -5,6 +5,7 @@
     "apps/server/src/jones/scheduledTasks/dueDispatch.ts",
     "apps/server/src/jones/scheduledTasks/dispatchTimeout.ts",
     "apps/server/src/jones/scheduledTasks/schedulePolicy.ts",
+    "apps/server/src/jones/scheduledTasks/interruptedRunRecheck.ts",
     "apps/server/src/jones/scheduledTasks/schedulerHealth.ts",
     "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.ts",
     "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",
@@ -33,6 +34,10 @@
     },
     {
       "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/interruptedRunRecheck.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
       "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
     },
     {
@@ -42,10 +47,6 @@
     {
       "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
       "to": "apps/server/src/jones/scheduledTasks/dispatchTimeout.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/scheduledTaskDiagnostics.ts"
     },
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",

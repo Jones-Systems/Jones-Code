@@ -291,6 +291,15 @@ const harness = Effect.fn("ConnectDiagnosticTest.harness")(function* (scenario: 
             metadata: { label: "Synthetic client", deviceType: "desktop", os: "macOS" },
           }),
           Layer.succeed(TokenStore.RemoteDpopAccessTokenStore, {
+            markTunnelFailed: (_, url) =>
+              Ref.update(
+                tokens,
+                Option.map((token) =>
+                  token.endpoint.httpBaseUrl === url
+                    ? new TokenStore.RemoteDpopAccessToken({ ...token, tunnelFailed: true })
+                    : token,
+                ),
+              ),
             get: () => Ref.get(tokens),
             put: (token) => Ref.set(tokens, Option.some(token)),
             remove: () => Ref.set(tokens, Option.none()),
@@ -314,14 +323,22 @@ const harness = Effect.fn("ConnectDiagnosticTest.harness")(function* (scenario: 
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(HttpClient.HttpClient, http),
+            Layer.succeed(Connectivity.Connectivity, {
+              status: Effect.succeed("online" as const),
+              changes: Stream.empty,
+            }),
+            Layer.succeed(Wakeups.ConnectionWakeups, { changes: Stream.empty }),
             Layer.succeed(RpcSession.RpcSessionFactory, sessions),
             Layer.succeed(Authorization.RemoteEnvironmentAuthorization, authorization),
             credentials,
             Layer.mock(Resolver.ConnectionResolver)({
-              prepare: (entry) =>
-                authorization
-                  .authorizeDpop({ expectedEnvironmentId: entry.target.environmentId })
-                  .pipe(Effect.map((prepared) => ({ ...prepared, target: entry.target }))),
+              prepare: Effect.fnUntraced(function* (entry) {
+                const socket = yield* authorization.authorizeDpop({
+                  expectedEnvironmentId: entry.target.environmentId,
+                });
+                const prepared = "withTicket" in socket ? yield* socket.withTicket : socket;
+                return { ...prepared, target: entry.target };
+              }),
             }),
           ),
         ),

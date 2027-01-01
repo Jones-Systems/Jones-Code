@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -25,6 +26,7 @@ import * as Command from "effect/cli/Command";
 import { vi } from "vite-plus/test";
 
 import { profileCommand } from "../jones/sidebarProfiles/cli.ts";
+import { ThreadMessageHeldError } from "../jones/cli/heldMessage.ts";
 import { routingCommand } from "../jones/cli/accountRouting.ts";
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
@@ -79,7 +81,7 @@ const provideToolSession = (call: McpBridge.McpToolSession["call"]) =>
 const threadId = ThreadId.make("thread-1");
 const runId = RunId.make("run-1");
 
-it.effect("list includes delegated threads across pages and still leaves out subagents", () =>
+const listKeepsDelegatedThreads = (knowsFilter: boolean, expectedCalls: number) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -121,6 +123,7 @@ it.effect("list includes delegated threads across pages and still leaves out sub
       delegatedFrom: { environmentId: "env-1", threadId: "remote", title: "Remote" },
     };
     const subagent = { ...item("child"), parentThreadId: "root", relationshipToParent: "subagent" };
+    let calls = 0;
     yield* Command.runWith(threadCommand, { version: "0.0.0" })([
       "list",
       "--project",
@@ -138,7 +141,22 @@ it.effect("list includes delegated threads across pages and still leaves out sub
             },
           });
         if (tool === "t3_thread_list") {
-          const all = args.includeSubagents ? [root, subagent, delegated] : [root];
+          calls += 1;
+          if (!knowsFilter && "excludeLocalSubagents" in args)
+            return Effect.succeed({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: `Invalid parameters for tool 't3_thread_list': Unknown argument "excludeLocalSubagents". Accepted arguments: projectId, includeSubagents, cursor, limit.`,
+                },
+              ],
+            });
+          const all = args.includeSubagents
+            ? args.excludeLocalSubagents === true
+              ? [root, delegated]
+              : [root, subagent, delegated]
+            : [root];
           const cursor = Number(args.cursor);
           return Effect.succeed({
             structuredContent: {
@@ -160,6 +178,7 @@ it.effect("list includes delegated threads across pages and still leaves out sub
       listed.map((entry) => entry.threadId),
       ["root", "delegated"],
     );
+    assert.equal(calls, expectedCalls);
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -170,7 +189,14 @@ it.effect("list includes delegated threads across pages and still leaves out sub
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
       ),
     ),
-  ),
+  );
+
+it.effect("list skips pages of local subagents and keeps delegated threads", () =>
+  listKeepsDelegatedThreads(true, 1),
+);
+
+it.effect("list asks once more without the filter when an older server refuses it", () =>
+  listKeepsDelegatedThreads(false, 3),
 );
 
 it.effect("list --json lists every pull request linked to a thread, not the 5-entry preview", () =>
@@ -423,6 +449,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
     for (const { question, message, answer } of [
       { question: { id: "color", options: [] }, message: " blue ", answer: " blue " },
       { question: fixed, message: "Blue", answer: "blue" },
+      { question: { ...fixed, allowCustomAnswer: true }, message: "Blue", answer: "blue" },
       // Provider values that differ only in whitespace stay distinct.
       { question: fixed, message: " blue ", answer: " blue " },
       { question: { ...fixed, multiSelect: true }, message: "blue", answer: ["blue"] },
@@ -616,6 +643,7 @@ it.effect(
         memberships: [],
       };
       const calls: unknown[] = [];
+      let legacyProfileServer = false;
       const run = (args: string[]) =>
         Command.runWith(profileCommand, { version: "0.0.0" })([
           ...args,
@@ -627,16 +655,36 @@ it.effect(
         ]).pipe(
           provideToolSession((tool, input) => {
             calls.push([tool, input]);
+            const icon = input?.icon;
+            const profiles =
+              icon !== undefined && !legacyProfileServer
+                ? [
+                    {
+                      id: "work",
+                      name: "Work",
+                      color: null,
+                      orderKey: "n",
+                      icon,
+                      createdAt: "2026-12-27T10:00:00.000Z",
+                      updatedAt: "2026-12-27T10:00:00.000Z",
+                      deletedAt: null,
+                      rev: 1,
+                      origin: "env:remote",
+                    },
+                  ]
+                : [];
             return Effect.succeed({
-              structuredContent: tool === "t3_profiles_list" ? list : receipt,
+              structuredContent: tool === "t3_profiles_list" ? list : { ...receipt, profiles },
             });
           }),
         );
       yield* run(["list"]);
       assert.equal((yield* TestConsole.logLines).at(-1), JSON.stringify(list));
-      yield* run(["create", " Work ", "--id", "work", "--color", "#aabbcc"]);
+      yield* run(["create", " Work ", "--id", "work", "--color", "#aabbcc", "--icon", "bot"]);
       yield* run(["rename", "work", "Office"]);
       yield* run(["recolor", "work", "none"]);
+      yield* run(["icon", "work", "emoji:🌳"]);
+      yield* run(["icon", "work", "none"]);
       yield* run(["reorder", "work", "2"]);
       yield* run(["assign", "work", "--workstream", "a", "--thread", "one", "--thread", "two"]);
       yield* run(["unassign", "--workstream", "a", "--expected-sequence", "7"]);
@@ -646,11 +694,24 @@ it.effect(
       const update = { environmentId, expectedSequence: 4, id: "work" };
       assert.deepEqual(calls, [
         read,
-        ["t3_profile_create", { environmentId, id: "work", name: "Work", color: "#AABBCC" }],
+        [
+          "t3_profile_create",
+          {
+            environmentId,
+            id: "work",
+            name: "Work",
+            color: "#AABBCC",
+            icon: { kind: "lucide", name: "bot" },
+          },
+        ],
         read,
         ["t3_profile_update", { ...update, name: "Office" }],
         read,
         ["t3_profile_update", { ...update, color: null }],
+        read,
+        ["t3_profile_update", { ...update, icon: { kind: "emoji", emoji: "🌳" } }],
+        read,
+        ["t3_profile_update", { ...update, icon: null }],
         read,
         ["t3_profile_update", { ...update, position: 2 }],
         read,
@@ -676,6 +737,11 @@ it.effect(
         ],
         ["t3_profile_update", { ...update, expectedSequence: 8, delete: true }],
       ]);
+      legacyProfileServer = true;
+      const failed = yield* run(["create", "Work", "--id", "work", "--icon", "bot"]).pipe(
+        Effect.flip,
+      );
+      assert.include(failed.message, "This server did not save the profile icon");
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -1554,6 +1620,120 @@ it.effect("--wait stops when the thread waits for an answer instead of polling f
 
     assert.deepStrictEqual(yield* waitForRun(tools, threadId, runId), { type: "needs_input" });
   }),
+);
+
+it.effect("Jones: send --wait --json prints the hold and exits with 2", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-held-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const heldAt = "2026-11-10T00:00:00.000Z";
+    const threadRead = {
+      thread: {
+        threadId,
+        projectId: "project-1",
+        title: "Held",
+        createdBy: "user",
+        creationSource: "web",
+        status: "queued",
+        latestRunId: runId,
+        activeRunId: null,
+        providerInstanceId: "codex",
+        model: "test",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        linkedPullRequest: null,
+        titleRegeneration: null,
+        branch: null,
+        worktreePath: null,
+        parentThreadId: null,
+        relationshipToParent: null,
+        runCount: 1,
+        itemCount: 0,
+        pendingRequestCount: 0,
+        archived: false,
+        settled: false,
+        settledAt: null,
+        snoozed: false,
+        snoozedUntil: null,
+        createdAt: heldAt,
+        updatedAt: heldAt,
+      },
+      recentRuns: [],
+      items: [],
+      nextPosition: null,
+      hasMore: false,
+    };
+    const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      threadId,
+      "Go on",
+      "--wait",
+      "--json",
+      "--base-dir",
+      baseDir,
+    ]).pipe(
+      Effect.provideService(ThreadToolSessionConnector, () =>
+        Effect.succeed({
+          call: (tool) =>
+            tool === "t3_pending_request"
+              ? Effect.succeed({ structuredContent: { requestIds: [] } })
+              : tool === "t3_thread_send"
+                ? Effect.succeed({
+                    structuredContent: {
+                      threadId,
+                      messageId: "message-1",
+                      runId,
+                      status: "queued",
+                      delivery: "queued",
+                    },
+                  })
+                : tool === "t3_thread_wait"
+                  ? Effect.succeed({
+                      structuredContent: {
+                        threadId,
+                        runId,
+                        status: "queued",
+                        timedOut: true,
+                        queueHold: { reason: "stop", heldAt },
+                      },
+                    })
+                  : tool === "t3_thread_read"
+                    ? Effect.succeed({ structuredContent: threadRead })
+                    : Effect.die(`unexpected ${tool} call`),
+        }),
+      ),
+      Effect.flip,
+    );
+    assert.instanceOf(error, ThreadMessageHeldError);
+    assert.equal((error as ThreadMessageHeldError)[Runtime.errorExitCode], 2);
+    assert.include((error as ThreadMessageHeldError).message, "the thread was stopped");
+    assert.deepStrictEqual(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      threadId,
+      runId,
+      status: "held",
+      reply: null,
+      error: null,
+      hold: { reason: "stop", heldAt },
+    });
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
 );
 
 it.effect("start sends each --option as a typed model option", () =>

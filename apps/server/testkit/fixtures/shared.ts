@@ -168,6 +168,10 @@ export type OrchestratorFixtureInputStep =
       readonly targetRunIndex: number;
       readonly status: OrchestrationV2RunStatus;
       readonly waitForTurnItemType?: OrchestrationV2TurnItem["type"];
+      readonly waitForTurnItemStatus?: OrchestrationV2TurnItem["status"];
+    }
+  | {
+      readonly type: "await_no_background_work";
     }
   | {
       /** Replay finishes background-held runs through the adapter's debounce receipt. */
@@ -198,6 +202,8 @@ export type OrchestratorFixtureInputStep =
   | {
       readonly type: "interrupt";
       readonly targetRunIndex: number;
+      /** Wait for Stop's background-work probe before releasing any later provider events. */
+      readonly awaitSettlement?: boolean;
       readonly waitForTurnItemType?: OrchestrationV2TurnItem["type"];
       /** With waitForTurnItemType: wait until that item has this status. */
       readonly waitForTurnItemStatus?: OrchestrationV2TurnItem["status"];
@@ -625,8 +631,14 @@ export function materializeFixtureInput(input: {
               threadId: ids.threadId,
               runId: runIdFor(step.targetRunIndex),
               itemType: step.waitForTurnItemType,
+              ...(step.waitForTurnItemStatus === undefined
+                ? {}
+                : { itemStatus: step.waitForTurnItemStatus }),
             });
           }
+          break;
+        case "await_no_background_work":
+          steps.push({ type: "await_no_background_work", threadId: ids.threadId });
           break;
         case "finish_held_run":
           steps.push({
@@ -815,7 +827,11 @@ export function materializeFixtureInput(input: {
             steps.push({ type: "await", key: `run:${step.targetRunIndex}` });
           }
           steps.push({ type: "advance_clock", duration: "1 millis" });
-          steps.push({ type: "await_thread_idle", threadId: ids.threadId });
+          steps.push({
+            type: "await_thread_idle",
+            threadId: ids.threadId,
+            ...(step.awaitSettlement ? { afterInterrupt: commands.at(-1)!.commandId } : {}),
+          });
           break;
         case "stop_background_work":
           steps.push({ type: "await_thread_idle", threadId: ids.threadId });

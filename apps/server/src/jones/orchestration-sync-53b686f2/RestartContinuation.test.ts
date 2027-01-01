@@ -159,6 +159,7 @@ it.effect.each(["starting", "running"] as const)(
               getRecoveryThreadIds: () => Effect.succeed([threadId]),
               endDeletedThreadProviderWork: Effect.void,
               getRuntimeRecoveryProjection: () => Effect.succeed(stored),
+              getRun: (_, id) => Effect.succeed(stored.runs.find((run) => run.id === id)),
               getThreadRecords: () => Effect.succeed(stored),
             }),
             Layer.mock(EventSink.EventSinkV2)({
@@ -445,9 +446,8 @@ it.effect.each(["running", "waiting"])(
           runId,
           restartCancelledBackgroundWork: [
             { kind: "subagent", label: "Sleeper (id agent-1)", id: "item:native", runId },
-            ...(status === "waiting"
-              ? [{ kind: "shell" as const, label: "ls", id: "item:shell", runId }]
-              : []),
+            // An interrupted command joins the note already owed for the native subagent.
+            { kind: "shell", label: "ls", id: "item:shell", runId },
           ],
         },
       ]);
@@ -867,6 +867,7 @@ it.effect.each([
             getRecoveryThreadIds: () => Effect.succeed([threadId]),
             endDeletedThreadProviderWork: Effect.void,
             getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+            getRun: (_, id) => Effect.succeed(projection.runs.find((run) => run.id === id)),
           }),
           Layer.mock(EventSink.EventSinkV2)({
             supersededTerminalTrace: SupersededTerminalTrace.make(),

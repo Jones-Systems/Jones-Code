@@ -4,6 +4,7 @@ import type { PersonalConnection } from "@t3tools/client-runtime/jones/workstrea
 import type { RpcSession } from "@t3tools/client-runtime/rpc";
 import { followStreamInEnvironment } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { SIDEBAR_PROFILES_ICON_VERSION } from "@t3tools/contracts/jones/sidebarProfiles";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -91,14 +92,18 @@ function usePersonalWorkstreamsEnvironmentBinding() {
     };
     bindPersonalWorkstreams(connections, resolveClient);
     bindSidebarProfiles(
-      connections.map(({ environmentId, generation, connected, writable }, index) => ({
-        environmentId,
-        generation,
-        connected,
-        writable,
-        capable:
-          environments[index]?.serverConfig?.environment.capabilities.sidebarProfiles !== undefined,
-      })),
+      connections.map(({ environmentId, generation, connected, writable }, index) => {
+        const capability =
+          environments[index]?.serverConfig?.environment.capabilities.sidebarProfiles;
+        return {
+          environmentId,
+          generation,
+          connected,
+          writable,
+          capable: capability !== undefined,
+          supportsIcons: (capability?.version ?? 0) >= SIDEBAR_PROFILES_ICON_VERSION,
+        };
+      }),
       resolveClient,
     );
   }, [environments, capturedSessions, writableEnvironments]);

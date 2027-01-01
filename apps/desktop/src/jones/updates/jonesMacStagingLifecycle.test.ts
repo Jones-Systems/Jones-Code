@@ -5,6 +5,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
+  createJonesStageAttempt,
+  publishJonesCompletedStage,
+  JONES_ACTIONS_RECEIPT_FILE,
   validateJonesStagedArtifact,
   type JonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
@@ -663,4 +666,74 @@ it("holds foreign incomplete attempts without touching their payloads", () =>
     );
     expect(await NodeFSP.readFile(NodePath.join(unknown, "keep"), "utf8")).toBe("foreign");
     expect(vi.mocked(NodeChildProcess.execFile)).not.toHaveBeenCalled();
+  }));
+
+it.each(["another", "same"])(
+  "stages after external removal of the %s indexed Mac attempt",
+  (which) =>
+    fixture(async ({ root, artifact }) => {
+      const original = await stageJonesMacApp(artifact, root, "darwin");
+      await NodeFSP.rm(NodePath.dirname(NodePath.dirname(original.receiptPath)), {
+        recursive: true,
+      });
+      const next = which === "same" ? artifact : { ...artifact, stagedHandle: "f".repeat(64) };
+      const app = await stageJonesMacApp(next, root, "darwin");
+      expect(app.handle).toBe(next.stagedHandle);
+      expect(app.receiptPath).not.toBe(original.receiptPath);
+      expect(await stageJonesMacApp(next, root, "darwin")).toEqual(app);
+      const third = { ...artifact, stagedHandle: "e".repeat(64) };
+      expect((await stageJonesMacApp(third, root, "darwin")).handle).toBe(third.stagedHandle);
+    }),
+);
+
+it.each(["owner", "device"] as const)("refuses a stale Mac index on the wrong %s", (kind) =>
+  fixture(async ({ root, artifact }) => {
+    const original = await stageJonesMacApp(artifact, root, "darwin");
+    await NodeFSP.rm(NodePath.dirname(NodePath.dirname(original.receiptPath)), { recursive: true });
+    remnantBoundary.path = NodePath.join(root, "completed", original.handle + ".json");
+    remnantBoundary.kind = kind;
+    const before = await snapshotTree(root);
+    await expect(stageJonesMacApp(artifact, root, "darwin")).rejects.toThrow();
+    expect(await snapshotTree(root)).toEqual(before);
+  }),
+);
+
+it("reuses a live app only for the same re-downloaded artifact after its old attempt disappeared", () =>
+  fixture(async ({ root, artifact }) => {
+    const artifacts = NodePath.join(NodePath.dirname(root), "artifacts");
+    await NodeFSP.mkdir(artifacts);
+    const download = async () => {
+      const attempt = await createJonesStageAttempt(artifacts, artifact.stagedHandle);
+      const copy = {
+        ...artifact,
+        payloadPath: NodePath.join(attempt.directory, artifact.receipt.artifact),
+      };
+      await NodeFSP.writeFile(
+        NodePath.join(attempt.directory, JONES_ACTIONS_RECEIPT_FILE),
+        JSON.stringify(copy),
+      );
+      await publishJonesCompletedStage(
+        artifacts,
+        artifact.stagedHandle,
+        attempt.directory,
+        JONES_ACTIONS_RECEIPT_FILE,
+      );
+      return { copy, attempt };
+    };
+    const first = await download();
+    const app = await stageJonesMacApp(first.copy, root, "darwin");
+    const before = await snapshotTree(root);
+    await NodeFSP.rm(first.attempt.attemptRoot, { recursive: true });
+    const { copy } = await download();
+    expect(await stageJonesMacApp(copy, root, "darwin")).toEqual(app);
+    await expect(
+      stageJonesMacApp(
+        { ...copy, receipt: { ...copy.receipt, sha256: "a".repeat(64) } },
+        root,
+        "darwin",
+      ),
+    ).rejects.toThrow("does not bind");
+    await NodeFSP.mkdir(first.attempt.attemptRoot);
+    await expect(stageJonesMacApp(copy, root, "darwin")).rejects.toThrow("does not bind");
+    expect(await snapshotTree(root)).toEqual(before);
   }));

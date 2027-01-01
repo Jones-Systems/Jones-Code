@@ -286,6 +286,9 @@ it.effect("waiting on a worktree publish request keeps the later end it answers 
           }),
         ),
       );
+      yield* linkTo(pair.links, pair.peer, "read-only");
+      // Before the client is built: its background services would run every tick of the 20 days.
+      yield* TestClock.adjust("20 days");
       const publish = Context.get(
         yield* WorktreePublishClient.layer.pipe(
           Layer.provide(liveThreadsLayer),
@@ -307,11 +310,9 @@ it.effect("waiting on a worktree publish request keeps the later end it answers 
         sourceEnvironmentId: pair.target.environmentId,
         requestId: status.requestId,
       };
-      yield* linkTo(pair.links, pair.peer, "read-only");
       const writer = { sessionId: "writer", label: "Writer", access: "auto" } as const;
       const denied = yield* publish.cancel({ ...scope, client: writer }, request).pipe(Effect.flip);
       expect(denied.code).toBe("capability_denied");
-      yield* TestClock.adjust("20 days");
       expect(yield* publish.getStatus(scope, { ...request, waitMs: 1_000 })).toEqual(status);
       expect(yield* pair.storedDays).toBe(50);
     }),

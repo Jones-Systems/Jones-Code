@@ -107,6 +107,7 @@
     "packages/client-runtime/src/jones/installPlan/presentation.ts",
     "packages/client-runtime/src/jones/installPlan/progress.test.ts",
     "packages/client-runtime/src/jones/installPlan/progress.ts",
+    "packages/client-runtime/src/jones/installPlan/recoveryDuty.ts",
     "packages/client-runtime/src/jones/installPlan/runner.test.ts",
     "packages/client-runtime/src/jones/installPlan/runner.ts",
     "packages/client-runtime/src/jones/installPlan/stages.test.ts",
@@ -144,10 +145,6 @@
     {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/updates/diagnostics.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/jonesUpdateDiagnostics.ts"
     },
     {
       "from": "apps/desktop/src/app/DesktopAppActivation.ts",
@@ -244,6 +241,22 @@
     {
       "from": "apps/web/vite.config.ts",
       "to": "apps/web/src/jones/installStatus/fleetRehearsalCommand.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "packages/client-runtime/src/jones/updates/actionJournal.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "packages/client-runtime/src/jones/updates/targetStatus.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "packages/contracts/src/jones/jonesOperations.ts"
+    },
+    {
+      "from": "apps/server/src/entrypoint.test.ts",
+      "to": "apps/server/src/jones/updates/preparation/responsivenessSource.ts"
     }
   ]
 }

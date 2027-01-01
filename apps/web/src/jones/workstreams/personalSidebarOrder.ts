@@ -16,6 +16,7 @@ import {
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
 import { orderPersonalWorkstreamThreads } from "./personalPresentation";
+import type { WorkstreamProfileGroup } from "../sidebarProfiles/useAllWorkstreamProfiles";
 import {
   isInPersonalThreadWindow,
   personalThreadLimitKey,
@@ -49,14 +50,21 @@ export function usePersonalSidebarActiveThreads(
   grouping: PersonalWorkstreamsGrouping<EnvironmentThreadShell>,
   currentThread: PersonalThreadRef | null,
   activeThread: PersonalThreadRef | null = currentThread,
+  profileGroups?: readonly WorkstreamProfileGroup[],
 ) {
   const unassigned = orderPersonalWorkstreamThreads(grouping.ungrouped);
+  const namedGroups = grouping.groups.map((group) => ({
+    id: group.workstream.id,
+    threads: orderPersonalWorkstreamThreads(group.threads),
+  }));
+  const byId = new Map(namedGroups.map((group) => [group.id, group] as const));
+  const profileOrder = profileGroups?.flatMap((group) => group.workstreamIds);
+  const insideClosedProfile = new Set(
+    profileGroups?.flatMap((group) => (group.expanded ? [] : group.workstreamIds)),
+  );
   const groups = [
     { id: null, threads: unassigned },
-    ...grouping.groups.map((group) => ({
-      id: group.workstream.id,
-      threads: orderPersonalWorkstreamThreads(group.threads),
-    })),
+    ...(profileOrder?.map((id) => byId.get(id)!) ?? namedGroups),
   ];
   const keys = [
     personalNamedGroupsHiddenKey,
@@ -116,7 +124,7 @@ export function usePersonalSidebarActiveThreads(
   const retainedPeek = activePeek?.dismissedRevision === undefined ? activePeek : null;
 
   const visibleGroups = groups.map(({ id, threads }, index) =>
-    hidden && id !== null
+    id !== null && (hidden || insideClosedProfile.has(id))
       ? []
       : projectPersonalThreadWindow(
           threads,
@@ -152,6 +160,7 @@ export function usePersonalSidebarActiveThreads(
     },
     visible: visibleGroups.flat(),
     traversal: groups.flatMap((group, index) => {
+      if (group.id !== null && insideClosedProfile.has(group.id)) return [];
       const visible = visibleGroups[index]!;
       if (
         visible.length === group.threads.length ||

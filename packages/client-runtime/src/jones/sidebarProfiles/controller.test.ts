@@ -1,8 +1,9 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   compareSidebarProfileMemberships,
-  compareSidebarProfiles,
+  mergeSidebarProfile,
   SidebarProfilesError,
+  withoutSidebarProfileIcon,
   type SidebarProfile,
   type SidebarProfileMembership,
   type SidebarProfilesSnapshot,
@@ -13,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import { personalThreadKey } from "../workstreams/personal/controller.ts";
 import { createSidebarProfilesController, type SidebarProfilesConnection } from "./controller.ts";
-import { threadProfileId } from "./resolve.ts";
+import { resolveWorkstreamProfiles, threadProfileId } from "./resolve.ts";
 import { createSidebarProfilesRpcTransport } from "./transport.ts";
 
 afterEach(() => {
@@ -41,6 +42,7 @@ function fleet(threadsByEnvironment: Record<string, readonly string[]>) {
         members: new Map<string, SidebarProfileMembership>(),
         emit: undefined as ((snapshot: SidebarProfilesSnapshot) => void) | undefined,
         rejects: false,
+        legacy: false,
         puts: 0,
       },
     ]),
@@ -74,10 +76,13 @@ function fleet(threadsByEnvironment: Record<string, readonly string[]>) {
           if (server.rejects) throw new Error("rejected");
           const missingThreadIds: ThreadId[] = [];
           let changed = false;
-          for (const row of input.profiles) {
+          for (const profile of input.profiles) {
+            const row = server.legacy ? withoutSidebarProfileIcon(profile) : profile;
+            if (server.legacy) expect(profile).toEqual(row);
             const old = server.profiles.get(row.id);
-            if (old && compareSidebarProfiles(row, old) <= 0) continue;
-            server.profiles.set(row.id, row);
+            const merged = mergeSidebarProfile(old, row);
+            if (merged === old) continue;
+            server.profiles.set(row.id, merged);
             changed = true;
           }
           for (const row of input.memberships) {
@@ -118,6 +123,127 @@ async function created(
 }
 
 describe("sidebar profiles", () => {
+  it("resolves unsaved and deleted Workstream memberships to the live fallback without writing them", async () => {
+    const { client, registry, servers, snapshot } = fleet({ mini: ["loose", "grouped"] });
+    const controller = client("a");
+    controller.setEnvironments([connect("mini")]);
+    const workstreams = ["free", "legacy", "explicit"].map((id) => ({ id }));
+    const resolved = () => resolveWorkstreamProfiles(registry.get(controller.state), workstreams);
+    expect([...resolved().profileIdByWorkstreamId]).toEqual([]);
+
+    const work = await created(controller, "Work");
+    const other = await created(controller, "OtHeR");
+    const home = await created(controller, "Home");
+    const mini = servers.get("mini")!;
+    const storedOther = mini.profiles.get(other)!;
+    mini.profiles.set(other, { ...storedOther, name: "  OtHeR  ", rev: storedOther.rev + 1 });
+    mini.sequence++;
+    mini.emit!(snapshot("mini"));
+    await controller.assignWorkstreams(["legacy", "explicit"], work);
+    expect(resolved().profileIdByWorkstreamId).toEqual(
+      new Map([
+        ["legacy", work],
+        ["explicit", work],
+        ["free", other],
+      ]),
+    );
+    await controller.assignWorkstreams(["explicit"], home);
+    await controller.remove(work);
+    expect(resolved().profileIdByWorkstreamId.get("legacy")).toBe(other);
+
+    const grouped = thread("mini", "grouped");
+    const groupedWorkstreams = {
+      assignmentsByThreadKey: new Map([
+        [
+          personalThreadKey(grouped),
+          {
+            threadId: grouped.id,
+            workstreamId: "legacy",
+            revision: 1,
+            updatedAt: "2026-12-23T12:00:00.000Z",
+          },
+        ],
+      ]),
+    };
+    expect(threadProfileId(resolved(), groupedWorkstreams, grouped)).toBe(other);
+    expect(threadProfileId(resolved(), groupedWorkstreams, thread("mini", "loose"))).toBeNull();
+
+    await controller.update(other, { name: "Archive" });
+    const before = snapshot("mini");
+    const writes = mini.puts;
+    expect([...resolved().profileIdByWorkstreamId.values()]).toEqual([home, home, home]);
+    expect(threadProfileId(resolved(), groupedWorkstreams, grouped)).toBe(home);
+    expect(before.memberships.find(({ id }) => id === "legacy")?.profileId).toBe(work);
+    await flush();
+    expect(snapshot("mini")).toEqual(before);
+    expect(mini.puts).toBe(writes);
+  });
+
+  it("keeps icons after a v1 rename, replicates the name, and leaves the v1 peer alone once current", async () => {
+    const { client, registry, servers, snapshot } = fleet({ mini: [], old: [] });
+    const controller = client("a");
+    const old = servers.get("old")!;
+    old.legacy = true;
+    controller.setEnvironments([connect("old"), connect("mini", { supportsIcons: true })]);
+    const bot = { kind: "lucide", name: "bot" } as const;
+    const created = await controller.create({ name: "System", color: null, icon: bot });
+    expect(created.ok).toBe(true);
+    await flush();
+    const base = snapshot("old").profiles[0]!;
+    const { id } = base;
+    const shown = () => registry.get(controller.state).profiles[0];
+    expect(shown()?.icon).toEqual(bot);
+    old.profiles.set(id, { ...base, rev: base.rev + 1, name: "Systems" });
+    old.sequence++;
+    const before = old.puts;
+    old.emit!(snapshot("old"));
+    expect(shown()).toMatchObject({ name: "Systems", icon: bot });
+    await flush();
+    expect(snapshot("mini").profiles[0]).toMatchObject({ name: "Systems", icon: bot });
+    old.emit!(snapshot("old"));
+    await flush();
+    expect(old.puts).toBe(before);
+    expect(shown()?.icon).toEqual(bot);
+
+    expect(await controller.update(id, { icon: { kind: "emoji", emoji: "🤖" } })).toMatchObject({
+      ok: true,
+    });
+    expect(shown()?.icon).toEqual({ kind: "emoji", emoji: "🤖" });
+    expect(await controller.update(id, { icon: null })).toMatchObject({ ok: true });
+    await flush();
+    expect(shown()?.icon).toBeNull();
+    expect(snapshot("mini").profiles[0]?.icon).toBeNull();
+    expect(snapshot("old").profiles[0]).not.toHaveProperty("icon");
+  });
+
+  it("rejects icon writes without a writable v2 peer and when the v2 write fails", async () => {
+    const { client, registry, servers } = fleet({ mini: [], old: [] });
+    const controller = client("a");
+    const old = servers.get("old")!;
+    old.legacy = true;
+    const oldConnection = connect("old");
+    const mini = connect("mini", { supportsIcons: true });
+    controller.setEnvironments([oldConnection, { ...mini, writable: false }]);
+    expect(registry.get(controller.state)).toMatchObject({ canEdit: true, canEditIcons: false });
+    const id = await created(controller, "System");
+    expect(await controller.update(id, { icon: null })).toEqual({
+      ok: false,
+      reason: "icon_update_required",
+    });
+    expect(await controller.update(id, { name: "Systems" })).toMatchObject({ ok: true });
+
+    servers.get("mini")!.rejects = true;
+    controller.setEnvironments([oldConnection, mini]);
+    expect(registry.get(controller.state).canEditIcons).toBe(true);
+    const before = old.puts;
+    expect(
+      await controller.update(id, { name: "Discarded", icon: { kind: "lucide", name: "bot" } }),
+    ).toEqual({ ok: false, reason: "failed" });
+    expect(old.puts).toBe(before);
+    expect(registry.get(controller.state).profiles[0]?.name).toBe("Systems");
+    expect(registry.get(controller.state).profiles[0]).not.toHaveProperty("icon");
+  });
+
   it("saves a profile and its Workstreams everywhere and brings a returning server up to date", async () => {
     const { client, registry, servers } = fleet({ laptop: [], mini: [] });
     const controller = client("a");

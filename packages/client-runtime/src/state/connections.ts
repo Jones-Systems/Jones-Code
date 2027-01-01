@@ -1,5 +1,6 @@
 import type { EnvironmentId as EnvironmentIdType } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -7,7 +8,7 @@ import * as Atom from "effect/reactivity/Atom";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
-import { AVAILABLE_CONNECTION_STATE } from "../connection/model.ts";
+import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
   PullRequestRoutingPermissions,
@@ -17,8 +18,8 @@ import {
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
+  environmentConnectionAtom,
   environmentSessionGenerationAtom,
-  followStreamInEnvironment,
 } from "./runtime.ts";
 
 export interface EnvironmentCatalogState {
@@ -135,18 +136,29 @@ export function createEnvironmentCatalogAtoms<R, E>(
     AsyncResult.getOrElse(get(networkStatusAtom), () => "unknown" as const),
   ).pipe(Atom.withLabel("environment-network-status-value"));
 
+  // Share `environmentConnectionAtom` so mounting an environment's presentation keeps the
+  // connection+session stream warm for queries on that environment (avoiding a cold `null`
+  // round-trip on the first query after connection, such as Auto balance host resource reads).
   const stateAtom = Atom.family((environmentId: EnvironmentIdType) =>
-    runtime.atom(
-      followStreamInEnvironment(
-        environmentId,
-        Stream.unwrap(
-          EnvironmentSupervisor.EnvironmentSupervisor.pipe(
-            Effect.map((supervisor) => SubscriptionRef.changes(supervisor.state)),
-          ),
-        ),
-      ),
-      { initialValue: AVAILABLE_CONNECTION_STATE },
-    ),
+    Atom.make((get) => {
+      const connection = get(environmentConnectionAtom(runtime, environmentId));
+      const next = AsyncResult.map(connection, (value) =>
+        value === null ? AVAILABLE_CONNECTION_STATE : value[0],
+      );
+      const previous = Option.getOrNull(
+        get.self<AsyncResult.AsyncResult<SupervisorConnectionState, E>>(),
+      );
+      if (
+        previous !== null &&
+        previous._tag === "Success" &&
+        next._tag === "Success" &&
+        previous.value === next.value &&
+        previous.waiting === next.waiting
+      ) {
+        return previous;
+      }
+      return next;
+    }),
   );
 
   const sessionGenerationAtom = (environmentId: EnvironmentIdType) =>

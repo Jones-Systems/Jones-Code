@@ -128,12 +128,14 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     return loadPromise;
   };
 
-  const enqueue = (message: QueuedThreadMessage): Promise<void> => {
+  /** `ordered` gives a new message the next position, so its place does not depend on the clock. */
+  const enqueue = (message: QueuedThreadMessage, ordered = false): Promise<void> => {
     const messages = currentMessages();
     const previous = messages.find((candidate) => candidate.messageId === message.messageId);
     // Once a dispatcher queue has an explicit order, later messages in the same
     // queue must follow it, including messages composed from the Chats tab.
     if (
+      ordered ||
       message.fromOrchestrator ||
       messages.some(
         (candidate) =>
@@ -142,8 +144,14 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
           candidate.threadId === message.threadId,
       )
     ) {
-      message = { ...message, enqueueOrder: previous?.enqueueOrder ?? ++lastEnqueueOrder };
+      // A message saved again keeps its place; one from before positions existed has none.
+      message = {
+        ...message,
+        enqueueOrder: previous ? previous.enqueueOrder : ++lastEnqueueOrder,
+      };
     }
+    // A message restored after sign-in brings its position; the ones after it must follow.
+    lastEnqueueOrder = Math.max(lastEnqueueOrder, message.enqueueOrder ?? 0);
     message = preserveQueuedDelivery(previous, message);
     bumpRevision(message.messageId);
     setMessages([

@@ -62,10 +62,13 @@ it("offers expansion when individually fitting cells overflow the scroll viewpor
   }
   expect(screen.container.querySelector('button[aria-label="Expand table"]')).not.toBeNull();
 
+  // The collapsed row's natural width depends on the system font.
+  const fittingWidth = viewport.scrollWidth + 1;
   await act(() => {
-    viewport.closest<HTMLElement>(".chat-markdown")!.style.width = "700px";
+    viewport.closest<HTMLElement>(".chat-markdown")!.style.width = `${fittingWidth}px`;
   });
   await vi.waitFor(() => {
+    expect(viewport.scrollWidth).toBe(viewport.clientWidth);
     expect(screen.container.querySelector('button[aria-label="Expand table"]')).toBeNull();
   });
 });

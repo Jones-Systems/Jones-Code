@@ -12,6 +12,7 @@ import {
   queueRpc,
   resolveQueueCase,
   assertFullQueueEvidence,
+  fillLocalAcpProviderForm,
   openLocalAcpProviderForm,
   openProviderSettings,
   withQueueCleanup,
@@ -592,11 +593,12 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "local ACP provider form scopes to the Add provider dialog and expands Show more first",
+  "local ACP provider form expands Show more and chooses Run a local command from the Set up manually menu",
   async () => {
     const events = [];
     let addProviderOpen = false;
     let showMoreExpanded = false;
+    let manualMenuOpen = false;
     const dialog = {
       waitFor: async ({ state }) => {
         NodeAssert.equal(state, "visible");
@@ -614,16 +616,17 @@ NodeTest.test(
             },
           };
         }
-        if (options?.name === "Local ACP command") {
-          NodeAssert.deepEqual(options, { name: "Local ACP command", exact: true });
+        if (options?.name === "Set up manually") {
+          NodeAssert.deepEqual(options, { name: "Set up manually", exact: true });
           return {
             click: async () => {
               NodeAssert.equal(
                 showMoreExpanded,
                 true,
-                "Local ACP command requires expanding Show more",
+                "Set up manually requires expanding Show more",
               );
-              events.push("click:Local ACP command");
+              manualMenuOpen = true;
+              events.push("click:Set up manually");
             },
           };
         }
@@ -648,6 +651,19 @@ NodeTest.test(
             NodeAssert.deepEqual(options, { name: "Add provider", exact: true });
             return dialog;
           }
+          if (role === "menuitem") {
+            NodeAssert.deepEqual(options, { name: "Run a local command", exact: true });
+            return {
+              click: async () => {
+                NodeAssert.equal(
+                  manualMenuOpen,
+                  true,
+                  "Run a local command requires opening the Set up manually menu",
+                );
+                events.push("click:Run a local command");
+              },
+            };
+          }
           throw new Error(`Unexpected page role: ${role}`);
         },
       },
@@ -657,7 +673,97 @@ NodeTest.test(
       "click:Add provider",
       "dialog:visible",
       "click:Show more",
-      "click:Local ACP command",
+      "click:Set up manually",
+      "click:Run a local command",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "local ACP provider form commits Command and arguments before reading the generated Instance ID",
+  async () => {
+    const events = [];
+    let argumentCount = 0;
+    let onIdentityStep = false;
+    const dialog = {
+      getByLabel: (name, options) => {
+        NodeAssert.deepEqual(options, { exact: true });
+        if (name === "Command") {
+          NodeAssert.equal(onIdentityStep, false, "Command is filled on step 1");
+          return {
+            fill: async (value) => events.push(["fill", name, value]),
+            press: async (key) => events.push(["press", name, key]),
+          };
+        }
+        if (/^Argument \d+$/.test(name)) {
+          NodeAssert.equal(onIdentityStep, false, "Arguments are filled on step 1");
+          NodeAssert.equal(name, `Argument ${argumentCount}`);
+          return {
+            fill: async (value) => events.push(["fill", name, value]),
+            press: async (key) => events.push(["press", name, key]),
+          };
+        }
+        if (name === "Label") {
+          NodeAssert.equal(onIdentityStep, true, "Label is filled on step 2");
+          return {
+            fill: async (value) => events.push(["fill", name, value]),
+          };
+        }
+        if (name === "Instance ID") {
+          NodeAssert.equal(onIdentityStep, true, "Instance ID is read on step 2");
+          return {
+            inputValue: async () => {
+              events.push(["inputValue", name]);
+              return "acpRegistry_je06_unit";
+            },
+          };
+        }
+        throw new Error(`Unexpected label: ${name}`);
+      },
+      getByRole: (role, options) => {
+        NodeAssert.equal(role, "button");
+        if (options?.name === "Add argument") {
+          NodeAssert.deepEqual(options, { name: "Add argument", exact: true });
+          return {
+            click: async () => {
+              argumentCount += 1;
+              events.push(["click", "Add argument"]);
+            },
+          };
+        }
+        if (options?.name === "Next") {
+          NodeAssert.deepEqual(options, { name: "Next", exact: true });
+          return {
+            click: async () => {
+              onIdentityStep = true;
+              events.push(["click", "Next"]);
+            },
+          };
+        }
+        throw new Error(`Unexpected button: ${JSON.stringify(options)}`);
+      },
+    };
+    const instanceId = await fillLocalAcpProviderForm(dialog, {
+      command: "/usr/bin/node",
+      args: ["/harness/acp-stub-agent.mjs", "--run-id", "unit"],
+      label: "JE06 unit",
+    });
+    NodeAssert.equal(instanceId, "acpRegistry_je06_unit");
+    NodeAssert.deepEqual(events, [
+      ["fill", "Command", "/usr/bin/node"],
+      ["press", "Command", "Tab"],
+      ["click", "Add argument"],
+      ["fill", "Argument 1", "/harness/acp-stub-agent.mjs"],
+      ["press", "Argument 1", "Tab"],
+      ["click", "Add argument"],
+      ["fill", "Argument 2", "--run-id"],
+      ["press", "Argument 2", "Tab"],
+      ["click", "Add argument"],
+      ["fill", "Argument 3", "unit"],
+      ["press", "Argument 3", "Tab"],
+      ["click", "Next"],
+      ["fill", "Label", "JE06 unit"],
+      ["inputValue", "Instance ID"],
     ]);
   },
 );

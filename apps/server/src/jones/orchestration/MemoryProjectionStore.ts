@@ -3,6 +3,8 @@ import {
   RunId,
   ThreadId,
   ProjectId,
+  type GuestMessageId,
+  type GuestShareId,
   type ProviderSessionId,
   type ProviderThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -280,7 +282,9 @@ export function inheritedBackgroundTurnItemsOf(
       (left, right) =>
         left.ordinal - right.ordinal || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
     )
-    .flatMap((item) => (item.runId === null ? [] : [{ id: item.id, runId: item.runId }]));
+    .flatMap((item) =>
+      item.runId === null ? [] : [{ id: item.id, runId: item.runId, nodeId: item.nodeId }],
+    );
 }
 
 export const makeMemoryLayer = (
@@ -785,10 +789,44 @@ export const makeMemoryLayer = (
               return bytes <= limit ? 0 : bytes;
             }),
           ),
-        getSubagentCount: (threadId) =>
-          Ref.get(replayState).pipe(
-            Effect.map((state) => state.projections.get(threadId)?.subagents.length ?? 0),
-          ),
+        hasOtherProjectFolderRun: Effect.fn("ProjectionStore.hasOtherProjectFolderRun")(
+          function* (input) {
+            const { projections } = yield* Ref.get(replayState);
+            const owner = (id: ThreadId) => {
+              const seen = new Set<ThreadId>();
+              while (!seen.has(id)) {
+                seen.add(id);
+                const lineage = projections.get(id)?.thread.lineage;
+                if (lineage?.relationshipToParent !== "subagent" || !lineage.parentThreadId)
+                  return id;
+                id = lineage.parentThreadId;
+              }
+              return undefined;
+            };
+            const current = owner(input.threadId);
+            if (current === undefined) return false;
+            return [...projections.values()].some(({ thread, runs, checkpointScopes }) => {
+              const other = owner(thread.id);
+              return (
+                other !== undefined &&
+                other !== current &&
+                runs.some(
+                  (run) =>
+                    run.startedAt !== null &&
+                    run.status !== "queued" &&
+                    (run.completedAt !== null
+                      ? DateTime.isGreaterThanOrEqualTo(run.completedAt, input.since)
+                      : thread.deletedAt === null ||
+                        DateTime.isGreaterThanOrEqualTo(thread.deletedAt, input.since)) &&
+                    ((thread.projectId === input.projectId && thread.worktreePath === null) ||
+                      checkpointScopes.some(
+                        (scope) => scope.runId === run.id && scope.cwd === input.workspaceRoot,
+                      )),
+                )
+              );
+            });
+          },
+        ),
         listAppOwnedChildThreadIds: (threadId) =>
           Ref.get(replayState).pipe(
             Effect.map((state) => [
@@ -1149,6 +1187,38 @@ export const makeMemoryLayer = (
           ),
         applyStoredEvents: (events) =>
           Effect.forEach(events, ({ event }) => service.apply(event), { discard: true }),
+        getPendingGuestSnapshot: Effect.fn("ProjectionStore.getPendingGuestSnapshot")(function* () {
+          const pending = new Map<ThreadId, Map<GuestMessageId, GuestShareId>>();
+          for (const { thread } of (yield* Ref.get(replayState)).projections.values()) {
+            if (thread.deletedAt !== null || thread.archivedAt !== null || !thread.guestShare)
+              continue;
+            const messages = new Map<GuestMessageId, GuestShareId>();
+            for (const message of thread.guestShare.messages) {
+              if (message.status === "pending") messages.set(message.id, thread.guestShare.id);
+            }
+            if (messages.size > 0) pending.set(thread.id, messages);
+          }
+          return { pending, snapshotSequence: yield* Ref.get(sequence) };
+        }),
+        listGuestShares: Effect.fn("ProjectionStore.listGuestShares")(function* () {
+          const now = yield* DateTime.now;
+          return [...(yield* Ref.get(replayState)).projections.values()]
+            .flatMap(({ thread }) => {
+              const share = thread.guestShare;
+              if (thread.deletedAt !== null || !share || share.expiresAt <= DateTime.formatIso(now))
+                return [];
+              return [
+                {
+                  threadId: thread.id,
+                  shareId: share.id,
+                  title: thread.title,
+                  guestName: share.guestName ?? null,
+                  expiresAt: share.expiresAt,
+                },
+              ];
+            })
+            .toSorted((a, b) => b.expiresAt.localeCompare(a.expiresAt));
+        }),
         getPendingHandoffSnapshot: Effect.fn("ProjectionStore.getPendingHandoffSnapshot")(
           function* () {
             const projections = [...(yield* Ref.get(replayState)).projections.values()];
@@ -1316,6 +1386,9 @@ export const makeMemoryLayer = (
                   )[0];
                 return {
                   ...shell,
+                  ...(projection.thread.settleOnMerge === undefined
+                    ? {}
+                    : { settleOnMerge: projection.thread.settleOnMerge }),
                   lastSnoozeWakeAt: projection.thread.lastSnoozeWakeAt ?? null,
                   latestUserAuthoredMessageAt: shell.latestUserAuthoredMessageAt ?? null,
                   latestResumingMessageAt: latestResumingMessage?.updatedAt ?? null,
@@ -2761,7 +2834,6 @@ export const makeMemoryLayer = (
         getRuntimeRecoveryProjection: (threadId) => service.getThreadProjection(threadId),
         getThreadSnapshot: (threadId) =>
           service.getThreadProjection(threadId).pipe(
-            // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- legacy Jones pipeline keeps its sequential shape
             Effect.flatMap((projection) =>
               Ref.get(sequence).pipe(
                 Effect.map((snapshotSequence) => ({

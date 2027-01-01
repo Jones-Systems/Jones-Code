@@ -8,9 +8,12 @@ import {
 import {
   HostStartAdmissionHoldReason,
   HostStartAdmissionModeUpdateInput,
+  HostStartAdmissionReadInput,
   HostStartAdmissionSnapshot,
   HostStartAdmissionStatus,
 } from "./hostStartAdmission.ts";
+
+const decodeEarlierRequest = Schema.decodeUnknownSync(Schema.Struct({}));
 
 describe("host start admission MCP contracts", () => {
   it("decodes optional hostAdmission status without breaking existing delegate_task payloads", () => {
@@ -219,5 +222,28 @@ describe("host start admission MCP contracts", () => {
     expect(decodeUpdate(load)).toEqual(load);
     expect(() => decodeUpdate({ mode: "custom", custom: { loadHoldPercent: 49 } })).toThrow();
     expect(() => decodeUpdate({ mode: "custom", custom: { loadHoldMode: "maybe" } })).toThrow();
+  });
+
+  it("keeps per-run reads compatible with servers and clients that predate them", () => {
+    const decodeInput = Schema.decodeUnknownSync(HostStartAdmissionReadInput);
+    expect(decodeInput({})).toEqual({});
+    // An older server declares an empty request, so naming a run does not fail the read.
+    expect(() => decodeEarlierRequest({ runId: "run:1" })).not.toThrow();
+
+    const open = {
+      profile: "linux",
+      batchCap: 10,
+      batchUsed: 0,
+      cooldownMs: 10_000,
+      state: "open",
+      holdReason: null,
+      detail: null,
+      nextEligibleAt: null,
+      queueDepth: 0,
+      swapHoldEnabled: false,
+    };
+    const decodeSnapshot = Schema.decodeUnknownSync(HostStartAdmissionSnapshot);
+    expect(decodeSnapshot(open)).not.toHaveProperty("runHold");
+    expect(decodeSnapshot({ ...open, runHold: null }).runHold).toBeNull();
   });
 });

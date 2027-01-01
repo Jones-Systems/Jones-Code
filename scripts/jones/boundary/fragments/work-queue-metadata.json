@@ -52,10 +52,6 @@
       "to": "apps/web/src/jones/workQueue/PromptsSettings.tsx"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/workQueueMetadata.ts"
-    },
-    {
       "from": "apps/web/src/routes/__root.tsx",
       "to": "apps/web/src/jones/workQueue/standaloneQueuePreview.ts"
     },

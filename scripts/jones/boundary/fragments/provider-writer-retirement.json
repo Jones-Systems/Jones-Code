@@ -28,7 +28,9 @@
     "apps/server/src/jones/providerRetirement/admissionWait.test.ts",
     "apps/server/src/jones/providerRetirement/writerAbsence.ts",
     "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
-    "apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts"
+    "apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts",
+    "packages/provider-acp/src/jones/processExitProof.ts",
+    "packages/provider-acp/src/jones/processExitProof.test.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
@@ -144,6 +146,10 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
       "to": "apps/server/src/jones/providerRetirement/writerAbsence.ts"
+    },
+    {
+      "from": "packages/provider-acp/src/server/adapter.ts",
+      "to": "packages/provider-acp/src/jones/processExitProof.ts"
     }
   ]
 }

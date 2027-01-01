@@ -325,7 +325,7 @@ it.effect(
       Effect.gen(function* () {
         const next = cursor(1);
         const grep = vi.fn<FileFinder["grep"]>((query, options) => {
-          expect(query).toBe(String.raw`(?-u)\bneedle\b`);
+          expect(query).toBe(String.raw`\x00{0}(?-u)\bneedle\b`);
           expect(options?.mode).toBe("regex");
           expect(options?.pageSize).toBe(100);
           expect(options?.maxMatchesPerFile).toBe(101);
@@ -377,7 +377,7 @@ it.effect("retries a failed internal whole-word prefilter at the current cursor"
       expect(grep).toHaveBeenCalledTimes(3);
       expect(grep).toHaveBeenNthCalledWith(
         2,
-        String.raw`(?-u)\bneedle\b`,
+        String.raw`\x00{0}(?-u)\bneedle\b`,
         expect.objectContaining({ mode: "regex", cursor: next, enforceTimeBudget: true }),
       );
       expect(grep).toHaveBeenNthCalledWith(

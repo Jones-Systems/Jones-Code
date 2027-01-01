@@ -41,6 +41,8 @@ export function makeRetirementLedger() {
   const retiredWriters = new WeakMap<object, Set<ThreadId>>();
   // A close that failed with no later proof to observe. Waiting on it cannot help.
   const unprovable = new WeakSet<Scope.Closeable>();
+  // Retirements whose owner still has work after the scope closes, so the close must not finish them.
+  const ownerCompleted = new WeakSet<Retirement>();
   const retain = (input: Omit<Retirement, "completion">): Retirement => {
     if (input.kind === "transfer") {
       const threads = retiredWriters.get(input.source) ?? new Set<ThreadId>();
@@ -106,9 +108,13 @@ export function makeRetirementLedger() {
           record.providerSessionId === input.providerSessionId ||
           record.threadIds.has(input.threadId),
       ),
+    /** Leaves finishing this retirement to its owner instead of to the close of its scope. */
+    completeByOwner: (record: Retirement) => {
+      ownerCompleted.add(record);
+    },
     completeScope: (scope: Scope.Closeable) =>
       Effect.forEach(
-        [...pending].filter((record) => record.scope === scope),
+        [...pending].filter((record) => record.scope === scope && !ownerCompleted.has(record)),
         complete,
         { discard: true },
       ),

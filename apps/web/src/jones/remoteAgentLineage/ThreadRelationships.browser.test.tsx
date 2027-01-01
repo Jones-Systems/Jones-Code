@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { cloneElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { cloneElement, type ComponentProps, type ReactElement } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { EnvironmentId, EventId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -11,6 +11,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -30,7 +31,6 @@ const state = vi.hoisted(() => ({
   shells: [] as unknown[],
   projects: [] as unknown[],
   configs: new Map<string, unknown>(),
-  showTooltips: false,
   serverBrowser: false,
   environments: new Map<string, unknown>(),
   quietShells: new Map<string, unknown>(),
@@ -157,20 +157,6 @@ vi.mock(import("../../state/orchestration"), async (original) => {
     }),
   };
 });
-// Tooltip and hover card content renders inline so the suite can read every row's agent
-// details across many states without hovering each row.
-vi.mock(import("../../components/ui/tooltip"), async (original) => {
-  const { cloneElement } = await import("react");
-  return {
-    ...(await original()),
-    Tooltip: (({ children }: { children: ReactNode }) => children) as never,
-    TooltipTrigger: (({ render, children }: { render: ReactElement; children: ReactNode }) =>
-      cloneElement(render, {}, children)) as never,
-    TooltipPopup: (({ children }: { children: ReactNode }) =>
-      state.showTooltips ? children : null) as never,
-  };
-});
-
 import { ThreadRelationshipsPanel } from "../../components/chat/ThreadRelationshipsControl";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "../../previewStateStore";
@@ -233,7 +219,6 @@ async function setup() {
   state.configs.clear();
   state.environments.clear();
   state.quietShells.clear();
-  state.showTooltips = false;
   state.serverBrowser = false;
   state.navigate.mockClear();
   state.command.mockClear();
@@ -697,7 +682,6 @@ it("opens a scoped remote parent, retains its cached title offline, and preserve
     subagents: [],
   };
   state.projection = projection;
-  state.showTooltips = true;
   state.quietShells.set("test:equal-id", { title: "Wrong local title" });
   await render(
     <ThreadRelationshipsPanel
@@ -707,8 +691,10 @@ it("opens a scoped remote parent, retains its cached title offline, and preserve
     />,
   );
   await click(linkedToggle());
-  expect(byLabel("Parent agent: Delegation title").disabled).toBe(true);
-  expect(textNodes(" ").replace(/\s+/g, " ")).toContain("Connect to it to open the parent");
+  const unavailableParent = byLabel("Parent agent: Delegation title");
+  expect(unavailableParent.disabled).toBe(true);
+  await userEvent.hover(page.elementLocator(unavailableParent.parentElement!));
+  await expect.element(page.getByText(/Connect to it to open the parent/)).toBeVisible();
   expect(textNodes(" ").replace(/\s+/g, " ")).not.toContain("Wrong local title");
   state.quietShells.set("origin:equal-id", { title: "Cached parent" });
   state.environments.set("origin", { label: "Laptop", connection: { phase: "offline" } });
@@ -750,7 +736,125 @@ it("opens a scoped remote parent, retains its cached title offline, and preserve
   expect(textNodes(" ").replace(/\s+/g, " ")).toContain("Local parent");
 });
 
-it("keeps a long remote title ellipsized and full on hover beside unknown environment metadata", async () => {
+it.each([true, false])(
+  "shows the remote child's current model and explicit options (effort saved: %s)",
+  async (effortSaved) => {
+    await using _screen = await setup();
+    const timestamp = DateTime.makeUnsafe("2026-09-21T12:00:00Z");
+    const instanceId = "shared-provider-id";
+    const model = "remote-review-model";
+    const catalog = {
+      instanceId,
+      driver: "codex",
+      displayName: "VPS Codex",
+      models: [
+        {
+          slug: model,
+          name: "VPS Review Model",
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                type: "select",
+                role: "reasoning",
+                label: "Effort",
+                defaultValue: "medium",
+                options: [
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High" },
+                ],
+              },
+              {
+                id: "serviceTier",
+                type: "select",
+                label: "Speed",
+                options: [{ id: "priority", label: "Fast" }],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    state.configs.set("destination", { providers: [catalog] });
+    state.configs.set("test", {
+      providers: [{ ...catalog, models: [{ slug: model, name: "Wrong local model" }] }],
+    });
+    state.environments.set("destination", {
+      label: "Test Server",
+      connection: { phase: "connected" },
+    });
+    state.quietShells.set("destination:child", {
+      title: "Check deployment notes",
+      modelSelection: {
+        instanceId,
+        model,
+        options: [
+          { id: "serviceTier", value: "priority" },
+          ...(effortSaved ? [{ id: "reasoningEffort", value: "high" }] : []),
+        ],
+      },
+    });
+    state.projection = {
+      thread: { id: "parent", lineage: { relationshipToParent: null } },
+      runs: [],
+      providerThreads: [],
+      providerSessions: [],
+      contextTransfers: [],
+      subagents: [
+        {
+          id: "task",
+          title: "Delegation title",
+          origin: "app_owned",
+          status: "running",
+          driver: "remote",
+          providerInstanceId: "launch-provider",
+          model: "launch-model",
+          modelSelection: {
+            instanceId: "launch-provider",
+            model: "launch-model",
+            options: [{ id: "reasoningEffort", value: "medium" }],
+          },
+          childThreadId: null,
+          startedAt: timestamp,
+          completedAt: null,
+          updatedAt: timestamp,
+          remoteChild: { environmentId: "destination", threadId: "child", label: "Test Server" },
+        },
+      ],
+    };
+    await render(
+      <ThreadRelationshipsPanel
+        showSideChats={false}
+        environmentId={EnvironmentId.make("test")}
+        threadId={ThreadId.make("parent")}
+      />,
+    );
+    await click(linkedToggle());
+    const row = root.getByRole("button", { name: "Check deployment notes on Test Server" });
+    if (effortSaved) {
+      await userEvent.hover(row);
+    } else {
+      await userEvent.tab();
+      await expect.element(root.getByRole("button", { name: "Linked threads" })).toHaveFocus();
+      await userEvent.tab();
+      await expect.element(row).toHaveFocus();
+    }
+    await expect.element(page.getByText("Open on Test Server", { exact: true })).toBeVisible();
+    const tooltip = document.querySelector('[data-slot="tooltip-popup"]');
+    expect(tooltip?.textContent).toContain("VPS Review Model");
+    expect(tooltip?.textContent).toContain("Fast mode on");
+    expect(tooltip?.textContent).not.toContain("Medium");
+    expect(tooltip?.textContent).not.toContain("launch-model");
+    expect(row.element().querySelector(".tabular-nums")?.textContent).toMatch(/\d+[hms]/);
+    if (effortSaved) {
+      expect(tooltip?.textContent).toContain("High");
+    } else {
+      expect(tooltip?.textContent).not.toContain("High");
+    }
+  },
+);
+
+it("keeps a long remote title readable and shows its saved model and effort without a catalog", async () => {
   await using _screen = await setup();
   const title = "A long remote task title ".repeat(20);
   const timestamp = DateTime.makeUnsafe("2026-09-21T12:00:00Z");
@@ -765,8 +869,16 @@ it("keeps a long remote title ellipsized and full on hover beside unknown enviro
       {
         id: "task",
         title,
+        origin: "app_owned",
         status: "running",
-        driver: "codex",
+        driver: "remote",
+        providerInstanceId: "codex",
+        model: "gpt-5.4",
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
         childThreadId: null,
         startedAt: timestamp,
         completedAt: null,
@@ -788,15 +900,23 @@ it("keeps a long remote title ellipsized and full on hover beside unknown enviro
     (span) => span.textContent === title,
   )!;
   expect(label.closest("button")?.getAttribute("aria-label")).toContain(title);
-  state.showTooltips = true;
-  await update();
-  expect(textNodes(" ")).toContain(title);
   expect(getComputedStyle(label).textOverflow).toBe("ellipsis");
   expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
-  expect(textNodes(" ").replace(/\s+/g, " ")).toContain("on Other host");
   const row = byLabel(`${title} on Other host`);
+  expect(row.textContent).toContain("on Other host");
   expect(row.getAttribute("aria-disabled")).toBe("true");
   expect(row.getAttribute("aria-description")).toContain("Connect to it to open the thread");
+  await userEvent.hover(page.elementLocator(row));
+  await expect.element(page.getByText(/Runs on Other host\. Connect to it/)).toBeVisible();
+  const tooltip = document.querySelector('[data-slot="tooltip-popup"]');
+  const tooltipTitle = page
+    .getByText(title.trim(), { exact: true })
+    .elements()
+    .find((element) => tooltip?.contains(element));
+  expect(tooltipTitle).toBeDefined();
+  expect(getComputedStyle(tooltipTitle!).whiteSpace).toBe("normal");
+  expect(tooltip?.textContent).toContain("GPT-5.4");
+  expect(tooltip?.textContent).toContain("high");
   await click(row);
   expect(state.navigate).not.toHaveBeenCalled();
 });
@@ -817,26 +937,28 @@ it("hides the client-local location for tasks delegated back from another server
     remoteChild: { environmentId: "laptop", threadId: "child", label: "Laptop" },
   } as ComponentProps<typeof RemoteSubagentRow>["agent"];
   const parentRef = scopeThreadRef(EnvironmentId.make("test"), ThreadId.make("parent"));
-  await render(<RemoteSubagentRow agent={agent} parentRef={parentRef} provider={undefined} />);
+  await render(<RemoteSubagentRow agent={agent} parentRef={parentRef} />);
   expect(byLabel("Local destination").querySelector("[data-provider-shortcut-label]")).toBeNull();
   await render(
     <RemoteSubagentRow
       agent={agent}
       parentRef={parentRef}
-      provider={{
-        driver: ProviderDriverKind.make("claudeAgent"),
-        instanceId: ProviderInstanceId.make("codex"),
-        displayName: "Jace Claude",
-        enabled: true,
-        installed: true,
-        status: "ready",
-        version: null,
-        auth: { status: "authenticated" },
-        checkedAt: "2026-09-21T12:00:00Z",
-        models: [],
-        slashCommands: [],
-        skills: [],
-      }}
+      providers={[
+        {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          instanceId: ProviderInstanceId.make("codex"),
+          displayName: "Jace Claude",
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-09-21T12:00:00Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ]}
     />,
   );
   expect(

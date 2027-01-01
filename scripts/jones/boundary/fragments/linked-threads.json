@@ -110,14 +110,6 @@
       "to": "packages/contracts/src/jones/linkedThreadsCapability.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/linkedThreads.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/linkedThreadsCapability.ts"
-    },
-    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/linkedThreadsRpc.ts"
     }

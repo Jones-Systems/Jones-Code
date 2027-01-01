@@ -58,6 +58,7 @@ export const path = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
 export async function openThreads(
   threads: readonly [FakeThread, ...ReadonlyArray<FakeThread>],
   width = 1400,
+  initialPath = path(threads[0].id),
 ) {
   await using stack = new AsyncDisposableStack();
   stack.use(installFakeEnvironment(threads));
@@ -67,7 +68,7 @@ export async function openThreads(
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   await page.viewport(width, 900);
-  const router = getRouter(createMemoryHistory({ initialEntries: [path(threads[0].id)] }));
+  const router = getRouter(createMemoryHistory({ initialEntries: [initialPath] }));
   await router.load();
   stack.use(await render(<AppRoot router={router} />, { router: false }));
   await refreshFakeShell();

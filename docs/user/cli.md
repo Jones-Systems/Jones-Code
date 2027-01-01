@@ -41,7 +41,30 @@ See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL h
 | `t3 environment` | Name this environment on every device (`t3 environment name "Big Box"`, `--reset`), or link peer environments (`link <addr> --pairing-code <code> --access <mode>`, `--from <file>`). |
 | `t3 auth`        | Manage pairing codes, sessions, and T3 Connect device approvals (`pairing create`, `session list/revoke/issue`, `connect-device list/approve/revoke`).                                |
 | `t3 theme`       | Manage server-published themes (`set <id>`, `clear`, `show`). See [Appearance](./appearance.md#environment-themes).                                                                   |
+| `t3 settings`    | Read and change server settings (`list`, `get <key>`, `set <key> <value>`, `reset <key>`). See [Change settings](#change-settings).                                                   |
 | `t3 policy`      | Validate, inspect, sign, and generate MDM/GPO templates for [managed policies](./managed-policy.md) (`check`, `show`, `settings`, `templates`, `sign`).                               |
+
+### Change settings
+
+`t3 settings` changes the settings saved on a running server. Open apps follow
+the change without a restart. Agents can do the same with their settings tools.
+
+```sh
+t3 settings list --writable-only
+t3 settings get sidebarButtons
+t3 settings set sidebarButtons '{"bar":["pullRequests","usage","prompts"],"more":["requests","wrapped"],"hidden":["uiVariations"]}'
+t3 settings reset sidebarButtons
+```
+
+Add `--environment-id <id>` to change a linked computer, or `--project <id>` for
+a project's own value. A key and value set one setting; `--patch` takes a JSON
+object and sets several.
+
+`sidebarButtons` is the bar at the bottom of the sidebar, in order: `bar` shows
+in the bar, `more` in its More menu, and `hidden` nowhere. Include all three. The
+buttons are `pullRequests`, `usage`, `uiVariations`, `requests`, `prompts` and
+`wrapped`. A button you leave out returns to its usual place. The app reads this
+from the computer it runs on or signs in to, so change it there.
 
 ## Diagnostics and maintenance
 

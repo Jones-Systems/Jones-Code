@@ -97,6 +97,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentThreadDetails } from "../../state/threads";
 import { resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import { useDescendantApprovalBanner } from "../../jones/descendantApproval/useDescendantApprovalBanner";
+import { useRunStartHoldNow } from "../../jones/hostAdmission/useRunStartHoldNow";
 import { ComposerBannerStack } from "./ComposerBannerStack";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 import {
@@ -142,6 +143,7 @@ interface ThreadLifecycleInput {
   /** The usage-limit recovery banner shows this snooze and its Wake now. */
   readonly limitRecoveryHoldsSnooze: boolean;
   readonly activeLatestRun: EnvironmentThreadShell["latestRun"];
+  readonly activeActivityRun: EnvironmentThreadShell["latestRun"];
   readonly activeProjectCwd: string | null;
   readonly serverConfig: EnvironmentServerConfig | null;
   readonly runtimeMode: RuntimeMode;
@@ -195,6 +197,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     activeThreadShell,
     threadDriver,
     activeLatestRun,
+    activeActivityRun,
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,
@@ -711,6 +714,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       ? runStopNowItem({
           resolve: messages,
           locale,
+          environmentId,
           threadId: activeThread.id,
           stop: runStop,
           canForceStop: forceStop.canForceStop,
@@ -718,6 +722,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           onForceStop: () => void forceStop.forceStopThread(activeThread.id, runStop.runId),
         })
       : null;
+  const runStartHoldNow = useRunStartHoldNow({
+    environmentId,
+    run: activeActivityRun,
+    capabilities: serverConfig?.environment.capabilities,
+  });
   const backgroundWorkNow = activeThread
     ? backgroundWorkNowItems(
         {
@@ -879,7 +888,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       runStop?.state === "unresponsive"
         ? runStopNow
         : (backgroundWorkNow?.userAction ?? childInputNow),
-    workNow: runStop?.state === "stopping" ? runStopNow : (backgroundWorkNow?.background ?? null),
+    workNow:
+      runStop?.state === "stopping"
+        ? runStopNow
+        : (runStartHoldNow ?? backgroundWorkNow?.background ?? null),
     childInputNow,
     goalNow,
     handleSwitchCheckoutToThread,

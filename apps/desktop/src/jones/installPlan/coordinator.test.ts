@@ -4435,6 +4435,28 @@ describe("native install plan coordinator", () => {
     expect(complete.state.view.complete).toBe(true);
   });
 
+  it("persists the preparation failure on the Laptop operation for later reads", async () => {
+    const f = fixture();
+    const plan = await f.start();
+    const pending =
+      Promise.withResolvers<Awaited<ReturnType<JonesDesktopUpdateController["download"]>>>();
+    f.controller.download.mockImplementationOnce(() => pending.promise);
+    await f.coordinator.request({ type: "laptop", planId: plan.planId, action: "download" });
+    const written = Promise.withResolvers<void>();
+    f.interceptNextWrite(async (commit) => {
+      commit();
+      written.resolve();
+    });
+    const message = "Download finished. App preparation failed (not enough disk space).";
+    pending.resolve({ accepted: true, completed: false, failureMessage: message });
+    await written.promise;
+    const { state } = await f.coordinator.request({ type: "read" });
+    expect(state.current?.laptop.operations.at(-1)?.result).toMatchObject({
+      status: "failed",
+      message,
+    });
+  });
+
   it("stops only the latest Laptop download selected before a proof pause", async () => {
     const f = fixture();
     const plan = await f.start();

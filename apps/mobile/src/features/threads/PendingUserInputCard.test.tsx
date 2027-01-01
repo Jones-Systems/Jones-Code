@@ -24,7 +24,7 @@ const harness = vi.hoisted(() => ({
 type Children = { children?: ReactNode; accessibilityElementsHidden?: boolean };
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM ?? "ios" },
   View: ({ children }: Children) => <div>{children}</div>,
   ScrollView: ({ children }: Children) => <div>{children}</div>,
   Pressable: ({ children, onPress }: Children & { onPress?: () => void }) => (
@@ -35,6 +35,7 @@ vi.mock("react-native-reanimated", () => {
   const animation = { duration: () => ({ easing: () => ({}) }) };
   return {
     default: {
+      ScrollView: ({ children }: Children) => <div>{children}</div>,
       View: ({ children, accessibilityElementsHidden }: Children) => (
         <div hidden={accessibilityElementsHidden}>{children}</div>
       ),
@@ -119,7 +120,7 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
     </p>
   ),
 }));
-vi.mock("../../state/entities", () => ({
+vi.mock("../../features/threads/useLiveThreadLinkLabels", () => ({
   useLiveThreadLinkLabels: (markdown: string) => markdown,
 }));
 // The card reads only the home directory; the real module reaches Expo's native runtime.
@@ -350,7 +351,8 @@ it("pages in both swipe directions and with accessible controls, clamping at bot
   const fail = vi.fn();
   harness.pan?.down?.({ changedTouches: [{ absoluteX: 23 }] }, { fail });
   harness.pan?.down?.({ changedTouches: [{ absoluteX: 24 }] }, { fail });
-  expect(fail).toHaveBeenCalledTimes(1);
+  // Only iOS reserves the leading edge for the navigation gesture.
+  expect(fail).toHaveBeenCalledTimes(process.env.T3_MOBILE_TEST_PLATFORM === "android" ? 0 : 1);
   swipe(-90);
   swipe(10);
   swipe(22, 80);

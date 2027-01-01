@@ -25,6 +25,7 @@ import {
   ProviderSessionId,
   ProviderTurnId,
   ProjectId,
+  RunId,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -41,6 +42,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../../config.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Mcp from "../../mcp/OrchestratorMcpService.ts";
@@ -1464,6 +1466,51 @@ it.effect("a forwarding SEND can bind a result request and check the target inca
       }).pipe(Effect.provide(f.layer));
     }),
   ).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("a wait on a held message names why it is held, until the queue is resumed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* Effect.gen(function* () {
+        yield* startParent(f.root);
+        const service = yield* Mcp.OrchestratorMcpService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const send = (message: string) =>
+          service.sendToThread(external, { threadId: parentId, message, mode: "queue" });
+        const wait = (runId: RunId) =>
+          Effect.gen(function* () {
+            const waiting = yield* service
+              .waitForThread(external, { threadId: parentId, runId, timeoutMs: 1_000 })
+              .pipe(Effect.forkChild);
+            while (waiting.pollUnsafe() === undefined) yield* TestClock.adjust("1 second");
+            return yield* Fiber.join(waiting);
+          });
+        const first = yield* send("Queued behind the running turn");
+        assert.equal(first.delivery, "queued");
+        const unheld = yield* wait(first.runId);
+        assert.equal(unheld.status, "queued");
+        assert.isUndefined(unheld.queueHold);
+
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("parent:stop"),
+          threadId: parentId,
+        });
+        const stopped = yield* wait(first.runId);
+        assert.isTrue(stopped.timedOut);
+        assert.equal(stopped.status, "queued");
+        assert.equal(stopped.queueHold?.reason, "stop");
+        assert.isString(stopped.queueHold?.heldAt);
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("parent:resume"),
+          threadId: parentId,
+        });
+        assert.isUndefined((yield* wait(first.runId)).queueHold);
+      }).pipe(Effect.provide(f.layer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
 );
 
 it("only the authenticated forwarding upload stages outside the SEND review", () => {

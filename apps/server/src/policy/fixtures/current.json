@@ -150,6 +150,10 @@
     "workflowSkippedRunsKept": { "value": 500, "locked": true },
     "workflowsEnabled": { "value": false, "locked": true },
     "workstreamAutoRouteEnabled": { "value": true, "locked": true },
+    "sidebarButtons": {
+      "value": { "bar": ["usage"], "more": [], "hidden": ["wrapped"] },
+      "locked": true
+    },
     "workstreamAutoRouteExcludedIds": { "value": [], "locked": true },
     "worktreeAllocation": { "value": "on-write", "locked": true },
     "worktreeCleanup": { "value": { "mode": "off" }, "locked": true },
