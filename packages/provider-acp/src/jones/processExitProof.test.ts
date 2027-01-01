@@ -32,14 +32,14 @@ describe("process exit proof", () => {
   );
 
   it.effect.each([
-    ["ended with no subagent at work", () => Effect.succeed([]), true],
-    ["ended while a subagent works", () => Effect.succeed(["child"]), false],
+    ["ended with no subagent at work", () => Effect.succeed(false), true],
+    ["ended while a subagent may work", () => Effect.succeed(true), false],
     ["ended, but its subagents cannot be read", undefined, false],
-  ] as const)("counts a shared process's sessions as %s", ([, subagentsAtWork, proven]) =>
+  ] as const)("counts a shared process's sessions as %s", ([, mayOutliveClose, proven]) =>
     Effect.gen(function* () {
       const exited = yield* Deferred.make<boolean>();
       const closed = yield* Deferred.make<ReadonlyArray<string>>();
-      const proof = makeProcessExitProof(subagentsAtWork);
+      const proof = makeProcessExitProof(mayOutliveClose);
       proof.track({
         processExitConfirmed: Deferred.await(exited),
         sessionsClosed: Deferred.await(closed),

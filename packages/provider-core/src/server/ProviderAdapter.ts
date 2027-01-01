@@ -1288,9 +1288,9 @@ export interface ProviderAdapterSessionRuntime {
   readonly backgroundTasksEndWithProcess?: true;
   /**
    * After the session closed without an error: whether every native process it started has provably
-   * exited, or provably ended this session if other sessions share it. Waits for one still running; false once that can never be proven. With
-   * `backgroundTasksEndWithProcess`, true then proves the writer retired. Leave it unset if the
-   * close can ignore a failed stop that this does not check.
+   * exited, or provably ended this session if other sessions share it. Waits for one still running;
+   * false once that can never be proven. With `backgroundTasksEndWithProcess`, true then proves the
+   * writer retired. Leave it unset if the close can ignore a failed stop that this does not check.
    */
   readonly closedProcessesExited?: Effect.Effect<boolean>;
   /**

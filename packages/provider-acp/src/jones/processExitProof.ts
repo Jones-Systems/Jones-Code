@@ -7,26 +7,24 @@ interface StartedProcess {
   readonly sessionsClosed?: Effect.Effect<ReadonlyArray<string>>;
 }
 
-type SubagentsAtWork = (input: {
-  readonly sessionId: string;
-}) => Effect.Effect<ReadonlyArray<unknown>>;
+type MayOutliveClose = (input: { readonly sessionId: string }) => Effect.Effect<boolean>;
 
 /**
  * Whether subagents of these sessions may still work after a close. Ending a session ends its
  * turn and the commands the agent tracks, but nothing shows that it ends its subagents.
  */
-export const subagentsMayOutliveClose = (
+export const subagentsMayOutlive = (
   sessionIds: ReadonlyArray<string>,
-  subagentsAtWork: SubagentsAtWork | undefined,
+  mayOutliveClose: MayOutliveClose | undefined,
 ): Effect.Effect<boolean> =>
-  subagentsAtWork === undefined
+  mayOutliveClose === undefined
     ? Effect.succeed(true)
-    : Effect.forEach(sessionIds, (sessionId) => subagentsAtWork({ sessionId })).pipe(
-        Effect.map((found) => found.some((subagents) => subagents.length > 0)),
+    : Effect.forEach(sessionIds, (sessionId) => mayOutliveClose({ sessionId })).pipe(
+        Effect.map((answers) => answers.includes(true)),
       );
 
 /** Tracks every agent process one session starts, so a switch can prove that they all ended. */
-export const makeProcessExitProof = (subagentsAtWork?: SubagentsAtWork) => {
+export const makeProcessExitProof = (mayOutliveClose?: MayOutliveClose) => {
   const started = new Set<StartedProcess>();
   const ended = (process: StartedProcess) => {
     const exited = process.processExitConfirmed ?? Effect.succeed(false);
@@ -34,7 +32,7 @@ export const makeProcessExitProof = (subagentsAtWork?: SubagentsAtWork) => {
     // Other threads can keep a shared process up for hours. A confirmed close ends this thread's
     // part of it; anything less still waits for the process itself.
     return process.sessionsClosed.pipe(
-      Effect.flatMap((sessionIds) => subagentsMayOutliveClose(sessionIds, subagentsAtWork)),
+      Effect.flatMap((sessionIds) => subagentsMayOutlive(sessionIds, mayOutliveClose)),
       Effect.flatMap((mayWork) => (mayWork ? Effect.never : Effect.succeed(true))),
       Effect.raceFirst(exited),
     );

@@ -3890,6 +3890,8 @@
     "infra/relay/src/environments/EnvironmentLinks.ts": "accepted-shared",
     "packages/client-runtime/src/keybindingIssues.ts": "accepted-shared",
     "packages/provider-acp/src/server/SharedAcpProcess.ts": "accepted-shared",
+    "apps/server/src/provider/acp/AntigravityChildWork.ts": "accepted-shared",
+    "apps/server/src/provider/acp/AntigravityChildWork.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/ThreadImportService.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/KeybindingsUpdateToast.logic.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/chat/ComposerPendingUserInputPanel.browser.test.tsx": "jones-tests-in-upstream",

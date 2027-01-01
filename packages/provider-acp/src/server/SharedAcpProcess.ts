@@ -491,6 +491,7 @@ const serve = Effect.fnUntraced(function* (
         disconnect: disconnect(connection),
         processExitCode: agent.processExitCode ?? child.exitCode,
         sessionsClosed: Deferred.await(connection.sessionsClosed),
+        sharedWithOthers: Effect.sync(() => connections.size > 1),
         child: ChildProcessSpawner.makeHandle({
           ...child,
           stdin: Sink.forEach((chunk: Uint8Array) =>
@@ -592,6 +593,7 @@ export const makeSharedAcpProcesses = Effect.fn("SharedAcpProcess.make")(functio
             child: connection.child,
             processExitCode: connection.processExitCode,
             sessionsClosed: connection.sessionsClosed,
+            sharedWithOthers: connection.sharedWithOthers,
             beginTeardown: () => {},
           },
         })),
