@@ -7,7 +7,7 @@ import {
   makePromptDeliveryEvidence,
   retireInactiveRuntime,
 } from "../jones/inactivityRetirement.ts";
-import { makeProcessExitProof, subagentsMayOutliveClose } from "../jones/processExitProof.ts";
+import { makeProcessExitProof, subagentsMayOutlive } from "../jones/processExitProof.ts";
 import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts/agentTools";
 import type {
   MessageId,
@@ -783,6 +783,10 @@ export interface AcpAdapterFlavor {
       readonly parked?: boolean;
     }>
   >;
+  /** Jones: whether subagents of the session may still work, also when its records cannot tell. */
+  readonly subagentsMayOutliveClose?: (input: {
+    readonly sessionId: string;
+  }) => Effect.Effect<boolean>;
   /**
    * Polls a local child transcript while active, once with `finalize: true` before idle or exit.
    * Keep the reported `model` ID separate from the child thread's catalog `modelSelection`.
@@ -4991,7 +4995,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         /** Outlives the turn: a continuation run has no prompt of its own. */
         const turnPromptSentAt = new Map<string, number>();
         let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
-        const processExitProof = makeProcessExitProof(flavor.outlivingSubagentsAtWork);
+        const processExitProof = makeProcessExitProof(flavor.subagentsMayOutliveClose);
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
         // The process environment carries this thread's identity and MCP access.
         let runtimeThreadId: ThreadId | null = null;
@@ -15885,6 +15889,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 closedProcessesExited: processExitProof.allExited,
                 closeMayLeaveWork: Effect.gen(function* () {
                   if (runtime.sessionsClosed === undefined) return false;
+                  // The last connection stops the process, so its exit is the proof.
+                  if (!(yield* runtime.sharedWithOthers ?? Effect.succeed(true))) return false;
                   const subagents = [
                     ...((yield* Ref.get(activeTurn))?.subagents.values() ?? []),
                     ...((yield* Ref.get(carryoverSubagents))?.subagents ?? []),
@@ -15893,7 +15899,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   const sessionId = yield* Ref.get(activeSessionId);
                   return sessionId === null
                     ? false
-                    : yield* subagentsMayOutliveClose([sessionId], flavor.outlivingSubagentsAtWork);
+                    : yield* subagentsMayOutlive([sessionId], flavor.subagentsMayOutliveClose);
                 }),
               }
             : {}),

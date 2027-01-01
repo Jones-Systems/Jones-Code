@@ -22,6 +22,7 @@ import {
   readAntigravitySubagentTranscript,
   transcriptToSubagentEntries,
 } from "./AntigravityChildWork.ts";
+import { antigravitySubagentsMayOutliveClose } from "../../jones/providerRetirement/antigravitySubagents.ts";
 import { sanitizeAntigravityToolPayload } from "./AntigravityProtocol.ts";
 import {
   autoApproved,
@@ -246,6 +247,94 @@ const childAtWork = (profileDirectory: string) =>
   ]);
 const AT_WORK = [["call_child"], ["call_child"]];
 const STOPPED = [[], []];
+
+const childReport = {
+  id: "child-report",
+  sender: CHILD,
+  timestamp: "2026-12-06T23:20:00.000Z",
+  content: "Final report",
+};
+const GRANDCHILD = "99999999-9999-4000-8000-999999999999";
+
+it.layer(NodeServices.layer)("antigravitySubagentsMayOutliveClose", (it) => {
+  // `write` and `remove` change one path below `brain/`.
+  it.effect.each<{
+    readonly name: string;
+    readonly mayWork: boolean;
+    readonly reported?: boolean;
+    readonly swarm?: Readonly<Record<string, unknown>>;
+    readonly write?: readonly [path: ReadonlyArray<string>, body: string];
+    readonly remove?: ReadonlyArray<string>;
+  }>([
+    { name: "a working child", mayWork: true },
+    { name: "a child that reported", reported: true, mayWork: false },
+    { name: "a killed worker", swarm: { killed: true }, mayWork: false },
+    { name: "a working worker", swarm: {}, mayWork: true },
+    { name: "a worker in an unknown state", swarm: { wake_mode: "later" }, mayWork: true },
+    {
+      name: "a damaged child record",
+      reported: true,
+      write: [[ROOT, ".system_generated", "subagents", `${CHILD}.json`], "{"],
+      mayWork: true,
+    },
+    {
+      name: "a record that names no child",
+      reported: true,
+      write: [[ROOT, ".system_generated", "subagents", "not an id.json"], "{}"],
+      mayWork: true,
+    },
+    {
+      name: "a damaged child inbox",
+      reported: true,
+      write: [[CHILD, ".system_generated", "messages", "launch.json"], "{"],
+      mayWork: true,
+    },
+    { name: "a missing child inbox", reported: true, remove: [CHILD], mayWork: true },
+    {
+      name: "a damaged parent inbox",
+      reported: true,
+      write: [[ROOT, ".system_generated", "messages", "other.json"], "{"],
+      mayWork: true,
+    },
+    {
+      name: "a damaged roster",
+      reported: true,
+      write: [[ROOT, ".system_generated", "swarm", "members.json"], "{"],
+      mayWork: true,
+    },
+    {
+      name: "a damaged grandchild record",
+      reported: true,
+      write: [[CHILD, ".system_generated", "subagents", `${GRANDCHILD}.json`], "{"],
+      mayWork: true,
+    },
+    {
+      name: "no child records",
+      remove: [ROOT, ".system_generated", "subagents"],
+      mayWork: false,
+    },
+  ])("$name: may outlive the close = $mayWork", ({ reported, swarm, write, remove, mayWork }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* detachedChildProfile({
+        ...(swarm === undefined ? {} : { swarm: true, swarmMember: swarm }),
+        lastStep: launchStep,
+        parentMessages: reported ? [childReport] : [],
+      });
+      const brain = path.join(profileDirectory, "antigravity-acp", "brain");
+      if (remove !== undefined) yield* fs.remove(path.join(brain, ...remove), { recursive: true });
+      if (write !== undefined) {
+        const file = path.join(brain, ...write[0]);
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fs.writeFileString(file, write[1]);
+      }
+      expect(
+        yield* antigravitySubagentsMayOutliveClose({ profileDirectory, sessionId: ROOT }),
+      ).toBe(mayWork);
+    }),
+  );
+});
 
 it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
   it.effect("follows an auto-approved call id through its planner step to the record", () =>

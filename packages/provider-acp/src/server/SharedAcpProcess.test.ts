@@ -333,6 +333,7 @@ describe("makeSharedAcpProcesses", () => {
         const c = yield* connect("c");
         yield* c.runtime.start();
         expect(agents).toHaveLength(2);
+        expect(yield* c.runtime.sharedWithOthers!).toBe(false);
         yield* b.close;
         expect(yield* Fiber.join(proof)).toBe(true);
         expect(sessionsClosed.pollUnsafe()).toBeUndefined();

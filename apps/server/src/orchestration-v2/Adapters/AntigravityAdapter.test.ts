@@ -3871,26 +3871,26 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
   );
 
   it.effect.each([
-    { process: "shared", subagents: 1, mayLeaveWork: true },
-    { process: "shared", subagents: 0, mayLeaveWork: false },
-    { process: "private", subagents: 1, mayLeaveWork: false },
+    { process: "shared", mayWork: true, mayLeaveWork: true },
+    { process: "shared", mayWork: false, mayLeaveWork: false },
+    { process: "shareable but unshared", mayWork: true, mayLeaveWork: false },
+    { process: "private", mayWork: true, mayLeaveWork: false },
   ])(
-    "on a $process process, closing with $subagents subagents at work may leave work: $mayLeaveWork",
-    ({ process, subagents, mayLeaveWork }) =>
+    "on a $process process, closing while subagents may work ($mayWork) may leave work: $mayLeaveWork",
+    ({ process, mayWork, mayLeaveWork }) =>
       Effect.gen(function* () {
         const agy = yield* openAgyHarness({
-          runtime: process === "shared" ? { sessionsClosed: Effect.never } : {},
+          runtime:
+            process === "private"
+              ? {}
+              : {
+                  sessionsClosed: Effect.never,
+                  sharedWithOthers: Effect.succeed(process === "shared"),
+                },
           flavorOverrides: {
-            outlivingSubagentsAtWork: ({ sessionId }) => {
+            subagentsMayOutliveClose: ({ sessionId }) => {
               assert.equal(sessionId, SESSION_ID);
-              return Effect.succeed(
-                Array.from({ length: subagents }, () => ({
-                  nativeTaskId: "call_child",
-                  childSessionId: "child",
-                  title: "Child",
-                  prompt: "Work",
-                })),
-              );
+              return Effect.succeed(mayWork);
             },
           },
         });

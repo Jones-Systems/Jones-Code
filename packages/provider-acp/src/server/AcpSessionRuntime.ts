@@ -136,6 +136,8 @@ export interface AcpAgentProcess {
   readonly processExitCode?: ChildProcessSpawner.ChildProcessHandle["exitCode"];
   /** Jones: completes once the agent confirmed the end of every session this connection had. */
   readonly sessionsClosed?: Effect.Effect<ReadonlyArray<string>>;
+  /** Jones: whether another connection would keep the process up after this one ends. */
+  readonly sharedWithOthers?: Effect.Effect<boolean>;
 }
 
 export interface AcpSessionRuntimeOptions {
@@ -1152,8 +1154,9 @@ export class AcpSessionRuntime extends Context.Service<
     readonly terminateProcessGroup?: Effect.Effect<void, AcpProcessGroupTerminationError>;
     /** Observes the captured child even when its protocol stream closed first. */
     readonly processExitConfirmed?: Effect.Effect<boolean>;
-    /** Jones: set only while other sessions may share the process; see `AcpAgentProcess`. */
+    /** Jones: both set only when other sessions may share the process; see `AcpAgentProcess`. */
     readonly sessionsClosed?: Effect.Effect<ReadonlyArray<string>>;
+    readonly sharedWithOthers?: Effect.Effect<boolean>;
     /** Read in the same synchronous step as a replacement commit, before callbacks can run. */
     readonly getTerminationError?: () => EffectAcpErrors.AcpError | undefined;
     readonly setMode: (
@@ -1870,6 +1873,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       terminateProcessGroup,
       processExitCode: child.exitCode,
       sessionsClosed: undefined,
+      sharedWithOthers: undefined,
     };
   });
   const {
@@ -1879,6 +1883,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     terminateProcessGroup,
     processExitCode,
     sessionsClosed,
+    sharedWithOthers,
   } =
     options.connect === undefined
       ? yield* spawnOwnedAgent()
@@ -2954,6 +2959,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       (error) => error._tag === "AcpProcessExitedError",
     ),
     ...(sessionsClosed === undefined ? {} : { sessionsClosed }),
+    ...(sharedWithOthers === undefined ? {} : { sharedWithOthers }),
     processContainment:
       linuxCgroupLease !== undefined
         ? "cgroup-v2"

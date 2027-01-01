@@ -27,6 +27,7 @@
     "apps/server/src/jones/providerRetirement/exclusiveSource.ts",
     "apps/server/src/jones/providerRetirement/transferPreflight.ts",
     "apps/server/src/jones/providerRetirement/transferSource.ts",
+    "apps/server/src/jones/providerRetirement/antigravitySubagents.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.test.ts",
     "apps/server/src/jones/providerRetirement/writerAbsence.ts",
@@ -38,6 +39,14 @@
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts",
+      "to": "apps/server/src/jones/providerRetirement/antigravitySubagents.ts"
+    },
+    {
+      "from": "apps/server/src/provider/acp/AntigravityChildWork.test.ts",
+      "to": "apps/server/src/jones/providerRetirement/antigravitySubagents.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
       "to": "apps/server/src/jones/providerRetirement/exclusiveSource.ts"

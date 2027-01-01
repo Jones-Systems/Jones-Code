@@ -9211,7 +9211,8 @@ export const layerWithOptions = (
                   new ProviderSessionReleaseError({
                     providerSessionId: input.providerSessionId,
                     reason: "manual_shutdown",
-                    cause,
+                    // Jones: a start shows its direct cause's message, so a refusal stays readable.
+                    cause: TransferPreflight.findTransferRefusal(cause) ?? cause,
                   }),
                 );
               }),

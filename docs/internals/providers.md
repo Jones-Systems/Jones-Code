@@ -123,9 +123,11 @@ session.
 
 Antigravity threads can share one `agy` process, which outlives any one of them. There an
 acknowledged `session/close` retires the thread: it ends the session's turn and the commands
-`agy` tracks. Nothing shows that it ends native subagents, so while any is at work the switch
-is refused before detaching and the thread stays on Antigravity. A refused or unanswered
-close still waits for the process to exit, and no shared process is stopped for one thread.
+`agy` tracks. Nothing shows that it ends native subagents, so while any may be at work, or its
+records cannot be read, the switch is refused before detaching and the thread stays on
+Antigravity. The only thread on a process may always leave: that stops the process, and its
+exit is the proof. A refused or unanswered close still waits for the process to exit, and no
+shared process is stopped for one thread.
 
 An adapter that cannot confirm this must not claim it: a close that ignores
 a failed abort proves nothing. The manager refuses to transfer a thread away from
