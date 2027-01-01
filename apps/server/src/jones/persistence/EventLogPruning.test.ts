@@ -192,6 +192,14 @@ const readers: ReadonlyArray<Reader> = [
       "provider/UnsentStartProof.test.ts (receipt mismatch, promotion and unavailable unreleased birth)",
   },
   {
+    file: "provider/InterruptedPrompt.ts",
+    classification: "tolerate",
+    after:
+      "A steering restart is proved unclaimed only by its command's retained attempt birth, message event and final event matching the receipt. If any is missing, the prompt stays in the thread as not confirmed and is never queued again.",
+    proof:
+      "provider/UnsentStartRecovery.integration.test.ts (unclaimed steering restart after pruning, and with each witness missing)",
+  },
+  {
     file: "provider/PreparedStartBirth.ts",
     classification: "tolerate",
     after:
@@ -304,6 +312,14 @@ const readers: ReadonlyArray<Reader> = [
     after:
       "A pruned boundary event reads as uncommitted, then the generation guard fails the retry; the retry state lives in process memory only.",
     proof: "none: needs the full provider fixture, reasoned from code",
+  },
+  {
+    file: "providerRetirement/transferSource.ts",
+    classification: "tolerate",
+    after:
+      "A missing writer event, or one at or below the pruned-through sequence, names no writer: a newer one may be gone. The detach then validates against the current projection, as it did before the check existed.",
+    proof:
+      "orchestration-v2/ProviderSessionManager.test.ts (a delayed switch names the agent its command saw)",
   },
   {
     file: "cleanup/RuntimeUseInstallation.ts",

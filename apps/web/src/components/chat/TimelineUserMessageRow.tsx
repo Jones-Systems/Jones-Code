@@ -1,6 +1,7 @@
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { agentMessageHeaderLinksTo } from "../../jones/agentMessages/header";
 import { PendingSendStatus } from "../../jones/pendingSends/PendingSendStatus";
+import { UnconfirmedPrompt } from "../../jones/pendingSends/UnconfirmedPrompt";
 import { useMessageOriginBadge } from "../../jones/messageOrigins/atoms";
 import { MessageOriginMarker } from "../../jones/messageOrigins/MessageOriginMarker";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
@@ -551,6 +552,7 @@ function AutomationMessageRow({
   return (
     <div className="group flex flex-col items-end gap-1" data-user-message-attribution="automation">
       <UserMessageDeliveryMarker row={row} />
+      <UnconfirmedPrompt item={row.projectedItem?.item} copy={{ text }} />
       <div
         className={cn(
           "min-w-0 max-w-[80%] rounded-2xl bg-message text-message-foreground [--code-block-backdrop:var(--message-surface)]",
@@ -928,6 +930,12 @@ function UserTimelineRow({
         });
   const copyText =
     resolvedContext.text || mediaCopyRecords.map(formatComposerContextReference).join("\n");
+  const copy = contextClipboardFragment
+    ? {
+        text: copyText,
+        extraFlavors: { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: contextClipboardFragment },
+      }
+    : { text: plainText };
   const copySnapshot = async (id: string) => {
     const image = userImages.find((candidate) => candidate.id === id);
     const record = resolvedContext.records
@@ -1175,19 +1183,7 @@ function UserTimelineRow({
         {typeof revertTurnCount === "number" && (
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
-        {copyText && (
-          <MessageCopyButton
-            text={contextClipboardFragment ? copyText : plainText}
-            {...(contextClipboardFragment
-              ? {
-                  extraFlavors: {
-                    [COMPOSER_CONTEXT_CLIPBOARD_MIME]: contextClipboardFragment,
-                  },
-                }
-              : {})}
-            variant="ghost"
-          />
-        )}
+        {copyText && <MessageCopyButton {...copy} variant="ghost" />}
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}
@@ -1232,6 +1228,7 @@ function UserTimelineRow({
         </div>
       ) : null}
       <UserMessageDeliveryMarker row={row} />
+      <UnconfirmedPrompt item={row.projectedItem?.item} copy={copy} />
       {mediaAboveText ? (
         <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}

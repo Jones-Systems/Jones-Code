@@ -11,6 +11,8 @@ export interface CurrentRuntimeRestartPort {
   readonly reserve: (input: StopCurrentThreadRuntimeInput) => void;
   readonly clear: (input: StopCurrentThreadRuntimeInput) => void;
   readonly capture: () => Promise<ReadCurrentRuntimeStopTargetResult>;
+  /** Read-only: the runtime the thread has now, to tell a saved stop that names an older one. */
+  readonly readCurrentTarget?: () => Promise<ReadCurrentRuntimeStopTargetResult>;
   readonly submit: (
     input: StopCurrentThreadRuntimeInput,
   ) => Promise<StopCurrentThreadRuntimeResult>;
@@ -55,6 +57,23 @@ export async function restartCapturedCurrentRuntime(
     let result: StopCurrentThreadRuntimeResult | null;
     if (pointer !== null) {
       result = await port.observe(pointer);
+      if (result === null) {
+        const current = await port.readCurrentTarget?.();
+        if (
+          current?.status === "available" &&
+          current.target.binding.threadId === threadId &&
+          current.target.binding.runtimeGeneration !== pointer.target.binding.runtimeGeneration
+        ) {
+          // The server never accepted this stop and its runtime is gone. Forget it so the next
+          // action can name the new runtime; this one must not stop an agent nobody chose.
+          port.clear(pointer);
+          return {
+            status: "unavailable",
+            reason:
+              "The agent this stop was for has been replaced. No stop was sent. Run this action again to stop the current one.",
+          };
+        }
+      }
     } else {
       const captured = await port.capture();
       if (captured.status === "unavailable")
