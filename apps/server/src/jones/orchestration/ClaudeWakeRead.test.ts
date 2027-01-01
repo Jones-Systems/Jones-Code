@@ -32,6 +32,10 @@ const admission = new Orchestrator.OrchestratorProjectionError({
   threadId,
   cause: new SqliteReaderAdmissionError({ reason: "queue-full" }),
 });
+const locked = new Orchestrator.OrchestratorProjectionError({
+  threadId,
+  cause: { errcode: 5 },
+});
 
 const create = (id: ThreadId) =>
   Effect.gen(function* () {
@@ -121,8 +125,12 @@ function fixture() {
 }
 
 describe("Claude wake read", () => {
-  it.effect("delivers the exact result once without another SDK frame", () => {
+  it.effect.each([
+    ["refused reader", admission],
+    ["locked database", locked],
+  ] as const)("delivers the exact result once after a %s", ([, error]) => {
     const { worker, state, request, sent, drain } = fixture();
+    state.error = error;
     return Effect.gen(function* () {
       const requests = yield* Requests.ProviderContinuationRequests;
       const orchestrator = yield* create(threadId);

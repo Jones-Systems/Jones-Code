@@ -1,10 +1,7 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "provider-recovery-delivery",
-  "jonesOwnedPaths": [
-    "apps/server/src/jones/orchestration/ClaudeWakeRead.ts",
-    "apps/server/src/jones/orchestration/ClaudeWakeRead.test.ts"
-  ],
+  "jonesOwnedPaths": [],
   "hookPaths": [
     "apps/server/src/orchestration-v2/NotificationMailbox.ts",
     "packages/provider-core/src/server/ProviderContinuationRequests.ts"
