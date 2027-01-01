@@ -127,8 +127,15 @@ other session opens for it, and a queued switch stays held until that session cl
 A detach acts only on the agent its command was accepted for. If a newer agent has
 since loaded on the same session, that agent is neither interrupted nor detached.
 
-A restart whose detach fails holds the thread. Each later start checks again for a
-recorded stop or a late retirement of that exact runtime; nothing else clears the hold.
+A restart whose interrupt or detach fails holds the thread. Each later start checks again
+for a recorded stop or a late retirement of that exact runtime, or for that runtime's own
+exclusive session having closed with every process exited. After a failed interrupt, the
+old turn's recorded end also counts. Nothing else clears the hold.
+
+If the detach failed before it began, the agent the user left is still running. After two
+minutes the server repeats that exact detach once. This applies only to a session that
+serves one thread and can prove its processes exited, so a shared Codex process is never
+stopped for one thread. The hold still waits for the proof.
 
 A session whose event stream died must not hold its thread. Its finalizer still
 stops the native processes; after a proven exit it waits only briefly for

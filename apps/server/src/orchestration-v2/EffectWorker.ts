@@ -3,6 +3,7 @@ import { TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts"
 import { interactiveRead } from "../jones/serverParallelism/readClassification.ts";
 import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import { withRuntimeUseClaim } from "../jones/cleanup/RuntimeUseClaim.ts";
+import { captureExclusiveSource } from "../jones/providerRetirement/exclusiveSource.ts";
 import {
   CurrentTransferSource,
   readTransferSource,
@@ -1071,6 +1072,7 @@ export const layerExecutor: Layer.Layer<
                 effect: { ...effect, request },
                 captureRetirement: (binding) =>
                   providerSessions.captureThreadRetirement?.(binding) ?? Effect.succeed(null),
+                captureSource: captureExclusiveSource(providerSessions, request.providerSessionId),
                 captureStop: (providerThread) =>
                   providerSessions
                     .get(request.providerSessionId)

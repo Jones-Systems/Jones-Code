@@ -114,6 +114,7 @@ import {
 } from "../jones/providerRetirement/admissionWait.ts";
 import { makeCodexThreadRetirements } from "../jones/provider/codex/CodexRetirement.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import { captureExclusiveSource } from "../jones/providerRetirement/exclusiveSource.ts";
 import {
   CurrentTransferSource,
   readTransferSource,
@@ -16649,6 +16650,126 @@ it.effect("a delayed switch names the agent its command saw, not the one there n
       );
     }).pipe(
       Effect.provide(Layer.merge(layerTest({ state, idleTimeoutMs: 60_000 }), layerTestDatabase)),
+    );
+  }),
+);
+
+it.effect.each([true, false])(
+  "a held switch reads its own exclusive session's end as proof only when its processes exited (%s)",
+  (processesExited) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("held-exclusive-source");
+        const binding = fixtureBinding(fixture);
+        const source = yield* captureExclusiveSource(fixture.manager, fixture.providerSessionId);
+        if (source === null) return yield* Effect.die("Missing exclusive source");
+        assert.isTrue(yield* source.isLive);
+        assert.isFalse(yield* source.exited(binding), "a live session is no proof");
+        yield* fixture.manager.close(fixture.providerSessionId);
+        assert.isFalse(yield* source.isLive);
+        assert.equal(yield* source.exited(binding), processesExited);
+        yield* fixture.manager.open(fixture.input);
+        assert.isFalse(yield* source.isLive, "a later runtime is not the captured one");
+        assert.isFalse(yield* source.exited(binding));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            closedProcessesExited: Effect.succeed(processesExited),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["can still be proved", "can never be proved"] as const)(
+  "a held switch never reads a failed session close as an exit: it %s",
+  (proof) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const ended = yield* Deferred.make<void>();
+      const provable = proof === "can still be proved";
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("held-failed-close");
+        const binding = fixtureBinding(fixture);
+        const source = yield* captureExclusiveSource(fixture.manager, fixture.providerSessionId);
+        yield* Effect.exit(fixture.manager.close(fixture.providerSessionId));
+        assert.isFalse(yield* source!.isLive, "the session itself is gone");
+        assert.isFalse(yield* source!.exited(binding));
+        yield* TestClock.adjust("1 hour");
+        assert.isFalse(yield* source!.exited(binding), "elapsed time is not proof");
+        yield* Deferred.succeed(ended, undefined);
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* source!.exited(binding), provable);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            capabilities: ExclusiveCapabilities,
+            // As Claude reports it: true, and valid only once its session finalizer succeeded.
+            closedProcessesExited: Effect.succeed(true),
+            ...(provable ? { runtime: { awaitLateRetirement: Deferred.await(ended) } } : {}),
+            beforeOpen: () => Effect.addFinalizer(() => Effect.die("unconfirmed close")),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect("a detach that failed before it began can be repeated and proves the exit", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const interrupt = yield* Ref.make<Effect.Effect<void>>(Effect.die("synthetic interrupt"));
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("repeated-detach");
+      yield* recordRunningTurn(fixture);
+      const binding = fixtureBinding(fixture);
+      const detach = fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.provideService(CurrentTransferSource, [binding]));
+      const source = yield* captureExclusiveSource(fixture.manager, fixture.providerSessionId);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(detach)));
+      assert.isNull(yield* fixture.manager.captureThreadRetirement!(binding));
+      assert.isTrue(yield* source!.isLive, "the agent is still running");
+      assert.equal((yield* Ref.get(state)).closeCount, 0);
+      yield* Ref.set(interrupt, Effect.void);
+      yield* detach;
+      const retirement = yield* fixture.manager.captureThreadRetirement!(binding);
+      assert.deepEqual(yield* retirement!.awaitRetired, { binding, evidence: "producer_exited" });
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          capabilities: ExclusiveCapabilities,
+          closedProcessesExited: Effect.succeed(true),
+          interruptTurn: Ref.get(interrupt).pipe(Effect.flatten),
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("a process shared between threads is never captured for the two-minute stop", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("held-shared-source");
+      assert.isNull(yield* captureExclusiveSource(fixture.manager, fixture.providerSessionId));
+    }).pipe(
+      Effect.provide(
+        layerTest({ state, idleTimeoutMs: 60_000, closedProcessesExited: Effect.succeed(true) }),
+      ),
     );
   }),
 );
