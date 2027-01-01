@@ -67,6 +67,13 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 
 import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
+import {
+  makeStopDebt,
+  owesRemoteStop,
+  stopReasonOf,
+  type StopReason,
+  unconfirmedStop,
+} from "./StopDebt.ts";
 import { FollowRetrySchedule, makeStopContactGate } from "./retrySchedule.ts";
 import { incompleteLinkedProjects, scanLinkedProjects } from "./shared.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
@@ -113,6 +120,7 @@ export const make = Effect.gen(function* () {
   // Owed Stops to one environment back off together, across tasks and re-activations.
   const stopContact = yield* makeStopContactGate;
   const stopAttempts = new Map<NodeId, number>();
+  const stopDebt = yield* makeStopDebt;
   const monitor = yield* PeerMonitor.make;
   const durableFollowUps = yield* DurableFollowUp.make;
   const lifecycle = yield* RemoteLifecycle.make(
@@ -474,13 +482,7 @@ export const make = Effect.gen(function* () {
   const observe: RemoteDelegation["Service"]["observe"] = Effect.fn("RemoteDelegation.observe")(
     function* (scope, task) {
       const remote = task.remoteChild;
-      if (
-        remote !== undefined &&
-        (task.result === null ||
-          remote.stoppedThere === false ||
-          ((task.status === "cancelled" || task.status === "interrupted") &&
-            remote.stoppedThere !== true))
-      )
+      if (remote !== undefined && (task.result === null || owesRemoteStop(task)))
         yield* followOne(task.threadId, task.id).pipe(Effect.forkIn(followers));
       if (remote?.runId === undefined)
         return yield* new OrchestratorMcpFailure({
@@ -836,28 +838,41 @@ export const make = Effect.gen(function* () {
     taskId: NodeId,
     remote: OrchestrationV2RemoteTaskChild,
   ) {
-    const unavailable = () =>
-      new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: "The exact linked task Stop remains owed.",
-      });
-    if (remote.runId === undefined) return "parked" as const;
-    const binding = yield* findTaskBinding(scope.thread.threadId, taskId, remote);
-    if (binding === undefined) return "parked" as const;
+    const owed = (reason: StopReason) =>
+      unconfirmedStop("The exact linked task Stop remains owed.", reason);
+    const unreadable = () => owed("read_unavailable");
+    if (remote.runId === undefined) return { parked: "run_unattributed" } as const;
+    const binding = yield* findTaskBinding(scope.thread.threadId, taskId, remote).pipe(
+      Effect.mapError(unreadable),
+    );
+    if (binding === undefined) return { parked: "binding_unavailable" } as const;
     const { generation, followUp } = binding;
     // A new link cannot inherit an old Stop. A failed lookup still needs backoff.
-    const current = yield* links.currentGeneration(remote.environmentId);
-    if (Option.isNone(current) || current.value !== generation) return "parked" as const;
-    const options = { existingTask: true, expectedGeneration: generation } as const;
-    const { features } = yield* forwarding.call(
-      scope,
-      RemoteCapabilitiesTool,
-      remote.environmentId,
-      {},
-      options,
+    const linkLost = links.currentGeneration(remote.environmentId).pipe(
+      Effect.mapError(unreadable),
+      Effect.map((current) => {
+        if (Option.isNone(current)) return { parked: "link_unavailable" } as const;
+        return current.value === generation ? undefined : ({ parked: "link_replaced" } as const);
+      }),
     );
+    const before = yield* linkLost;
+    if (before !== undefined) return before;
+    // Replacing the link during a call refuses that call, and nothing is sent to the new one.
+    const failed = (error: OrchestratorMcpFailure) =>
+      linkLost.pipe(
+        Effect.filterOrFail(
+          (lost) => lost !== undefined,
+          () => owed(stopReasonOf(error)),
+        ),
+      );
+    const options = { existingTask: true, expectedGeneration: generation } as const;
+    const capabilities = yield* forwarding
+      .call(scope, RemoteCapabilitiesTool, remote.environmentId, {}, options)
+      .pipe(Effect.result);
+    if (capabilities._tag === "Failure") return yield* failed(capabilities.failure);
+    const { features } = capabilities.success;
     if (features.delegatedTaskStopVersion !== DELEGATED_TASK_STOP_VERSION)
-      return yield* unavailable();
+      return yield* owed("peer_version_unsupported");
     const target = {
       taskId,
       threadId: remote.threadId,
@@ -873,7 +888,7 @@ export const make = Effect.gen(function* () {
       | undefined;
     if (followUp !== undefined) {
       const key = followUp.envelope.send.arguments.clientRequestId;
-      if (typeof key !== "string") return yield* unavailable();
+      if (typeof key !== "string") return yield* owed("missing_send_proof");
       sendProof = {
         clientRequestId: key,
         requestDigest: followUp.envelope.requestDigest,
@@ -890,8 +905,8 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.result);
     if (accepted._tag === "Failure") {
-      if (missingTarget(accepted.failure)) return "parked" as const;
-      return yield* unavailable();
+      if (missingTarget(accepted.failure)) return { parked: "target_missing" } as const;
+      return yield* failed(accepted.failure);
     }
     if (
       accepted.success.threadId !== target.threadId ||
@@ -899,7 +914,7 @@ export const make = Effect.gen(function* () {
       accepted.success.taskId !== target.taskId ||
       accepted.success.generation !== target.generation
     )
-      return yield* unavailable();
+      return yield* owed("response_mismatch");
     return "confirmed" as const;
   });
 
@@ -1080,6 +1095,7 @@ export const make = Effect.gen(function* () {
     const task = records.subagents.find((candidate) => candidate.id === taskId);
     if (task?.remoteChild === undefined) {
       stopAttempts.delete(taskId);
+      stopDebt.clear(taskId);
       return true;
     }
     const remote = task.remoteChild;
@@ -1091,14 +1107,34 @@ export const make = Effect.gen(function* () {
     // machine or before a restart: it still has to be stopped there. So
     // does one its parent here was stopped after, for what followed there.
     if (task.result !== null) {
-      if (
-        remote.stoppedThere === false ||
-        ((task.status === "cancelled" || task.status === "interrupted") &&
-          remote.stoppedThere !== true)
-      ) {
+      if (owesRemoteStop(task)) {
+        const wait = yield* stopDebt.wait(taskId, remote);
+        if (wait > 0) {
+          // A newer Stop here is a new request, so it does not wait for the old one's retry.
+          const newerStop = threads
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: sequence,
+              eventType: "subagent.updated",
+            })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "subagent.updated" &&
+                  event.payload.id === taskId &&
+                  event.payload.remoteChild?.stopCount !== remote.stopCount,
+              ),
+              Stream.runHead,
+              Effect.flatMap((newer) => (Option.isSome(newer) ? Effect.void : Effect.never)),
+            );
+          yield* newerStop.pipe(Effect.timeoutOption(wait));
+          return false;
+        }
         const stopped = yield* stopContact.guard(
           remote.environmentId,
-          stopThere(scope, taskId, remote),
+          stopThere(scope, taskId, remote).pipe(
+            Effect.tapError((error) => stopDebt.unconfirmed(taskId, remote, stopReasonOf(error))),
+          ),
           (outcome) => outcome === "confirmed",
           () => {
             const generation = remote.stopCount ?? 0;
@@ -1107,7 +1143,10 @@ export const make = Effect.gen(function* () {
             return true;
           },
         );
-        if (stopped === "parked") return true;
+        if (stopped !== "confirmed") {
+          yield* stopDebt.unconfirmed(taskId, remote, stopped.parked);
+          return true;
+        }
         yield* complete(
           parentThreadId,
           taskId,
@@ -1119,6 +1158,7 @@ export const make = Effect.gen(function* () {
         if (!(yield* settled(parentThreadId, taskId))) return false;
       }
       stopAttempts.delete(taskId);
+      stopDebt.clear(taskId);
       return true;
     }
     if (remote.runId === undefined) return true;
@@ -1688,8 +1728,16 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const unconfirmedStopOf: RemoteDelegation["Service"]["unconfirmedStop"] = (task) =>
+    Effect.sync(() => {
+      const reason =
+        task.remoteChild === undefined ? undefined : stopDebt.reason(task.id, task.remoteChild);
+      return reason === undefined ? undefined : { reason };
+    });
+
   return {
     lookup: lifecycle.lookup,
+    unconfirmedStop: unconfirmedStopOf,
     observe,
     delegate,
     followUp,

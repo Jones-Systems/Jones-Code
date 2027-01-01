@@ -16,6 +16,7 @@ import {
   ThreadResultRequest,
 } from "./jones/threadResultDependency.ts";
 import {
+  DelegatedTaskStopUnconfirmed,
   LinkedMessagePolicy,
   RemoteTaskObservation,
   RemoteTaskSendProof,
@@ -382,6 +383,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   remoteObservation: Schema.optional(RemoteTaskObservation),
   hostAdmission: Schema.optional(HostStartAdmissionStatus),
   waitReason: Schema.optionalKey(OrchestratorMcpRemoteWaitReason),
+  /** The task ended here, but its Stop in the linked environment is still owed. */
+  unconfirmedStop: Schema.optionalKey(DelegatedTaskStopUnconfirmed),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),
@@ -1726,6 +1729,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
             nextResetAt: Schema.optionalKey(IsoDateTime),
           }),
         ),
+        delegatedTaskStop: Schema.optionalKey(DelegatedTaskStopUnconfirmed),
       }),
     ),
     deliveryDisposition: Schema.optionalKey(DispatcherDestinationUnreachable),

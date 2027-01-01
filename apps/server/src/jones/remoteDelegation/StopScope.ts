@@ -27,6 +27,7 @@ import type { PendingOrchestrationEffectV2 } from "../../orchestration-v2/Effect
 import { processLossCancellation } from "../orchestration/SteerRecovery.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as Schema from "effect/Schema";
+import type { StopReason } from "./StopDebt.ts";
 
 export class TaskStopProofError extends Schema.TaggedError<TaskStopProofError>()(
   "TaskStopProofError",
@@ -114,6 +115,20 @@ export interface TaskStopCommit {
   readonly unconfirmed: boolean;
 }
 
+export type TaskStopProof =
+  | "confirmed"
+  | Extract<
+      StopReason,
+      | "missing_stop_row"
+      | "unsettled_effects"
+      | "lost_stop_effect"
+      | "pending_background_shells"
+      | "cursor_roster_unclosed"
+      | "live_turn_pending"
+      | "missing_terminal_settlement"
+      | "unstopped_remote_subtask"
+    >;
+
 export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
   const present = makeJonesTablePresence(sql);
   const available = present("jones_task_owned_stops");
@@ -140,6 +155,143 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
       AND receipt.status = 'accepted' AND receipt.error IS NULL
     JOIN json_each(stop.run_ids_json) AS run
     WHERE stop.thread_id = ${threadId}`;
+  /** The one proof that a Stop finished, or the first condition that leaves it open. */
+  const proof = Effect.fnUntraced(function* (threadId: ThreadId, commandId: CommandId) {
+    if (!(yield* available) || !(yield* evidenceAvailable)) return "missing_stop_row" as const;
+    const localProof = (yield* unofferedAvailable) ? unoffered : sql`0`;
+    // Process loss cancels a pending interrupt without decrementing the Stop's
+    // counter. Only the sole remaining obligation can be this exact root
+    // interrupt. A shell, another effect or an unconfirmed target still blocks.
+    const recoveredInterrupt = sql`owned.unsettled_effects = 1 AND EXISTS (
+        SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+        JOIN json_each(owned.attempt_ids_json) AS captured
+        JOIN orchestration_v2_projection_run_attempts AS attempt
+          ON attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
+        JOIN orchestration_v2_projection_provider_turns AS turn
+          ON turn.thread_id = attempt.thread_id AND turn.run_attempt_id = attempt.attempt_id
+          AND turn.provider_thread_id = attempt.provider_thread_id
+        WHERE effect.command_id = owned.command_id AND effect.thread_id = owned.thread_id
+          AND effect.effect_type = 'provider-turn.interrupt-owned'
+          AND effect.status = 'cancelled' AND effect.last_error = ${processLossCancellation}
+          AND json_type(effect.payload_json, '$.backgroundTaskId') IS NULL
+          AND json_extract(effect.payload_json, '$.runId') = attempt.run_id
+          AND json_extract(effect.payload_json, '$.attemptId') = attempt.attempt_id
+          AND json_extract(effect.payload_json, '$.providerThreadId') = turn.provider_thread_id
+          AND json_extract(effect.payload_json, '$.providerTurnId') = turn.provider_turn_id
+          AND (${localProof})
+      )`;
+    // Each branch is one open condition. Only a root row with none of them is confirmed.
+    const rows = yield* sql<{ readonly proof: TaskStopProof }>`SELECT CASE
+          WHEN EXISTS (
+            SELECT 1 FROM jones_task_owned_stops AS owned
+            WHERE owned.root_command_id = root.command_id AND owned.unsettled_effects > 0
+              AND NOT (${recoveredInterrupt})
+          ) THEN CASE WHEN EXISTS (
+            SELECT 1 FROM jones_task_owned_stops AS owned
+            JOIN orchestration_v2_effect_outbox AS effect ON effect.command_id = owned.command_id
+              AND effect.thread_id = owned.thread_id
+            WHERE owned.root_command_id = root.command_id AND owned.unsettled_effects > 0
+              AND effect.effect_type IN ('provider-turn.interrupt-owned', 'delegated-tasks.stop-owned')
+              AND effect.status IN ('pending', 'running')
+          ) THEN 'unsettled_effects' ELSE 'lost_stop_effect' END
+          WHEN EXISTS (
+            SELECT 1
+            FROM jones_task_owned_stops AS owned
+            JOIN orchestration_v2_projection_provider_threads AS provider ON provider.thread_id = owned.thread_id
+            JOIN json_each(json_array(
+              json_extract(provider.payload_json, '$.pendingBackgroundTasks'),
+              json_extract(provider.payload_json, '$.unconfirmedBackgroundTasks')
+            )) AS roster
+            JOIN json_each(roster.value) AS shell
+            JOIN json_each(owned.background_attempt_ids_json) AS captured
+            JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = captured.value
+            WHERE owned.root_command_id = root.command_id
+              AND (
+                json_extract(shell.value, '$.attemptId') = attempt.attempt_id
+                OR (json_extract(shell.value, '$.attemptId') IS NULL
+                  AND json_extract(provider.payload_json, '$.driver') = 'cursor'
+                  AND (json_extract(shell.value, '$.runId') = attempt.run_id
+                    OR (json_extract(shell.value, '$.runId') IS NULL
+                      AND attempt.provider_thread_id = provider.provider_thread_id)))
+              )
+          ) THEN 'pending_background_shells'
+          WHEN EXISTS (
+            SELECT 1
+            FROM jones_task_owned_stops AS owned
+            JOIN json_each(owned.background_attempt_ids_json) AS captured
+            JOIN orchestration_v2_projection_provider_turns AS turn
+              ON turn.thread_id = owned.thread_id AND turn.run_attempt_id = captured.value
+            JOIN orchestration_v2_projection_provider_threads AS provider
+              ON provider.provider_thread_id = turn.provider_thread_id
+            WHERE owned.root_command_id = root.command_id
+              AND json_extract(provider.payload_json, '$.driver') = 'cursor'
+              AND NOT EXISTS (
+                SELECT 1 FROM jones_task_stop_provider_evidence AS evidence
+                WHERE evidence.attempt_id = captured.value
+                  AND evidence.provider_thread_id = turn.provider_thread_id
+                  AND evidence.shell_roster_closed = 1
+              )
+          ) THEN 'cursor_roster_unclosed'
+          WHEN EXISTS (
+            SELECT 1
+            FROM jones_task_owned_stops AS owned
+            JOIN json_each(owned.attempt_ids_json) AS captured
+            WHERE owned.root_command_id = root.command_id AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
+              JOIN orchestration_v2_projection_provider_turns AS turn
+                ON turn.thread_id = attempt.thread_id
+                AND turn.provider_thread_id = attempt.provider_thread_id
+                AND turn.run_attempt_id = attempt.attempt_id
+              WHERE attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
+                AND turn.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+                AND ((json_extract(attempt.payload_json, '$.providerSettlement.runAttemptId') = attempt.attempt_id
+                      AND json_extract(attempt.payload_json, '$.providerSettlement.providerTurnId') = turn.provider_turn_id)
+                     OR (${localProof})
+                     OR (attempt.status = 'superseded'
+                      AND attempt.provider_turn_id = turn.provider_turn_id
+                      AND EXISTS (
+                        SELECT 1 FROM jones_task_stop_provider_evidence AS evidence
+                        WHERE evidence.attempt_id = attempt.attempt_id
+                          AND evidence.provider_thread_id = attempt.provider_thread_id
+                          AND evidence.historical_terminal_id = turn.provider_turn_id)))
+            )
+          ) THEN CASE WHEN EXISTS (
+            SELECT 1 FROM jones_task_owned_stops AS owned
+            JOIN json_each(owned.attempt_ids_json) AS captured
+            JOIN orchestration_v2_projection_run_attempts AS attempt
+              ON attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
+            LEFT JOIN orchestration_v2_projection_provider_turns AS turn
+              ON turn.thread_id = attempt.thread_id AND turn.run_attempt_id = attempt.attempt_id
+            WHERE owned.root_command_id = root.command_id
+              AND (attempt.status IN ('pending', 'running') OR turn.status IN ('pending', 'running'))
+          ) THEN 'live_turn_pending' ELSE 'missing_terminal_settlement' END
+          WHEN EXISTS (
+            SELECT 1
+            FROM jones_task_owned_stops AS owned
+            JOIN json_each(owned.remote_task_ids_json) AS captured
+            WHERE owned.root_command_id = root.command_id AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_subagents AS task
+              WHERE task.thread_id = owned.thread_id AND task.subagent_id = captured.value
+                AND task.origin = 'app_owned'
+                AND json_type(task.payload_json, '$.result') = 'text'
+                AND (
+                  json_extract(task.payload_json, '$.remoteChild.stoppedThere') = 1
+                  OR (json_extract(task.payload_json, '$.remoteChild') IS NULL AND EXISTS (
+                    SELECT 1 FROM jones_remote_delegation_intents AS intent
+                    WHERE intent.task_id = task.subagent_id
+                      AND json_extract(intent.envelope_json, '$.request.parentThreadId') = task.thread_id
+                      AND (intent.status IN ('stopped', 'denied')
+                        OR (intent.status = 'pending' AND intent.launch_started = 0))
+                  ))
+                )
+            )
+          ) THEN 'unstopped_remote_subtask'
+          ELSE 'confirmed' END AS proof
+        FROM jones_task_owned_stops AS root
+        WHERE root.command_id = ${commandId} AND root.thread_id = ${threadId}
+          AND root.root_command_id = root.command_id`;
+    return rows.length === 1 ? rows[0]!.proof : "missing_stop_row";
+  });
   return {
     recordUnoffered: Effect.fnUntraced(function* (
       threadId: ThreadId,
@@ -349,123 +501,9 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
     confirmEffect: (commandId: CommandId) =>
       sql`UPDATE jones_task_owned_stops SET unsettled_effects = unsettled_effects - 1
         WHERE command_id = ${commandId} AND unsettled_effects > 0`,
-    confirmed: Effect.fnUntraced(function* (threadId: ThreadId, commandId: CommandId) {
-      if (!(yield* available) || !(yield* evidenceAvailable)) return false;
-      const localProof = (yield* unofferedAvailable) ? unoffered : sql`0`;
-      // Process loss cancels a pending interrupt without decrementing the Stop's
-      // counter. Only the sole remaining obligation can be this exact root
-      // interrupt. A shell, another effect or an unconfirmed target still blocks.
-      const recoveredInterrupt = sql`owned.unsettled_effects = 1 AND EXISTS (
-        SELECT 1 FROM orchestration_v2_effect_outbox AS effect
-        JOIN json_each(owned.attempt_ids_json) AS captured
-        JOIN orchestration_v2_projection_run_attempts AS attempt
-          ON attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
-        JOIN orchestration_v2_projection_provider_turns AS turn
-          ON turn.thread_id = attempt.thread_id AND turn.run_attempt_id = attempt.attempt_id
-          AND turn.provider_thread_id = attempt.provider_thread_id
-        WHERE effect.command_id = owned.command_id AND effect.thread_id = owned.thread_id
-          AND effect.effect_type = 'provider-turn.interrupt-owned'
-          AND effect.status = 'cancelled' AND effect.last_error = ${processLossCancellation}
-          AND json_type(effect.payload_json, '$.backgroundTaskId') IS NULL
-          AND json_extract(effect.payload_json, '$.runId') = attempt.run_id
-          AND json_extract(effect.payload_json, '$.attemptId') = attempt.attempt_id
-          AND json_extract(effect.payload_json, '$.providerThreadId') = turn.provider_thread_id
-          AND json_extract(effect.payload_json, '$.providerTurnId') = turn.provider_turn_id
-          AND (${localProof})
-      )`;
-      const rows = yield* sql`SELECT 1 FROM jones_task_owned_stops AS root
-        WHERE root.command_id = ${commandId} AND root.thread_id = ${threadId}
-          AND root.root_command_id = root.command_id
-          AND NOT EXISTS (
-            SELECT 1 FROM jones_task_owned_stops AS owned
-            WHERE owned.root_command_id = root.command_id AND owned.unsettled_effects > 0
-              AND NOT (${recoveredInterrupt})
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM jones_task_owned_stops AS owned
-            JOIN orchestration_v2_projection_provider_threads AS provider ON provider.thread_id = owned.thread_id
-            JOIN json_each(json_array(
-              json_extract(provider.payload_json, '$.pendingBackgroundTasks'),
-              json_extract(provider.payload_json, '$.unconfirmedBackgroundTasks')
-            )) AS roster
-            JOIN json_each(roster.value) AS shell
-            JOIN json_each(owned.background_attempt_ids_json) AS captured
-            JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = captured.value
-            WHERE owned.root_command_id = root.command_id
-              AND (
-                json_extract(shell.value, '$.attemptId') = attempt.attempt_id
-                OR (json_extract(shell.value, '$.attemptId') IS NULL
-                  AND json_extract(provider.payload_json, '$.driver') = 'cursor'
-                  AND (json_extract(shell.value, '$.runId') = attempt.run_id
-                    OR (json_extract(shell.value, '$.runId') IS NULL
-                      AND attempt.provider_thread_id = provider.provider_thread_id)))
-              )
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM jones_task_owned_stops AS owned
-            JOIN json_each(owned.background_attempt_ids_json) AS captured
-            JOIN orchestration_v2_projection_provider_turns AS turn
-              ON turn.thread_id = owned.thread_id AND turn.run_attempt_id = captured.value
-            JOIN orchestration_v2_projection_provider_threads AS provider
-              ON provider.provider_thread_id = turn.provider_thread_id
-            WHERE owned.root_command_id = root.command_id
-              AND json_extract(provider.payload_json, '$.driver') = 'cursor'
-              AND NOT EXISTS (
-                SELECT 1 FROM jones_task_stop_provider_evidence AS evidence
-                WHERE evidence.attempt_id = captured.value
-                  AND evidence.provider_thread_id = turn.provider_thread_id
-                  AND evidence.shell_roster_closed = 1
-              )
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM jones_task_owned_stops AS owned
-            JOIN json_each(owned.attempt_ids_json) AS captured
-            WHERE owned.root_command_id = root.command_id AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
-              JOIN orchestration_v2_projection_provider_turns AS turn
-                ON turn.thread_id = attempt.thread_id
-                AND turn.provider_thread_id = attempt.provider_thread_id
-                AND turn.run_attempt_id = attempt.attempt_id
-              WHERE attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
-                AND turn.status IN ('completed', 'interrupted', 'failed', 'cancelled')
-                AND ((json_extract(attempt.payload_json, '$.providerSettlement.runAttemptId') = attempt.attempt_id
-                      AND json_extract(attempt.payload_json, '$.providerSettlement.providerTurnId') = turn.provider_turn_id)
-                     OR (${localProof})
-                     OR (attempt.status = 'superseded'
-                      AND attempt.provider_turn_id = turn.provider_turn_id
-                      AND EXISTS (
-                        SELECT 1 FROM jones_task_stop_provider_evidence AS evidence
-                        WHERE evidence.attempt_id = attempt.attempt_id
-                          AND evidence.provider_thread_id = attempt.provider_thread_id
-                          AND evidence.historical_terminal_id = turn.provider_turn_id)))
-            )
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM jones_task_owned_stops AS owned
-            JOIN json_each(owned.remote_task_ids_json) AS captured
-            WHERE owned.root_command_id = root.command_id AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_subagents AS task
-              WHERE task.thread_id = owned.thread_id AND task.subagent_id = captured.value
-                AND task.origin = 'app_owned'
-                AND json_type(task.payload_json, '$.result') = 'text'
-                AND (
-                  json_extract(task.payload_json, '$.remoteChild.stoppedThere') = 1
-                  OR (json_extract(task.payload_json, '$.remoteChild') IS NULL AND EXISTS (
-                    SELECT 1 FROM jones_remote_delegation_intents AS intent
-                    WHERE intent.task_id = task.subagent_id
-                      AND json_extract(intent.envelope_json, '$.request.parentThreadId') = task.thread_id
-                      AND (intent.status IN ('stopped', 'denied')
-                        OR (intent.status = 'pending' AND intent.launch_started = 0))
-                  ))
-                )
-            )
-          )`;
-      return rows.length === 1;
-    }),
+    proof,
+    confirmed: (threadId: ThreadId, commandId: CommandId) =>
+      proof(threadId, commandId).pipe(Effect.map((state) => state === "confirmed")),
   };
 };
 
