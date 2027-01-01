@@ -21,12 +21,14 @@ import {
   ComposerContextId,
   type OrchestrationMessageContext,
 } from "@t3tools/contracts/composerContext";
+import { UNCONFIRMED_PROMPT_TITLE } from "@t3tools/contracts/jones/interruptedPrompt";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
+  OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -70,8 +72,10 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as AdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import { layerNoTaskFolderPlans } from "../mcp/noTaskFolderPlans.testkit.ts";
+import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -92,11 +96,25 @@ import * as Goals from "../goals/continuity/GoalContinuity.ts";
 import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testkit.ts";
 import * as NativeStartAdmission from "../nativeCreation/NativeStartAdmission.ts";
 import * as Control from "../orchestration/ControlAdmission.ts";
+import {
+  complete,
+  dispatch,
+  instanceId,
+  providerTurn,
+  read,
+  readRun,
+  record,
+  seedThread,
+  send,
+  threadId,
+} from "../orchestration/queuedRuns.testkit.ts";
 import * as Restart from "../orchestration/RestartPreparation.ts";
+import { resumeMessageId } from "../orchestration/WorkspaceInterrupt.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPruneBoundary.ts";
 import * as Refusals from "../startRefusal/Store.ts";
 import * as PreparedCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
+import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
 import { withActiveEffectClaim } from "../workspaceLifecycle/ActiveEffectClaim.ts";
 import { CurrentRevalidation, StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
@@ -2079,4 +2097,408 @@ it.effect.each([
       yield* recovery.recover;
       assert.deepEqual(yield* firstMessageState(run), expected);
     }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+);
+
+// Starts a crash cut while the server was handing a queued, steered or continued message over.
+const cutFixture = workModeFixture();
+const cutDriver = ProviderDriverKind.make("codex");
+const cutAdapter = {
+  instanceId,
+  driver: cutDriver,
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: (input) =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      return yield* Replay.withReplayThreadPublication(input, {
+        instanceId,
+        driver: cutDriver,
+        providerSessionId: input.providerSessionId,
+        providerSession: {
+          ...cutFixture.providerSessions[0]!,
+          id: input.providerSessionId,
+          createdAt: now,
+          updatedAt: now,
+        },
+        events: Stream.never,
+        ensureThread: () => Effect.die("unused"),
+        resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+        startTurn: () => Effect.die("unused"),
+        steerTurn: () => Effect.die("unused"),
+        interruptTurn: () => Effect.void,
+        respondToRuntimeRequest: () => Effect.die("unused"),
+        readThreadSnapshot: () => Effect.die("unused"),
+        rollbackThread: () => Effect.die("unused"),
+        forkThread: () => Effect.die("unused"),
+      });
+    }),
+} as ProviderAdapter.ProviderAdapter["Service"];
+
+/** One boot of the server on the shared database. No worker runs, so a test owns every claim. */
+const boot = (name: string, restarted: boolean) =>
+  Layer.unwrap(
+    Effect.map(SqlClient.SqlClient, (sql) =>
+      Replay.layerWithRegistryAndServices({ name }, AdapterRegistry.layerSingle(cutAdapter), {
+        databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+        runEffectWorker: false,
+        recoverOnStartup: restarted,
+      }),
+    ),
+  );
+
+/** Runs `before`, drops every service as a crash does, then recovers on the persisted rows. */
+const crash = <A, E, R, B, F, S>(
+  name: string,
+  before: Effect.Effect<A, E, R>,
+  after: (seeded: A) => Effect.Effect<B, F, S>,
+) =>
+  Effect.gen(function* () {
+    const seeded = yield* before.pipe(Effect.provide(boot(name, false)), Effect.scoped);
+    return yield* after(seeded).pipe(Effect.provide(boot(name, true)), Effect.scoped);
+  }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory)));
+
+const waitForRun = Effect.fn("waitForRun")(function* (
+  runId: RunId,
+  status: OrchestrationV2Run["status"],
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  const sequence = yield* sink.latestSequence({ threadId });
+  const current = yield* readRun(runId);
+  if (current.status === status) return current;
+  yield* sink.stream({ threadId, afterSequence: sequence }).pipe(
+    Stream.filter(
+      ({ event }) =>
+        event.type === "run.updated" &&
+        event.payload.id === runId &&
+        event.payload.status === status,
+    ),
+    Stream.runHead,
+    Effect.timeout("10 seconds"),
+  );
+  return yield* readRun(runId);
+});
+
+const claimCutStart = Effect.gen(function* () {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  return Option.getOrThrow(
+    yield* outbox.claimNext({ workerId: "cut-before-the-provider", lane: "turns" }),
+  );
+});
+const startEffects = (runId: RunId) =>
+  Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    return (yield* outbox.listByThreadId(threadId)).filter(
+      ({ request }) =>
+        (request.type === "provider-turn.start" || request.type === "provider-turn.restart") &&
+        request.runId === runId,
+    );
+  });
+/** Retire the first run's own start so the next claim takes the run under test. */
+const settleFirstStart = Effect.gen(function* () {
+  const claimed = yield* claimCutStart;
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`UPDATE orchestration_v2_effect_outbox
+    SET status = 'succeeded', lease_owner = NULL, completed_at = created_at
+    WHERE effect_id = ${claimed.id}`;
+});
+
+const shownMessages = (projection: OrchestrationV2ThreadProjection, messageId: string) =>
+  projection.visibleTurnItems.filter(
+    ({ item }) => item.type === "user_message" && item.messageId === messageId,
+  );
+const shownNotices = (projection: OrchestrationV2ThreadProjection, runId: RunId) =>
+  projection.visibleTurnItems.flatMap(({ item }) =>
+    item.type === "system_notice" && item.runId === runId ? [item.title] : [],
+  );
+const searchable = (text: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly messageId: string }>`${ThreadSearch.messageHitsQuery(sql, {
+      match: `"${text}"`,
+      cjkMatch: null,
+      substrings: "[]",
+      shortSpellings: "[]",
+      hitLimit: 20,
+      projectIds: null,
+      excludedThreadIds: "[]",
+    })}`;
+    return rows.map(({ messageId }) => messageId);
+  });
+
+/** Search joins the thread's project, which these event-only threads otherwise lack. */
+const seedProject = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const at = DateTime.formatIso(yield* DateTime.now);
+  const { projectId } = cutFixture.thread;
+  yield* sql`INSERT INTO projection_projects (
+      project_id, title, has_custom_title, workspace_root, default_model_selection_json,
+      default_thread_env_mode, auto_pull, favicon_path, project_icon_json, scripts_json,
+      tracked_folders_json, pinned_at, archived_at, created_at, updated_at, deleted_at
+    ) VALUES (
+      ${projectId}, ${projectId}, 0, '/workspace', NULL,
+      'local', 0, NULL, NULL, '[]', '[]', NULL, NULL, ${at}, ${at}, NULL
+    )`;
+});
+
+const promoteSecond = Effect.gen(function* () {
+  yield* seedProject;
+  yield* seedThread();
+  const first = yield* send("alpha", "the owner");
+  const second = yield* send("bravo", "the owner");
+  const withdrawn = yield* send("charlie", "the owner");
+  yield* dispatch({
+    type: "queued-run.cancel",
+    commandId: CommandId.make("cancel:charlie"),
+    threadId,
+    runId: withdrawn.id,
+  });
+  yield* settleFirstStart;
+  yield* complete(first.id);
+  const promoted = yield* waitForRun(second.id, "starting");
+  assert.isNull(promoted.startedAt);
+  assert.equal((yield* readRun(withdrawn.id)).status, "cancelled");
+  return { first, second, withdrawn };
+});
+
+it.live("shows a queued prompt the server lost after a worker claimed its start", () =>
+  crash(
+    "interrupted-prompt-claimed",
+    promoteSecond.pipe(Effect.tap(() => claimCutStart)),
+    ({ second, withdrawn }) =>
+      Effect.gen(function* () {
+        const projection = yield* read;
+        assert.equal(projection.runs.find(({ id }) => id === second.id)?.status, "cancelled");
+        assert.lengthOf(shownMessages(projection, "bravo"), 1);
+        assert.deepEqual(shownNotices(projection, second.id), [UNCONFIRMED_PROMPT_TITLE]);
+        assert.deepEqual(yield* searchable("bravo"), ["bravo"]);
+
+        // Nobody sends it again.
+        assert.isEmpty(
+          (yield* startEffects(second.id)).filter(({ status }) => status === "pending"),
+        );
+        assert.lengthOf(projection.runs, 3);
+
+        // A prompt the user withdrew stays out of the conversation.
+        assert.isEmpty(shownMessages(projection, "charlie"));
+        assert.isEmpty(shownNotices(projection, withdrawn.id));
+        assert.isEmpty(yield* searchable("charlie"));
+      }),
+  ),
+);
+
+it.live("keeps a stopped prompt hidden when the crash also cut its start", () =>
+  crash(
+    "interrupted-prompt-stopped",
+    Effect.gen(function* () {
+      const seeded = yield* promoteSecond;
+      yield* claimCutStart;
+      const now = yield* DateTime.now;
+      const run = yield* readRun(seeded.second.id);
+      yield* record(
+        [
+          {
+            type: "turn-item.updated",
+            payload: {
+              id: TurnItemId.make("item:bravo:stop"),
+              type: "run_interrupt_request",
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 900,
+              status: "completed",
+              title: "Interrupt requested",
+              message: "Stop",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+        run.id,
+      );
+      return seeded;
+    }),
+    ({ second }) =>
+      Effect.gen(function* () {
+        const projection = yield* read;
+        assert.equal(projection.runs.find(({ id }) => id === second.id)?.status, "cancelled");
+        assert.isEmpty(shownMessages(projection, "bravo"));
+        assert.notInclude(shownNotices(projection, second.id), UNCONFIRMED_PROMPT_TITLE);
+      }),
+  ),
+);
+
+/** A live first turn that a user's message restarts in place. */
+const restartFirst = Effect.gen(function* () {
+  yield* seedThread();
+  const first = yield* send("alpha", "the owner");
+  yield* settleFirstStart;
+  const now = yield* DateTime.now;
+  const projection = yield* read;
+  const attempt = projection.attempts.find(({ id }) => id === first.activeAttemptId)!;
+  const providerThread = projection.providerThreads.find(
+    ({ id }) => id === first.providerThreadId,
+  )!;
+  const node = projection.nodes.find(({ id }) => id === first.rootNodeId)!;
+  yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).open({
+    threadId,
+    providerSessionId: providerThread.providerSessionId!,
+    modelSelection: first.modelSelection,
+    revalidateStartAdmission: Effect.void,
+    runtimePolicy: {
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: process.cwd(),
+    },
+  });
+  yield* record(
+    [
+      {
+        type: "provider-thread.updated",
+        payload: {
+          ...providerThread,
+          nativeThreadRef: cutFixture.providerThreads[0]!.nativeThreadRef,
+          status: "active",
+          updatedAt: now,
+        },
+      },
+      { type: "run.updated", payload: { ...first, status: "running", startedAt: now } },
+      {
+        type: "run-attempt.updated",
+        payload: { ...attempt, status: "running", startedAt: now, providerTurnId: providerTurn.id },
+      },
+      { type: "node.updated", payload: { ...node, status: "running", startedAt: now } },
+      {
+        type: "provider-turn.updated",
+        payload: {
+          ...providerTurn,
+          providerThreadId: providerThread.id,
+          nodeId: node.id,
+          runAttemptId: attempt.id,
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      },
+    ],
+    first.id,
+  );
+  yield* dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("send:delta"),
+    threadId,
+    messageId: MessageId.make("delta"),
+    text: "delta",
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+    dispatchMode: { type: "restart_active", targetRunId: first.id },
+  });
+  const restarted = yield* read;
+  const run = restarted.runs.find(({ id }) => id === first.id)!;
+  assert.equal(run.status, "starting");
+  assert.equal(run.userMessageId, "delta");
+  assert.isNotNull(run.startedAt);
+  assert.equal(
+    restarted.attempts.find(({ id }) => id === run.activeAttemptId)?.reason,
+    "steering_restart",
+  );
+  return run;
+});
+
+it.live("holds a steering restart no worker claimed as one queued message", () =>
+  crash("steering-restart-unclaimed", restartFirst, (run) =>
+    Effect.gen(function* () {
+      const projection = yield* read;
+      assert.equal(projection.runs.find(({ id }) => id === run.id)?.status, "cancelled");
+      const queued = projection.runs.filter(({ status }) => status === "queued");
+      assert.lengthOf(queued, 1);
+      assert.equal(queued[0]?.userMessageId, "delta");
+      assert.isTrue(queued[0]?.queueHeld);
+      assert.equal(projection.messages.find(({ id }) => id === "delta")?.runId, queued[0]?.id);
+      // The turn it replaced keeps its own prompt in the conversation.
+      assert.lengthOf(shownMessages(projection, "alpha"), 1);
+      assert.isEmpty(shownMessages(projection, "delta"));
+      assert.isEmpty((yield* startEffects(run.id)).filter(({ status }) => status === "pending"));
+    }),
+  ),
+);
+
+it.live("does not queue a steering restart again once a worker claimed it", () =>
+  crash("steering-restart-claimed", restartFirst.pipe(Effect.tap(() => claimCutStart)), (run) =>
+    Effect.gen(function* () {
+      const projection = yield* read;
+      assert.lengthOf(projection.runs, 1);
+      assert.equal(projection.runs[0]?.status, "cancelled");
+      assert.lengthOf(shownMessages(projection, "delta"), 1);
+      assert.deepEqual(shownNotices(projection, run.id), [UNCONFIRMED_PROMPT_TITLE]);
+    }),
+  ),
+);
+
+const promoteHandoffResume = Effect.gen(function* () {
+  yield* seedThread();
+  const caller = yield* send("alpha", "the owner");
+  const messageId = resumeMessageId("handoff");
+  yield* dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("send:resume"),
+    threadId,
+    messageId,
+    text: "The workspace changed. Continue.",
+    attachments: [],
+    createdBy: "agent",
+    creationSource: "server",
+    notification: {
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "Resumed thread",
+      sourceRunId: caller.id,
+    },
+    dispatchMode: { type: "queue_after_active" },
+  });
+  const resume = (yield* read).runs.find(({ userMessageId }) => userMessageId === messageId)!;
+  yield* settleFirstStart;
+  yield* complete(caller.id);
+  yield* waitForRun(resume.id, "starting");
+  return resume;
+});
+
+it.live("starts a promoted workspace continuation again when no worker claimed it", () =>
+  crash("handoff-resume-unclaimed", promoteHandoffResume, (resume) =>
+    Effect.gen(function* () {
+      const projection = yield* read;
+      assert.lengthOf(projection.runs, 2);
+      const run = projection.runs.find(({ id }) => id === resume.id)!;
+      assert.equal(run.status, "starting");
+      assert.notEqual(run.queueHeld, true);
+      const starts = yield* startEffects(run.id);
+      assert.sameDeepMembers(
+        starts.map(({ status, attemptCount }) => ({ status, attemptCount })),
+        [
+          { status: "cancelled", attemptCount: 0 },
+          { status: "pending", attemptCount: 0 },
+        ],
+      );
+    }),
+  ),
+);
+
+it.live("does not repeat a promoted workspace continuation a worker claimed", () =>
+  crash(
+    "handoff-resume-claimed",
+    promoteHandoffResume.pipe(Effect.tap(() => claimCutStart)),
+    (resume) =>
+      Effect.gen(function* () {
+        const projection = yield* read;
+        assert.equal(projection.runs.find(({ id }) => id === resume.id)?.status, "cancelled");
+        assert.isEmpty(
+          (yield* startEffects(resume.id)).filter(({ status }) => status === "pending"),
+        );
+      }),
+  ),
 );

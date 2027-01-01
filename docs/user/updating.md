@@ -471,6 +471,9 @@ the setting does not enable automatic startup. Terminal commands may still be
 interrupted, and threads without saved provider resume state need a new message.
 A new thread's first message is sent for you when a planned restart cut it off before
 the agent received it and T3 Code is back within five minutes. Otherwise, send it again.
+If a message was starting when the server stopped and it may already have reached the agent,
+it stays in the thread marked **Not confirmed sent** and is not sent again. Check whether the
+agent acted on it, then use **Copy message** to resend it if needed.
 A thread that finished its turn to wait on a subagent, a background task, a Claude
 monitor, or a command or other monitor the agent said it was waiting on is woken and told that this work
 stopped. Other background shells and monitors, such as a dev server and its
