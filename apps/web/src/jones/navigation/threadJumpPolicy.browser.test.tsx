@@ -693,6 +693,94 @@ describe("sidebar profiles", () => {
     await showsOnly(["Work loose"], ["Garden"]);
   });
 
+  it.each([
+    ["Home loose", "t-home", "Work", "Home"],
+    [OPEN.title, OPEN.id, "Work", "All"],
+    ["Home loose", "t-home", "All", "All"],
+    ["Home loose", "t-home", "Home", "Home"],
+  ])("reveals %s (%s) on a title click in %s, selecting %s", async (title, id, from, to) => {
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await userEvent.click(circle(from));
+    await vi.waitFor(() => expect(selected()).toBe(`Show ${from}`));
+    await app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: id },
+    });
+    const titleButton = page.getByRole("button", { name: `Focus thread in sidebar: ${title}` });
+    await expect.element(titleButton).toBeVisible();
+    expect(selected()).toBe(`Show ${from}`);
+
+    await userEvent.click(titleButton);
+    await vi.waitFor(() => {
+      expect(selected()).toBe(`Show ${to}`);
+      const row = activePane()?.querySelector(`[data-sidebar-row="${ENVIRONMENT_ID}:${id}"]`);
+      expect(row?.getAttribute("data-thread-focus-highlight")).toBe("true");
+    });
+    expect(app.path()).toBe(`/${ENVIRONMENT_ID}/${id}`);
+  });
+
+  it("switches profiles and expands a collapsed Workstream when its thread title is clicked", async () => {
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await userEvent.click(circle("Home"));
+    await showsOnly(["Garden task"], ["Release task"]);
+    await app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: "t-garden" },
+    });
+    const titleButton = page.getByRole("button", { name: "Focus thread in sidebar: Garden task" });
+    await expect.element(titleButton).toBeVisible();
+    const collapse = page.getByRole("button", { name: "Collapse Garden", exact: true });
+    await userEvent.click(collapse);
+    await showsOnly(["Garden"], ["Garden task"]);
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Release task"], ["Garden"]);
+
+    await userEvent.click(titleButton);
+    await vi.waitFor(() => {
+      expect(selected()).toBe("Show Home");
+      expect(collapse.query()?.getAttribute("aria-expanded")).toBe("true");
+      const row = activePane()?.querySelector(`[data-sidebar-row="${ENVIRONMENT_ID}:t-garden"]`);
+      expect(row?.getAttribute("data-thread-focus-highlight")).toBe("true");
+    });
+  });
+
+  it("clears search and reveals a snoozed Workstream in another profile on a title click", async () => {
+    await using app = await openApp({
+      server: fakeProfileServer(ENVIRONMENT_ID, SEED),
+      workstreams: [
+        { id: "release", name: "Release", threads: ["t-release"] },
+        {
+          id: "garden",
+          name: "Garden",
+          threads: ["t-garden"],
+          change: {
+            snoozedAt: "2026-03-17T19:12:28.000Z",
+            snoozedUntil: "2099-01-01T00:00:00.000Z",
+          },
+        },
+      ],
+    });
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Release task"], ["Garden"]);
+    await app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: "t-garden" },
+    });
+    const search = page.getByRole("combobox", { name: "Search threads" });
+    await userEvent.fill(search, "Work loose");
+    await vi.waitFor(() => expect(activePane()?.hasAttribute("data-profile-search")).toBe(true));
+    await userEvent.click(
+      page.getByRole("button", { name: "Focus thread in sidebar: Garden task" }),
+    );
+
+    await expect.element(search).toHaveValue("");
+    await vi.waitFor(() => {
+      expect(selected()).toBe("Show Home");
+      const row = activePane()?.querySelector('[data-snoozed-workstream-id="garden"]');
+      expect(row?.getAttribute("data-thread-focus-highlight")).toBe("true");
+    });
+  });
+
   it("creates, renames, reorders and deletes profiles from the row of circles", async () => {
     const server = fakeProfileServer(ENVIRONMENT_ID);
     await using _app = await openApp({ server });
