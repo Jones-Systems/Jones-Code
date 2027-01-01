@@ -12,6 +12,8 @@ const KNOWN_REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
 /** The cause `failPreparedRun` receives when someone stops the preparation. */
 const CANCELLED = "Worktree setup cancelled.";
 
+export const isCancelledPreparation = (cause: unknown) => cause === CANCELLED;
+
 function field(value: unknown, key: string): unknown {
   try {
     return typeof value === "object" && value !== null
@@ -69,7 +71,7 @@ export const logPreparationFailure = (input: {
   readonly runId: string;
   readonly cause: unknown;
 }): Effect.Effect<void> =>
-  input.cause === CANCELLED
+  isCancelledPreparation(input.cause)
     ? Effect.void
     : Effect.logWarning("Prepared launch failed before the agent started", {
         commandId: input.commandId,

@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
  */
 export const BOOT_WORKERS = [
   "destructive-guard-sweep",
+  "error-desk",
   "held-queue-expiry",
   "history-mirror",
   "provider-auto-updater",

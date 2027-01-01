@@ -60,6 +60,7 @@ export const agentSettingsPolicy = {
   enableProviderUpdateChecks: "read_write",
   environmentIcon: "read_write",
   environmentName: "read_write",
+  errorDesk: "read_write",
   fallbackModelSelection: "read_write",
   fastWorktreeCheckout: "read_write",
   favorites: "read_write",

@@ -402,6 +402,13 @@ const readers: ReadonlyArray<Reader> = [
       "attentionInbox/AttentionInboxService.test.ts and attentionInbox/ws.test.ts (live updates); catch-up pruning is reasoned from the periodic full read",
   },
   {
+    file: "errorDesk/startCollector.ts",
+    classification: "tolerate",
+    after:
+      "A pruned failure is left out of the Error Desk. The saved position still moves on, and nothing reads the gap as proof that no start failed.",
+    proof: "errorDesk/ErrorDesk.test.ts (pruned failure)",
+  },
+  {
     file: "ws/resumeReplay.ts",
     classification: "tolerate",
     after:

@@ -1,7 +1,7 @@
 import * as NodeUtil from "node:util";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
 
-const reasons = new Set([
+export const runtimeUseReasons: ReadonlySet<string> = new Set([
   "runtime_use_app_thread_unbound",
   "runtime_use_attachment_physical_check_inside_transaction",
   "runtime_use_attachment_publication_outside_transaction",
@@ -69,7 +69,7 @@ export function startFailureDiagnosticCode(input: unknown): string | undefined {
       seen.add(current);
       if (dataProperty(current, "_tag") === "RuntimeUseError") {
         const reason = dataProperty(current, "reason");
-        return typeof reason === "string" && reasons.has(reason)
+        return typeof reason === "string" && runtimeUseReasons.has(reason)
           ? reason
           : "runtime_use_unclassified";
       }

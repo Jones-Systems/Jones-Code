@@ -53,6 +53,7 @@ import {
 } from "./outboundHttp.ts";
 import type { routingCommand } from "./jones/cli/accountRouting.ts";
 import type { settingsCommand } from "./jones/cli/settings.ts";
+import type { errorsCommand } from "./jones/errorDesk/cli.ts";
 import type { jonesAppCommand } from "./jones/performance/appProfileCli.ts";
 import type { requestsCommand } from "./jones/remoteAdmissionIntegration/requestManagementCli.ts";
 import type { checklistCommand } from "./jones/threadChecklists/cli.ts";
@@ -154,6 +155,7 @@ type LoadedCliSubcommand =
   | typeof workstreamCommand
   | typeof checklistCommand
   | typeof settingsCommand
+  | typeof errorsCommand
   | typeof updateCommand
   | typeof installCommand
   | typeof uninstallCommand
@@ -312,6 +314,11 @@ function makeSubcommandEntries(
       name: "checklist",
       description: "View and update persistent checklists attached to threads.",
       load: () => import("./jones/threadChecklists/cli.ts").then((m) => m.checklistCommand),
+    },
+    {
+      name: "errors",
+      description: "See and record errors that happened in Jones Code.",
+      load: () => import("./jones/errorDesk/cli.ts").then((m) => m.errorsCommand),
     },
     {
       name: "settings",
