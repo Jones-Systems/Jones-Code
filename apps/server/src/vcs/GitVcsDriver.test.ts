@@ -3234,6 +3234,8 @@ it.effect("a branch switch landing after the snapshot belongs to the next checkp
       });
 
     yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: first });
+    // An index that still matches the last capture skips write-tree, and the switch rides on it.
+    yield* fileSystem.utimes(path.join(cwd, "f.txt"), 1_500_000_000, 1_500_000_000);
     yield* racedDriver.checkpoints.captureCheckpoint({
       cwd,
       checkpointRef: second,
