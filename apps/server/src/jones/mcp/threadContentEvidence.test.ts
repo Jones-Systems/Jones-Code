@@ -405,6 +405,8 @@ const serviceLayer = (
         NodeCryptoServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           recoveredQuestionPending: () => Effect.succeed(false),
+          delegatedWaitState: (_, { subagents }) =>
+            Effect.succeed({ limitedRunIds: new Set<RunId>(), subagents }),
           readRemoteTaskObservation: () => Effect.undefined,
           ...management,
         }),
@@ -475,7 +477,11 @@ function readFixture() {
   const layer = serviceLayer({
     getRunCount: (id) => Effect.succeed((id === f.parent.thread.id ? f.parent : child).runs.length),
     getThreadRecords: (id) => Effect.succeed(id === f.parent.thread.id ? f.parent : child),
-    getThreadShell: () => Effect.succeed(liveThreadShell(child.thread.id, { activeRunId: null })),
+    getThreadShell: () =>
+      Effect.succeed({
+        ...liveThreadShell(child.thread.id, { activeRunId: null }),
+        lineage: child.thread.lineage,
+      }),
     getProjectThreadRecords: () => Effect.succeed(child),
     getTimelinePage: (_id, selection) =>
       Effect.sync(() => {

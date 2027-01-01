@@ -11,6 +11,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopCustomFrontend from "./DesktopCustomFrontend.ts";
@@ -41,6 +42,12 @@ describe("DesktopCustomFrontend", () => {
           Queue.offer(timers, undefined).pipe(Effect.andThen(testClock.sleep(duration))),
       };
       const layer = DesktopCustomFrontend.layer.pipe(
+        Layer.provide(
+          Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+            baseDir: "/unused",
+            appRoot: "/unused",
+          } as DesktopEnvironment.DesktopEnvironment["Service"]),
+        ),
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(FileSystem.FileSystem, {

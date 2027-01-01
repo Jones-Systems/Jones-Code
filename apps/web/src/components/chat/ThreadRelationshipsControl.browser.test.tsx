@@ -115,7 +115,9 @@ vi.mock(import("../../state/entities"), async (original) => {
     useAnyEnvironmentHiding: (() => false) as never,
     // `useAtomValue` is stubbed to false above, so the real hook would not return a set.
     useReopenedRemoteTasks: (() => new Set()) as never,
-    useSubagentChildShellsComplete: () => false,
+    useExcludedSubagentIds: () => null,
+    useThreadOutline: ((ref: unknown) =>
+      ref === null ? null : { projection: state.projection }) as never,
     useThreadHasSubagents: (() => false) as never,
   };
 });

@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as OpenCodeCreationPolicy from "./jones/OpenCodeCreationPolicy.ts";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import * as NodeURL from "node:url";
@@ -35,6 +36,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { isProviderNativeImageAttachment } from "@t3tools/provider-core/server/attachmentPrompt";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import { isWindowsCommandNotFound } from "@t3tools/provider-core/server/snapshotProbe";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
@@ -443,19 +445,15 @@ export function openCodeQuestionId(
 }
 
 // OpenCode inlines only text/plain; other text MIME parts reach APIs that reject them.
-const OPENCODE_NATIVE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const OPENCODE_NATIVE_FILE_PART_MAX_BYTES = 20 * 1024 * 1024;
 
-function isOpenCodeNativeFilePart(input: {
-  readonly mimeType: string;
-  readonly sizeBytes: number;
-}): boolean {
-  if (input.sizeBytes > OPENCODE_NATIVE_FILE_PART_MAX_BYTES) {
+function isOpenCodeNativeFilePart(attachment: ChatAttachment): boolean {
+  if (attachment.sizeBytes > OPENCODE_NATIVE_FILE_PART_MAX_BYTES) {
     return false;
   }
-  const normalized = input.mimeType.trim().toLowerCase();
+  const normalized = attachment.mimeType.trim().toLowerCase();
   return (
-    OPENCODE_NATIVE_IMAGE_MIMES.has(normalized) ||
+    isProviderNativeImageAttachment(attachment) ||
     normalized === "text/plain" ||
     normalized === "application/pdf"
   );
@@ -486,9 +484,7 @@ export const toOpenCodeFileParts = Effect.fn("OpenCodeRuntime.toOpenCodeFilePart
       }
 
       // OpenCode inlines the file under `mime`; Anthropic rejects a type that disagrees with the bytes.
-      const sniffedMimeType = OPENCODE_NATIVE_IMAGE_MIMES.has(
-        attachment.mimeType.trim().toLowerCase(),
-      )
+      const sniffedMimeType = isProviderNativeImageAttachment(attachment)
         ? yield* input.fileSystem.stream(attachmentPath, { bytesToRead: 12 }).pipe(
             Stream.runCollect,
             Effect.map((chunks) => imageMimeTypeFromBytes(Buffer.concat(chunks))),
@@ -694,10 +690,26 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       yield* Scope.addFinalizer(runtimeScope, agentScope.stop(launch.unit));
     }
     const ledgerScope = yield* Scope.fork(runtimeScope);
+    const admitLaunch = Admission.beforeNativeStart.pipe(
+      Effect.mapError(
+        (cause) =>
+          new OpenCodeRuntimeError({
+            operation: "startOpenCodeServerProcess",
+            detail: "Start admission was withdrawn before launch.",
+            cause,
+          }),
+      ),
+    );
+    const hooks = input.creationHooks;
+    // Include the final check in authorization so refusal abandons the unspawned generation.
     const capture =
-      input.creationHooks === undefined
-        ? undefined
-        : yield* OpenCodeCreationPolicy.prepareGeneration(input.directory, input.creationHooks);
+      hooks === undefined
+        ? yield* admitLaunch.pipe(Effect.as(undefined))
+        : yield* OpenCodeCreationPolicy.prepareGeneration(input.directory, {
+            ...hooks,
+            authorize: (generation) =>
+              hooks.authorize(generation).pipe(Effect.andThen(admitLaunch)),
+          });
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {

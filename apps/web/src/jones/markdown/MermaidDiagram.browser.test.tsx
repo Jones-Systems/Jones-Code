@@ -286,6 +286,7 @@ describe("real MermaidDiagram acceptance", () => {
     using fixture = setup();
     await using screen = await render(
       <MarkdownMermaidCodeBlock
+        language="mermaid"
         code={firstSource}
         fenceTitle={null}
         theme="light"

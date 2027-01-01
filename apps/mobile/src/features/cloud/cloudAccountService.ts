@@ -2,6 +2,7 @@ import type { getClerkInstance } from "@clerk/expo";
 import {
   createCloudAccountService,
   ManagedRelay,
+  type ManagedRelaySessionInput,
   setManagedRelaySession,
 } from "@t3tools/client-runtime/relay";
 import {
@@ -39,11 +40,13 @@ export function deactivateCloudRelayAccount(): void {
 export function activateCloudRelayAccount(
   accountId: string,
   tokenProvider: () => Promise<string | null>,
+  readSignIn?: ManagedRelaySessionInput["readSignIn"],
 ): void {
   setAgentAwarenessRelayTokenProvider(tokenProvider, accountId);
   setManagedRelaySession(appAtomRegistry, {
     accountId,
     readClerkToken: tokenProvider,
+    ...(readSignIn ? { readSignIn } : {}),
   });
 }
 
@@ -70,6 +73,14 @@ function clerkTokenReader(clerk: ClerkInstance, accountId: string): () => Promis
     return token;
   };
 }
+
+/** The plain session token only says who is signed in. Fresh, so a sign-out elsewhere shows. */
+const signInReader = (clerk: ClerkInstance) => () => {
+  const { session } = clerk;
+  return session
+    ? { id: session.id, readToken: () => session.getToken({ skipCache: true }) }
+    : null;
+};
 
 /** Relay work for the account that left. It has its own time limits, and nothing waits for it. */
 const leaveRelay = async (clerkToken: string | null) => {
@@ -123,7 +134,7 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     if (isCurrent()) await reconcileOrchestratorDraftSubmissions(loaded);
   },
   activate: ({ source, accountId, isAccountTransition }) => {
-    activateCloudRelayAccount(accountId, clerkTokenReader(source, accountId));
+    activateCloudRelayAccount(accountId, clerkTokenReader(source, accountId), signInReader(source));
     // Issued after cleanup so the sheet never lists the previous account's environments.
     if (isAccountTransition) requestConnectOnboarding(accountId);
   },

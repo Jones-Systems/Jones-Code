@@ -97,6 +97,7 @@ import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPrun
 import * as Refusals from "../startRefusal/Store.ts";
 import * as PreparedCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
+import { withActiveEffectClaim } from "../workspaceLifecycle/ActiveEffectClaim.ts";
 import { CurrentRevalidation, StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
@@ -229,6 +230,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     Receipts.layer,
     Layer.succeed(ThreadManagement.ThreadManagementService, {
       ...threads,
+      delegatedWaitState: orchestrator.delegatedWaitState,
       getThreadEventSequence: orchestrator.getThreadEventSequence,
     }),
     Layer.mock(ProjectService.ProjectService)({
@@ -463,17 +465,28 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     status: "accepted",
   });
   if (fixture.stop === "after birth") yield* stopParent;
-  const releaseId = fixture.immediate
-    ? birthCommandId
-    : CommandId.make(`${birthCommandId}:release`);
+  let releaseId = birthCommandId;
   if (!fixture.immediate) {
     yield* Deferred.succeed(releaseSetup, undefined);
-    yield* orchestrator
+    const release = yield* orchestrator
       .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
       .pipe(
-        Stream.filter((event) => event.commandId === releaseId),
+        Stream.filter(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === run.id &&
+            event.payload.status !== "preparing",
+        ),
         Stream.runHead,
+        Effect.map(Option.getOrThrow),
       );
+    assert.equal(release.event.type === "run.updated" && release.event.payload.status, "starting");
+    assert.isTrue(release.commandId?.startsWith(`${birthCommandId}:prepare:`));
+    assert.match(
+      release.commandId!.slice(birthCommandId.length),
+      /^:prepare:[0-9a-f-]{36}:release$/,
+    );
+    releaseId = release.commandId!;
   }
   if (firstMcpStop !== undefined) {
     assert.deepEqual(yield* mcpStopParent, firstMcpStop);
@@ -1581,6 +1594,52 @@ const seedUnattendedStart = Effect.fnUntraced(function* (
   }
   return { run, attempt, message, providerThread, original, birth, cwd };
 });
+
+it.effect.each(["mcp", "scheduled"] as const)(
+  "never repeats a %s send accepted before any provider turn was stored",
+  (source) =>
+    Effect.gen(function* () {
+      const { run, attempt, message, providerThread, original, cwd } =
+        yield* seedUnattendedStart(source);
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const admission = yield* StartAdmission;
+      const sends: string[] = [];
+      const send = (text: string) => Effect.sync(() => sends.push(text));
+      const row = Option.getOrThrow(
+        yield* outbox.claimNext({ workerId: "provider-before-crash", lane: "turns" }),
+      );
+      assert.equal(row.id, original.id);
+      yield* withActiveEffectClaim(outbox, row, 10_000, true, () =>
+        Effect.gen(function* () {
+          const claim = yield* admission.capture({
+            threadId: run.threadId,
+            run,
+            attemptId: attempt.id,
+            providerThread,
+          });
+          if (claim.revalidateCheckout) yield* claim.revalidateCheckout(cwd);
+          yield* claim.revalidate;
+          yield* send(message.text);
+        }),
+      );
+      // Crash before writing either the provider turn or the worker's completion.
+      for (const elapsed of [1, 2]) {
+        yield* TestClock.setTime(initialTime + elapsed);
+        yield* recovery.reconcile("startup");
+        const retry = yield* outbox.claimNext({ workerId: "provider-after-crash", lane: "turns" });
+        if (Option.isSome(retry) && retry.value.request.type === "provider-turn.start")
+          yield* send(message.text);
+        assert.isTrue(Option.isNone(retry));
+        assert.deepEqual(sends, [message.text]);
+      }
+      const starts = (yield* outbox.listByThreadId(run.threadId)).filter(
+        (effect) => effect.request.type === "provider-turn.start",
+      );
+      assert.lengthOf(starts, 1);
+      assert.equal(starts[0]?.status, "cancelled");
+    }).pipe(Effect.provide(unattendedRecoveryLayer)),
+);
 
 it.effect.each(["mcp", "scheduled"] as const)(
   "delivers one %s start after two reconciliations that the worker never claimed",

@@ -5,6 +5,7 @@
     "apps/server/src/jones/provider/RetainedNativeLoads.ts",
     "apps/server/src/jones/provider/RetainedNativeLoads.test.ts",
     "apps/server/src/jones/provider/StartAdmission.ts",
+    "apps/server/src/jones/provider/claudePromptOffer.ts",
     "packages/client-runtime/src/jones/deliveryEvidence.ts",
     "packages/client-runtime/src/jones/deliveryEvidence.test.ts",
     "packages/client-runtime/src/jones/preparedThreadTurn.ts",
@@ -32,7 +33,9 @@
     "apps/server/src/jones/provider/diagnosticLogging/SegmentBuffer.ts",
     "apps/server/src/jones/provider/diagnosticLogging/SegmentBuffer.test.ts",
     "packages/client-runtime/src/jones/planCreationOperation.ts",
-    "packages/client-runtime/src/jones/planCreationOperation.test.ts"
+    "packages/client-runtime/src/jones/planCreationOperation.test.ts",
+    "packages/provider-core/src/server/jones/StartAdmission.ts",
+    "packages/provider-opencode/src/server/jones/stopDuringStart.test.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
@@ -46,6 +49,18 @@
       "to": "packages/client-runtime/src/jones/preparedThreadTurn.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/provider/StartAdmission.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/provider/claudePromptOffer.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/provider/StartAdmission.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
     },
@@ -55,6 +70,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/provider/StartAdmission.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/RunExecutionService.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
     },
     {
@@ -208,6 +227,18 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
+    },
+    {
+      "from": "packages/provider-opencode/src/server/OpenCodeRuntime.ts",
+      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
+    },
+    {
+      "from": "packages/provider-opencode/src/server/adapter.ts",
+      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
+    },
+    {
+      "from": "packages/provider-opencode/src/server/v2/adapter.ts",
+      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
     }
   ]
 }

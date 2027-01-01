@@ -15,7 +15,8 @@ export const try_=({try:f,catch:g})=>effect(async()=>{try{return f()}catch(e){th
 export const suspend=f=>effect(c=>f().run(c));
 export const map=(a,b)=>{const m=(f,e)=>effect(async c=>f(await e.run(c)));return b===undefined?e=>m(a,e):m(b,a)};
 export const tap=f=>e=>effect(async c=>{const v=await e.run(c);await f(v).run(c);return v});
-export const flatMap=f=>e=>effect(async c=>f(await e.run(c)).run(c));
+export const flatMap=(a,b)=>{const m=(f,e)=>effect(async c=>f(await e.run(c)).run(c));return b===undefined?e=>m(a,e):m(b,a)};
+export const zipWith=(a,b,f)=>gen(function*(){const x=yield* a;return f(x,yield* b)});
 export const andThen=n=>flatMap(()=>n), asVoid=e=>map(()=>undefined)(e), as=x=>map(()=>x);
 export const catch_=f=>e=>effect(async c=>{try{return await e.run(c)}catch(x){return f(x).run(c)}});export {catch_ as catch,catch_ as catchCause};
 export const tapError=f=>e=>effect(async c=>{try{return await e.run(c)}catch(x){await f(x).run(c);throw x}});

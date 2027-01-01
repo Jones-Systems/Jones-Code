@@ -52,6 +52,7 @@ import * as GitDriver from "../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { layerCallingEnvironment } from "../peerTransport/CallingEnvironment.testkit.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Links from "./LinkedThreads.ts";
@@ -343,6 +344,7 @@ it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const
       const forwarding = Context.get(
         yield* Layer.build(
           Forwarding.layer.pipe(
+            Layer.provide(layerCallingEnvironment),
             Layer.provide(
               Layer.mergeAll(
                 Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
@@ -773,6 +775,7 @@ it.effect("preserves production blocked-send refusal locally and through forward
     }).pipe(
       Effect.provide(
         Forwarding.layer.pipe(
+          Layer.provide(layerCallingEnvironment),
           Layer.provideMerge(
             Layer.mergeAll(
               Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
@@ -1338,6 +1341,7 @@ it.effect("S3: a handoff to an existing thread keeps one send identity across cr
   }).pipe(
     Effect.provide(
       Forwarding.layer.pipe(
+        Layer.provide(layerCallingEnvironment),
         Layer.provideMerge(
           Layer.mergeAll(
             Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),

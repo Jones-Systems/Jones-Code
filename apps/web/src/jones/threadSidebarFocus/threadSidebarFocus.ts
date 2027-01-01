@@ -23,16 +23,20 @@ function subscribeThreadSidebarFocus(listener: FocusListener): () => void {
   };
 }
 
-export function useRegisterWorkstreamThreadReveal(reveal: (threadKey: string) => void): void {
+export function useRegisterWorkstreamThreadReveal(
+  reveal: (threadKey: string) => void,
+  enabled = true,
+): void {
   const onReveal = useStableCallback(reveal);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the mounted workstream thread reveal callback with the module listener registry until unmount
   useEffect(() => {
+    if (!enabled) return;
     const listener: WorkstreamThreadRevealListener = (threadKey) => onReveal(threadKey);
     workstreamThreadRevealListeners.add(listener);
     return () => {
       workstreamThreadRevealListeners.delete(listener);
     };
-  }, [onReveal]);
+  }, [onReveal, enabled]);
 }
 
 function escapeAttributeValue(value: string): string {
@@ -120,7 +124,11 @@ export function useThreadSidebarReveal(options: {
       let remainingFrames = MAX_REVEAL_FRAMES;
       const attempt = () => {
         rafId = null;
-        const target = findThreadSidebarTarget(document, threadKey, snoozedWorkstreamId);
+        const target = findThreadSidebarTarget(
+          document.querySelector("[data-profile-pane]:not([inert])") ?? document,
+          threadKey,
+          snoozedWorkstreamId,
+        );
         if (target) {
           const reducedMotion =
             typeof window.matchMedia === "function" &&

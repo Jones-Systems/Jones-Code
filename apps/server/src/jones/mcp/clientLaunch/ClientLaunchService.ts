@@ -1,3 +1,6 @@
+import { firstLineTitle } from "../../../mcp/firstLineTitle.ts";
+import { besideLinkedLaunches } from "../../../mcp/spawnGroup.ts";
+import { callerThread } from "../../../mcp/McpInvocationContext.ts";
 import { CommandId } from "@t3tools/contracts/baseSchemas";
 import { AccountRoutingProvenance } from "@t3tools/contracts/jones/accountRouting";
 import type { ClientLaunchLookup } from "@t3tools/contracts/jones/clientLaunch";
@@ -25,6 +28,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as Git from "../../../vcs/GitVcsDriver.ts";
 import type { Caller } from "../../../mcp/threadAccess.ts";
 import { unavailable } from "../../../mcp/threadAccess.ts";
+import { assertUnattachedDelegation } from "../delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { callerLinkOrigin } from "../../../mcp/linkOrigin.ts";
 import {
   existingAccountRoutingWorkspaceRequired,
@@ -54,6 +58,37 @@ import {
   type Claim,
 } from "./ClientLaunchKeys.ts";
 import { makeOriginStore } from "../../remoteAdmissionOrigin/OriginStore.ts";
+
+// The access wrapper has already resolved a local environment id to a local call.
+export const allowUnattachedConversation = (
+  input: Pick<ClientLaunchRequest, "workspaceStrategy">,
+  forwarded: boolean,
+) =>
+  forwarded ||
+  input.workspaceStrategy?.type === "worktree" ||
+  input.workspaceStrategy?.type === "existing_worktree";
+
+export const checkExistingWorktree = Effect.fn("ClientLaunch.checkExistingWorktree")(function* (
+  strategy: Extract<ThreadLaunch.ThreadLaunchWorkspaceStrategy, { type: "existing_worktree" }>,
+  projectId: ClientLaunchRequest["projectId"],
+  { caller }: Caller,
+) {
+  if (caller === undefined) return;
+  const projects = yield* Project.ProjectService;
+  yield* assertUnattachedDelegation({
+    parentThreadId: caller.id,
+    strategy,
+    git: yield* Git.GitVcsDriver,
+    project: projects
+      .getById(projectId ?? caller.projectId)
+      .pipe(
+        Effect.mapError(unavailable),
+        Effect.flatMap(
+          Option.match({ onSome: Effect.succeed, onNone: () => Effect.fail(unavailable()) }),
+        ),
+      ),
+  });
+});
 
 const AutoAdmission = Schema.fromJsonString(
   Schema.Struct({
@@ -414,12 +449,14 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
             ...(caller.caller === undefined ? {} : { senderThreadId: caller.caller.id }),
           },
         };
+  const launchedFrom = callerThread(caller.scope);
   const common = {
+    ...(launchedFrom === undefined ? {} : { launchedFrom }),
     holdPreparationAfterProgress: true as const,
     commandId: ids.commandId,
     threadId: ids.threadId,
     projectId,
-    title: input.title.trim(),
+    title: firstLineTitle(input.title) ?? input.title.trim(),
     ...(input.generateTitle === true ? { generateTitle: true } : {}),
     ...(caller.caller?.toolOverrides === undefined
       ? {}
@@ -429,8 +466,17 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
     createdBy: "agent" as const,
     creationSource: "mcp" as const,
   };
-  const invoke = (request: ThreadLaunch.ThreadLaunchInput) =>
-    launches.launch(request).pipe(Effect.mapError(unavailable));
+  const invoke = (request: ThreadLaunch.ThreadLaunchInput) => {
+    const launch = launches.launch(request).pipe(Effect.mapError(unavailable));
+    return caller.caller === undefined
+      ? launch
+      : besideLinkedLaunches(
+          threads,
+          caller.caller.id,
+          launch,
+          (result) => result.projection.thread.group,
+        );
+  };
   const getProject = Effect.gen(function* () {
     const projects = yield* Project.ProjectService;
     const project = yield* projects.getById(projectId).pipe(Effect.mapError(unavailable));

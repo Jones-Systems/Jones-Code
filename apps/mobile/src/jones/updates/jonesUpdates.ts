@@ -1,5 +1,4 @@
 import {
-  createJonesUpdateAtoms,
   resolveJonesAlternativeAction,
   jonesExactSourceResultError,
   shortJonesSource,
@@ -33,17 +32,25 @@ import {
   sameRetainedJonesReceipt,
   validateJonesStopReceipt,
 } from "@t3tools/client-runtime/jones/updates/action-journal";
-import { mobileJonesJournal } from "./actionJournal";
-import { Alert } from "react-native";
-import { connectionAtomRuntime } from "../../connection/runtime";
-import { uuidv4 } from "../../lib/uuid";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
-export const jonesUpdates = createJonesUpdateAtoms(connectionAtomRuntime);
+/** Both phone clients use the same persisted operation journal and host review rules. */
+interface MobileUpdatePlatform {
+  readonly uuidv4: () => string;
+  readonly alert: (
+    title: string,
+    message: string,
+    buttons: Array<{ text: string; style?: "cancel"; onPress: () => void }>,
+    options: { cancelable: boolean; onDismiss: () => void },
+  ) => void;
+}
 
-function confirmJonesHostInstall(message: string): Promise<boolean> {
+function confirmJonesHostInstall(
+  alert: MobileUpdatePlatform["alert"],
+  message: string,
+): Promise<boolean> {
   return new Promise((resolve) => {
-    Alert.alert(
+    alert(
       "Install on host",
       message,
       [
@@ -56,6 +63,7 @@ function confirmJonesHostInstall(message: string): Promise<boolean> {
 }
 
 function chooseJonesHostRecovery(
+  alert: MobileUpdatePlatform["alert"],
   preflight: JonesRecoveryPreflight,
 ): Promise<JonesRecoveryPolicy | null> {
   return new Promise((resolve) => {
@@ -67,7 +75,7 @@ function chooseJonesHostRecovery(
       : copy
         ? "The host has room for a recovery copy. Cloning may be used when proved by the host."
         : (preflight.policies.cloneOrCopy.reason ?? "The host cannot make a recovery copy.");
-    Alert.alert(
+    alert(
       "Host recovery",
       [
         message,
@@ -220,7 +228,10 @@ function createSession(environmentId: EnvironmentId, journal: JonesActionJournal
   };
 }
 
-export function createMobileJonesRuntime(journal: JonesActionJournal) {
+export function createMobileJonesRuntime(
+  journal: JonesActionJournal,
+  platform: MobileUpdatePlatform,
+) {
   const sessions = new Map<EnvironmentId, ReturnType<typeof createSession>>();
   const session = (environmentId: EnvironmentId) => {
     let current = sessions.get(environmentId);
@@ -233,12 +244,9 @@ export function createMobileJonesRuntime(journal: JonesActionJournal) {
   return {
     session,
     actions: (input: MobileJonesActionsInput) =>
-      buildMobileJonesActions(input, session(input.environmentId), journal),
+      buildMobileJonesActions(input, session(input.environmentId), journal, platform),
   };
 }
-const mobileRuntime = createMobileJonesRuntime(mobileJonesJournal);
-export const mobileJonesUpdateSession = mobileRuntime.session;
-
 export interface MobileJonesTransport {
   readonly legacy: JonesExecutorHost["legacy"];
   readonly start: JonesExecutorHost["start"];
@@ -283,12 +291,11 @@ export interface MobileJonesActionsInput {
   readonly readLatest: JonesExecutorHost["readLatest"];
   readonly transport: MobileJonesTransport;
 }
-export const createMobileJonesActions = (input: MobileJonesActionsInput) =>
-  mobileRuntime.actions(input);
 function buildMobileJonesActions(
   input: MobileJonesActionsInput,
   session: ReturnType<typeof createSession>,
   journal: JonesActionJournal,
+  { uuidv4, alert }: MobileUpdatePlatform,
 ) {
   const { environmentId, transport, readLatest } = input;
   const effective = () => {
@@ -316,9 +323,9 @@ function buildMobileJonesActions(
       session.patch({ request });
       return transport.start(request);
     },
-    confirm: confirmJonesHostInstall,
+    confirm: (message) => confirmJonesHostInstall(alert, message),
     preflight: transport.preflight,
-    chooseRecovery: chooseJonesHostRecovery,
+    chooseRecovery: (preflight) => chooseJonesHostRecovery(alert, preflight),
   };
   return {
     async replaceDownload() {
@@ -344,7 +351,7 @@ function buildMobileJonesActions(
       session.patch({ busy: true, message: undefined });
       try {
         const confirmed = await new Promise<boolean>((resolve) => {
-          Alert.alert(
+          alert(
             "Replace download",
             `Replace downloaded source ${shortJonesSource(step.replace.sourceSha)} on this host with ${shortJonesSource(step.targetSource)}? The old download is retired; its files are retained. Install stays separate.`,
             [

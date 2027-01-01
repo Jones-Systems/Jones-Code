@@ -37,6 +37,9 @@ export interface PreviewStreamControl {
   readonly handoffOutcome?: "settled" | "still-loading" | "unknown";
   readonly lastInputSeq?: number;
   readonly droppedInputs?: number;
+  readonly privateReleaseFailed?: boolean;
+  readonly privateReleaseNotice?: "changed" | "cleared";
+  readonly releaseWarningId?: string;
   readonly holdRemainingMs?: number;
   readonly dialog: null | {
     readonly dialogId?: string;
@@ -82,10 +85,12 @@ const isCounter = (value: unknown): value is number =>
 export type PreviewStreamInput =
   | { readonly type: "takeControl" }
   | { readonly type: "cancelRelease" }
-  | { readonly type: "endPrivateSignIn" }
-  | { readonly seq?: number; readonly type: "releaseControl" }
+  | { readonly type: "endPrivateSignIn"; readonly releaseWarningId?: string }
+  | { readonly seq?: number; readonly type: "releaseControl"; readonly releaseWarningId?: string }
   | {
       readonly type: "dialog";
+      /** The dialog the person saw; another may have opened since. */
+      readonly dialogId?: string | undefined;
       readonly accept: boolean;
       readonly promptText?: string;
       readonly authChallengeId?: string | undefined;
@@ -240,6 +245,25 @@ export const previewStreamModifiers = (event: {
   (event.metaKey ? 4 : 0) |
   (event.shiftKey ? 8 : 0);
 
+/**
+ * Whether a key held with Ctrl or Cmd would edit the hidden input that forwards keys to the page.
+ * That edit puts the input's sentinel in its undo history, and undo then types it into the page.
+ */
+export const previewStreamShortcutEditsInput = (event: {
+  readonly key: string;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+}): boolean =>
+  (event.ctrlKey || event.metaKey) &&
+  (event.key === "Backspace" ||
+    event.key === "Delete" ||
+    (event.key.toLowerCase() === "z" &&
+      event.ctrlKey !== event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey));
+
 export interface PreviewStreamTarget {
   readonly access: DeviceHubAccess;
   readonly threadId: string;
@@ -389,6 +413,9 @@ export function createPreviewStreamClient(
         handoffOutcome,
         lastInputSeq,
         droppedInputs,
+        privateReleaseFailed,
+        privateReleaseNotice,
+        releaseWarningId,
         holdRemainingMs,
         sequence,
         tabId,
@@ -493,6 +520,13 @@ export function createPreviewStreamClient(
             ? { handoffOutcome }
             : {}),
           ...(isCounter(lastInputSeq) ? { lastInputSeq } : {}),
+          ...(privateReleaseFailed === true ? { privateReleaseFailed } : {}),
+          ...(privateReleaseNotice === "changed" || privateReleaseNotice === "cleared"
+            ? { privateReleaseNotice }
+            : {}),
+          ...(privateReleaseNotice === "changed" && typeof releaseWarningId === "string"
+            ? { releaseWarningId }
+            : {}),
           ...(isCounter(droppedInputs) ? { droppedInputs } : {}),
           ...(isCounter(holdRemainingMs) ? { holdRemainingMs } : {}),
         };

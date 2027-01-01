@@ -67,7 +67,10 @@ export function createLocalApi(): LocalApi {
         textSelection?: boolean,
       ): Promise<T | null> => {
         const m = await getMessages();
-        if (window.desktopBridge && window.desktopBridge.getClientPlatform() !== "darwin") {
+        if (
+          typeof window.desktopBridge?.showContextMenu === "function" &&
+          window.desktopBridge.getClientPlatform() !== "darwin"
+        ) {
           // Jones: a native menu for a text selection carries the platform Copy role.
           return (
             textSelection === undefined

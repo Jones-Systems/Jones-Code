@@ -5,12 +5,12 @@ import {
   filterAvailableSettingsSearchItems,
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
+  movedSettingsPath,
   searchSettings,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
   settingsNavGroups,
   type SettingsSearchItem,
-  movedSettingsPath,
 } from "./settingsSearch";
 
 const ITEMS: ReadonlyArray<SettingsSearchItem> = [
@@ -137,8 +137,45 @@ describe("searchSettings", () => {
     expect(ids("confirmations")).toEqual(
       expect.arrayContaining(["unpin-confirmation", "terminal-close-confirmation"]),
     );
+    expect(ids("display")).toEqual(
+      expect.arrayContaining(["usage-limits-show-used", "language", "time-format"]),
+    );
+    expect(ids("updates")).toEqual(
+      expect.arrayContaining(["provider-update-checks", "continue-threads-after-server-update"]),
+    );
+    const german = (message: string | Msg) =>
+      mSource(message) === "Background activity" ? "Hintergrundaktivität" : mSource(message);
+    for (const query of ["Background activity", "Hintergrundaktivität"]) {
+      expect(searchSettings(query, undefined, german).map((item) => item.id)).toEqual([
+        "background-activity",
+        "keep-awake-while-agents-work",
+        "git-fetch-interval",
+      ]);
+    }
+    expect(ids("microphone shortcut")).toContain("dictation-shortcut-mode");
+    expect(ids("recognition")).toEqual(
+      expect.arrayContaining([
+        "speech-translate-to-english",
+        "speech-silence-filtering",
+        "remove-filler-words",
+        "speech-streaming",
+        "speech-hardware",
+      ]),
+    );
     expect(ids("opening threads")).toEqual(["open-threads-at-last-user-message"]);
     expect(ids("checkouts")).toContain("project-overview");
+    expect(ids("browsing")).toEqual(
+      expect.arrayContaining([
+        "browser-profiles",
+        "browser-default-profile",
+        "browser-link-target",
+        "browser-auto-show-floating-preview",
+        "browser-search-engine",
+        "browser-default-viewport",
+        "browser-default-zoom",
+        "browser-default-appearance",
+      ]),
+    );
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {
@@ -181,6 +218,7 @@ describe("searchSettings", () => {
       "days-before-auto-settle",
       "linked-environments",
       "agent-feedback",
+      "fold-background-updates",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
@@ -251,7 +289,7 @@ describe("searchSettings", () => {
     });
   });
 
-  it("opens Labs search results under All environments", () => {
+  function labsRowsOutsideAllEnvironments() {
     const labsItems = filterAvailableSettingsSearchItems({
       hasCloudPublicConfig: true,
       hasEnvironment: true,
@@ -268,14 +306,64 @@ describe("searchSettings", () => {
       hasSecretProvidersEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
 
-    const blockedInAllScope = labsItems
+    return labsItems
       .filter(
         (item) =>
           !isSettingsSearchScopeAvailable(getSettingsSearchTargetScope(item.id)!.scope, "all"),
       )
       .map((item) => item.id);
+  }
 
-    expect(blockedInAllScope).toEqual(["worktree-fast-checkout"]);
+  it("opens Labs search results under All environments", () => {
+    expect(labsRowsOutsideAllEnvironments()).toEqual(["worktree-fast-checkout"]);
+  });
+
+  it("opens all Labs results globally except the machine's checkout setting", () => {
+    // Jones keeps fast checkout in Labs and applies it to the selected machine.
+    expect(labsRowsOutsideAllEnvironments()).toEqual(["worktree-fast-checkout"]);
+    expect(getSettingsSearchTargetScope("worktree-fast-checkout")?.scope).toBe("environment");
+  });
+
+  it("keeps Boring sidebar links in Labs", () => {
+    // Jones keeps this experiment in Labs, including links from upstream General.
+    expect(movedSettingsPath("/settings/labs", "boring-sidebar")).toBeNull();
+    expect(movedSettingsPath("/settings/general", "boring-sidebar")).toBe("/settings/labs");
+  });
+
+  it("keeps fast worktree checkout links in Labs", () => {
+    // Jones keeps this machine setting in Labs.
+    expect(movedSettingsPath("/settings/labs", "worktree-fast-checkout")).toBeNull();
+    expect(searchSettings("fast worktree checkout")[0]).toMatchObject({
+      id: "worktree-fast-checkout",
+      to: "/settings/labs",
+      scope: "environment",
+    });
+  });
+
+  it("keeps the Jones sidebar and fast worktree settings searchable from Labs", () => {
+    expect(searchSettings("boring sidebar (group by project)")[0]?.to).toBe("/settings/labs");
+    expect(searchSettings("fast worktree checkout")[0]?.to).toBe("/settings/labs");
+  });
+
+  it("lists the hidden Labs setting only while shown", () => {
+    expect(movedSettingsPath("/settings/labs", "")).toBeNull();
+    expect(movedSettingsPath("/settings/labs", "guest-links")).toBeNull();
+
+    const found = (hiddenSettingsVisible: boolean) =>
+      searchSettings(
+        "fold background updates",
+        filterAvailableSettingsSearchItems({
+          hasCloudPublicConfig: false,
+          hasEnvironment: false,
+          hasProviderSettingsEnvironment: false,
+          canManageLocalBackend: false,
+          isWslSettingsRowVisible: false,
+          hasThreadAutoSettlement: false,
+          hiddenSettingsVisible,
+        }),
+      ).map((item) => item.id);
+    expect(found(false)).toEqual([]);
+    expect(found(true)).toEqual(["fold-background-updates"]);
   });
 
   it("opens commit and pull request writing targets from project and checkout scopes", () => {

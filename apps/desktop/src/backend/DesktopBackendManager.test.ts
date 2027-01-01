@@ -1257,6 +1257,7 @@ describe("backend supervision", () => {
           getState: Effect.die("unused"),
           getAdvertisedEndpoints: Effect.die("unused"),
           setMode: () => Effect.die("unused"),
+          disableRetiredTailscaleServe: Effect.die("unused"),
           setTailscaleServeEnabled: () => Effect.die("unused"),
         });
         const configResolve = refreshBackendPort(configuredPort, exposure).pipe(

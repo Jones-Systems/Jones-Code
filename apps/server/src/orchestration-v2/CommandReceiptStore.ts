@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Statement from "effect/sql/Statement";
 import {
   isQuestionAnswerCommandId,
   linkedAnswerCommandOwner,
@@ -75,6 +76,12 @@ export interface CommandReceiptStoreV2Shape {
   readonly upsert: (
     receipt: AnyCommandReceiptV2,
   ) => Effect.Effect<void, CommandReceiptStoreV2Error>;
+  readonly prepareUpsert: (receipt: AnyCommandReceiptV2) => Statement.Statement<unknown>;
+  /** See `OrchestrationCommandReceiptRepository.prepareCommit`. */
+  readonly prepareCommit: (receipt: AnyCommandReceiptV2) => Effect.Effect<{
+    readonly reserve: Statement.Statement<unknown>;
+    readonly settle: Statement.Statement<unknown>;
+  }>;
   /** None for project command ids. */
   readonly getByCommandId: (
     commandId: CommandId,
@@ -159,6 +166,9 @@ const layerBase: Layer.Layer<
       insertIfAbsent: (receipt) =>
         writeReceipt(receipt, receipts.insertIfAbsent(toApplicationReceipt(receipt))),
       upsert: (receipt) => writeReceipt(receipt, receipts.upsert(toApplicationReceipt(receipt))),
+      prepareUpsert: (receipt) => receipts.prepareUpsert(toApplicationReceipt(receipt)),
+      prepareCommit: (receipt) =>
+        Effect.sync(() => receipts.prepareCommit(toApplicationReceipt(receipt))),
       getByCommandId: (commandId) =>
         receipts.getByCommandId({ commandId }).pipe(
           Effect.flatMap(

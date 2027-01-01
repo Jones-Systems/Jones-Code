@@ -113,6 +113,20 @@ describe("Jones local desktop update UI", () => {
     },
   );
 
+  it("keeps the app preparation reason in the retry tooltip", () => {
+    const message = "Download finished. App preparation failed (not enough disk space).";
+    expect(
+      getDesktopUpdateButtonTooltip({
+        ...downloaded,
+        status: "available",
+        downloadedVersion: null,
+        errorContext: "download",
+        message,
+        jones: { ...downloaded.jones!, phase: "error", message },
+      }),
+    ).toBe(message);
+  });
+
   it("reports a fulfilled failed Download result", () => {
     expect(
       getDesktopUpdateActionError({

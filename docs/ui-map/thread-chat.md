@@ -36,8 +36,29 @@ relationship, timeline/composer scroll behavior, mobile composer expansion and
 panel sheet versus wide-panel behavior. Test long synthetic titles/messages,
 keyboard focus, narrow widths and text enlargement when those areas change.
 
+Checklist journey (full app unverified): open **Thread Details → Checklist** or the
+right panel's **+ → Checklist** on a synthetic thread. Add a **Needs you** item with
+a bullet note and details. Show that list in chat with `showInChat`. The
+[card](../../apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx)
+shows the note. Use **Open in side panel** to read the details, filter, and switch
+the [panel](../../apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx)
+to **By section** and **All** for reordering. Check the item in chat and verify the
+panel and Thread Details progress agree. While editing **Details** under **By status**,
+change the item's status from another client. Save the draft and check that the
+other client's status survives. Open a second list with the same item ID from
+its chat card and verify it has its own details. While editing, have another
+client remove the item and reuse its ID. Verify the editor closes and reopening
+it shows the replacement's details. If a reconnect loses support for **Needs you**
+or **Details**, check that **Add** and **Save** retain affected drafts and stay
+disabled until support returns or the unsupported changes are undone. Delete
+the synthetic lists when finished.
+
 Known shared consumers:
 
+- Hover a merged Jones Code pull request link in chat to see whether its merge
+  commit is in the running version. The `pullRequestVersion` visual scene opens
+  the actual Markdown link and captures each result in light and dark. The
+  card also serves pull request comment and commit links in web and desktop.
 - [ChatComposer](../../apps/web/src/components/chat/ChatComposer.tsx) and
   [MessagesTimeline](../../apps/web/src/components/chat/MessagesTimeline.tsx)
   are composed by ChatView across draft/server and responsive variants.
@@ -108,8 +129,8 @@ checks the label and click without sending a turn.
 
 ### Thread controls in Focus Mode gutters
 
-Open a thread from its pop-out menu or the command palette, or drag a thread
-or Workstream into a gutter. In a live pane, click the title to reveal the
+Open a thread from its pop-out menu or the command palette, or drag a thread,
+Workstream or sidebar profile circle into a gutter. In a live pane, click the title to reveal the
 thread in the sidebar, double-click to rename it, or use the chevron for
 thread actions. The project button starts a thread in that project. Details,
 the terminal drawer and the right panel belong to the displayed thread.
@@ -229,6 +250,10 @@ visible. Old servers retain the lineage view. Links grant no task control or
 connection access. The section menu offers Link thread and Copy handoff text;
 continuation recipients can accept an offered handoff from the row menu.
 
+Hover or focus a delegated task on another machine to see its model, recorded
+effort, and the available way to open the thread. When the destination is
+unavailable, saved model and effort details can still appear.
+
 For the source-discovered journey, open details on synthetic threads with a
 continuation, launch parent, sibling, fork and delegated task. Expand Linked,
 open its groups, navigate related threads, and use an existing task control.
@@ -306,32 +331,42 @@ draft. One for a deleted thread stays in Superwhisper only. A notice says so in 
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
-While Superwhisper is recording or transcribing, plain Enter with nothing typed
-attaches the recording. One [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx)
-decides where it goes:
+While Superwhisper is recording or transcribing, plain Enter with no written
+instructions attaches the recording, including when the draft has items. One
+[rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx) decides where it goes:
 
 - From the message box, to the thread, even with a question open.
-- From a question's empty answer box or the page, to the open question. If that
-  question takes no written answer, to the thread.
+- From an inline question's empty answer box or the thread page, to the open
+  question. If it takes no written answer, to the thread.
+- From the notification dock's empty answer box or a mouse-focused option, to
+  that card's open question. This also works in Settings and the popped-out
+  window. If the popup cannot attach the recording, the notice appears on its card.
 - In another thread, that thread lines up behind the one already waiting or recording
   and gets the next recording.
 
 It works at every window width and through popovers opened by hovering. A narrow,
-collapsed composer shows the capture only once it has started. Enter never cancels
-a capture, and a thread takes one at a time.
+collapsed composer shows the capture once it has started. A thread takes one capture at a time.
+When the desktop identifies a recording, Enter's capture is limited to that recording.
+
+In the message box, a draft with only items takes **Enter** once to attach the running recording
+or wait for the next one. This applies to thread and Workstream chips, linked pull requests and
+issues, images, files, mentions, and other attached context. The transcript and draft items go
+out together. Press **Enter** twice within 600 ms in the same unchanged draft to send the items
+alone. The second press cancels a capture started by the first. A capture already in progress
+continues. Holding Enter counts as one press. Typed words, slash commands, and skill invocations
+send with the first press, and the send button and Mod+Enter work as usual.
 
 If Enter cannot attach a running recording, it does nothing else and one
 [notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
 an approval is pending, the thread already has a recording, focus is on a button
 that no key moved it to, a menu or dialog is open, the question is minimized, or
-the message box is not empty. In a mode with AI formatting, the desktop reports that
-the recording has stopped once its raw words are there. For the few seconds until the
-formatted text, Enter on a clicked button attaches the recording, or presses the button
-if another capture has it. If the check fails or takes over a second, the
-notice says so and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
-including **Resume thread**, and shows nothing. Typed text, dictation and controls
-that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts
-as one press. While a thread's recording is recorded or transcribed, which the
+the message box contains text or is already sending. In a mode with AI formatting,
+the desktop reports that the recording has stopped once its raw words are there.
+For the few seconds until the formatted text, Enter on a clicked button attaches
+the recording, or presses the button if another capture has it. If the check fails or takes over a second, the
+notice says so and nothing is resumed or sent. An empty box keeps its usual action when nothing
+is recording, including **Resume thread**. Dictation and controls that Tab or an arrow key moved
+focus to keep Enter throughout. While a thread's recording is recorded or transcribed, which the
 desktop reports as one state, another Enter there shows the notice too. A Mac
 without a Superwhisper recordings folder skips all of this.
 
@@ -342,7 +377,7 @@ Otherwise every key works on the options as usual.
 Only a key that [moves focus](../../apps/web/src/jones/superwhisper/keyboardFocus.ts)
 makes a button the keyboard's. Copy, Escape, Page Down or a letter after a click
 does not, nor does the app moving focus itself. The same holds for the notification
-dock, which shows other threads' questions, so Enter there never records for them.
+dock in each window.
 The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/enterAttach.cases.tsx)
 and [when it cannot](../../apps/web/src/jones/superwhisper/enterCue.cases.tsx).
 
@@ -655,6 +690,23 @@ This verifies avatar rendering and pointer pass-through, not live child-thread
 navigation, provider execution, native mobile, or packaged desktop behavior.
 PR attachments retain the reviewed before/after evidence. The temporary browser
 fixture was removed after capture; no live application state was used.
+
+## Popping out a request
+
+With a pending question or destructive approval in a synthetic thread, open
+**Pop out** from its inline card. Repeat from the notification dock while
+another thread is open. The desktop panel should contain only the popped-out
+requests. In a browser, an older desktop shell or a failed open, look for the
+floating card above the workspace. The source thread and thread count stay put.
+
+Edit an answer, or untick an item and type a note. Close the native window,
+use **Dock back**, or reload the main window. Check that the pending request
+and its edits return to the thread or dock. Open it again and use the title to
+visit its thread. Answering from the panel should resolve only that request.
+The [coordinator](../../apps/web/src/jones/attentionNotifications/AttentionNotificationCoordinator.tsx)
+shares the thread's question and approval controls. Browser tests cover
+fallback and draft recovery. Native window behavior requires a separate
+desktop run with isolated synthetic state.
 
 ## Structured owner questions
 

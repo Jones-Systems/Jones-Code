@@ -13,10 +13,6 @@
       "to": "apps/server/src/jones/hostAdmission/StartCapacityQueue.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/hostStartAdmission.ts"
-    },
-    {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/hostStartAdmission.ts"
     },

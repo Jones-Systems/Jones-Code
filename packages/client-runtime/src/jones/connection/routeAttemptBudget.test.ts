@@ -77,6 +77,11 @@ const makeHarness = Effect.fn("RouteBudgetTest.makeHarness")(function* (options?
       ),
     );
   const driver = yield* ConnectionDriver.make.pipe(
+    Effect.provideService(Connectivity.Connectivity, {
+      status: Effect.succeed("online" as const),
+      changes: Stream.never,
+    }),
+    Effect.provideService(ConnectionWakeups.ConnectionWakeups, { changes: Stream.never }),
     Effect.provideService(RemoteEnvironmentAuthorization, unusedAuthorization),
     Effect.provideService(
       ConnectionResolver.ConnectionResolver,
@@ -119,6 +124,7 @@ const makeHarness = Effect.fn("RouteBudgetTest.makeHarness")(function* (options?
                   client: {} as WsRpcProtocolClient,
                   initialConfig: Effect.die(new Error("Initial config is not used.")),
                   subscribeServerConfig: () => Stream.die(new Error("Config stream is not used.")),
+                  socketOpened: Effect.void,
                   ready: options?.ready?.(prepared.target) ?? Effect.void,
                   probe: Effect.void,
                   inboundFrames: Effect.succeed(0),

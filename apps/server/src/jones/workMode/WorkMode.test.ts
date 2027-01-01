@@ -441,6 +441,7 @@ function completeLatestRun<E = never, R = never>(
         repositoryScopes: () => Effect.succeed([]),
         capturesSoFar: () => Effect.succeed(0),
         capture: (input) => Effect.succeed(materialize(input)),
+        hitSizeLimit: () => Effect.succeed(false),
         materializeBaselineCheckpoint: (input) =>
           Effect.succeed(
             materialize({

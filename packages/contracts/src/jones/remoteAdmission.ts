@@ -1,3 +1,4 @@
+import { ThreadToolId, MAX_THREAD_TOOL_ID_LENGTH } from "./threadToolIds.ts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { ModelSelection } from "../modelSelection.ts";
@@ -6,11 +7,14 @@ import { ReceivedProjectIcon } from "../project.ts";
 const UNSAFE_FREE = /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+$/u;
 const UNSAFE_FREE_TITLE = /^(?:[\u200C\u200D]|[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}])+$/u;
 const SENT_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const AdvisoryId = Schema.String.check(
-  Schema.isMaxLength(256),
-  Schema.isPattern(/\S/u),
-  Schema.isPattern(UNSAFE_FREE),
-);
+const advisoryId = (maxLength: number) =>
+  Schema.String.check(
+    Schema.isMaxLength(maxLength),
+    Schema.isPattern(/\S/u),
+    Schema.isPattern(UNSAFE_FREE),
+  );
+const AdvisoryId = advisoryId(256);
+const AdvisoryThreadId = advisoryId(MAX_THREAD_TOOL_ID_LENGTH);
 const AdvisoryTitle = Schema.String.check(
   Schema.isMaxLength(120),
   Schema.isPattern(/\S/u),
@@ -20,11 +24,11 @@ const AdvisoryTitle = Schema.String.check(
 export const LinkedRequestSentAt = Schema.String.check(Schema.isPattern(SENT_AT));
 export const LinkedRequestProjectIcon = Schema.NullOr(ReceivedProjectIcon);
 export const LinkedRequestThread = Schema.Struct({
-  threadId: AdvisoryId,
+  threadId: AdvisoryThreadId,
   title: Schema.optionalKey(AdvisoryTitle),
 });
 export const LinkedRequestParent = Schema.Struct({
-  threadId: AdvisoryId,
+  threadId: AdvisoryThreadId,
   title: Schema.optionalKey(AdvisoryTitle),
   environmentId: Schema.optionalKey(AdvisoryId),
 });
@@ -84,7 +88,7 @@ export const RemoteAdmissionEnvelope = Schema.Struct({
   payload: Schema.Json,
   target: Schema.Struct({
     projectId: Schema.NullOr(Identity),
-    threadId: Schema.NullOr(Identity),
+    threadId: Schema.NullOr(ThreadToolId),
     runtimeMode: Identity,
     interactionMode: Identity,
   }),

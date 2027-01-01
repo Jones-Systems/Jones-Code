@@ -1,4 +1,12 @@
-import { CommandId, type RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
+import type { RecordedStoredLifecycleEvent } from "../../orchestration-v2/RecordedTypes.ts";
+import * as Schema from "effect/Schema";
+import {
+  CommandId,
+  RunId,
+  type RuntimeRequestId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -64,24 +72,62 @@ export const linkedAnswerCommandOwner = Effect.fnUntraced(function* (input: {
   return undefined;
 });
 
+const StartedAnswer = Schema.fromJsonString(
+  Schema.Struct({
+    runId: RunId,
+    status: OrchestrationV2RunStatus,
+    message: Schema.String,
+  }),
+);
+const readStarted = Schema.decodeUnknownEffect(StartedAnswer);
+const encodeStarted = Schema.encodeSync(StartedAnswer);
+
+export const startedAnswer = (storedEvents: ReadonlyArray<RecordedStoredLifecycleEvent>) => {
+  const events = storedEvents.map(({ event }) => event);
+  const run = events.find((event) => event.type === "run.created")?.payload;
+  const message = events
+    .filter((event) => event.type === "message.updated")
+    .find(({ payload }) => payload.id === run?.userMessageId)?.payload;
+  if (run === undefined || message === undefined) return undefined;
+  return { runId: run.id, status: run.status, message: message.text };
+};
+
 export const makeQuestionAnswerStore = (sql: SqlClient.SqlClient) => {
   const present = makeJonesTablePresence(sql)("jones_remote_admission_question_answers");
+  const receipt = Effect.fn("RemoteAdmissionQuestionAnswers.receipt")(function* (
+    binding: QuestionAnswerBinding,
+  ) {
+    if (!(yield* present)) return undefined;
+    const [row] = yield* sql<{ result_sequence: number; started_json?: string | null }>`
+        SELECT * FROM jones_remote_admission_question_answers
+        WHERE admission_id = ${binding.admissionId} AND binding_digest = ${binding.bindingDigest}
+          AND thread_id = ${binding.threadId} AND request_id = ${binding.requestId}`;
+    return row;
+  });
   return {
     // Written only for a newly accepted answer, in the command receipt's transaction.
-    record: (binding: QuestionAnswerBinding, sequence: number) =>
+    record: (
+      binding: QuestionAnswerBinding,
+      sequence: number,
+      started?: typeof StartedAnswer.Type,
+    ) =>
       sql`INSERT INTO jones_remote_admission_question_answers
-        (admission_id, binding_digest, thread_id, request_id, result_sequence)
+        (admission_id, binding_digest, thread_id, request_id, result_sequence, started_json)
         VALUES (${binding.admissionId}, ${binding.bindingDigest}, ${binding.threadId},
-          ${binding.requestId}, ${sequence})`.pipe(Effect.asVoid),
-    sequence: Effect.fn("RemoteAdmissionQuestionAnswers.sequence")(function* (
+          ${binding.requestId}, ${sequence}, ${started === undefined ? null : encodeStarted(started)})`.pipe(
+        Effect.asVoid,
+      ),
+    sequence: (binding: QuestionAnswerBinding) =>
+      receipt(binding).pipe(Effect.map((row) => row?.result_sequence)),
+    response: Effect.fn("RemoteAdmissionQuestionAnswers.response")(function* (
       binding: QuestionAnswerBinding,
     ) {
-      if (!(yield* present)) return undefined;
-      const [row] = yield* sql<{ result_sequence: number }>`
-          SELECT result_sequence FROM jones_remote_admission_question_answers
-          WHERE admission_id = ${binding.admissionId} AND binding_digest = ${binding.bindingDigest}
-            AND thread_id = ${binding.threadId} AND request_id = ${binding.requestId}`;
-      return row?.result_sequence;
+      const row = yield* receipt(binding);
+      if (row === undefined) return undefined;
+      return {
+        sequence: row.result_sequence,
+        ...(row.started_json == null ? {} : { started: yield* readStarted(row.started_json) }),
+      };
     }),
     prune: Effect.fn("RemoteAdmissionQuestionAnswers.prune")(function* (
       ids: ReadonlyArray<string>,

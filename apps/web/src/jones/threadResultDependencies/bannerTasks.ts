@@ -2,6 +2,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import {
   derivePendingBackgroundWork,
+  isPullRequestWatchTask,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
@@ -35,11 +36,12 @@ export function deriveDependencyBannerTasks(
         })
       : [],
   );
-  return derivePendingBackgroundWork({
-    ...input,
-    ...(shellWorking ? { hasActiveRun: true } : {}),
-    dependencies: (shell?.pendingBackgroundTasks ?? []).filter(
-      (task) => !terminalTaskIds.has(task.taskId),
-    ),
-  });
+  const dependencies = (shell?.pendingBackgroundTasks ?? []).filter(
+    (task) => !terminalTaskIds.has(task.taskId),
+  );
+  // A PR watch belongs to the thread and stays visible during later foreground runs.
+  if (shellWorking || input.hasActiveRun) {
+    return dependencies.filter((task) => task.kind === "monitor" && isPullRequestWatchTask(task));
+  }
+  return derivePendingBackgroundWork({ ...input, dependencies });
 }

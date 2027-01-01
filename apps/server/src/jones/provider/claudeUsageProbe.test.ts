@@ -39,7 +39,7 @@ import { claudeResetAccount } from "./claudeResetAccount.ts";
 import { codexResetAccount } from "./codex/codexResetAccount.ts";
 import { makeCodexResets } from "./codex/codexResets.testkit.ts";
 import { makeClaudeFullCapabilitiesProbe } from "./claudeUsageProbe.full.ts";
-import { checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
+import { captureClaudeUsageLogin, checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
 import { makeResetClaims } from "./resetClaims.ts";
 import { showUnconfirmedResets } from "./unconfirmedResets.ts";
 
@@ -2077,3 +2077,30 @@ describe("using a Codex reset", () => {
     ),
   );
 });
+
+it.effect("rejects a late Claude reading when a different member uses the same saved profile", () =>
+  Effect.gen(function* () {
+    const auth = yield* Ref.make<ServerProvider["auth"]>({
+      status: "authenticated",
+      email: "a@example.invalid",
+      workspaceId: "shared",
+    });
+    const capture = captureClaudeUsageLogin({
+      launchHash: undefined,
+      currentHash: Effect.undefined,
+      savedLoginKey: "saved",
+      auth: Ref.get(auth),
+    });
+    const first = yield* capture;
+    assert.isTrue(yield* first(null));
+    yield* Ref.update(auth, (previous) => ({ ...previous, email: "b@example.invalid" }));
+    const second = yield* capture;
+    assert.isFalse(yield* first());
+    assert.isFalse(yield* first(null));
+    assert.isFalse(yield* first("saved"));
+    assert.isTrue(yield* second("saved"));
+    assert.isFalse(yield* second("token:elsewhere"));
+    yield* Ref.update(auth, (previous) => ({ ...previous, workspaceId: "new" }));
+    assert.isFalse(yield* second());
+  }),
+);

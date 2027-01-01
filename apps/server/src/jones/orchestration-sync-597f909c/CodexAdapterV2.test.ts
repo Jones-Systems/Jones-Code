@@ -5427,6 +5427,7 @@ describe("CodexAdapter post-settle continuation", () => {
             "tools.update_plan.enabled": true,
             mcp_optional_startup_grace_ms: 10_000,
             "features.concurrent_reasoning_summaries": true,
+            "shell_environment_policy.set.T3CODE_LISTENER_OWNER": `provider-session-${scenario}/1`,
             "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
             // Upstream marks every stdio server Codex starts as one of T3's.
             "mcp_servers.envprobe.env.T3CODE_MCP_SERVER": "1",
@@ -18861,7 +18862,7 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
     ),
   );
 
-  it.effect.each(["session", "instance"] as const)(
+  it.effect.each(["session", "instance", "generation"] as const)(
     "rejects a stale Stop binding before goal or interrupt effects (%s)",
     (mode) =>
       Effect.gen(function* () {
@@ -18904,7 +18905,14 @@ describe("CodexAdapter post-settle continuation (Jones retained)", () => {
           ...harness.providerThread,
           ...(mode === "session"
             ? { providerSessionId: ProviderSessionId.make("other-session") }
-            : { providerInstanceId: ProviderInstanceId.make("other-instance") }),
+            : mode === "generation"
+              ? {
+                  runtimeIdentity: {
+                    ...harness.providerThread.runtimeIdentity!,
+                    runtimeGeneration: "retired-generation",
+                  },
+                }
+              : { providerInstanceId: ProviderInstanceId.make("other-instance") }),
         };
         const error = yield* harness.runtime
           .interruptTurn({ providerThread, providerTurnId })

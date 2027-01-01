@@ -3,7 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react";
 import { Link } from "@tanstack/react-router";
 import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, RadioIcon, RotateCwIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 
 import { FastBolt } from "../../components/chat/EffortGlyph";
 import { Button } from "../../components/ui/button";
@@ -35,30 +35,79 @@ const tileColors = {
   unavailable: "border-border bg-muted text-muted-foreground",
 };
 
-export function DispatcherSidebarCard({
-  activeThread,
-  onOpenThread,
-  threadTitleByKey,
-}: {
+interface CardProps {
   readonly activeThread: ScopedThreadRef | null;
   readonly onOpenThread: (thread: ScopedThreadRef) => void | Promise<void>;
   readonly threadTitleByKey?: ReadonlyMap<string, string> | undefined;
+  readonly interactive?: boolean;
+}
+
+function useSidebarDispatcher(onOpenThread: CardProps["onOpenThread"]) {
+  const { hosts, isReady } = useDispatcherHosts();
+  const primary = usePrimaryEnvironmentId();
+  const rotation = useDispatcherRotation(onOpenThread);
+  const { order: preference, setOrder: setPreference } = useDispatcherFailoverOrder(hosts);
+  return {
+    isReady,
+    ordered: orderDispatcherHosts(hosts, primary, preference),
+    rotation,
+    setPreference,
+  };
+}
+const DispatcherContext = createContext<ReturnType<typeof useSidebarDispatcher> | null>(null);
+
+// Profile lists may show the card twice during a swipe. Keep one notification
+// cursor, one failover synchronizer and one rotation owner throughout the switch.
+export function SidebarDispatcher({
+  onOpenThread,
+  children,
+}: {
+  onOpenThread: CardProps["onOpenThread"];
+  children: ReactNode;
 }) {
+  const dispatcher = useSidebarDispatcher(onOpenThread);
+  const { ordered, isReady, rotation } = dispatcher;
+  return (
+    <DispatcherContext value={dispatcher}>
+      <DispatcherNotificationCoordinator
+        hosts={ordered}
+        ready={isReady}
+        onOpenThread={onOpenThread}
+        onRotate={rotation.start}
+      />
+      {children}
+    </DispatcherContext>
+  );
+}
+
+export function DispatcherSidebarCard(props: CardProps) {
+  const dispatcher = useContext(DispatcherContext);
+  return dispatcher ? (
+    <Card {...props} dispatcher={dispatcher} />
+  ) : (
+    <SidebarDispatcher onOpenThread={props.onOpenThread}>
+      <DispatcherSidebarCard {...props} />
+    </SidebarDispatcher>
+  );
+}
+function Card({
+  activeThread,
+  onOpenThread,
+  threadTitleByKey,
+  interactive = true,
+  dispatcher,
+}: CardProps & { dispatcher: ReturnType<typeof useSidebarDispatcher> }) {
+  const { ordered, rotation, setPreference } = dispatcher;
+  const providers = useEnvironmentProvidersIgnoringCheckedAt();
   const gt = useGT();
   const messages = useMessages();
   const rowRef = useRef<HTMLDivElement>(null);
-  const { hosts, isReady } = useDispatcherHosts();
-  const primary = usePrimaryEnvironmentId();
-  const providers = useEnvironmentProvidersIgnoringCheckedAt();
-  const rotation = useDispatcherRotation(onOpenThread);
-  const { order: preference, setOrder: setPreference } = useDispatcherFailoverOrder(hosts);
   const [inspection, setInspection] = useState<EnvironmentId | null>(null);
   const [hostsOpen, setHostsOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<{
     environmentId: EnvironmentId;
     revision: number;
   } | null>(null);
-  const ordered = orderDispatcherHosts(hosts, primary, preference);
   const { host, awaiting } = resolveDispatcherSelection(ordered, inspection);
   const { receipt, retries, busy, error } = rotation;
   const slot =
@@ -219,12 +268,6 @@ export function DispatcherSidebarCard({
 
   return (
     <div className="@container/dispatcher my-1 min-w-0" data-dispatcher-sidebar>
-      <DispatcherNotificationCoordinator
-        hosts={ordered}
-        ready={isReady}
-        onOpenThread={onOpenThread}
-        onRotate={rotation.start}
-      />
       <div
         ref={rowRef}
         className={cn(
@@ -270,7 +313,7 @@ export function DispatcherSidebarCard({
             </Button>
           ) : (
             <Popover
-              open={confirming}
+              open={interactive && confirming}
               onOpenChange={(open) =>
                 setConfirmation(
                   open && canRotate && host && slot
@@ -313,7 +356,7 @@ export function DispatcherSidebarCard({
               </PopoverPopup>
             </Popover>
           )}
-          <Popover open={hostsOpen} onOpenChange={setHostsOpen}>
+          <Popover open={interactive && hostsOpen} onOpenChange={setHostsOpen}>
             <PopoverTrigger
               render={<Button variant="ghost-muted" size="icon-xs" />}
               aria-label={gt`Dispatcher hosts`}

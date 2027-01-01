@@ -98,6 +98,31 @@ describe("continueIssuePage", () => {
 });
 
 describe("holdIssuePages", () => {
+  it.each([
+    ["offset:50", "2"],
+    ["2", "offset:50"],
+  ])(
+    "restarts GitLab paging from a new server's first page (%s to %s)",
+    async (oldCursor, nextCursor) => {
+      const scope = "gitlab.example:8443 acme/api";
+      const previous = hold(answer({ nextCursors: { [scope]: oldCursor } }));
+      const continued = continueIssuePage(previous, answer({ entries: [entry({ key: "old" })] }));
+      const refreshed = answer({ nextCursors: { [scope]: nextCursor } });
+      const held = holdIssuePages(
+        [[environmentId, refreshed]],
+        new Map([[environmentId, continued]]),
+      ).get(environmentId)!;
+      expect(held.rereading).toBe(refreshed);
+      const asked: unknown[] = [];
+      const reread = await rereadIssuePage({ ...held, rereading: refreshed }, async (cursors) => {
+        asked.push(cursors);
+        return answer({ entries: [entry({ key: "new" })] });
+      });
+      expect(asked).toEqual([{ [scope]: nextCursor }]);
+      expect(reread.entries.map((issue) => issue.key)).toEqual(["new"]);
+    },
+  );
+
   it("keeps the loaded pages when a refresh after a ticket action changes the first page", () => {
     const cursors = { "github.com acme/api": "page-2" };
     const first = answer({ entries: [entry({ key: "3" })], nextCursors: cursors });

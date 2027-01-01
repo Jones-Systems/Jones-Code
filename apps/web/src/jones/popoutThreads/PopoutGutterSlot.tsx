@@ -7,12 +7,13 @@ import { PopoutGutterDropZone } from "./PopoutGutterDropZone";
 import { PopoutParkedPane, PopoutThreadPane, PopoutWindowedPane } from "./PopoutThreadPane";
 import { usePopoutSlot } from "./popoutSlotStore";
 import { resolvePopoutSlotPresence, type PopoutSlotName } from "./popoutSlots";
+import { ProfileGutterPane } from "./ProfileGutterPane";
 import { useMainThreadRef } from "./useMainThreadRef";
 import { WorkstreamGutterPane } from "./WorkstreamGutterPane";
 
 /**
  * What a Focus Mode gutter holds: its slot's thread, a parked marker while that thread is the
- * main chat's, a Workstream workspace, or nothing but a black place to drop a thread or a Workstream
+ * main chat's, a Workstream or profile workspace, or nothing but a black place to drop one of them
  * onto. The shell renders it only while the gutter is visible, so a gutter the right panel covers
  * mounts no chat and takes no drop, and the slot waits in storage until the panel closes.
  */
@@ -50,6 +51,13 @@ export function PopoutGutterSlot({ slot }: { readonly slot: PopoutSlotName }) {
         <WorkstreamGutterPane
           // A different Workstream is a different workspace, so nothing carries over to it.
           key={entry.workstreamId}
+          slot={slot}
+          entry={entry}
+          mainThreadRef={mainThreadRef}
+        />
+      ) : entry.kind === "profile" ? (
+        <ProfileGutterPane
+          key={entry.profileId}
           slot={slot}
           entry={entry}
           mainThreadRef={mainThreadRef}

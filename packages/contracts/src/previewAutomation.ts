@@ -16,6 +16,7 @@ import {
   PreviewStreamControlPhase,
   PreviewHandoffOutcome,
 } from "./jones/browserHandoff.ts";
+import { previewHealthFields } from "./jones/previewHealth.ts";
 import { PreviewDownloadState } from "./jones/previewDownloads.ts";
 
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
@@ -92,6 +93,7 @@ export const PreviewAutomationLoadError = Schema.Struct({
 export type PreviewAutomationLoadError = typeof PreviewAutomationLoadError.Type;
 
 export const PreviewAutomationStatus = Schema.Struct({
+  ...previewHealthFields,
   available: Schema.Boolean,
   visible: Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION }),
   /** Set when `visible` is false for an open tab, so an agent can tell the user where to find it. */
@@ -129,6 +131,7 @@ export const PreviewAutomationStatus = Schema.Struct({
   dialog: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
+        dialogId: Schema.optional(Schema.String),
         type: Schema.String,
         message: Schema.String,
         defaultValue: Schema.String,
@@ -181,6 +184,7 @@ export type PreviewAutomationStatus = typeof PreviewAutomationStatus.Type;
 
 export const PreviewAutomationDialogInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
+  dialogId: Schema.optional(Schema.String),
   accept: Schema.Boolean,
   promptText: Schema.optional(Schema.String),
   authChallengeId: Schema.optional(Schema.String),
@@ -615,11 +619,13 @@ export const PreviewAutomationSnapshot = Schema.Struct({
 export type PreviewAutomationSnapshot = typeof PreviewAutomationSnapshot.Type;
 
 // pixelsRequired is false when the caller discards the screenshot; hosts that ignore it still return a PNG.
+// pageDetailsRequired is false when it keeps only the URL and PNG; hosts that ignore it return a full snapshot.
 export const PreviewAutomationSnapshotInput = Schema.Struct({
   diagnosticsOnly: Schema.optional(Schema.Boolean),
   failedNetworkOnly: Schema.optional(Schema.Boolean),
   fullScreenshot: Schema.optional(Schema.Boolean),
   pixelsRequired: Schema.optional(Schema.Boolean),
+  pageDetailsRequired: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationSnapshotInput = typeof PreviewAutomationSnapshotInput.Type;
 
@@ -628,6 +634,13 @@ export const PreviewAutomationSnapshotMetadata = Schema.Struct({
   screenshot: Schema.Struct({ width: Schema.Int, height: Schema.Int }),
 });
 export type PreviewAutomationSnapshotMetadata = typeof PreviewAutomationSnapshotMetadata.Type;
+
+export const PreviewAutomationSnapshotPixels = Schema.Struct({
+  url: PreviewAutomationSnapshot.fields.url,
+  loadError: PreviewAutomationSnapshot.fields.loadError,
+  screenshot: PreviewAutomationSnapshot.fields.screenshot,
+});
+export type PreviewAutomationSnapshotPixels = typeof PreviewAutomationSnapshotPixels.Type;
 
 export const PreviewAutomationRecordingStatus = Schema.Struct({
   tabId: PreviewTabId,

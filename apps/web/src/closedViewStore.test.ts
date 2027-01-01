@@ -25,6 +25,30 @@ const snapshot: PreviewSessionSnapshot = {
 };
 
 describe("closedViewStore", () => {
+  it("persists public tabs on both sides of a private sign-in only", async () => {
+    const store = useClosedViewStore.getState();
+    const { profileId: _profileId, ...ordinary } = snapshot;
+    for (const tabId of ["before", "during", "after"]) {
+      store.remember({
+        kind: "browser",
+        threadRef: refA,
+        snapshot: {
+          ...ordinary,
+          tabId,
+          privateSignIn: tabId === "during",
+          navStatus: { _tag: "Success", url: "https://example.test/?code=" + tabId, title: tabId },
+        },
+      });
+    }
+    expect(JSON.stringify(useClosedViewStore.getState().entries)).not.toContain("during");
+    await useClosedViewStore.persist.rehydrate();
+    expect(
+      useClosedViewStore
+        .getState()
+        .entries.map((entry) => entry.kind === "browser" && entry.snapshot.tabId),
+    ).toEqual(["after", "before"]);
+  });
+
   it("keeps private tabs available in memory without saving their metadata", async () => {
     const store = useClosedViewStore.getState();
     const publicId = store.remember(diff(refA));

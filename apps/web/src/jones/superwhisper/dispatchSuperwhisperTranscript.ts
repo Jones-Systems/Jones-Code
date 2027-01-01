@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage, wasBootstrapThreadDeleted } from "@t3tools/client-runtime/errors";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -14,6 +14,7 @@ import { msg } from "gt-react";
 import {
   checkoutPullRequestUrlToLink,
   composerDraftHasUserContent,
+  composerTargetKey,
   flushComposerDraftStorage,
   resolveComposerDraftKey,
   resolveLiveComposerDraftTarget,
@@ -22,8 +23,16 @@ import {
   type ComposerThreadDraftState,
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
-import { restoreComposerDraft } from "../../components/chat/chatViewSend";
+import {
+  draftFanoutSelectionsAtom,
+  restoreComposerDraft,
+} from "../../components/chat/chatViewSend";
 import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
+import {
+  composerAttachmentCancelGeneration,
+  holdComposerSend,
+} from "../../components/chat/preparingComposerImages";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { m } from "../i18n/messages";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
@@ -56,6 +65,7 @@ import { deliverQuestionTranscript, isQuestionDelivery } from "./deliverQuestion
 import { readRemovedThread } from "./finishQuestionFill";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
 import { useSuperwhisperStore } from "./superwhisperStore";
+import { superwhisperEnterDeliveryDecision } from "./armSuperwhisperTarget";
 import {
   archivedThreadText,
   composerTargetForSuperwhisper,
@@ -63,6 +73,7 @@ import {
   interruptedSendText,
 } from "./superwhisperPresentation";
 import { openSuperwhisperTarget, superwhisperTargetToast } from "./SuperwhisperToastLink";
+import { watchHandSend } from "./watchHandSend";
 
 const handledDeliveries = new Set<string>();
 const acknowledgedDeliveries = new Set<string>();
@@ -130,36 +141,115 @@ function restoreClearedComposer(
     if (!current?.replyTo && submitted.replyTo) state.setReplyTo(target, submitted.replyTo);
     return;
   }
+  replaceComposerContent(target, submitted);
+}
+
+function replaceComposerContent(
+  target: ComposerThreadTarget,
+  previous: ComposerThreadDraftState | null,
+) {
+  const state = useComposerDraftStore.getState();
+  const current = state.getComposerDraft(target);
   const key = resolveComposerDraftKey(state, target);
   if (key === null) return;
-  // Preserve the exact stashed uploads, references and text. A new picker change can
-  // coexist with the restored content.
-  useComposerDraftStore.setState({
-    draftsByThreadKey: {
-      ...state.draftsByThreadKey,
-      [key]: current
-        ? {
-            ...current,
-            prompt: submitted.prompt,
-            images: submitted.images,
-            files: submitted.files,
-            nonPersistedImageIds: submitted.nonPersistedImageIds,
-            persistedAttachments: submitted.persistedAttachments,
-            terminalContexts: submitted.terminalContexts,
-            previewAnnotations: submitted.previewAnnotations,
-            reviewComments: submitted.reviewComments,
-            threadContexts: submitted.threadContexts,
-            workstreamContexts: submitted.workstreamContexts,
-            environmentContexts: submitted.environmentContexts,
-            replyTo: submitted.replyTo,
-          }
-        : submitted,
-    },
+  // Replace just the stored content so the current picker and pending items survive.
+  const content = previous ?? draftWithPromptOnly(null, "");
+  const next = current
+    ? {
+        ...current,
+        prompt: content.prompt,
+        images: content.images,
+        files: content.files,
+        nonPersistedImageIds: content.nonPersistedImageIds,
+        persistedAttachments: content.persistedAttachments,
+        terminalContexts: content.terminalContexts,
+        previewAnnotations: content.previewAnnotations,
+        reviewComments: content.reviewComments,
+        threadContexts: content.threadContexts,
+        workstreamContexts: content.workstreamContexts,
+        environmentContexts: content.environmentContexts,
+        replyTo: content.replyTo,
+      }
+    : content;
+  const draftsByThreadKey = { ...state.draftsByThreadKey };
+  if (
+    previous === null &&
+    next.activeProvider === null &&
+    Object.keys(next.modelSelectionByProvider).length === 0 &&
+    !next.modelSelectionExplicit &&
+    next.accountRouting === undefined &&
+    next.runtimeMode === null &&
+    next.interactionMode === null
+  ) {
+    delete draftsByThreadKey[key];
+  } else {
+    draftsByThreadKey[key] = next;
+  }
+  useComposerDraftStore.setState({ draftsByThreadKey });
+}
+
+function undoComposerRestore(
+  target: ComposerThreadTarget,
+  before: ComposerThreadDraftState | null,
+  restored: ComposerThreadDraftState | null,
+): boolean {
+  const store = useComposerDraftStore.getState();
+  const current = store.getComposerDraft(target);
+  if (
+    !current ||
+    !restored ||
+    composerDraftContentChanged(restored, current) ||
+    restored.files.some((file, index) => file.file !== current.files[index]?.file)
+  ) {
+    return false;
+  }
+  if (before === null) {
+    replaceComposerContent(target, null);
+    return true;
+  }
+
+  // Keep upload and image persistence progress that belongs to the next draft.
+  const files = new Map(current.files.map((file) => [file.id, file]));
+  const imageIds = new Set(before.images.map((image) => image.id));
+  const persisted = new Map(before.persistedAttachments.map((image) => [image.id, image]));
+  for (const image of current.persistedAttachments) {
+    if (imageIds.has(image.id) || persisted.has(image.id)) persisted.set(image.id, image);
+  }
+  replaceComposerContent(target, {
+    ...before,
+    files: before.files.map((file) => files.get(file.id) ?? file),
+    nonPersistedImageIds: current.nonPersistedImageIds.filter((id) => imageIds.has(id)),
+    persistedAttachments: [...persisted.values()],
   });
+  return true;
 }
 
 const draftChangedError = () =>
   new Error(m(msg("The draft changed while preparing this message. Review it and send again.")));
+
+function notifyDiscardedDraft() {
+  toastManager.add(
+    stackedThreadToast({
+      type: "warning",
+      title: m(msg("Superwhisper draft was discarded")),
+      description: m(msg("No message was sent. The recording is still available in Superwhisper.")),
+    }),
+  );
+}
+
+async function waitForDraftWork(key: string, blocked: () => boolean): Promise<boolean> {
+  const generation = composerAttachmentCancelGeneration(key);
+  const controller = new AbortController();
+  const unsubscribe = useSuperwhisperStore.subscribe(() => {
+    if (blocked()) controller.abort();
+  });
+  try {
+    await pendingDraftWork.wait(key, controller.signal);
+    return composerAttachmentCancelGeneration(key) === generation;
+  } finally {
+    unsubscribe();
+  }
+}
 
 function assertDraftUnchanged(
   draft: ComposerThreadDraftState,
@@ -196,6 +286,8 @@ function locateTranscript(
 } {
   const { step, insertedRange } = readDeliveryRecord(delivery);
   if (step === "waiting") return { kind: "new" };
+  // The previous send cleared its draft. Matching words or offsets can belong to the next draft.
+  if (step === "sending") return { kind: "sending" };
   const expected = delivery.text.trim();
   if (
     insertedRange &&
@@ -206,11 +298,11 @@ function locateTranscript(
     return { kind: "draft", insertedRange };
   }
   if (draft.trimEnd().endsWith(delivery.text.trimEnd())) return { kind: "draft" };
-  return { kind: step === "drafted" ? "taken" : "sending" };
+  return { kind: "taken" };
 }
 
-/** A message with only the transcript, sent with the settings of a draft that keeps its own text. */
-function transcriptAlone(
+/** Composer content for a transcript-only replay or an empty box after confirmation. */
+function draftWithPromptOnly(
   draft: ComposerThreadDraftState | null,
   prompt: string,
 ): ComposerThreadDraftState {
@@ -242,15 +334,7 @@ async function sendTranscript(
   const originalTarget = composerTargetForSuperwhisper(delivery.target);
   const initialTarget = resolveTarget(originalTarget);
   if (initialTarget === null) {
-    toastManager.add(
-      stackedThreadToast({
-        type: "warning",
-        title: m(msg("Superwhisper draft was discarded")),
-        description: m(
-          msg("No message was sent. The recording is still available in Superwhisper."),
-        ),
-      }),
-    );
+    notifyDiscardedDraft();
     return;
   }
   let target = initialTarget;
@@ -292,6 +376,20 @@ async function sendTranscript(
     );
     return;
   }
+  // An imported image can have a chip before it has bytes. Let imports finish before
+  // taking the draft snapshot. A replay of a previous send may have an unrelated draft.
+  const draftKey = composerTargetKey(target);
+  let draftWorkReady = true;
+  if (readDeliveryRecord(delivery).step === "waiting" && pendingDraftWork.has(draftKey)) {
+    draftWorkReady = await waitForDraftWork(draftKey, blocked);
+    if (blocked()) return;
+    const live = resolveTarget(originalTarget);
+    if (live === null) {
+      notifyDiscardedDraft();
+      return;
+    }
+    target = live;
+  }
   const removed = typeof target === "string" ? null : await readRemovedThread(target);
   if (blocked()) return;
   if (removed === "deleted") {
@@ -311,7 +409,7 @@ async function sendTranscript(
   const stored = store.getComposerDraft(target);
   const written = stored?.prompt ?? "";
   const located = locateTranscript(written, delivery);
-  if (located.kind === "taken") {
+  if (located.kind === "taken" || (located.kind === "sending" && removed === "archived")) {
     const [title, description] = interruptedSendText();
     toastManager.add(
       superwhisperTargetToast({
@@ -327,7 +425,7 @@ async function sendTranscript(
   }
   if (typeof target === "string") store.retainDraftThread(target);
   // What the draft holds now is the next message, so the repeated send leaves it alone.
-  const alone = located.kind === "sending" && removed !== "archived";
+  const alone = located.kind === "sending";
   const inDraft = located.kind === "draft";
   const liveCursorKey = superwhisperCursorKeyForComposerTarget(target);
   const originalCursorKey = superwhisperCursorKeyForComposerTarget(originalTarget);
@@ -353,8 +451,10 @@ async function sendTranscript(
       });
     }
   }
-  const draft = alone ? transcriptAlone(stored, delivery.text) : store.getComposerDraft(target);
-  if (!draft) return;
+  const transcriptDraft = alone
+    ? draftWithPromptOnly(stored, delivery.text)
+    : store.getComposerDraft(target);
+  if (!transcriptDraft) return;
   if (removed === "archived") {
     toastManager.add(
       superwhisperTargetToast({
@@ -369,13 +469,45 @@ async function sendTranscript(
     return;
   }
 
+  const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+  const watchedSession = typeof target === "string" ? store.getDraftSession(target) : null;
+  const watchedRef =
+    typeof target !== "string"
+      ? target
+      : watchedSession && scopeThreadRef(watchedSession.environmentId, watchedSession.threadId);
+  // A transcript sent alone is not in the draft, so the owner's own send cannot take it.
+  const handSend =
+    alone || watchedRef === null ? null : watchHandSend(watchedRef, messageId, delivery.text);
+  /** The owner's own send reports its outcome, so this delivery has nothing left to send or say. */
+  const leftToHandSend = () => {
+    if (!handSend || !watchedRef) return false;
+    const live = resolveTarget(originalTarget);
+    const draftNow = live === null ? "" : (store.getComposerDraft(live)?.prompt ?? "");
+    if (!handSend.tookTranscript(draftNow)) return false;
+    // A later retranscription of this recording must not send it again.
+    useSuperwhisperStore.getState().recordAutoSentFolder(delivery.folderId, delivery.deliveryId);
+    const own = pendingSends.get(watchedRef.environmentId, watchedRef.threadId, messageId);
+    if (own) pendingSends.dismiss(own.key);
+    return true;
+  };
+
   let recoveryTarget: ComposerThreadTarget = target;
+  let draft = transcriptDraft;
   let recover: ((error: unknown) => void) | undefined;
   let submitted: ComposerThreadDraftState | undefined;
   let accepted = false;
   /** Takes the transcript back out of the draft, if a failed send turns out to have arrived. */
   let removeKept: (() => void) | undefined;
   try {
+    if (!draftWorkReady) throw draftChangedError();
+    const heldForImages = alone ? null : holdComposerSend(target);
+    if (heldForImages) {
+      const result = await heldForImages;
+      if (blocked() || leftToHandSend()) return;
+      const readyDraft = store.getComposerDraft(target);
+      if (result.status !== "ready" || !readyDraft) throw draftChangedError();
+      draft = readyDraft;
+    }
     if (typeof target === "string") {
       const settled = await readPendingWorkspaceDefault(target);
       if (blocked()) return;
@@ -396,6 +528,15 @@ async function sendTranscript(
         : target;
     if (typeof ref === "string") return;
     if (session?.pendingAutoLaunch) throw new Error(m(msg("The draft is already being sent.")));
+    const assertDraftAllowsSuperwhisperSend = () => {
+      if (
+        session !== null &&
+        !alone &&
+        appAtomRegistry.get(draftFanoutSelectionsAtom(scopedThreadKey(ref))) !== null
+      ) {
+        throw new Error(m(msg("Review the draft and send it.")));
+      }
+    };
 
     const owner = JSON.stringify([ref.environmentId, ref.threadId]);
     if (sendingTargets.has(owner)) {
@@ -403,9 +544,10 @@ async function sendTranscript(
     }
     sendingTargets.add(owner);
     try {
+      assertDraftAllowsSuperwhisperSend();
       const { input, snapshot } = await prepareSuperwhisperTurn({ ref, session, target, draft });
       if (blocked()) return;
-      const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+      if (leftToHandSend()) return;
       const commandId = CommandId.make(messageId);
       const createdAt = new Date().toISOString();
       const draftId = typeof target === "string" ? target : null;
@@ -418,20 +560,13 @@ async function sendTranscript(
         );
       }
       const checkoutUrl = checkoutPullRequestUrlToLink(session);
-      let restored: ComposerThreadDraftState | null = null;
       const accept = () => {
         if (accepted) return;
         accepted = true;
         useSuperwhisperStore
           .getState()
           .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
-        const live = resolveTarget(target) ?? ref;
         removeKept?.();
-        if (restored && !composerDraftContentChanged(restored, store.getComposerDraft(live))) {
-          store.clearComposerContent(live);
-          clearComposerCursor(live);
-          clearComposerCursor(originalTarget);
-        }
         const selectionTarget = draftId && store.getDraftSession(draftId) ? draftId : ref;
         if (submitted?.accountRouting) acknowledgeAccountRouting(selectionTarget, submitted);
         else acknowledgeComposerSelection(selectionTarget, submitted);
@@ -486,7 +621,15 @@ async function sendTranscript(
           }
         }
         if (alone || resolveLiveComposerDraftTarget(recoveryTarget) === null) return;
+        const before = store.getComposerDraft(recoveryTarget);
         restoreClearedComposer(recoveryTarget, submitted, snapshot);
+        const restored = store.getComposerDraft(recoveryTarget);
+        removeKept = () => {
+          const live = resolveTarget(recoveryTarget);
+          if (live === null || !undoComposerRestore(live, before, restored)) return;
+          clearComposerCursor(live);
+          clearComposerCursor(originalTarget);
+        };
         recordDeliveryStep(delivery, "drafted", insertedRange ? { insertedRange } : undefined);
         if (insertedRange) {
           recordComposerCursor(recoveryTarget, submitted.prompt, {
@@ -494,14 +637,15 @@ async function sendTranscript(
             end: insertedRange.end,
           });
         }
-        restored = store.getComposerDraft(recoveryTarget);
       };
       if (blocked()) return;
+      assertDraftAllowsSuperwhisperSend();
       const result = await sendTurn({
         environmentId: ref.environmentId,
         input: { ...input, commandId, createdAt, message: { ...input.message, messageId } },
         beforeDispatch: async () => {
           if (blocked()) throw new Error("Superwhisper delivery ended before dispatch.");
+          assertDraftAllowsSuperwhisperSend();
           const stillCurrent =
             resolveTarget(target) !== null &&
             (!draftId || store.getDraftSession(draftId) === session);
@@ -528,7 +672,7 @@ async function sendTranscript(
       sendingTargets.delete(owner);
     }
   } catch (error) {
-    if (!submitted && blocked()) return;
+    if (!submitted && (blocked() || leftToHandSend())) return;
     recover?.(error);
     const live = resolveLiveComposerDraftTarget(recoveryTarget);
     if (alone && !accepted && live !== null) {
@@ -555,8 +699,9 @@ async function sendTranscript(
       }),
     );
   } finally {
+    handSend?.stop();
     // Undo only our own append if cancellation arrived during asynchronous preparation.
-    if (!submitted && blocked()) {
+    if (!alone && !submitted && blocked()) {
       const live = resolveTarget(originalTarget);
       if (live !== null && store.getComposerDraft(live)?.prompt === prompt) {
         store.setPrompt(live, existing);
@@ -581,6 +726,8 @@ export async function dispatchSuperwhisperTranscript(
   if (store.isDeliveryBlocked(delivery)) return;
   inFlightDeliveries.add(deliveryId);
   try {
+    const enterDecision = superwhisperEnterDeliveryDecision(armId);
+    if (enterDecision && (!(await enterDecision) || store.isDeliveryBlocked(delivery))) return;
     if (!handledDeliveries.has(deliveryId) && readDeliveryRecord(delivery).step !== "handled") {
       if (isQuestionDelivery(delivery)) await deliverQuestionTranscript(delivery, options);
       else await sendTranscript(delivery, options);

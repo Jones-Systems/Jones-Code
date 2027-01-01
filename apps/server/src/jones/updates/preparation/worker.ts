@@ -3,6 +3,7 @@
 // dispatches here before the CLI module graph (and its signal handling) loads.
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 import { JonesActionsClient } from "@t3tools/shared/jones/jonesActions";
 import {
   verifyStagedQualifiedRuntime,
@@ -71,6 +72,7 @@ async function runJob(
   jobDir: string,
   signal: AbortSignal,
   phase: (next: PreparationPhase) => void,
+  onDownloadProgress: (progress: JonesUpdateDownloadProgress | undefined) => void,
 ): Promise<PreparationOutcome> {
   const { job } = request;
   if (job.kind === "sweep") {
@@ -128,7 +130,10 @@ async function runJob(
     );
   }
   signal.throwIfAborted();
-  const artifact = await new JonesActionsClient().stage(job.candidate, job.cacheRoot);
+  const artifact = await new JonesActionsClient().stage(job.candidate, job.cacheRoot, undefined, {
+    signal,
+    onProgress: onDownloadProgress,
+  });
   signal.throwIfAborted();
   phase("verifying");
   const { value, leftover } = await stageQualifiedArtifact({
@@ -212,9 +217,16 @@ async function runPreparationWorker(jobDir: string): Promise<number> {
   process.stdin.resume();
 
   let phase: PreparationPhase = "waiting";
+  let downloadProgress: JonesUpdateDownloadProgress | undefined;
   const currentPhase = (): PreparationPhase => phase;
+  const heartbeat = () =>
+    emit({
+      type: "heartbeat",
+      phase,
+      ...(phase === "downloading" && downloadProgress !== undefined ? { downloadProgress } : {}),
+    });
   emit({ type: "ready", protocol: PREPARATION_PROTOCOL, pid: process.pid, priority });
-  timers.push(setInterval(() => emit({ type: "heartbeat", phase }), HEARTBEAT_MS));
+  timers.push(setInterval(heartbeat, HEARTBEAT_MS));
   timers.push(setTimeout(() => abort("deadline"), request.deadlineMs));
   const setPhase = (next: PreparationPhase) => {
     phase = next;
@@ -227,7 +239,10 @@ async function runPreparationWorker(jobDir: string): Promise<number> {
     await preparationLifecycle(request.baseDir, request.jobId).effects(process.pid, "transfer");
     controller.signal.throwIfAborted();
     const outcome = await withQualifiedRuntimeLock(request.baseDir, PREPARATION_LOCK, () =>
-      runJob(request, jobDir, controller.signal, setPhase),
+      runJob(request, jobDir, controller.signal, setPhase, (progress) => {
+        downloadProgress = progress;
+        heartbeat();
+      }),
     );
     result = { protocol: PREPARATION_PROTOCOL, jobId: request.jobId, ok: true, outcome };
   } catch (error) {

@@ -40,6 +40,7 @@ import * as PeerForwarding from "../src/peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
+import * as LaunchNotices from "../src/mcp/LaunchNotices.ts";
 import * as RemoteDelegation from "../src/peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
@@ -150,6 +151,7 @@ const layerProjectOrchestration = Layer.mergeAll(
   ProjectCloneTracker.layer,
   ProjectSetupScriptRunner.layer,
   Layer.fresh(RemoteDelegation.layer),
+  Layer.fresh(LaunchNotices.layer),
   Layer.fresh(ThreadHandoff.layer),
 ).pipe(
   // Jones forwarding reads projects, so it sits above ProjectService.
@@ -274,6 +276,7 @@ export const makeScriptedProviderAdapter = (options: {
   readonly cwd: string;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly turns: Array<ScriptedStartedTurn>;
+  readonly resumable?: boolean;
   readonly onInterrupt?: (
     input: ProviderAdapter.ProviderAdapterInterruptInput,
   ) => Effect.Effect<void>;
@@ -308,7 +311,11 @@ export const makeScriptedProviderAdapter = (options: {
               providerInstanceId: options.instanceId,
               providerSessionId: input.providerSessionId,
               ownerNodeId: existingProviderThread?.ownerNodeId ?? null,
-              nativeThreadRef: existingProviderThread?.nativeThreadRef ?? null,
+              nativeThreadRef:
+                existingProviderThread?.nativeThreadRef ??
+                (options.resumable
+                  ? { driver: options.driver, nativeId: `native:${threadId}`, strength: "strong" }
+                  : null),
               firstRunOrdinal: null,
               lastRunOrdinal: null,
             }),

@@ -18,7 +18,7 @@ vi.mock("../../hostStatus", async (importOriginal) => ({
 let container: HTMLDivElement;
 let root: Screen;
 let receive: (snapshot: HostStatusSnapshot | null) => void;
-let observerDisconnected: boolean;
+const observed = new Set<Element>();
 
 async function setupTest(): Promise<AsyncDisposable> {
   let initialized = false;
@@ -26,8 +26,11 @@ async function setupTest(): Promise<AsyncDisposable> {
   async function cleanup() {
     const screen = initialized ? root : undefined;
     try {
+      // The window shares one observer. Unmount must release both the container and measurement.
+      const mounted = observed.size;
       await act(async () => screen?.unmount());
-      expect(observerDisconnected).toBe(true);
+      expect(mounted).toBe(2);
+      expect(observed.size).toBe(0);
     } finally {
       try {
         await screen?.[Symbol.asyncDispose]();
@@ -44,20 +47,18 @@ async function setupTest(): Promise<AsyncDisposable> {
     vi.setSystemTime(new Date("2026-10-21T12:00:00.000Z"));
     clearRetainedHostStatus(EnvironmentId.make("remote-a"));
     clearRetainedHostStatus(EnvironmentId.make("remote-b"));
-    observerDisconnected = false;
+    expect(observed.size).toBe(0);
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        targets = new Set<Element>();
         observe(target: Element) {
-          this.targets.add(target);
+          observed.add(target);
         }
         unobserve(target: Element) {
-          this.targets.delete(target);
+          observed.delete(target);
         }
         disconnect() {
-          this.targets.clear();
-          observerDisconnected = true;
+          throw new Error("A single component must not disconnect the shared observer");
         }
       },
     );
@@ -132,39 +133,56 @@ it("keeps one bubble per host while live samples update both metric colors and a
   expect(bubbles()[0]?.getAttribute("aria-label")).toContain("stale");
 });
 
-it("shows Mac swap activity without a low available-RAM alarm", async () => {
+it("colors Mini and Laptop by their displayed swap readings", async () => {
   await using _fixture = await setupTest();
-  await act(async () =>
-    receive({
-      hosts: [
-        {
-          id: "home",
+  const macs = [
+    ["mini", "Mini"],
+    ["home", "Laptop"],
+  ] as const;
+  for (const [swapMB, shownSwapMB, color] of [
+    [0.3, "0.3", "emerald"],
+    [100.04, "100.0", "emerald"],
+    [100.05, "100.1", "yellow"],
+    [200.05, "200.1", "orange"],
+    [300.05, "300.1", "red"],
+  ] as const) {
+    await act(async () =>
+      receive({
+        hosts: macs.map(([id]) => ({
+          id,
           status: "available",
           cpuUsagePercent: 12,
           logicalCpuCount: 8,
           occupiedMemoryBytes: 15 * 1024 ** 3,
           totalMemoryBytes: 16 * 1024 ** 3,
           availableMemoryBytes: 0,
-          swapIoBytesPerSecond: 0.3 * 1024 ** 2,
+          swapIoBytesPerSecond: Math.round(swapMB * 1024 ** 2),
           sampledAt: vi.getMockedSystemTime()!.toISOString(),
-        },
-      ],
-    }),
-  );
-  const laptop = container.querySelectorAll('[role="img"]')[3];
-  expect(laptop?.textContent).toBe("Laptop · 12% · 0.3 MB/s");
-  expect(laptop?.className).toContain("bg-emerald");
-  expect(laptop?.getAttribute("aria-label")).toContain("RAM 0 GB available of 16 GB");
-  expect(laptop?.getAttribute("aria-label")).toContain("Swap I/O 0.3 MB/s");
+        })),
+      }),
+    );
+    const reading = `${shownSwapMB} MB/s`;
+    for (const [id, name] of macs) {
+      const pill = container.querySelector(`[data-host-id="${id}"]`);
+      expect(pill?.textContent).toBe(`${name} · 12% · ${reading}`);
+      expect(pill?.className).toContain(`bg-${color}-500/`);
+      expect(pill?.querySelector("[data-host-cpu]")?.className).toContain("dark:text-emerald-");
+      expect(pill?.querySelector("[data-host-ram]")?.className).toContain(`dark:text-${color}-`);
+      expect(pill?.getAttribute("aria-label")).toContain("RAM 0 GB available of 16 GB");
+      expect(pill?.getAttribute("aria-label")).toContain(`Swap I/O ${reading}`);
+    }
+  }
 });
 
 it("colors CPU and RAM separately while either can raise the host background", async () => {
   await using _fixture = await setupTest();
   for (const [shownCpu, availablePercent, cpuColor, ramColor, background] of [
     [49, 60, "emerald", "emerald", "emerald"],
+    [100, 35, "emerald", "emerald", "emerald"],
+    [100, 34, "emerald", "yellow", "yellow"],
     [91, 24, "emerald", "orange", "orange"],
-    [100, 50, "emerald", "yellow", "yellow"],
-    [157, 60, "yellow", "emerald", "yellow"],
+    [101, 60, "yellow", "emerald", "yellow"],
+    [157, 60, "orange", "emerald", "orange"],
     [230, 60, "red", "emerald", "red"],
     [20, 9, "emerald", "red", "red"],
   ] as const) {
