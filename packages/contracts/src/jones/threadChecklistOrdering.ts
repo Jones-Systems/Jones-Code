@@ -12,10 +12,14 @@ import type {
  */
 export interface OrderableThreadChecklistItem {
   readonly id: string;
+  readonly parentId?: string | null;
   readonly status: ThreadChecklistItemStatus;
   readonly section: string | null;
   readonly restorePlacement?: ThreadChecklistRestorePlacement | null | undefined;
 }
+
+const siblings = (a: OrderableThreadChecklistItem, b: OrderableThreadChecklistItem) =>
+  a.parentId != null ? a.parentId === b.parentId : b.parentId == null && a.section === b.section;
 
 const isDone = (item: OrderableThreadChecklistItem) => item.status === "done";
 
@@ -31,6 +35,30 @@ const withPlacement = <T extends OrderableThreadChecklistItem>(
 export function settleThreadChecklistOrder<T extends OrderableThreadChecklistItem>(
   items: ReadonlyArray<T>,
 ): Array<T> {
+  const children = new Map<string, Array<T>>();
+  const roots = items.filter((item) => {
+    if (item.parentId == null) return true;
+    const group = children.get(item.parentId) ?? [];
+    group.push(item);
+    children.set(item.parentId, group);
+    return false;
+  });
+  if (!children.size) return settleSections(roots);
+  const result = settleSections(roots).flatMap((root) => {
+    const group = children.get(root.id) ?? [];
+    const ordered = [...group.filter((child) => !isDone(child)), ...group.filter(isDone)];
+    return [
+      root,
+      ...ordered.map((child) =>
+        child.section === root.section ? child : { ...child, section: root.section },
+      ),
+    ];
+  });
+  // Keep malformed input intact so the transaction rejects it instead of losing orphan rows.
+  return result.length === items.length ? result : [...items];
+}
+
+function settleSections<T extends OrderableThreadChecklistItem>(items: ReadonlyArray<T>): Array<T> {
   const slotsBySection = new Map<string | null, Array<number>>();
   const membersBySection = new Map<string | null, Array<T>>();
   items.forEach((item, index) => {
@@ -61,7 +89,7 @@ export function captureThreadChecklistRestorePlacement(
 ): ThreadChecklistRestorePlacement | null {
   const item = items.find((entry) => entry.id === itemId);
   if (item === undefined) return null;
-  const sectionItems = items.filter((entry) => entry.section === item.section);
+  const sectionItems = items.filter((entry) => siblings(entry, item));
   const index = sectionItems.findIndex((entry) => entry.id === itemId);
   return { afterItemId: index > 0 ? sectionItems[index - 1]!.id : null, index };
 }
@@ -69,11 +97,11 @@ export function captureThreadChecklistRestorePlacement(
 /** The stored positions a section's items occupy. */
 function sectionSlots(
   items: ReadonlyArray<OrderableThreadChecklistItem>,
-  section: string | null,
+  sibling: OrderableThreadChecklistItem,
 ): Array<number> {
   const slots: Array<number> = [];
   items.forEach((entry, index) => {
-    if (entry.section === section) slots.push(index);
+    if (siblings(entry, sibling)) slots.push(index);
   });
   return slots;
 }
@@ -81,11 +109,11 @@ function sectionSlots(
 /** Writes a section's members back into the slots the section already occupies. */
 function writeSectionOrder<T extends OrderableThreadChecklistItem>(
   items: ReadonlyArray<T>,
-  section: string | null,
+  sibling: OrderableThreadChecklistItem,
   ordered: ReadonlyArray<T>,
 ): Array<T> {
   const result = [...items];
-  sectionSlots(items, section).forEach((slot, index) => {
+  sectionSlots(items, sibling).forEach((slot, index) => {
     result[slot] = ordered[index]!;
   });
   return result;
@@ -101,11 +129,8 @@ function moveThreadChecklistItemToSectionEnd<T extends OrderableThreadChecklistI
 ): Array<T> {
   const item = items.find((entry) => entry.id === itemId);
   if (item === undefined) return [...items];
-  const members = items.filter((entry) => entry.section === item.section);
-  return writeSectionOrder(items, item.section, [
-    ...members.filter((entry) => entry.id !== itemId),
-    item,
-  ]);
+  const members = items.filter((entry) => siblings(entry, item));
+  return writeSectionOrder(items, item, [...members.filter((entry) => entry.id !== itemId), item]);
 }
 
 /**
@@ -122,7 +147,7 @@ function moveThreadChecklistItemIntoSection<T extends OrderableThreadChecklistIt
   const rest = items.filter((_, position) => position !== index);
   let lastIndex = -1;
   rest.forEach((entry, position) => {
-    if (entry.section === item.section) lastIndex = position;
+    if (siblings(entry, item)) lastIndex = position;
   });
   if (lastIndex === -1) return [...items];
   rest.splice(lastIndex + 1, 0, item);
@@ -146,9 +171,7 @@ function restoreThreadChecklistItemPlacement<T extends OrderableThreadChecklistI
 ): Array<T> {
   const item = items.find((entry) => entry.id === itemId);
   if (item === undefined) return [...items];
-  const sectionRest = items.filter(
-    (entry) => entry.section === item.section && entry.id !== itemId,
-  );
+  const sectionRest = items.filter((entry) => siblings(entry, item) && entry.id !== itemId);
   if (sectionRest.length === 0) return [...items];
   const byId = new Map(sectionRest.map((entry) => [entry.id, entry] as const));
   const openInSection = sectionRest.filter((entry) => !isDone(entry));
@@ -197,7 +220,7 @@ function restoreThreadChecklistItemPlacement<T extends OrderableThreadChecklistI
   const insertAt =
     target.kind === "after" ? ordered.findIndex((entry) => entry.id === target.itemId) + 1 : 0;
   ordered.splice(insertAt, 0, item);
-  return writeSectionOrder(items, item.section, ordered);
+  return writeSectionOrder(items, item, ordered);
 }
 
 /**
@@ -212,7 +235,7 @@ export function applyThreadChecklistItemChange<T extends OrderableThreadChecklis
 ): Array<T> {
   const previous = items.find((entry) => entry.id === next.id);
   if (previous === undefined) return [...items];
-  const sectionChanged = previous.section !== next.section;
+  const sectionChanged = !siblings(previous, next);
   const wasDone = isDone(previous);
   const nowDone = isDone(next);
   const replace = (list: ReadonlyArray<T>, item: T) =>
@@ -267,7 +290,7 @@ export function settleListedThreadChecklistOrder<T extends OrderableThreadCheckl
     if (previous !== undefined && isDone(previous)) {
       return withPlacement(
         item,
-        previous.section === item.section ? (previous.restorePlacement ?? null) : null,
+        siblings(previous, item) ? (previous.restorePlacement ?? null) : null,
       );
     }
     return withPlacement(item, captureThreadChecklistRestorePlacement(listed, item.id));

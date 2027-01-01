@@ -146,6 +146,23 @@ describe("Spec: Steering & Completion Races", () => {
     );
   }
 
+  // Jones: only the user's own unread steers wait for them after a restart.
+  it.effect("continues with an unread launch notice after a server restart", () =>
+    receipts(
+      Story.runningTurn(caller, "coordinate"),
+      Story.when(launchNotice("completed")),
+      Story.call(Provider.steerTurn, { threadId: caller }),
+      Story.emit(Provider.steerUpdated(caller, { status: "pending" })),
+      Story.succeed(Provider.steerTurn),
+      Story.reconcile("startup"),
+      Story.turnStarts(caller, /^Continue where you left off/),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "launch completed"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.runs(caller, ["cancelled", "completed", "completed"]),
+    ),
+  );
+
   it.effect("never interrupts tools to report a launch completion", () => {
     const interrupting = Story.make({
       name: "interrupting-steer",

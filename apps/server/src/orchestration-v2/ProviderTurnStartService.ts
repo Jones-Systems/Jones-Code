@@ -600,6 +600,9 @@ const startFailureMessage = (error: Error): string => {
   return knownProviderFailureMessage(error) ?? startFailureCauseMessage(error, nestedCause);
 };
 
+/** `unavailable`: the gates could not be read, which is not a refusal. */
+export type StartAdmissionState = "open" | "closed" | "unavailable";
+
 export const probeStartAdmission = Effect.fn("ProviderTurnStartService.probeStartAdmission")(
   function* (threadId: ThreadId) {
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -618,7 +621,7 @@ export const probeStartAdmission = Effect.fn("ProviderTurnStartService.probeStar
       projection.thread.deletedAt !== null ||
       projection.thread.settledAt !== null
     )
-      return false;
+      return "closed" as const;
     const environmentId = yield* environment.getEnvironmentId;
     const requirement = yield* goalContinuity.requirementFor(environmentId, threadId, "probe");
     const owner =
@@ -632,7 +635,8 @@ export const probeStartAdmission = Effect.fn("ProviderTurnStartService.probeStar
             driver: provider.nativeThreadRef.driver,
             nativeThreadId: provider.nativeThreadRef.nativeId,
           };
-    if (continuityAdmissionRefusal(requirement, owner, false) !== undefined) return false;
+    if (continuityAdmissionRefusal(requirement, owner, false) !== undefined)
+      return "closed" as const;
     yield* controlAdmission.assertOpen({
       instanceId: provider.providerInstanceId,
       threadId,
@@ -647,9 +651,19 @@ export const probeStartAdmission = Effect.fn("ProviderTurnStartService.probeStar
               runtimeGeneration: provider.runtimeIdentity.runtimeGeneration,
             },
     });
-    return true;
+    return "open" as const;
   },
-  Effect.catchCause(() => Effect.succeed(false)),
+  Effect.catchTags({
+    ProjectionStoreThreadNotFoundError: () => Effect.succeed("closed" as const),
+    ControlAdmissionHeld: () => Effect.succeed("closed" as const),
+    GoalContinuityError: ({ reason }) =>
+      Effect.succeed(reason === "unavailable" ? ("unavailable" as const) : ("closed" as const)),
+  }),
+  Effect.catchCause((cause) =>
+    Effect.logWarning("Start admission could not be read", { cause }).pipe(
+      Effect.as("unavailable" as const),
+    ),
+  ),
 );
 
 export interface ProviderTurnStartServiceV2Shape {

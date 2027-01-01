@@ -3910,6 +3910,7 @@
     "apps/web/src/components/chat/ExpandedImageDialog.tsx": "accepted-shared",
     "apps/web/src/components/files/ReadOnlySourcePreviewPanel.tsx": "jones-owned",
     "apps/server/stories/ThreadLifecycle.story.ts": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/features/modelPicker/ModelPicker.tsx": "accepted-shared",
     "apps/mobile-nitro/src/state/threadRun.ts": "hook",
     "apps/mobile/src/state/queued-run-edit.ts": "hook",
     "apps/mobile/src/state/thread-model-selection.ts": "hook",

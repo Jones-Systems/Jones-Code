@@ -314,8 +314,9 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 221, name: "SidebarProfileIcons" },
           { id: 222, name: "AnswerRecovery" },
           { id: 223, name: "RefusedStarts" },
-          { id: 224, name: "CodexGoalRestarts" },
-          { id: 225, name: "MessageAccountChoices" },
+          { id: 224, name: "ThreadChecklistSubtasks" },
+          { id: 225, name: "CodexGoalRestarts" },
+          { id: 226, name: "MessageAccountChoices" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
@@ -38,6 +39,9 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Start from "../../orchestration-v2/ProviderTurnStartService.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as GoalContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 import * as Admission from "../orchestration/ControlAdmission.ts";
 import * as Store from "./Store.ts";
 import * as Probe from "./Probe.ts";
@@ -80,11 +84,11 @@ const probeLayer = Layer.effect(
   Effect.gen(function* () {
     const gate = yield* Gate;
     return Probe.Probe.of({
-      open: () =>
+      check: () =>
         Effect.gen(function* () {
           gate.calls++;
           yield* Queue.offer(gate.entered, undefined);
-          return gate.allow;
+          return gate.allow ? "open" : "closed";
         }),
     });
   }),
@@ -93,17 +97,24 @@ export class Offers extends Context.Service<
   Offers,
   {
     readonly requests: Array<Continuations.ProviderContinuationRequest>;
+    readonly offered: Queue.Queue<void>;
   }
 >()("t3/jones/startRefusal/integration.testkit/Offers") {}
-const offersLayer = Layer.sync(Offers, () => ({ requests: [] }));
+const offersLayer = Layer.effect(
+  Offers,
+  Effect.gen(function* () {
+    return { requests: [], offered: yield* Queue.unbounded<void>() };
+  }),
+);
 const continuationsLayer = Layer.effect(
   Continuations.ProviderContinuationRequests,
   Effect.gen(function* () {
     const offers = yield* Offers;
     return {
       offer: (request: Continuations.ProviderContinuationRequest) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           offers.requests.push(request);
+          return Effect.asVoid(Queue.offer(offers.offered, undefined));
         }),
       take: Effect.never,
     };
@@ -135,12 +146,13 @@ const startingAdmission = Layer.unwrap(
     });
   }),
 ).pipe(Layer.provide(startingGateLayer));
+type SuppliedDatabase = NonNullable<Replay.ProviderReplayLayerOptions["databaseLayer"]>;
 const makeRuntime = <Output>(
   extra: Layer.Layer<Output>,
   missing: false | "both" | "attempts" | "holds" = false,
-  suppliedDatabase = database,
+  suppliedDatabase: SuppliedDatabase = database,
   startAdmissionLayer = heldAdmission,
-  startRefusalProbeLayer: typeof probeLayer | false = probeLayer,
+  startRefusalProbeLayer: Layer.Layer<Probe.Probe> | false = probeLayer,
 ) => {
   const db = missing
     ? Layer.effect(
@@ -189,6 +201,49 @@ export const runtimeOn = (sql: SqlClient.SqlClient, withProbe: boolean) =>
     heldAdmission,
     withProbe ? probeLayer : false,
   );
+// Only the gate check reads this table once the refused start has settled.
+export const isGateRead = (query: string) => query.includes("FROM jones_goal_continuity_receipts");
+
+/** A control hold that refuses the first delivery, and that the test can clear. */
+export const makeControl = Effect.gen(function* () {
+  const refused = yield* Queue.unbounded<void>();
+  const control = { held: true, refused };
+  const layer = Layer.mock(Admission.ControlAdmission)({
+    assertOpen: ({ instanceId }) =>
+      Effect.suspend(() =>
+        control.held
+          ? Queue.offer(refused, undefined).pipe(
+              Effect.andThen(Effect.fail(new Admission.ControlAdmissionHeld({ instanceId }))),
+            )
+          : Effect.void,
+      ),
+  });
+  return { control, layer };
+});
+
+/** The production gates over `database`, so a test can fail the reads behind them. */
+export const runtimeWithGates = (
+  database: SuppliedDatabase,
+  admission: Layer.Layer<Admission.ControlAdmission>,
+) => {
+  const probe = Probe.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ProjectionStore.layer.pipe(Layer.provide(database)),
+        GoalContinuityRuntime.layer.pipe(Layer.provide(database)),
+        ServerEnvironment.layerIdentity.pipe(Layer.provide(config)),
+        admission,
+      ).pipe(Layer.provide(NodeServices.layer), Layer.provide(NodeCrypto.layerSecureRandom)),
+    ),
+    Layer.orDie,
+  );
+  return makeRuntime(probe, false, database, admission, probe);
+};
+/** Commits accepted starts but never releases what they arm, like a server that dies in between. */
+export const runtimeCrashingBeforeRelease = (
+  database: SuppliedDatabase,
+  admission: Layer.Layer<Admission.ControlAdmission>,
+) => makeRuntime(Layer.empty, false, database, admission, false);
 
 export const seedTasks = Effect.fnUntraced(function* (taskCount = 1, suffix = "") {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
