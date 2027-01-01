@@ -1359,15 +1359,34 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   } satisfies HostStartAdmissionBrokerService;
 });
 
-/** The host-wide state, with the hold on `runId` beside it when the client asks about one run. */
+/**
+ * The host-wide state, with the hold on `runId` beside it when the client asks about one run. A run
+ * its own thread holds after a refused start is not waiting for the host.
+ */
 export const readHostStartAdmission = Effect.fnUntraced(function* (
   broker: HostStartAdmissionBrokerService,
   input: HostStartAdmissionReadInput,
+  readStartHold: (runId: RunId) => Effect.Effect<HostStartAdmissionStatus["startHold"]>,
 ) {
   const snapshot = yield* broker.snapshot;
   if (snapshot === undefined) return null;
   if (input.runId === undefined) return snapshot;
-  return { ...snapshot, runHold: (yield* broker.heldRunStatus(input.runId)) ?? null };
+  const hostHold = yield* broker.heldRunStatus(input.runId);
+  if (hostHold !== undefined) return { ...snapshot, runHold: hostHold };
+  const startHold = yield* readStartHold(input.runId);
+  const runHold: HostStartAdmissionStatus | null =
+    startHold === undefined
+      ? null
+      : {
+          state: "held",
+          reason: "batch_cooldown",
+          detail: "This message waits in its thread's queue.",
+          nextEligibleAt: DateTime.formatIso(yield* DateTime.now),
+          batchCap: snapshot.batchCap,
+          cooldownMs: snapshot.cooldownMs,
+          startHold,
+        };
+  return { ...snapshot, runHold };
 });
 
 export const layerWithOptions = (options: HostStartAdmissionBrokerOptions = {}) =>

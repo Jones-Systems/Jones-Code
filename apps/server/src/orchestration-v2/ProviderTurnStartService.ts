@@ -83,6 +83,7 @@ import { RequiredNativeSession } from "../jones/taskContinuation/requiredNativeS
 import * as GoalContinuity from "../jones/goals/continuity/GoalContinuity.ts";
 import {
   continuityAdmissionRefusal,
+  continuityHeldMessage,
   continuityRecoveryCapability,
 } from "../jones/goals/continuity/admission.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -1845,6 +1846,7 @@ export const layer: Layer.Layer<
         if (parked) yield* launches.finish(attempt.id, false);
         return parked;
       });
+      let continuityHold: string | undefined;
       // Jones: an evidenced refusal keeps the receiving signal, persisted copy and
       // failure class; a missing admission owner keeps the fail-closed notice.
       const refusalNotice = (
@@ -1913,8 +1915,7 @@ export const layer: Layer.Layer<
               title: "Goal continuity requires attention",
               failure: makeProviderFailure({
                 class: "provider_error",
-                message:
-                  "The original conversation or a recovery delivery is held. No provider work was started.",
+                message: continuityHeldMessage(continuityHold),
               }),
             };
       };
@@ -2254,14 +2255,16 @@ export const layer: Layer.Layer<
                     driver: admittedProvider.nativeThreadRef.driver,
                     nativeThreadId: admittedProvider.nativeThreadRef.nativeId,
                   };
-            if (
-              continuityAdmissionRefusal(requirement, owner) !== undefined ||
+            continuityHold =
+              continuityAdmissionRefusal(requirement, owner) ??
               (requirement.outcome === "required" &&
-                continuityRecoveryCapability(
-                  admittedProvider.driver,
-                  admittedProvider.nativeThreadRef?.strength === "strong",
-                ).turnStart === "unsupported")
-            ) {
+              continuityRecoveryCapability(
+                admittedProvider.driver,
+                admittedProvider.nativeThreadRef?.strength === "strong",
+              ).turnStart === "unsupported"
+                ? "recovery_unsupported"
+                : undefined);
+            if (continuityHold !== undefined) {
               admissionRefusal = "continuity_held";
               return yield* admissionError("Goal continuity delivery or native ownership is held.");
             }

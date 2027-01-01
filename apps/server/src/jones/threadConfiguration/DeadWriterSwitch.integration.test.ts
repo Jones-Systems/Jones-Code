@@ -11,6 +11,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -155,7 +156,15 @@ const makeThread = Effect.fn("DeadWriterSwitch.makeThread")(function* (
     createdBy: "user",
     creationSource: "web",
   });
-  const send = (ordinal: number, text: string, modelSelection: ModelSelection) =>
+  const send = (
+    ordinal: number,
+    text: string,
+    modelSelection: ModelSelection,
+    dispatchMode: Extract<
+      OrchestrationV2Command,
+      { readonly type: "message.dispatch" }
+    >["dispatchMode"] = { type: "start_immediately" },
+  ) =>
     orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`${name}:send:${ordinal}`),
@@ -164,7 +173,7 @@ const makeThread = Effect.fn("DeadWriterSwitch.makeThread")(function* (
       text,
       attachments: [],
       modelSelection,
-      dispatchMode: { type: "start_immediately" },
+      dispatchMode,
       createdBy: "user",
       creationSource: "web",
     });
@@ -533,13 +542,18 @@ it.live.each(["finished", "stopped"] as const)(
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.live("messages refused behind a restart hold start once, in order, when it is released", () =>
+it.live.each([
+  { name: "a message sent while it waits", steers: false },
+  { name: "a steer sent while it was starting", steers: true },
+])("a start refused by a restart hold keeps its place when released: $name", ({ steers }) =>
   Effect.gen(function* () {
-    const name = "restart-hold-released";
+    const name = steers ? "restart-hold-released-steer" : "restart-hold-released";
     const cwd = yield* checkpointWorkspace(name);
     const only = selection("codex-only");
     const state = yield* adapterState;
     const held = yield* Ref.make(false);
+    const starting = yield* Deferred.make<void>();
+    const refuse = yield* Deferred.make<void>();
     const listeners = new Set<(threadId: ThreadId) => void>();
     yield* Effect.gen(function* () {
       const thread = yield* makeThread(name, cwd, only);
@@ -548,8 +562,14 @@ it.live("messages refused behind a restart hold start once, in order, when it is
 
       yield* Ref.set(held, true);
       yield* thread.send(2, "second", only);
+      yield* Deferred.await(starting);
+      if (steers) {
+        const { runs } = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+        yield* thread.send(3, "third", only, { type: "steer_active", targetRunId: runs[1]!.id });
+      }
+      yield* Deferred.succeed(refuse, undefined);
       yield* heldFor(thread, 2, "start_wait:restart");
-      yield* thread.send(3, "third", only);
+      if (!steers) yield* thread.send(3, "third", only);
       assert.lengthOf((yield* Ref.get(state)).started, 1);
 
       yield* Ref.set(held, false);
@@ -576,7 +596,12 @@ it.live("messages refused behind a restart hold start once, in order, when it is
               assertThreadOpen: (threadId) =>
                 Effect.flatMap(Ref.get(held), (closed) =>
                   closed
-                    ? new RestartPreparation.RestartThreadHeld({ threadId, stage: "detach" })
+                    ? Deferred.succeed(starting, undefined).pipe(
+                        Effect.andThen(Deferred.await(refuse)),
+                        Effect.andThen(
+                          new RestartPreparation.RestartThreadHeld({ threadId, stage: "detach" }),
+                        ),
+                      )
                     : Effect.void,
                 ),
               subscribeHoldReleased: (listener) => Effect.sync(() => void listeners.add(listener)),

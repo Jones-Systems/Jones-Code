@@ -314,13 +314,15 @@ export const makeStartWaits = Effect.fn("ParkedStart.makeStartWaits")(function* 
     }
     if (isActive(queue)) return;
     if (READABLE.has(wait.blocker) && !(yield* ports.cleared(parked.run, wait.blocker))) return;
-    // Messages sent during the wait were held behind it. An older hold keeps its own work, and
-    // what was sent behind that work.
+    // Messages sent during the wait were held behind it. Every other hold keeps its work, and keeps
+    // what was sent while it was there.
+    const parkedAt = DateTime.toEpochMillis(queue.holds.get(wait.runId)!.heldAt);
+    const sentBehind = (run: OrchestrationV2Run) => {
+      const hold = queue.holds.get(run.id);
+      return hold?.reason === "inherited" && DateTime.toEpochMillis(hold.heldAt) >= parkedAt;
+    };
     const held = queue.runs.filter((run) => run.queueHeld === true);
-    const ownQueue = held.every(
-      (run) => waiting.includes(run) || queue.holds.get(run.id)?.reason === "inherited",
-    );
-    const released = ownQueue ? held : waiting;
+    const released = held.every((run) => waiting.includes(run) || sentBehind(run)) ? held : waiting;
     wait.starting = true;
     yield* ports
       .start([parked.run, ...released.filter((run) => run.id !== wait.runId)])

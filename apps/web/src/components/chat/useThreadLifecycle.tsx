@@ -144,6 +144,8 @@ interface ThreadLifecycleInput {
   readonly limitRecoveryHoldsSnooze: boolean;
   readonly activeLatestRun: EnvironmentThreadShell["latestRun"];
   readonly activeActivityRun: EnvironmentThreadShell["latestRun"];
+  /** Who waits to start, when that is not the activity run. */
+  readonly waitingRun?: Parameters<typeof useRunStartHoldNow>[0]["run"];
   readonly activeProjectCwd: string | null;
   readonly serverConfig: EnvironmentServerConfig | null;
   readonly runtimeMode: RuntimeMode;
@@ -198,6 +200,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     threadDriver,
     activeLatestRun,
     activeActivityRun,
+    waitingRun,
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,
@@ -724,7 +727,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       : null;
   const runStartHoldNow = useRunStartHoldNow({
     environmentId,
-    run: activeActivityRun,
+    run: waitingRun ?? activeActivityRun,
     capabilities: serverConfig?.environment.capabilities,
   });
   const backgroundWorkNow = activeThread
