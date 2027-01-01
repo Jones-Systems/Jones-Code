@@ -111,6 +111,7 @@ import {
 import * as Restart from "../orchestration/RestartPreparation.ts";
 import { resumeMessageId } from "../orchestration/WorkspaceInterrupt.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPruneBoundary.ts";
+import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import * as Refusals from "../startRefusal/Store.ts";
 import * as PreparedCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
@@ -2426,6 +2427,48 @@ it.live("holds a steering restart no worker claimed as one queued message", () =
       assert.isEmpty((yield* startEffects(run.id)).filter(({ status }) => status === "pending"));
     }),
   ),
+);
+
+it.live.each([
+  ["upstream's pruning pass", null],
+  ["the attempt's birth", "run-attempt.created"],
+  ["the message it carried", "message.updated"],
+  ["the command's last event", "last"],
+] as const)(
+  "shows an unclaimed steering restart as not confirmed once the event log lost %s",
+  ([, lost]) =>
+    crash(
+      `steering-restart-pruned-${lost}`,
+      restartFirst.pipe(
+        Effect.tap(() =>
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            if (lost === null) {
+              const sink = yield* EventSink.EventSinkV2;
+              const pruned = yield* pruneEventLogLikeUpstream(yield* sink.latestSequence());
+              assert.isNotEmpty(pruned);
+              return;
+            }
+            const removed = yield* sql`DELETE FROM orchestration_events WHERE sequence = (
+              SELECT MAX(sequence) FROM orchestration_events
+              WHERE command_id = 'send:delta' AND (${lost} = 'last' OR event_type = ${lost})
+            ) RETURNING sequence`;
+            assert.lengthOf(removed, 1);
+          }),
+        ),
+      ),
+      (run) =>
+        Effect.gen(function* () {
+          const projection = yield* read;
+          assert.lengthOf(projection.runs, 1);
+          assert.equal(projection.runs[0]?.status, "cancelled");
+          assert.lengthOf(shownMessages(projection, "delta"), 1);
+          assert.deepEqual(shownNotices(projection, run.id), [UNCONFIRMED_PROMPT_TITLE]);
+          assert.isEmpty(
+            (yield* startEffects(run.id)).filter(({ status }) => status === "pending"),
+          );
+        }),
+    ),
 );
 
 it.live("does not queue a steering restart again once a worker claimed it", () =>
