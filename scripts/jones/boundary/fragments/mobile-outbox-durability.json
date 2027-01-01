@@ -1,0 +1,25 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "mobile-outbox-durability",
+  "jonesOwnedPaths": ["apps/mobile/src/jones/outboxDurability/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/outboxDurability/deletedThreadMessage.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/outboxDurability/draftHandoff.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-composer-drafts.ts",
+      "to": "apps/mobile/src/jones/outboxDurability/submittedDrafts.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-thread-composer-state.ts",
+      "to": "apps/mobile/src/jones/outboxDurability/draftHandoff.ts"
+    }
+  ]
+}

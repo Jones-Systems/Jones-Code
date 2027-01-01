@@ -1,18 +1,28 @@
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { workstreamsController } from "~/state/workstreamsPersonalController";
 
-type FocusListener = (threadKey: string) => void;
+import { draftThreadProfiles, listedThreadProfileId } from "../sidebarProfiles/filter";
+import {
+  readActiveSidebarProfile,
+  readSidebarProfiles,
+  selectSidebarProfile,
+  sidebarProfileSwitchAtom,
+} from "../sidebarProfiles/state";
+
+type FocusListener = (threadRef: ScopedThreadRef) => void;
 type WorkstreamThreadRevealListener = (threadKey: string) => void;
 
 const focusListeners = new Set<FocusListener>();
 const workstreamThreadRevealListeners = new Set<WorkstreamThreadRevealListener>();
 
 export function requestThreadSidebarFocus(threadRef: ScopedThreadRef): void {
-  const threadKey = scopedThreadKey(threadRef);
   for (const listener of focusListeners) {
-    listener(threadKey);
+    listener(threadRef);
   }
 }
 
@@ -28,8 +38,8 @@ export function useRegisterWorkstreamThreadReveal(
   enabled = true,
 ): void {
   const onReveal = useStableCallback(reveal);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the mounted workstream thread reveal callback with the module listener registry until unmount
-  useEffect(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the listener must belong to the interactive pane in the same commit that removes inert
+  useLayoutEffect(() => {
     if (!enabled) return;
     const listener: WorkstreamThreadRevealListener = (threadKey) => onReveal(threadKey);
     workstreamThreadRevealListeners.add(listener);
@@ -47,6 +57,27 @@ function escapeAttributeValue(value: string): string {
 
 function isVisibleElement(element: HTMLElement | null): element is HTMLElement {
   return element !== null && element.isConnected && element.getClientRects().length > 0;
+}
+
+function profileContainingThread(threadRef: ScopedThreadRef): string | null {
+  const profiles = readSidebarProfiles();
+  const workstreams = appAtomRegistry.get(workstreamsController.state);
+  const drafts = draftThreadProfiles(
+    profiles,
+    useComposerDraftStore.getState().draftThreadsByThreadKey,
+  );
+  return listedThreadProfileId(profiles, workstreams, drafts, {
+    environmentId: threadRef.environmentId,
+    id: threadRef.threadId,
+  });
+}
+
+function interactiveSidebarRoot(profileId: string | null): ParentNode | null {
+  const pane = document.querySelector<HTMLElement>("[data-profile-pane]:not([inert])");
+  if (pane === null) return document.querySelector("[data-profile-pane]") ? null : document;
+  return pane.dataset.profilePane === (profileId ?? "") && !pane.hasAttribute("data-profile-search")
+    ? pane
+    : null;
 }
 
 function findThreadSidebarTarget(
@@ -71,6 +102,7 @@ function findThreadSidebarTarget(
 
 const HIGHLIGHT_ATTRIBUTE = "data-thread-focus-highlight";
 const HIGHLIGHT_DURATION_MS = 1600;
+const PROFILE_PANE_WAIT_MS = 1_000;
 const MAX_REVEAL_FRAMES = 16;
 
 export function useThreadSidebarReveal(options: {
@@ -79,9 +111,11 @@ export function useThreadSidebarReveal(options: {
   readonly snoozedWorkstreamIdForThread?: ((threadKey: string) => string | null) | undefined;
   readonly expandSnoozedShelf?: (() => void) | undefined;
 }): void {
-  const prepareReveal = useStableCallback((threadKey: string): string | null => {
+  const prepareSidebar = useStableCallback(() => {
     options.openSidebar();
     options.clearSearch();
+  });
+  const expandForThread = useStableCallback((threadKey: string): string | null => {
     for (const revealWorkstreamThread of workstreamThreadRevealListeners) {
       revealWorkstreamThread(threadKey);
     }
@@ -93,7 +127,7 @@ export function useThreadSidebarReveal(options: {
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the mounted sidebar to thread focus requests and owns DOM scroll/highlight timers until unmount
-  useEffect(() => {
+  useLayoutEffect(() => {
     let rafId: number | null = null;
     let highlightTimer: number | null = null;
     let highlightedElement: HTMLElement | null = null;
@@ -116,39 +150,60 @@ export function useThreadSidebarReveal(options: {
       }
     };
 
-    const reveal = (threadKey: string) => {
+    const reveal = (threadRef: ScopedThreadRef) => {
       clearPendingFrame();
       clearHighlight();
-      const snoozedWorkstreamId = prepareReveal(threadKey);
 
-      let remainingFrames = MAX_REVEAL_FRAMES;
-      const attempt = () => {
-        rafId = null;
-        const target = findThreadSidebarTarget(
-          document.querySelector("[data-profile-pane]:not([inert])") ?? document,
-          threadKey,
-          snoozedWorkstreamId,
-        );
-        if (target) {
-          const reducedMotion =
-            typeof window.matchMedia === "function" &&
-            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-          target.scrollIntoView({
-            block: "center",
-            inline: "nearest",
-            behavior: reducedMotion ? "auto" : "smooth",
-          });
-          target.setAttribute(HIGHLIGHT_ATTRIBUTE, "true");
-          highlightedElement = target;
-          highlightTimer = window.setTimeout(clearHighlight, HIGHLIGHT_DURATION_MS);
-          return;
-        }
-        if (remainingFrames <= 0) return;
-        remainingFrames -= 1;
-        rafId = window.requestAnimationFrame(attempt);
+      const threadKey = scopedThreadKey(threadRef);
+      const selectedId = readActiveSidebarProfile()?.id ?? null;
+      const profileId = selectedId === null ? null : profileContainingThread(threadRef);
+      if (profileId !== selectedId) selectSidebarProfile(profileId);
+      const switchSequence = appAtomRegistry.get(sidebarProfileSwitchAtom).sequence;
+      prepareSidebar();
+
+      const nextFrame = (run: () => void) => {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          if (appAtomRegistry.get(sidebarProfileSwitchAtom).sequence === switchSequence) run();
+        });
       };
 
-      rafId = window.requestAnimationFrame(attempt);
+      // A prepared pane can appear before React makes it interactive and mounts its reveal listener.
+      const paneDeadline = performance.now() + PROFILE_PANE_WAIT_MS;
+      const waitForPane = () => {
+        if (performance.now() >= paneDeadline) return;
+        if (interactiveSidebarRoot(profileId) === null) {
+          nextFrame(waitForPane);
+          return;
+        }
+
+        const snoozedWorkstreamId = expandForThread(threadKey);
+        let remainingFrames = MAX_REVEAL_FRAMES;
+        const attempt = () => {
+          const root = interactiveSidebarRoot(profileId);
+          if (root === null) return;
+          const target = findThreadSidebarTarget(root, threadKey, snoozedWorkstreamId);
+          if (target) {
+            const reducedMotion =
+              typeof window.matchMedia === "function" &&
+              window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            target.scrollIntoView({
+              block: "center",
+              inline: "nearest",
+              behavior: reducedMotion ? "auto" : "smooth",
+            });
+            target.setAttribute(HIGHLIGHT_ATTRIBUTE, "true");
+            highlightedElement = target;
+            highlightTimer = window.setTimeout(clearHighlight, HIGHLIGHT_DURATION_MS);
+            return;
+          }
+          remainingFrames -= 1;
+          if (remainingFrames > 0) nextFrame(attempt);
+        };
+        nextFrame(attempt);
+      };
+
+      nextFrame(waitForPane);
     };
 
     const unsubscribe = subscribeThreadSidebarFocus(reveal);
@@ -157,5 +212,5 @@ export function useThreadSidebarReveal(options: {
       clearPendingFrame();
       clearHighlight();
     };
-  }, [prepareReveal]);
+  }, [prepareSidebar, expandForThread]);
 }

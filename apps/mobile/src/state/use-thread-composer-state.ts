@@ -1,5 +1,6 @@
 import { uploadedComposerContext } from "../lib/composerContext";
 import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
+import { queueThreadDraft } from "../jones/outboxDurability/draftHandoff";
 import { captureFollowUpModelSelection } from "../jones/threadConfiguration/modelSelection";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
@@ -1103,9 +1104,10 @@ export function useThreadComposerState(input: {
     const messageId = MessageId.make(metadata.messageId);
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
-    const enqueuePromise = enqueueThreadOutboxMessage({
+    const enqueuePromise = queueThreadDraft(threadKey, {
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
+      threadProjectId: selectedThreadShell.projectId,
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,
@@ -1123,7 +1125,6 @@ export function useThreadComposerState(input: {
       ...(freshContext ? { freshContext: true } : {}),
       createdAt: metadata.createdAt,
     });
-    clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(
       () => {
