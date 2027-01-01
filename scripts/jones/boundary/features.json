@@ -595,9 +595,10 @@
       "id": "thread-sidebar-focus",
       "tests": [
         "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
-        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx"
       ],
-      "scope": "Left-clicking the thread title in the shared web and desktop chat header opens the sidebar, clears sidebar search, expands any hidden/collapsed/windowed workstream group or snoozed shelf containing the thread, smoothly scrolls the thread row to the center of the sidebar, and applies a brief focus highlight matching workstream sidebar focus. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
+      "scope": "Left-clicking the thread title in the shared web and desktop chat header switches a selected profile to the thread's profile or to All for an unassigned thread. All stays selected if already active. The reveal opens the sidebar, clears search, waits for the interactive list, expands the thread's hidden/collapsed/windowed Workstream or snoozed shelf, centers the row, and briefly highlights it. Route navigation preserves the selected profile. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
     },
     {
       "id": "device-presentation",
