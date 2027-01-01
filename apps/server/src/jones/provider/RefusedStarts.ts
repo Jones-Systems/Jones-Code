@@ -32,14 +32,11 @@ export const makeRefusedStarts = (sql: SqlClient.SqlClient) => {
       if (yield* present)
         yield* sql`INSERT OR IGNORE INTO jones_refused_starts VALUES (${threadId}, ${runId}, ${attemptId})`;
     }),
-    read: Effect.fn("RefusedStarts.read")(
-      function* (threadId: ThreadId) {
-        if (!(yield* present)) return new Set<RunAttemptId>();
-        const rows = yield* sql<{ attempt_id: RunAttemptId }>`
+    read: Effect.fn("RefusedStarts.read")(function* (threadId: ThreadId) {
+      if (!(yield* present)) return new Set<RunAttemptId>();
+      const rows = yield* sql<{ attempt_id: RunAttemptId }>`
         SELECT attempt_id FROM jones_refused_starts WHERE thread_id = ${threadId}`;
-        return new Set(rows.map((row) => row.attempt_id));
-      },
-      Effect.orElseSucceed(() => new Set<RunAttemptId>()),
-    ),
+      return new Set(rows.map((row) => row.attempt_id));
+    }),
   };
 };
