@@ -60,7 +60,7 @@ export interface QuestionCapturesState {
 }
 
 /** The question the capture started on, for a capture whose marks are missing. */
-export function questionMarksForArm(
+function questionMarksForArm(
   arm: Pick<SuperwhisperArmStatus, "armId" | "armedAt"> & {
     readonly target: SuperwhisperQuestionTarget;
   },
