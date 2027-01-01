@@ -4,6 +4,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
@@ -56,9 +57,11 @@ import { environmentThreadDetails } from "../../state/threads";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
+import { saveSend } from "../pendingSends/savedSends";
+import { sendPendingTurn } from "../pendingSends/send";
 import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
-import { recordDeliveryStep } from "./captureRecords";
+import { readDeliveryRecord, recordDeliveryStep } from "./captureRecords";
 import { readComposerEnterDraft } from "./composerEnterDraft";
 import {
   clearComposerCursor,
@@ -669,6 +672,30 @@ describe("a recording that outlives its message", () => {
       ]);
     },
   );
+
+  it("leaves a late recording with Superwhisper until its words are saved here", async () => {
+    const { store, draftId, target, threadId } = newDraft();
+    const options = createOptions(scopeThreadRef(localId, threadId));
+    vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+    options.bridge.arm.mockResolvedValue(armFixture(target));
+    await armSuperwhisperTarget(target);
+    store.setPrompt(draftId, "Message A");
+    sendByHand(draftId);
+    const delivery = deliveryFixture(target, "late-unsaved");
+    const { setItem } = localStorage;
+    localStorage.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+
+    localStorage.setItem = setItem;
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(late()).toMatchObject([{ delivery: { text: delivery.text } }]);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    expect(options.sendTurn).not.toHaveBeenCalled();
+  });
 
   it("sends the reviewed words alone and keeps them when that fails", async () => {
     const { store, draftId, target, threadId } = newDraft();
@@ -1375,6 +1402,86 @@ it.each(["accepted", "rejected", "accepted late"] as const)(
   },
 );
 
+it("keeps an interrupted recording's whole message and never sends its words again", async () => {
+  const storage = stubMemoryStorage();
+  const { store, draftId, threadId, target } = newDraft();
+  const { id: _id, file: _bytes, ...metadata } = fileFixture("notes");
+  store.addFiles(draftId, [fileFixture("notes")], { appendReference: false });
+  store.setPrompt(draftId, "Typed before");
+  const uploaded = { ...metadata, id: "uploaded-notes" };
+  vi.mocked(prepareTurnAttachments).mockResolvedValueOnce([uploaded]);
+  const prepare = (input: Parameters<SendTurn>[0]["input"]) =>
+    decodePreparedThreadTurn({
+      method: "orchestration.dispatchCommand",
+      payload: {
+        type: "message.dispatch",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        messageId: input.message.messageId,
+        text: input.message.text,
+        attachments: input.message.attachments,
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+      },
+    });
+  const issued = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const options = createOptions();
+  options.sendTurn.mockImplementationOnce(({ environmentId, input, beforeDispatch }) =>
+    sendPendingTurn({
+      environmentId,
+      input,
+      ...(beforeDispatch ? { beforeDispatch } : {}),
+      prepare: async () => AsyncResult.success(prepare(input)),
+      save: (prepared, savedAt) => saveSend(environmentId, savedAt, prepared),
+      dispatch: async (_prepared, onIssuing) => {
+        onIssuing?.();
+        issued.resolve();
+        await reply.promise;
+        return AsyncResult.failure(
+          Cause.fail(new OrchestrationDispatchCommandError({ message: "No reply" })),
+        );
+      },
+    }),
+  );
+  const delivery = deliveryFixture(target, "interrupted");
+  const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+  const delivering = dispatchSuperwhisperTranscript(delivery, options);
+  await issued.promise;
+
+  // A renderer killed here leaves the whole message, and a repeated delivery has nothing to send.
+  const savedKey = Object.keys(storage).find((key) => key.includes(messageId))!;
+  const saved = storage.getItem(savedKey)!;
+  const { payload } = JSON.parse(saved).prepared;
+  expect(payload).toMatchObject({ messageId, attachments: [{ id: uploaded.id }] });
+  expect(payload.text).toContain("Typed before");
+  expect(payload.text).toContain(delivery.text);
+  expect(readDeliveryRecord(delivery).step).toBe("handled");
+  expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+
+  const ref = scopeThreadRef(localId, threadId);
+  store.setPrompt(draftId, "Message B");
+  reply.resolve();
+  await delivering;
+  expect(store.getComposerDraft(ref)?.prompt).toBe("Message B");
+  expect(pendingSends.get(localId, threadId, messageId)?.delivery).toBe("uncertain");
+  expect(lastToast()).toMatchObject({ type: "warning" });
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+
+  // The same recording delivered to a window that only has the saved message.
+  const again = { ...deliveryFixture(target, "interrupted-again"), armId: "arm-again" };
+  storage.setItem(
+    savedKey.replace(delivery.deliveryId, again.deliveryId),
+    saved.replaceAll(delivery.deliveryId, again.deliveryId),
+  );
+  await dispatchSuperwhisperTranscript(again, options);
+  expect(options.sendTurn).toHaveBeenCalledOnce();
+  expect(store.getComposerDraft(ref)?.prompt).toBe("Message B");
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledTimes(2);
+  pendingSends.dismiss(pendingSends.get(localId, threadId, messageId)!.key);
+});
+
 it.each(["matching suffix", "matching insertion range"] as const)(
   "leaves the next draft untouched when replaying a send with a %s",
   async (match) => {
@@ -1920,12 +2027,12 @@ describe("splitTranscript", () => {
 });
 
 function stubMemoryStorage() {
-  const entries = new Map<string, string>();
-  const storage = {
-    getItem: (key: string) => entries.get(key) ?? null,
-    setItem: (key: string, value: string) => entries.set(key, value),
-    removeItem: (key: string) => entries.delete(key),
-  };
+  // Its keys list like those of a real Storage.
+  const storage = Object.create({
+    getItem: (key: string) => storage[key] ?? null,
+    setItem: (key: string, value: string) => void (storage[key] = value),
+    removeItem: (key: string) => void delete storage[key],
+  }) as Storage;
   vi.stubGlobal("localStorage", storage);
   return storage;
 }

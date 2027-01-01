@@ -345,6 +345,10 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
       setThreadError(threadId, thrownErrorMessage(error, m) ?? m(msg("Failed to send messages.")));
     }
     const restoreFailedDraft = () => {
+      for (const { targetThreadId, messageId } of planned) {
+        const entry = pendingSends.get(environmentId, targetThreadId, messageId);
+        if (entry?.delivery === "failed") pendingSends.forgetSaved(entry.key);
+      }
       appAtomRegistry.set(fanoutSelectionsAtom, failedSelections);
       if (clearedDraft) {
         restoreComposerDraft(composerDraftTarget, sendSnapshot);

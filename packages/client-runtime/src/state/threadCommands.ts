@@ -28,6 +28,7 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-i18n";
 
 import { translatableMessage } from "../errors/translatable.ts";
+import { type IssuingObserver, observeIssuing } from "../jones/preparedThreadTurn.ts";
 import { EnvironmentRpcUnavailableError, isLostTransportCause } from "../rpc/client.ts";
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import { type EnvironmentShellState, shellCommandHistoryInvalidated } from "./environmentShells.ts";
@@ -239,9 +240,9 @@ export function createThreadEnvironmentAtoms<R, E>(
   });
 
   const dispatchPreparedTurn = Effect.fn("ThreadCommands.dispatchPreparedTurn")((
-    input: PreparedThreadTurn,
+    input: PreparedThreadTurn & IssuingObserver,
   ) => {
-    const send = dispatchPreparedThreadTurn(input);
+    const send = observeIssuing(input, dispatchPreparedThreadTurn(input));
     if (
       input.method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand ||
       input.payload.type !== "message.dispatch"
