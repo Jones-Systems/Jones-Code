@@ -21,7 +21,9 @@ type DeliveryEvidence = DispatchDeliveryEvidence | LaunchDeliveryEvidence;
 const observations = new WeakMap<PreparedThreadTurn, DeliveryEvidence>();
 
 function contentKey(message: QueuedThreadMessage): string {
-  const { issuance: _, ...content } = message;
+  // The project only says where to keep the text. An older version drops it from a saved message,
+  // which must not then look edited.
+  const { issuance: _, threadProjectId: __, ...content } = message;
   return JSON.stringify(content, (_key, value: unknown) =>
     typeof value === "object" && value !== null && !Array.isArray(value)
       ? Object.fromEntries(

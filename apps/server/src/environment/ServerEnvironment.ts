@@ -320,6 +320,7 @@ export const make = Effect.gen(function* () {
       storageCleanup: true,
       installRetention: true,
       installCopies: true,
+      runStartHold: true,
       storageCleanupRun: true,
       deleteOldToolCalls: true,
       databaseStorage: true,
