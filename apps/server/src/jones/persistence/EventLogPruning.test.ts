@@ -298,6 +298,14 @@ const readers: ReadonlyArray<Reader> = [
     proof: "none: needs the full provider fixture, reasoned from code",
   },
   {
+    file: "providerRetirement/transferSource.ts",
+    classification: "tolerate",
+    after:
+      "A missing writer event, or one at or below the pruned-through sequence, names no writer: a newer one may be gone. The detach then validates against the current projection, as it did before the check existed.",
+    proof:
+      "orchestration-v2/ProviderSessionManager.test.ts (a delayed switch names the agent its command saw)",
+  },
+  {
     file: "cleanup/RuntimeUseInstallation.ts",
     classification: "unaffected",
     after:

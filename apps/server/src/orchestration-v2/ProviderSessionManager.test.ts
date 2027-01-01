@@ -120,6 +120,7 @@ import {
   readTransferSource,
 } from "../jones/providerRetirement/transferSource.ts";
 import { SELECTION_CHANGED } from "../jones/providerRetirement/accountTransferRetirement.ts";
+import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../jones/persistence/EventLogPruneBoundary.ts";
 import * as StartAdmission from "../jones/provider/StartAdmission.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Schema from "effect/Schema";
@@ -16630,6 +16631,22 @@ it.effect("a delayed switch names the agent its command saw, not the one there n
       assert.isUndefined(
         yield* read({ detail: "Thread archived.", revokeMcpCredential: true }),
         "an archive ends whatever agent is there",
+      );
+      // A pruning pass publishes its boundary, then deletes: the newest writer can go first.
+      yield* sql`INSERT INTO orchestration_v2_projection_metadata
+          (projection_name, schema_version, last_sequence, updated_at)
+        VALUES (${EVENT_LOG_PRUNED_THROUGH_PROJECTION}, 1, ${resultSequence}, ${DateTime.formatIso(fixture.now)})`;
+      assert.deepEqual(
+        yield* read({}, resultSequence + 1),
+        [fixtureBinding(fixture, "newer-generation")],
+        "a writer recorded after the pruned history is still the latest",
+      );
+      yield* sql`UPDATE orchestration_v2_projection_metadata SET last_sequence = ${resultSequence + 1}
+        WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}`;
+      yield* sql`DELETE FROM orchestration_events WHERE sequence = ${resultSequence + 1}`;
+      assert.isUndefined(
+        yield* read({}, resultSequence + 1),
+        "an older writer never stands in for a pruned one",
       );
     }).pipe(
       Effect.provide(Layer.merge(layerTest({ state, idleTimeoutMs: 60_000 }), layerTestDatabase)),
