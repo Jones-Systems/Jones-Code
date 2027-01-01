@@ -568,6 +568,7 @@ export const PullRequestPreview = Schema.Struct({
   state: PullRequestState,
   isDraft: Schema.Boolean,
   createdAt: IsoDateTime,
+  mergeCommitSha: Schema.optionalKey(TrimmedNonEmptyString),
   updatedAt: Schema.optional(IsoDateTime),
   observedAt: Schema.optional(Schema.Finite),
 });

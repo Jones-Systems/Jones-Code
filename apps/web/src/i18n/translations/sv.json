@@ -14869,5 +14869,9 @@
   "1740c3938dd7faa9": "Hur många överhoppade körningar varje arbetsflöde behåller i sin historik. Äldre överhoppade körningar tas bort; körningar som gjorde något behålls alltid.",
   "a8db80235fa5f820": "Återställ antal sparade överhoppade körningar till standard",
   "b02798098387a77e": "Sparade överhoppade körningar",
-  "ad9c3407cab83d7a": "arbetsflöde historik lagring ta bort gamla överhoppade körningar webhook workflow history retention skipped runs"
+  "ad9c3407cab83d7a": "arbetsflöde historik lagring ta bort gamla överhoppade körningar webhook workflow history retention skipped runs",
+  "d198647b09acf6ef": "Ingår i din version",
+  "196619ba5dc3b331": "Ingår inte i din version ännu",
+  "1704fd6cfb97caac": "Kontrollerar din version…",
+  "8a6e67e36178475b": "Det går inte att avgöra om det ingår i din version"
 }

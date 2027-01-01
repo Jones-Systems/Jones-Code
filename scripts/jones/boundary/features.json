@@ -2428,6 +2428,15 @@
       "scope": "Typed PR read pauses terminate alternate routing; bounded qualified-head REST discovery preserves shared cooldown; PR focus reuse and held-data pause presentation. Unsent line comment text in the Code tab stays with its file when a push or another view closes the composer. Shared contract/service/router/hook edits are small extensions of existing mechanisms; integration tests retain existing private harnesses."
     },
     {
+      "id": "pull-request-running-version",
+      "tests": [
+        "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx",
+        "apps/server/src/pullRequest/PullRequestService.test.ts",
+        "packages/source-control-github/src/server/GitHubPullRequestApi.test.ts"
+      ],
+      "scope": "Merged Jones Code hover cards compare the pull request's merge commit with the running client or primary server source. The shared preview schema, service and GitHub query carry the optional commit. The browser test covers routing the ancestry read independently of the thread and the existing server and provider harnesses cover preview mapping."
+    },
+    {
       "id": "ordinary-checkout-lifecycle",
       "tests": [
         "apps/server/src/jones/ordinaryCheckout/CheckoutTarget.test.ts",

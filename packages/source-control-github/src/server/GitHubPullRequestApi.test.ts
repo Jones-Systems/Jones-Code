@@ -806,6 +806,25 @@ it.effect(
 );
 
 layer("GitHubPullRequestApi.layer", (it) => {
+  it.effect("only exposes the merge commit of an actually merged preview", () =>
+    Effect.gen(function* () {
+      const mergeCommitSha = "a".repeat(40);
+      const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      for (const state of ["OPEN", "CLOSED", "MERGED"] as const) {
+        mockedExecute.mockReturnValueOnce(
+          Effect.succeed(
+            output(encodeJson(coreResponse({ state, mergeCommit: { oid: mergeCommitSha } }))),
+          ),
+        );
+        const preview = yield* api.getPullRequestPreview(pullRequestInput);
+        assert.strictEqual(preview.state, state.toLowerCase());
+        assert.strictEqual(preview.mergeCommitSha, state === "MERGED" ? mergeCommitSha : undefined);
+        assert.notProperty(preview, "mergeCommit");
+      }
+      assert.include(queryAt(0), "mergeCommit{oid}");
+    }),
+  );
+
   it.effect("tails Actions job logs and re-runs a run's failed jobs together", () =>
     Effect.gen(function* () {
       const runOf: Record<string, number> = {

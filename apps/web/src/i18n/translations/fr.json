@@ -15182,5 +15182,9 @@
   "1740c3938dd7faa9": "Nombre d’exécutions ignorées que chaque workflow conserve dans son historique. Les exécutions ignorées plus anciennes sont supprimées ; celles qui ont fait quelque chose sont toujours conservées.",
   "a8db80235fa5f820": "Rétablir la valeur par défaut des exécutions ignorées conservées",
   "b02798098387a77e": "Exécutions ignorées conservées",
-  "ad9c3407cab83d7a": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs"
+  "ad9c3407cab83d7a": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs",
+  "d198647b09acf6ef": "Dans votre version",
+  "196619ba5dc3b331": "Pas encore dans votre version",
+  "1704fd6cfb97caac": "Vérification de votre version…",
+  "8a6e67e36178475b": "Impossible de savoir si c’est dans votre version"
 }

@@ -14156,5 +14156,9 @@
   "1740c3938dd7faa9": "每个工作流在历史中保留的已跳过运行数量。较早的已跳过运行会被删除；执行过操作的运行始终保留。",
   "a8db80235fa5f820": "将保留的已跳过运行数重置为默认值",
   "b02798098387a77e": "保留的已跳过运行",
-  "ad9c3407cab83d7a": "工作流 历史 保留 删除 旧的 已跳过 运行 webhook workflow history retention skipped runs"
+  "ad9c3407cab83d7a": "工作流 历史 保留 删除 旧的 已跳过 运行 webhook workflow history retention skipped runs",
+  "d198647b09acf6ef": "已包含在你的版本中",
+  "196619ba5dc3b331": "尚未包含在你的版本中",
+  "1704fd6cfb97caac": "正在检查你的版本…",
+  "8a6e67e36178475b": "无法确定你的版本是否包含此更改"
 }
