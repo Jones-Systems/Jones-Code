@@ -1288,11 +1288,16 @@ export interface ProviderAdapterSessionRuntime {
   readonly backgroundTasksEndWithProcess?: true;
   /**
    * After the session closed without an error: whether every native process it started has provably
-   * exited. Waits for one still running; false once that can never be proven. With
-   * `backgroundTasksEndWithProcess`, true then proves the writer retired. Leave it unset if the
-   * close can ignore a failed stop that this does not check.
+   * exited, or provably ended this session if other sessions share it. Waits for one still running;
+   * false once that can never be proven. With `backgroundTasksEndWithProcess`, true then proves the
+   * writer retired. Leave it unset if the close can ignore a failed stop that this does not check.
    */
   readonly closedProcessesExited?: Effect.Effect<boolean>;
+  /**
+   * Whether work of this session may continue after it closes, such as subagents in a process that
+   * other sessions keep up. While true, `closedProcessesExited` may not complete after a close.
+   */
+  readonly closeMayLeaveWork?: Effect.Effect<boolean>;
   /**
    * Whether a network change may now end an idle session before its timeout, or unload the idle
    * thread of a shared one. Set it only if that closes the connection to the model, the agent can

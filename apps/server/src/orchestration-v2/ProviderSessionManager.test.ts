@@ -114,6 +114,14 @@ import {
 } from "../jones/providerRetirement/admissionWait.ts";
 import { makeCodexThreadRetirements } from "../jones/provider/codex/CodexRetirement.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import { makeAntigravityAdapter } from "./Adapters/AntigravityAdapter.ts";
+import { makeAntigravityAcpRuntime } from "../provider/acp/AntigravityAcpSupport.ts";
+import { makeSharedAcpProcesses } from "@t3tools/provider-acp/server/SharedAcpProcess";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as Sink from "effect/Sink";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { findTransferRefusal } from "../jones/providerRetirement/transferPreflight.ts";
 import { captureExclusiveSource } from "../jones/providerRetirement/exclusiveSource.ts";
 import {
   CurrentTransferSource,
@@ -16421,6 +16429,355 @@ it.effect("a closed session admits its replacement only once its last process ex
           idleTimeoutMs: 60_000,
           capabilities: ExclusiveCapabilities,
           closedProcessesExited: Deferred.await(exited),
+        }),
+      ),
+    );
+  }),
+);
+
+/** An in-memory `agy` that serves every session of one process. */
+const makeSharedAgy = Effect.fnUntraced(function* (
+  closeAnswer: "acknowledged" | "refused",
+  onClose: Effect.Effect<void>,
+) {
+  const stdout = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+  const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+  const closed: Array<unknown> = [];
+  const closes = yield* Queue.unbounded<void>();
+  let sessions = 0;
+  const end = Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)).pipe(
+    Effect.andThen(Queue.end(stdout)),
+    Effect.asVoid,
+  );
+  const answer = (method: string, params: { readonly sessionId?: string }) => {
+    switch (method) {
+      case "initialize":
+        return {
+          result: {
+            protocolVersion: 1,
+            agentInfo: { name: "Antigravity ACP Server", version: "1.6.4" },
+            agentCapabilities: { sessionCapabilities: { close: {}, resume: {} } },
+            authMethods: [{ id: "oauth-personal", name: "Google" }],
+          },
+        };
+      case "session/new":
+        sessions += 1;
+        return { result: { sessionId: `00000000-0000-4000-8000-00000000000${sessions}` } };
+      case "session/close":
+        closed.push(params.sessionId);
+        Queue.offerUnsafe(closes, undefined);
+        return closeAnswer === "acknowledged"
+          ? { result: {} }
+          : { error: { code: -32603, message: "busy" } };
+      default:
+        return { result: { configOptions: [] } };
+    }
+  };
+  const child = ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    exitCode: Deferred.await(exit),
+    exitStatus: Effect.never,
+    isRunning: Deferred.isDone(exit).pipe(Effect.map((done) => !done)),
+    kill: () => end,
+    stdin: Sink.forEach((chunk: Uint8Array) =>
+      Effect.forEach(
+        new TextDecoder().decode(chunk).split("\n").filter(Boolean),
+        (line) => {
+          const { id, method, params } = JSON.parse(line);
+          if (id === undefined || method === undefined) return Effect.void;
+          return Effect.andThen(method === "session/close" ? onClose : Effect.void, () =>
+            Queue.offer(
+              stdout,
+              new TextEncoder().encode(
+                `${JSON.stringify({ jsonrpc: "2.0", id, ...answer(method, params ?? {}) })}\n`,
+              ),
+            ),
+          );
+        },
+        { discard: true },
+      ),
+    ),
+    stdout: Stream.fromQueue(stdout),
+    stderr: Stream.never,
+    all: Stream.never,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+    unref: Effect.succeed(Effect.void),
+  });
+  return { child, closed, closes, end, exited: Deferred.isDone(exit) };
+});
+
+/** Antigravity threads on one `agy`. The fixture's thread is the one a test switches away. */
+const withSharedAgyThreads = <A, E, R>(
+  name: string,
+  closeAnswer: "acknowledged" | "refused",
+  use: (input: {
+    readonly fixture: TransferFixture;
+    readonly agy: Effect.Success<ReturnType<typeof makeSharedAgy>>;
+    readonly detach: Effect.Effect<void, ProviderSessionManager.ProviderSessionManagerV2Error>;
+    readonly replace: ReturnType<TransferFixture["manager"]["open"]>;
+    readonly state: Ref.Ref<TestProviderRuntimeState>;
+  }) => Effect.Effect<A, E, R>,
+  options: {
+    /** When a child record of the switched thread turns up that nobody can read. */
+    readonly damagedChild?: "before the switch" | "during the close";
+    /** When another thread connects to the process. */
+    readonly sibling?: "from the start" | "after the check" | "never";
+  } = {},
+) =>
+  Effect.gen(function* () {
+    const { damagedChild, sibling: siblingJoins = "from the start" } = options;
+    const state = yield* Ref.make(emptyState);
+    const fs = yield* FileSystem.FileSystem;
+    const profileDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-shared-agy-" });
+    const children = `${profileDirectory}/antigravity-acp/brain/00000000-0000-4000-8000-000000000001/.system_generated/subagents`;
+    const damage = fs
+      .makeDirectory(children, { recursive: true })
+      .pipe(
+        Effect.andThen(
+          fs.writeFileString(`${children}/99999999-9999-4000-8000-999999999999.json`, "{"),
+        ),
+        Effect.orDie,
+      );
+    if (damagedChild === "before the switch") yield* damage;
+    const agy = yield* makeSharedAgy(
+      closeAnswer,
+      damagedChild === "during the close" ? damage : Effect.void,
+    );
+    const processes = yield* makeSharedAcpProcesses<void>({ preserveSiblings: true });
+    const instanceId = ProviderInstanceId.make("antigravity-shared");
+    const spawner = ChildProcessSpawner.make(() => Effect.die("the shared agent is not spawned"));
+    let starts = 0;
+    const connection = processes
+      .connect({
+        key: "agy",
+        start: Effect.gen(function* () {
+          starts += 1;
+          yield* Effect.addFinalizer(() => agy.end);
+          return { launch: undefined, agent: { child: agy.child, beginTeardown: () => {} } };
+        }),
+        onSession: () => Effect.void,
+      })
+      .pipe(Effect.map(({ agent }) => agent));
+    const testScope = yield* Scope.Scope;
+    let ready = false;
+    const adapter = yield* makeAntigravityAdapter({
+      instanceId,
+      selfInvocation: yield* resolveSelfInvocation(),
+      withProcess: (_stop, task) => task,
+      defaultModel: Effect.undefined,
+      profileDirectory,
+      makeRuntime: (runtimeInput) =>
+        makeAntigravityAcpRuntime({
+          ...runtimeInput,
+          spawn: { command: "unused", args: [] },
+          childProcessSpawner: spawner,
+          connect: connection,
+        }),
+    });
+    const opened: Array<ProviderAdapter.ProviderAdapterSessionRuntime> = [];
+    return yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture(name);
+      const sibling = ThreadId.make(`${name}:sibling`);
+      yield* fixture.sink.write({
+        events: [
+          yield* makeThreadCreatedEvent({
+            idAllocator: fixture.idAllocator,
+            threadId: sibling,
+            now: fixture.now,
+          }),
+        ],
+      });
+      if (siblingJoins === "from the start")
+        yield* fixture.manager.open({
+          ...fixture.input,
+          threadId: sibling,
+          providerSessionId: ProviderSessionId.make(`${name}:sibling-session`),
+        });
+      ready = true;
+      assert.equal(opened.length, siblingJoins === "from the start" ? 2 : 1);
+      assert.equal(starts, 1, "the threads use one process");
+      return yield* use({
+        fixture,
+        agy,
+        state,
+        detach: fixture.manager.detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        }),
+        replace: fixture.manager.open({
+          ...fixture.input,
+          providerSessionId: ProviderSessionId.make(`${name}:replacement`),
+        }),
+      });
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          capabilities: ExclusiveCapabilities,
+          beforeOpen: (input) =>
+            ready
+              ? Effect.void
+              : adapter
+                  .openSession({
+                    threadId: input.threadId,
+                    providerSessionId: input.providerSessionId,
+                    modelSelection: { instanceId, model: "gemini-test" },
+                    runtimePolicy: input.runtimePolicy,
+                  })
+                  .pipe(
+                    Effect.tap((runtime) => Effect.sync(() => opened.push(runtime))),
+                    Effect.orDie,
+                    Effect.asVoid,
+                  ),
+          closedProcessesExited: Effect.suspend(() => opened[0]!.closedProcessesExited!),
+          runtime: {
+            closeMayLeaveWork: Effect.suspend(
+              () => opened[0]!.closeMayLeaveWork ?? Effect.succeed(false),
+            ).pipe(
+              Effect.tap(() =>
+                siblingJoins === "after the check"
+                  ? connection.pipe(Scope.provide(testScope), Effect.orDie)
+                  : Effect.void,
+              ),
+            ),
+          },
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(AdapterHarness.testLayer()));
+
+it.effect("a thread leaves a shared Antigravity process while another thread keeps it", () =>
+  withSharedAgyThreads("shared-agy", "acknowledged", ({ agy, detach, replace, state }) =>
+    Effect.gen(function* () {
+      // Real time: the adapter reads real files, which a jumped clock would not wait for.
+      yield* detach.pipe(TestClock.withLive);
+      yield* replace;
+      assert.equal((yield* Ref.get(state)).openCount, 3);
+      assert.include(agy.closed, "00000000-0000-4000-8000-000000000001");
+      assert.notInclude(agy.closed, "00000000-0000-4000-8000-000000000002");
+      assert.isFalse(yield* agy.exited, "the sibling keeps its process");
+    }),
+  ),
+);
+
+it.effect("a refused close on a shared Antigravity process still waits for its exit", () =>
+  withSharedAgyThreads("shared-agy-refused", "refused", ({ agy, detach, replace, state }) =>
+    Effect.gen(function* () {
+      const detached = yield* detach.pipe(Effect.forkChild({ startImmediately: true }));
+      // The adapter asks once, and its connection once more as it leaves.
+      yield* Queue.take(agy.closes);
+      yield* Queue.take(agy.closes);
+      yield* TestClock.withLive(Effect.sleep("100 millis"));
+      assert.isUndefined(detached.pollUnsafe());
+      assert.isFalse(yield* agy.exited, "no process is stopped for one thread");
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+      yield* agy.end;
+      yield* Fiber.join(detached);
+      yield* replace;
+      assert.equal((yield* Ref.get(state)).openCount, 3);
+    }),
+  ),
+);
+
+it.effect("a shared Antigravity thread with an unreadable child record is not switched", () =>
+  withSharedAgyThreads(
+    "shared-agy-damaged",
+    "acknowledged",
+    ({ agy, detach, state }) =>
+      Effect.gen(function* () {
+        const refused = yield* detach.pipe(TestClock.withLive, Effect.flip);
+        assert.equal(findTransferRefusal(refused)?.reason, "work_may_continue");
+        assert.deepEqual(agy.closed, []);
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+      }),
+    { damagedChild: "before the switch" },
+  ),
+);
+
+it.effect.each([
+  ["a child record nobody can read turns up", { damagedChild: "during the close" }],
+  [
+    "another thread joins after the check",
+    { damagedChild: "before the switch", sibling: "after the check" },
+  ],
+] as const)(
+  "an acknowledged Antigravity close still waits for the process exit when %s",
+  ([, options]) =>
+    withSharedAgyThreads(
+      "shared-agy-late",
+      "acknowledged",
+      ({ agy, detach, replace }) =>
+        Effect.gen(function* () {
+          const detached = yield* detach.pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Queue.take(agy.closes);
+          yield* TestClock.withLive(Effect.sleep("200 millis"));
+          assert.isUndefined(detached.pollUnsafe());
+          assert.isFalse(yield* agy.exited, "no process is stopped for one thread");
+          yield* agy.end;
+          yield* Fiber.join(detached);
+          yield* replace;
+        }),
+      options,
+    ),
+);
+
+it.effect("the only thread on its Antigravity process may leave it with a child at work", () =>
+  withSharedAgyThreads(
+    "shared-agy-alone",
+    "acknowledged",
+    ({ agy, detach, replace }) =>
+      Effect.gen(function* () {
+        yield* detach.pipe(TestClock.withLive);
+        assert.isTrue(yield* agy.exited, "its last thread ends the process");
+        yield* replace;
+      }),
+    { damagedChild: "before the switch", sibling: "never" },
+  ),
+);
+
+it.effect("a switch is refused before detaching while the source's work could outlive it", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const mayLeaveWork = yield* Ref.make(true);
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("outliving-work");
+      yield* recordRunningTurn(fixture);
+      const source = {
+        threadId: fixture.threadId,
+        providerSessionId: fixture.providerSessionId,
+      };
+      const detach = fixture.manager.detach({
+        ...source,
+        providerThreadId: fixture.providerThread.id,
+        requireWriterRetirement: true,
+      });
+      assert.isFalse(yield* fixture.manager.canProveThreadTransfer!(source));
+      const refused = yield* detach.pipe(Effect.flip);
+      assert.equal(findTransferRefusal(refused)?.reason, "work_may_continue");
+      // A failed start shows its direct cause's message, so the refusal must be that cause.
+      assert.strictEqual(refused.cause, findTransferRefusal(refused));
+      assert.equal((yield* Ref.get(state)).interruptCount, 0, "its turn keeps running");
+      assert.equal((yield* Ref.get(state)).closeCount, 0);
+      assert.strictEqual(yield* fixture.manager.open(fixture.input), fixture.runtime);
+      yield* Ref.set(mayLeaveWork, false);
+      assert.isTrue(yield* fixture.manager.canProveThreadTransfer!(source));
+      yield* detach;
+      yield* fixture.manager.open({
+        ...fixture.input,
+        providerSessionId: ProviderSessionId.make("outliving-work:replacement"),
+      });
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          capabilities: ExclusiveCapabilities,
+          closedProcessesExited: Effect.succeed(true),
+          runtime: { closeMayLeaveWork: Ref.get(mayLeaveWork) },
         }),
       ),
     );

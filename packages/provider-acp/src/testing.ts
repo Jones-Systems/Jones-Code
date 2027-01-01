@@ -36,6 +36,10 @@ export interface FakeAcpRuntimeOptions {
   readonly acceptsHttpMcpServers?: boolean;
   /** Jones: the agent process's confirmed exit. Unset means the fake cannot prove one. */
   readonly processExitConfirmed?: AcpSessionRuntime["Service"]["processExitConfirmed"];
+  /** Jones: the confirmed end of its sessions. Set means the fake shares its process. */
+  readonly sessionsClosed?: AcpSessionRuntime["Service"]["sessionsClosed"];
+  /** Jones: whether another session uses that process. Unset means unknown. */
+  readonly sharedWithOthers?: AcpSessionRuntime["Service"]["sharedWithOthers"];
   /** When true, custom `onPrompt` handlers must resolve `promptOptions.dispatched` themselves. */
   readonly manualDispatch?: boolean;
   readonly onInitialize?: () => Effect.Effect<
@@ -507,6 +511,10 @@ export const makeFakeAcpRuntime = Effect.fn("AcpTesting.makeFakeAcpRuntime")(fun
     ...(options.processExitConfirmed === undefined
       ? {}
       : { processExitConfirmed: options.processExitConfirmed }),
+    ...(options.sessionsClosed === undefined ? {} : { sessionsClosed: options.sessionsClosed }),
+    ...(options.sharedWithOthers === undefined
+      ? {}
+      : { sharedWithOthers: options.sharedWithOthers }),
     handleRequestPermission: (handler) =>
       Effect.sync(() => {
         permissionHandler = handler;
