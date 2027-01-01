@@ -47,13 +47,16 @@ globalThis.window?.addEventListener?.("storage", ({ key }) => {
   if (key === STORAGE_KEY) rehydrateLateTranscripts();
 });
 
-function write(entries: ReadonlyArray<LateTranscript>) {
+/** False when a reload would lose the change. */
+function write(entries: ReadonlyArray<LateTranscript>): boolean {
   useLateTranscripts.setState({ entries });
   try {
     if (entries.length === 0) globalThis.localStorage?.removeItem(STORAGE_KEY);
     else globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(entries));
+    return true;
   } catch {
-    // Without storage the words last until this window reloads. Superwhisper keeps the recording.
+    // Without storage the words last until this window reloads.
+    return false;
   }
 }
 
@@ -65,10 +68,10 @@ const without = (deliveryId: string) =>
 export function holdLateTranscript(
   delivery: SuperwhisperDeliveryPayload,
   target: ComposerThreadTarget,
-) {
+): boolean {
   // Word timings and the raw text only serve questions.
   const { timeline: _timeline, ...kept } = delivery;
-  write([
+  return write([
     ...without(delivery.deliveryId),
     {
       delivery: {

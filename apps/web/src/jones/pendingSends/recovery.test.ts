@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -30,6 +30,13 @@ import {
   rememberCopiedComposerAttachments,
 } from "~/lib/copiedComposerAttachments";
 import { createPendingSendStore } from "./store";
+import {
+  adoptSavedSends,
+  hasSavedSend,
+  savedChatMessage,
+  saveSend,
+  type SavedSend,
+} from "./savedSends";
 import { sendPendingTurn } from "./send";
 
 const target = scopeThreadRef(EnvironmentId.make("web-recovery"), ThreadId.make("thread"));
@@ -477,5 +484,159 @@ describe("web receipt recovery through send and draft stores", () => {
       timeout: 0,
     });
     expect(added[6]?.actionProps).toBeUndefined();
+  });
+});
+
+describe("a message saved until its server confirms it", () => {
+  const createdAt = "2027-01-01T20:00:00.000Z";
+  const full = decodePreparedThreadTurn({
+    ...prepared,
+    payload: {
+      ...prepared.payload,
+      attachments: [
+        { type: "file", id: "uploaded-doc", name: "doc.txt", mimeType: "text/plain", sizeBytes: 8 },
+      ],
+      context: {
+        version: 1,
+        records: [
+          {
+            version: 1,
+            contextId: ComposerContextId.make("context_reply"),
+            kind: "response",
+            label: "Reply",
+            itemId: TurnItemId.make("answer"),
+            citation: {
+              version: 1,
+              environmentId: target.environmentId,
+              threadId: target.threadId,
+              messageId: MessageId.make("answer"),
+              text: "Quoted answer",
+              start: 0,
+              end: 13,
+              prefix: "",
+              suffix: "",
+            },
+          },
+        ],
+      },
+    },
+  });
+  let storage: Record<string, string>;
+  beforeEach(() => {
+    const methods = {
+      getItem: (key: string) => storage[key] ?? null,
+      setItem: (key: string, value: string) => {
+        storage[key] = value;
+      },
+      removeItem: (key: string) => {
+        delete storage[key];
+      },
+    };
+    storage = Object.create(methods) as Record<string, string>;
+    vi.stubGlobal("localStorage", storage);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const phase = () => {
+    const text = Object.values(storage)[0];
+    return text === undefined ? null : (JSON.parse(text) as SavedSend).phase;
+  };
+  const send = (
+    store: ReturnType<typeof createPendingSendStore>,
+    dispatch: Parameters<typeof sendPendingTurn>[0]["dispatch"],
+    onSaved = async () => {},
+  ) =>
+    sendPendingTurn({
+      environmentId: target.environmentId,
+      input: { ...input, createdAt },
+      store,
+      prepare: async () => AsyncResult.success(full),
+      save: (prepared, createdAt) => saveSend(target.environmentId, createdAt, prepared),
+      onSaved,
+      dispatch,
+    });
+
+  it("is saved whole before its draft lets go and marked issued only as it leaves", async () => {
+    const store = createPendingSendStore();
+    const phases: Array<string | null> = [];
+    await send(
+      store,
+      async (_prepared, onIssuing) => {
+        phases.push(phase());
+        onIssuing?.();
+        phases.push(phase());
+        return failure();
+      },
+      async () => void phases.push(phase()),
+    );
+    expect(phases).toEqual(["prepared", "prepared", "issuing"]);
+    expect(store.getSnapshot()[0]?.delivery).toBe("uncertain");
+
+    // What the next window reads.
+    const saved = JSON.parse(Object.values(storage)[0]!) as SavedSend;
+    const restored = decodePreparedThreadTurn(saved.prepared);
+    expect(restored).toEqual(full);
+    expect(savedChatMessage({ ...saved, prepared: restored })).toMatchObject({
+      id: messageId,
+      text: input.message.text,
+      attachments: [{ id: "uploaded-doc" }],
+      context: { records: [{ citation: { text: "Quoted answer" } }] },
+      createdAt,
+    });
+
+    store.reconcile(target.environmentId, target.threadId, projection);
+    expect(phase()).toBeNull();
+  });
+
+  it("is not sent and keeps its draft when it does not fit", async () => {
+    vi.stubGlobal(
+      "localStorage",
+      Object.assign(Object.create(storage), {
+        setItem: () => {
+          throw new DOMException("full", "QuotaExceededError");
+        },
+      }),
+    );
+    const store = createPendingSendStore();
+    const dispatch = vi.fn(async () => AsyncResult.success({ sequence: 1 }));
+    const released = vi.fn(async () => {});
+    const result = await send(store, dispatch, released);
+    expect(result._tag === "Failure" && String(Cause.squash(result.cause))).toContain(
+      "could not save the message",
+    );
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(released).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({ delivery: "failed", issued: false });
+  });
+
+  it("outlives a rejection until its draft is back or it is dismissed", async () => {
+    for (const settle of ["forgetSaved", "dismiss"] as const) {
+      const store = createPendingSendStore();
+      await send(store, async () => failure("rejected"));
+      expect(phase()).toBe("rejected");
+      store[settle](store.getSnapshot()[0]!.key);
+      expect(phase()).toBeNull();
+    }
+  });
+
+  it("is resumed only when it provably never left, and left alone when it cannot be read", async () => {
+    const adopted = () => {
+      const seen: boolean[] = [];
+      adoptSavedSends((_key, _saved, provenUnissued) => seen.push(provenUnissued));
+      return seen;
+    };
+    const own = createPendingSendStore();
+    await send(own, async () => failure());
+    const [key, text] = Object.entries(storage)[0]!;
+    own.dismiss(own.getSnapshot()[0]!.key);
+
+    vi.stubGlobal("navigator", {});
+    storage[key] = text;
+    expect(phase()).toBe("prepared");
+    // Without locks another window may be sending it.
+    expect(adopted()).toEqual([false]);
+    storage[key] = text.replace('"version":1', '"version":2');
+    expect(adopted()).toEqual([]);
+    expect(hasSavedSend(messageId)).toBe(false);
+    expect(storage[key]).toBeDefined();
   });
 });

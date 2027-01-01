@@ -310,6 +310,13 @@ describe("prepared turn commands", () => {
           })
           .pipe(Effect.forkChild);
         const first = yield* Queue.take(h.requests);
+        const issuing: string[] = [];
+        const waiting = yield* h.commands.dispatchPreparedTurn
+          .run(h.registry, {
+            environmentId: ENVIRONMENT_ID,
+            input: { ...prepared, onIssuing: () => void issuing.push("waited") },
+          })
+          .pipe(Effect.forkChild);
         const stop = yield* h.commands.interruptTurn
           .run(h.registry, {
             environmentId: ENVIRONMENT_ID,
@@ -321,8 +328,14 @@ describe("prepared turn commands", () => {
           })
           .pipe(Effect.forkChild);
         expect(yield* Queue.poll(h.requests)).toEqual(Option.none());
+        // A send behind another has not been issued, so a reload may still send it.
+        expect(issuing).toEqual([]);
         yield* Deferred.fail(first.reply, new Error("Response lost"));
         expect((yield* Fiber.await(send))._tag).toBe("Failure");
+        const waited = yield* Queue.take(h.requests);
+        expect(issuing).toEqual(["waited"]);
+        yield* Deferred.succeed(waited.reply, { sequence: 1 });
+        expect((yield* Fiber.await(waiting))._tag).toBe("Success");
         const stopRequest = yield* Queue.take(h.requests);
         expect(stopRequest.command.type).toBe("run.interrupt");
         yield* Deferred.succeed(stopRequest.reply, { sequence: 2 });

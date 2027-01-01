@@ -114,6 +114,18 @@
     {
       "from": "apps/web/src/lib/draftHasUnsentWork.ts",
       "to": "apps/web/src/jones/pendingSends/store.ts"
+    },
+    {
+      "from": "apps/web/src/components/sidebar/SidebarDraftBlock.tsx",
+      "to": "apps/web/src/jones/pendingSends/store.ts"
+    },
+    {
+      "from": "apps/web/src/connection/platform.ts",
+      "to": "apps/web/src/jones/pendingSends/savedSends.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/threadCommands.ts",
+      "to": "packages/client-runtime/src/jones/preparedThreadTurn.ts"
     }
   ]
 }

@@ -23,7 +23,7 @@ import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import { DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { pendingSends } from "../../jones/pendingSends/store";
+import { awaitsRecoveredLaunch, pendingSends } from "../../jones/pendingSends/store";
 import { usePendingTurn } from "../../jones/pendingSends/usePendingTurn";
 import {
   createPendingComposerRecovery,
@@ -556,6 +556,17 @@ export function useComposerSend(input: ComposerSendInput) {
         m(
           msg(
             "This draft has an Auto launch waiting for confirmation. Check its message for recovery options.",
+          ),
+        ),
+      );
+      return;
+    }
+    if (draftThread && awaitsRecoveredLaunch(draftThread)) {
+      setThreadError(
+        draftThread.threadId,
+        m(
+          msg(
+            "The first message here is waiting for confirmation. Check that message for recovery options.",
           ),
         ),
       );
@@ -2013,6 +2024,7 @@ export function useComposerSend(input: ComposerSendInput) {
         !backgroundDraftOpened && currentRouteThreadKeyRef.current === routeThreadKey;
       const recoverInForeground = draftInForeground && isCurrentComposerSend();
       const restored = savedAutoLaunch ? false : composerRecovery.rejected();
+      if (restored) pendingSends.forgetSaved(entry.key);
       if (draftId && savedAutoLaunch)
         settleAutoDraftLaunch(draftId, savedAutoLaunch, creationAccepted, savedEditableAutoDraft);
       if (
@@ -2323,6 +2335,7 @@ export function useComposerSend(input: ComposerSendInput) {
         environmentId,
         ...(accountRouting && draftId
           ? {
+              savedByCaller: true,
               beforeDispatch: async (prepared) => {
                 const captured = captureAutoLaunch(
                   prepared,

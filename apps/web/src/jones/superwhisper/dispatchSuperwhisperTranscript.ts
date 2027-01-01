@@ -45,6 +45,7 @@ import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { startedThreadProfileId } from "../sidebarProfiles/draftProfile";
 import { assignNewThreadProfile } from "../sidebarProfiles/newThreadProfile";
 import { pendingSends } from "../pendingSends/store";
+import { hasSavedSend } from "../pendingSends/savedSends";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
 import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
@@ -347,6 +348,11 @@ function draftWithPromptOnly(
   };
 }
 
+const messageIdFor = (delivery: SuperwhisperDeliveryPayload, review?: LateTranscript) =>
+  MessageId.make(
+    `superwhisper:${delivery.deliveryId}${review?.refusedSends ? `:${review.refusedSends}` : ""}`,
+  );
+
 async function sendTranscript(
   delivery: SuperwhisperDeliveryPayload,
   { router, sendTurn }: Pick<DispatchOptions, "router" | "sendTurn">,
@@ -441,7 +447,9 @@ async function sendTranscript(
     (moved || (step === "waiting" && captureWasSentByHand(delivery.armId)))
   ) {
     if (typeof target === "string") store.retainDraftThread(target);
-    holdLateTranscript(delivery, target);
+    // Until it is saved here, the desktop must keep the recording and deliver it again.
+    if (!holdLateTranscript(delivery, target))
+      throw new Error("The late Superwhisper recording could not be saved.");
     useSuperwhisperStore.getState().recordAutoSentFolder(delivery.folderId, delivery.deliveryId);
     toastManager.add(
       superwhisperTargetToast({
@@ -520,9 +528,7 @@ async function sendTranscript(
     return;
   }
 
-  const messageId = MessageId.make(
-    `superwhisper:${delivery.deliveryId}${review?.refusedSends ? `:${review.refusedSends}` : ""}`,
-  );
+  const messageId = messageIdFor(delivery, review);
   const watchedSession = typeof target === "string" ? store.getDraftSession(target) : null;
   const watchedRef =
     typeof target !== "string"
@@ -549,6 +555,8 @@ async function sendTranscript(
   let recover: ((error: unknown) => void) | undefined;
   let submitted: ComposerThreadDraftState | undefined;
   let accepted = false;
+  /** Its own row in the chat still has the whole message and the ways to recover it. */
+  let keptPending = false;
   /** Takes the transcript back out of the draft, if a failed send turns out to have arrived. */
   let removeKept: (() => void) | undefined;
   try {
@@ -666,6 +674,12 @@ async function sendTranscript(
           ref.threadId,
           messageId,
         )?.deliveryEvidence;
+        const entry = pendingSends.get(ref.environmentId, ref.threadId, messageId);
+        // It may have arrived. Words put back in the draft would go out again as a new message.
+        if (entry?.savedKey && entry.delivery === "uncertain") {
+          keptPending = true;
+          return;
+        }
         if (draftId && session && store.getDraftSession(draftId)) {
           if (evidence?.kind === "launch" && evidence.creation.status === "accepted") {
             store.finalizePromotedDraftThread(draftId);
@@ -681,6 +695,7 @@ async function sendTranscript(
         if (alone || resolveLiveComposerDraftTarget(recoveryTarget) === null) return;
         const before = store.getComposerDraft(recoveryTarget);
         restoreClearedComposer(recoveryTarget, submitted, snapshot);
+        if (entry) pendingSends.forgetSaved(entry.key);
         const restored = store.getComposerDraft(recoveryTarget);
         removeKept = () => {
           const live = resolveTarget(recoveryTarget);
@@ -720,7 +735,10 @@ async function sendTranscript(
             clearComposerCursor(target);
             clearComposerCursor(originalTarget);
           }
-          if (!review) recordDeliveryStep(delivery, "sending");
+          flushComposerDraftStorage();
+          // A saved message sends itself after a reload, whole. Without one only the words remain.
+          if (!review)
+            recordDeliveryStep(delivery, hasSavedSend(messageId) ? "handled" : "sending");
           pendingSends.whenAccepted(ref.environmentId, ref.threadId, messageId, accept);
         },
       });
@@ -732,6 +750,21 @@ async function sendTranscript(
   } catch (error) {
     if (!submitted && (blocked() || leftToHandSend())) return;
     recover?.(error);
+    if (keptPending) {
+      toastManager.add(
+        superwhisperTargetToast({
+          type: "warning",
+          title: m(msg("Message may not have been sent")),
+          description: m(
+            msg("It is saved on this device. Check that message for recovery options."),
+          ),
+          router,
+          target: watchedRef,
+          fallbackLabel: delivery.target.label,
+        }),
+      );
+      return;
+    }
     const live = resolveLiveComposerDraftTarget(recoveryTarget);
     if (review) {
       const { environmentId, threadId } = watchedRef ?? {};
@@ -803,7 +836,11 @@ export async function dispatchSuperwhisperTranscript(
   try {
     const enterDecision = superwhisperEnterDeliveryDecision(armId);
     if (enterDecision && (!(await enterDecision) || store.isDeliveryBlocked(delivery))) return;
-    if (!handledDeliveries.has(deliveryId) && readDeliveryRecord(delivery).step !== "handled") {
+    if (
+      !handledDeliveries.has(deliveryId) &&
+      readDeliveryRecord(delivery).step !== "handled" &&
+      !hasSavedSend(messageIdFor(delivery))
+    ) {
       if (isQuestionDelivery(delivery)) await deliverQuestionTranscript(delivery, options);
       else await sendTranscript(delivery, options);
       if (store.isDeliveryBlocked(delivery)) return;
