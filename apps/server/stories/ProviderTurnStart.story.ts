@@ -633,14 +633,19 @@ describe("Regressions: Provider turn startup", () => {
       Story.when(Thread.stop(thread)),
       Story.when(Thread.send(thread, "Second message")),
       Story.call(Provider.resumeThread, { threadId: thread }),
+      // Jones only replaces a session when the adapter identifies the exact unapplied resume.
       Story.fail(
         Provider.resumeThread,
-        ({ driver, providerThreadId }) =>
-          new ProviderAdapter.ProviderAdapterResumeThreadError({
+        ({ driver, providerThreadId, providerSessionId, nativeThreadId }) => {
+          assert.exists(providerSessionId);
+          assert.isDefined(nativeThreadId);
+          return new ProviderAdapter.ProviderAdapterResumeThreadError({
             driver,
-            providerSessionId: ProviderSessionId.make("story-session"),
+            providerSessionId,
             providerThreadId,
-          }),
+            unappliedSourceNativeId: nativeThreadId,
+          });
+        },
       ),
       Story.turnStarts(thread, /First stopped[\s\S]*Second message$/),
       Story.projection(thread, ({ turnItems }) => {

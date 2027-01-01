@@ -625,7 +625,12 @@ it.effect.each(["edit", "send", "refused send", "stored edit"] as const)(
           ProviderReplayHarness.layerWithRegistry(
             { name: "thread-message-intake-cut-off" },
             ProviderAdapterRegistry.layerFromAdapters([]),
-            { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+            // Jones' replay stub omits the receipt and stored-message reads used by intake.
+            {
+              databaseLayer: SqlitePersistence.layerMemory,
+              runEffectWorker: false,
+              useProductionThreadManagement: true,
+            },
           ),
         ),
       );

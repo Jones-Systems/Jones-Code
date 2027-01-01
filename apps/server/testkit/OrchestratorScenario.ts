@@ -25,6 +25,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Orchestrator from "../src/orchestration-v2/Orchestrator.ts";
+import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import type { RecordedCommandOutput } from "./CommandOutputRecorder.ts";
 import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 
@@ -51,6 +52,7 @@ export type OrchestratorV2ScenarioStep =
   | {
       readonly type: "await_thread_idle";
       readonly threadId: ThreadId;
+      readonly afterInterrupt?: CommandId;
     }
   | {
       readonly type: "await_no_background_work";
@@ -732,6 +734,24 @@ export function runOrchestratorV2Scenario(
             break;
           case "await_thread_idle":
             yield* waitForThreadIdle(step.threadId);
+            if (step.afterInterrupt !== undefined) {
+              // A terminal run can precede the interrupt worker's background-work settlement.
+              const outbox = Option.getOrThrow(
+                yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2),
+              );
+              const effects = yield* outbox.listByCommandId(step.afterInterrupt).pipe(Effect.orDie);
+              const interrupts = effects.filter(
+                (effect) => effect.request.type === "provider-turn.interrupt",
+              );
+              if (interrupts.length === 0)
+                return yield* new OrchestratorV2ScenarioStepError({
+                  scenario: scenario.name,
+                  step: `await_thread_idle:${step.afterInterrupt}:missing_interrupt`,
+                });
+              yield* outbox
+                .awaitCompletion(interrupts.map((effect) => effect.id))
+                .pipe(Effect.orDie);
+            }
             break;
           case "await_no_background_work":
             yield* waitForNoBackgroundWork(step.threadId);

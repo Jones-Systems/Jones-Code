@@ -459,7 +459,7 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("brings removed checkouts back on what they held, not on the thread's branch", () =>
+it.effect("holds a detached task folder and preserves the removed member's saved branch", () =>
   Effect.gen(function* () {
     const { fs, path, baseDir, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
     const taskFolders = yield* TaskFolders.TaskFolders;
@@ -497,10 +497,6 @@ it.effect("brings removed checkouts back on what they held, not on the thread's 
       resumeBranch: thread.branch,
       projectCommands: "permitted",
     });
-    const removeAndRestore = Effect.gen(function* () {
-      assert.deepEqual((yield* remove).kept, []);
-      return restore.restore(thread);
-    });
     const savedIn = (repository: string) => git(repository, ["for-each-ref", "refs/t3/"]);
     const held = (cwd: string) =>
       Effect.all([git(cwd, ["branch", "--show-current"]), git(cwd, ["rev-parse", "HEAD"])]);
@@ -517,23 +513,69 @@ it.effect("brings removed checkouts back on what they held, not on the thread's 
     );
     assert.equal(yield* savedIn(apiRepository), "");
     yield* git(apiRepository, ["worktree", "unlock", api]);
-    yield* yield* removeAndRestore;
+    // Jones keeps a detached checkout and refuses to recreate just one task-folder member.
+    assert.deepEqual(yield* remove, {
+      kept: [{ path: worktreePath, reason: "has a detached HEAD" }],
+      removed: [api],
+    });
     assert.deepEqual(yield* held(worktreePath), ["", detached]);
-    assert.deepEqual(yield* held(api), ["feature/api", switched]);
+    assert.equal(yield* savedIn(workspaceRoot), "");
+    const saved = yield* savedIn(apiRepository);
+    assert.include(saved, switched);
+    assert.include(saved, "/heads/feature/api");
+    assert.equal((yield* Effect.flip(restore.restore(thread)))._tag, "WorktreeRecreateError");
+    assert.isFalse(yield* fs.exists(api));
+    assert.deepEqual(yield* held(worktreePath), ["", detached]);
+    assert.equal(yield* savedIn(apiRepository), saved);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("brings removed checkouts back on what they held, not on the thread's branch", () =>
+  Effect.gen(function* () {
+    // Standalone checkouts can restore a saved HEAD. Task folders have the stricter guard above.
+    const { workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const remove = driver.removeKeepingHead(
+      { path: worktreePath, branch: thread.branch },
+      git(workspaceRoot, ["worktree", "remove", worktreePath]),
+    );
+    const held = Effect.all([
+      git(worktreePath, ["branch", "--show-current"]),
+      git(worktreePath, ["rev-parse", "HEAD"]),
+    ]);
+    const saved = git(workspaceRoot, ["for-each-ref", "refs/t3/removed-worktrees/"]);
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    yield* git(worktreePath, ["switch", "--detach"]);
+    yield* git(worktreePath, ["commit", "--allow-empty", "-m", "on no branch"]);
+    const detached = yield* git(worktreePath, ["rev-parse", "HEAD"]);
+    yield* remove;
+    yield* restore.restore(thread);
+    assert.deepEqual(yield* held, ["", detached]);
+    assert.equal(yield* saved, "");
+
+    yield* git(worktreePath, ["switch", "-c", "feature/api"]);
+    yield* git(worktreePath, ["commit", "--allow-empty", "-m", "on another branch"]);
+    const switched = yield* git(worktreePath, ["rev-parse", "HEAD"]);
+    yield* remove;
+    yield* restore.restore(thread);
+    assert.deepEqual(yield* held, ["feature/api", switched]);
+    assert.equal(yield* saved, "");
 
     // The commit outlives its branch.
-    const restoring = yield* removeAndRestore;
-    yield* git(apiRepository, ["branch", "-D", "feature/api"]);
-    yield* restoring;
-    assert.deepEqual(yield* held(api), ["", switched]);
+    yield* remove;
+    yield* git(workspaceRoot, ["branch", "-D", "feature/api"]);
+    yield* restore.restore(thread);
+    assert.deepEqual(yield* held, ["", switched]);
+    assert.equal(yield* saved, "");
 
     // Back on the thread's branch there is nothing to record, and nothing is left behind.
     yield* git(worktreePath, ["switch", thread.branch]);
-    yield* git(api, ["switch", thread.branch]);
-    yield* yield* removeAndRestore;
-    assert.equal((yield* held(worktreePath))[0], thread.branch);
-    assert.equal((yield* held(api))[0], thread.branch);
-    assert.deepEqual(yield* Effect.all([savedIn(workspaceRoot), savedIn(apiRepository)]), ["", ""]);
+    const original = yield* held;
+    yield* remove;
+    assert.equal(yield* saved, "");
+    yield* restore.restore(thread);
+    assert.deepEqual(yield* held, original);
+    assert.equal(yield* saved, "");
   }).pipe(Effect.provide(layerTest)),
 );
 

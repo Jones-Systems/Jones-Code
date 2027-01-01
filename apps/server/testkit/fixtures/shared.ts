@@ -202,6 +202,8 @@ export type OrchestratorFixtureInputStep =
   | {
       readonly type: "interrupt";
       readonly targetRunIndex: number;
+      /** Wait for Stop's background-work probe before releasing any later provider events. */
+      readonly awaitSettlement?: boolean;
       readonly waitForTurnItemType?: OrchestrationV2TurnItem["type"];
       /** With waitForTurnItemType: wait until that item has this status. */
       readonly waitForTurnItemStatus?: OrchestrationV2TurnItem["status"];
@@ -825,7 +827,11 @@ export function materializeFixtureInput(input: {
             steps.push({ type: "await", key: `run:${step.targetRunIndex}` });
           }
           steps.push({ type: "advance_clock", duration: "1 millis" });
-          steps.push({ type: "await_thread_idle", threadId: ids.threadId });
+          steps.push({
+            type: "await_thread_idle",
+            threadId: ids.threadId,
+            ...(step.awaitSettlement ? { afterInterrupt: commands.at(-1)!.commandId } : {}),
+          });
           break;
         case "stop_background_work":
           steps.push({ type: "await_thread_idle", threadId: ids.threadId });
