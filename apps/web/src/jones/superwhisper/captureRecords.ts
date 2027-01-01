@@ -22,6 +22,8 @@ export interface CaptureRecord {
   readonly deliveryId: string | null;
   readonly step: CaptureStep;
   readonly insertedRange?: CaptureInsertedRange;
+  /** The message this was recorded for left the composer without it. */
+  readonly sentByHand?: boolean;
 }
 
 type CaptureRecords = Readonly<Record<string, CaptureRecord>>;
@@ -52,12 +54,13 @@ function isInsertedRange(value: unknown): value is CaptureInsertedRange {
 
 function isRecord(value: unknown): value is CaptureRecord {
   if (typeof value !== "object" || value === null) return false;
-  const { target, deliveryId, step, insertedRange } = value as Record<string, unknown>;
+  const { target, deliveryId, step, insertedRange, sentByHand } = value as Record<string, unknown>;
   return (
     isTarget(target) &&
     (deliveryId === null || typeof deliveryId === "string") &&
     steps.has(step) &&
-    (insertedRange === undefined || isInsertedRange(insertedRange))
+    (insertedRange === undefined || isInsertedRange(insertedRange)) &&
+    (sentByHand === undefined || typeof sentByHand === "boolean")
   );
 }
 
@@ -85,13 +88,10 @@ function write(records: CaptureRecords) {
   }
 }
 
-function put(armId: string, { target, deliveryId, step, insertedRange }: CaptureRecord) {
+function put(armId: string, { target, ...progress }: CaptureRecord) {
   // A thread's title can quote what was said in it, so no label is stored.
   const { label: _label, ...unlabelled } = target;
-  const record: CaptureRecord = insertedRange
-    ? { target: unlabelled, deliveryId, step, insertedRange }
-    : { target: unlabelled, deliveryId, step };
-  write({ ...readCaptureRecords(), [armId]: record });
+  write({ ...readCaptureRecords(), [armId]: { target: unlabelled, ...progress } });
 }
 
 export function startCaptureRecord({
@@ -110,7 +110,26 @@ export function recordDeliveryStep(
   const insertedRange =
     options?.insertedRange ??
     (existing?.deliveryId === deliveryId ? existing.insertedRange : undefined);
-  put(armId, { target, deliveryId, step, ...(insertedRange ? { insertedRange } : {}) });
+  put(armId, {
+    target,
+    deliveryId,
+    step,
+    ...(insertedRange ? { insertedRange } : {}),
+    ...(existing?.sentByHand ? { sentByHand: true } : {}),
+  });
+}
+
+// Also covers a window whose storage cannot be written.
+const sentByHandArmIds = new Set<string>();
+
+export function markCaptureSentByHand(armId: string) {
+  sentByHandArmIds.add(armId);
+  const record = readCaptureRecords()[armId];
+  if (record) put(armId, { ...record, sentByHand: true });
+}
+
+export function captureWasSentByHand(armId: string): boolean {
+  return sentByHandArmIds.has(armId) || readCaptureRecords()[armId]?.sentByHand === true;
 }
 
 /** How far this same delivery got before, including where its text was placed in the draft. */
@@ -131,5 +150,6 @@ export function removeCaptureRecord(armId: string) {
 }
 
 export function resetCaptureRecordsForTests() {
+  sentByHandArmIds.clear();
   write({});
 }

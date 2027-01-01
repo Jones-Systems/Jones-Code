@@ -32,6 +32,7 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
+import { ComposerBannerStack } from "../../components/chat/ComposerBannerStack";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import { ComposerSurface } from "../../components/chat/ComposerSurface";
 import {
@@ -56,9 +57,11 @@ import { recordDeliveryStep } from "./captureRecords";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
 import { prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
+import { holdLateTranscript, useLateTranscripts } from "./lateTranscriptReview";
 import { useQuestionCaptures } from "./questionCaptures";
 import { rehydrateQuestionMarksForTests, useQuestionMarks } from "./questionMarks";
 import { useSuperwhisperStore } from "./superwhisperStore";
+import { useLateTranscriptBanners } from "./useLateTranscriptBanners";
 import {
   armFixture,
   bridgeFixture,
@@ -1783,4 +1786,38 @@ describe("question cards", () => {
     expect(captureStatus()).toContain(covers);
     expect(captureStatus()).toContain(sends);
   });
+});
+
+function LateTranscriptFixture() {
+  return (
+    <ComposerSurface.Shell>
+      <ComposerBannerStack items={useLateTranscriptBanners(draftId)} />
+    </ComposerSurface.Shell>
+  );
+}
+
+it.each([
+  { action: "Send alone", draft: "Message B", sent: true },
+  { action: "Insert into draft", draft: "Message B\n\nA formatted recording.", sent: false },
+  { action: "Discard", draft: "Message B", sent: false },
+])("offers $action for a recording that arrived late", async ({ action, draft, sent }) => {
+  using _draft = setupDraft();
+  mockSuccessfulTurn();
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(draftId, "Message B");
+  const delivery = deliveryFixture(target, `late-${action}`);
+  holdLateTranscript(delivery, draftId);
+  await using _screen = await render(<LateTranscriptFixture />);
+  await expect
+    .element(page.getByText("Late Superwhisper recording from an earlier message"))
+    .toBeVisible();
+  await expect.element(page.getByText(delivery.text)).toBeVisible();
+  const button = page.getByRole("button", { name: action });
+  await button.click();
+  await expect.element(button).not.toBeInTheDocument();
+  expect(useLateTranscripts.getState().entries).toEqual([]);
+  expect(sendTurn).toHaveBeenCalledTimes(sent ? 1 : 0);
+  if (sent) expect(sendTurn.mock.calls[0]![0].input.message.text).toBe(delivery.text);
+  const ref = scopeThreadRef(localId, threadId);
+  expect((store.getComposerDraft(sent ? ref : draftId) ?? { prompt: null }).prompt).toBe(draft);
 });
