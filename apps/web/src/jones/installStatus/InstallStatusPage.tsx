@@ -14,7 +14,7 @@ export function InstallStatusPage({ store }: { readonly store?: InstallStatusSto
   const returnToThread = useNavigateToMainApp();
   return (
     <main
-      className="h-full overflow-y-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="h-full overflow-y-auto bg-background [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       data-install-status-page
     >
       <WorkspacePageContainer width="expanded" className="pt-14 sm:pt-6">

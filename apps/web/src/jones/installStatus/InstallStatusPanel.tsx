@@ -45,6 +45,7 @@ import {
   packageCheckLine,
   panelPresentation,
 } from "./presentation";
+import { CheckChange } from "./CheckChange";
 import { Elapsed, HeardAgo } from "./Elapsed";
 import { ProgressSteps } from "./ProgressSteps";
 import { StageTimeline, stageTimelineHasData } from "./StageTimeline";
@@ -309,6 +310,7 @@ function PageHeader({
         {badge}
       </div>
       {children}
+      <CheckChange compact={badge !== undefined} />
     </header>
   );
 }

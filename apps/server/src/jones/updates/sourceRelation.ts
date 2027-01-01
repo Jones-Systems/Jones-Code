@@ -1,12 +1,17 @@
 // oxlint-disable effecttsgo/global-timers -- Promise-shared GitHub lookups need a wall-clock backoff and a timer that outlives any one request fiber; both are injectable for tests.
 import {
+  createGhJonesActionsTransport,
   JonesActionsClient,
+  type JonesActionsTransport,
   type JonesSourceRelationKind,
 } from "@t3tools/shared/jones/jonesActions";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+
+import type { JonesChangeResult } from "@t3tools/contracts/jones/jonesUpdates";
+import { makeChangeLookup } from "./changeLookup.ts";
 
 const REPOSITORY = "Jones-Systems/Jones-Code";
 const SHA = /^[a-f0-9]{40}$/;
@@ -23,6 +28,7 @@ export interface JonesSourceRelationResult {
 export class JonesSourceRelation extends Context.Service<
   JonesSourceRelation,
   {
+    readonly changes: (ref: string) => Effect.Effect<JonesChangeResult>;
     /** Never fails: an unproven relation, including a timeout or missing gh, is "unknown". */
     readonly relation: (pair: {
       readonly base: string;
@@ -47,6 +53,7 @@ export function make(options: {
     head: string,
     signal?: AbortSignal,
   ) => Promise<JonesSourceRelationKind>;
+  readonly api?: JonesActionsTransport["api"];
   readonly now?: () => number;
   readonly timeoutMs?: number;
   readonly failureBackoffMs?: number;
@@ -123,7 +130,9 @@ export function make(options: {
     return lookup(key, base, head);
   };
 
+  const changes = makeChangeLookup(options.api ?? createGhJonesActionsTransport().api, now);
   return JonesSourceRelation.of({
+    changes: Effect.fn("JonesSourceRelation.changes")((ref) => Effect.promise(() => changes(ref))),
     relation: Effect.fn("JonesSourceRelation.relation")(({ base, head }) =>
       Effect.promise(async (): Promise<JonesSourceRelationResult> => {
         const result = (observed: Observed | undefined): JonesSourceRelationResult => ({

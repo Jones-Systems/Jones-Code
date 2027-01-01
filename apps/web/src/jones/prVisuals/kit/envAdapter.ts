@@ -64,7 +64,12 @@ export interface SeedDiff {
 export interface VisualSeed {
   readonly threads: ReadonlyArray<SeedThread>;
   /** Synthetic same-origin reads a scene needs in addition to the standard fake. */
-  readonly http?: (path: string, fallback: () => Promise<Response>) => Promise<Response>;
+  readonly http?: (
+    path: string,
+    fallback: () => Promise<Response>,
+    query: URLSearchParams,
+    headers: Headers,
+  ) => Promise<Response>;
   readonly projects?: ReadonlyArray<SeedProject>;
   /** The thread the memory router opens, or null for the app's index. */
   readonly route: { readonly threadId: string } | null;
@@ -341,7 +346,12 @@ export async function installSeed(seed: VisualSeed): Promise<InstalledEnvironmen
         const read = () => fallback(input, init);
         const method = init?.method ?? (input instanceof Request ? input.method : "GET");
         return url.origin === window.location.origin && method === "GET"
-          ? http(url.pathname, read)
+          ? http(
+              url.pathname,
+              read,
+              url.searchParams,
+              new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)),
+            )
           : read();
       };
       disposables.push({

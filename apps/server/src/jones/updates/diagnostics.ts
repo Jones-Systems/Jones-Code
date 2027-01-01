@@ -22,7 +22,12 @@ import {
   safeInstallDiagnosticText,
   type InstallDiagnosticsInput,
 } from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
-import { JonesUpdateProgress, type JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { decodeServiceState } from "../../cloud/serviceProtocol.ts";
+import {
+  JonesUpdateProgress,
+  type JonesUpdateState,
+  type JonesMachineBuilds,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import type { PeerLinkName } from "@t3tools/contracts/peerLink";
 import { resolveDesktopAppControlAddress } from "@t3tools/shared/desktopAppControl";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -96,6 +101,7 @@ async function readActiveInstall(baseDir: string) {
   >;
   if (protocol !== 1) return undefined;
   return {
+    desktop: owner === "desktop",
     environmentId: Option.getOrUndefined(decodeEnvironmentId(environmentId)),
     version: typeof version === "string" && version.length <= 128 ? version : undefined,
     installedSource:
@@ -107,6 +113,24 @@ async function readActiveInstall(baseDir: string) {
         ? profile
         : undefined,
   };
+}
+
+// Only the selected installation is evidence for a restart. A download,
+// pending trial or historical operation can point at an entirely different build.
+async function selectedSource(baseDir: string, desktop: boolean, environmentId: EnvironmentId) {
+  if (desktop) {
+    const active = await readActiveInstall(baseDir);
+    return active?.desktop && active.environmentId === environmentId
+      ? (active.installedSource?.sha ?? null)
+      : null;
+  }
+  if (!(await evidenceDirectory(baseDir))) return null;
+  const state = decodeServiceState(
+    await readPrivateJson(NodePath.join(baseDir, "runtime", "service-state.json"), 1 << 20),
+  );
+  return state?.update?.status === "committed"
+    ? (state.update.qualified?.receipt.sourceSha ?? null)
+    : null;
 }
 
 async function readPlanIpc(stateDir: string, planId?: string) {
@@ -521,6 +545,7 @@ function peerFailure(failure: {
 export class InstallDiagnostics extends Context.Service<
   InstallDiagnostics,
   {
+    readonly machineBuilds: Effect.Effect<JonesMachineBuilds>;
     readonly read: (
       input: InstallDiagnosticsInput,
       access: PeerAccess,
@@ -656,7 +681,29 @@ const make = Effect.gen(function* () {
       ? report
       : { ...report, peerDiagnostics: yield* readPeer(report.peerDiagnostics, input, access) };
   });
-  return InstallDiagnostics.of({ read });
+  const machineBuilds = Effect.gen(function* () {
+    const descriptor = yield* environment.getDescriptor;
+    const { environmentId, serverVersion, jonesSource } = descriptor;
+    const desktop = config.mode === "desktop";
+    const state = yield* updater.state();
+    const installed = yield* Effect.promise(() =>
+      selectedSource(config.baseDir, desktop, environmentId).catch(() => null),
+    );
+    // In desktop mode the updater mirrors Electron, not the server process.
+    const current =
+      state?.environmentId === undefined || state.environmentId === environmentId ? state : null;
+    const receipt =
+      !desktop && current?.currentVersion === serverVersion ? current.installedSource : undefined;
+    return {
+      environmentId,
+      server: { version: serverVersion, sha: jonesSource?.sha ?? receipt?.sha ?? null },
+      desktop: desktop
+        ? { version: current?.currentVersion ?? null, sha: current?.installedSource?.sha ?? null }
+        : null,
+      installed,
+    };
+  });
+  return InstallDiagnostics.of({ read, machineBuilds });
 });
 export const layer = Layer.effect(InstallDiagnostics, make);
 

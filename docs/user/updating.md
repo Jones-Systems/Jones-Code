@@ -55,6 +55,13 @@ does. When an earlier plan still holds a
 machine, its **Review … in Recovery history** link opens that plan with the
 machine's details showing.
 
+On the full page, use **Check a pull request or commit** to see which machines
+are running a change. Paste a Jones Code pull request number, GitHub link or
+commit ID, or choose a recent merge. The check compares the change with each
+running build. A downloaded update alone doesn’t count as installed. If a
+machine is offline or the commit history can’t be verified, you’ll see
+**Can’t tell**. Check again after reconnecting or restarting.
+
 Choose **Copy status** to share a diagnostic report from the current view. The
 sidebar header copies the overview or the device you have open. A device report
 includes its steps, retained receipts and the attempt selected in Recovery

@@ -15,6 +15,36 @@ import {
 
 export * from "./jonesUpdateProgress.ts";
 
+const RunningBuild = Schema.Struct({
+  version: Schema.NullOr(Schema.String),
+  sha: Schema.NullOr(JonesSourceSha),
+});
+
+/** A snapshot, independent of offers, staged downloads and historical install plans. */
+export const JonesMachineBuilds = Schema.Struct({
+  environmentId: EnvironmentId,
+  server: RunningBuild,
+  desktop: Schema.NullOr(RunningBuild),
+  installed: Schema.NullOr(JonesSourceSha),
+});
+export type JonesMachineBuilds = typeof JonesMachineBuilds.Type;
+
+export const JonesChangeQuery = Schema.Struct({
+  ref: Schema.String.check(Schema.isPattern(/^(?:recent|pr-[1-9][0-9]{0,9}|[a-f0-9]{7,40})$/)),
+});
+export const JonesChange = Schema.Struct({
+  number: Schema.NullOr(Schema.Int),
+  title: Schema.String,
+  sha: JonesSourceSha,
+});
+export type JonesChange = typeof JonesChange.Type;
+
+export const JonesChangeResult = Schema.Struct({
+  status: Schema.Literals(["ok", "unmerged", "unavailable"]),
+  changes: Schema.Array(JonesChange).check(Schema.isMaxLength(10)),
+});
+export type JonesChangeResult = typeof JonesChangeResult.Type;
+
 export const JonesUpdatePhase = Schema.Literals([
   "checking",
   "building",
