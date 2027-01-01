@@ -22,7 +22,8 @@ import {
 } from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 
-const DELIVERING_RECONCILE_INTERVAL_MS = 3_000;
+const RECONCILE_MS = 3_000;
+const MAX_RECONCILE_MS = 15_000;
 
 export function SuperwhisperCoordinator() {
   const router = useRouter();
@@ -30,8 +31,11 @@ export function SuperwhisperCoordinator() {
   const respondToUserInput = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
     reportFailure: false,
   });
-  const hasDeliveringArm = useSuperwhisperStore((state) =>
-    Object.values(state.armsById).some((arm) => arm.state === "delivering"),
+  /** Changes with every step of a capture, and is empty once none is left. */
+  const captureProgress = useSuperwhisperStore((state) =>
+    Object.values(state.armsById)
+      .map((arm) => `${arm.armId}:${arm.state}`)
+      .join(),
   );
   const deliver = useEffectEvent(
     (bridge: DesktopSuperwhisperBridge, delivery: SuperwhisperDeliveryPayload) => {
@@ -161,16 +165,23 @@ export function SuperwhisperCoordinator() {
       unsubscribeReturn();
     };
   }, [router]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Periodically reconciles pending deliveries if a delivery-ready IPC event was missed while focused.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Any desktop event can be missed while the window stays focused, so this asks again until no capture is left, less often while nothing changes.
   useEffect(() => {
-    if (!hasDeliveringArm) return;
-    const intervalId = window.setInterval(() => {
-      useSuperwhisperStore.getState().reconcile?.();
-    }, DELIVERING_RECONCILE_INTERVAL_MS);
-    return () => {
-      window.clearInterval(intervalId);
+    if (captureProgress === "") return;
+    let delayMs = RECONCILE_MS;
+    let timeoutId: number;
+    const schedule = () => {
+      timeoutId = window.setTimeout(() => {
+        useSuperwhisperStore.getState().reconcile?.();
+        delayMs = Math.min(delayMs * 2, MAX_RECONCILE_MS);
+        schedule();
+      }, delayMs);
     };
-  }, [hasDeliveringArm]);
+    schedule();
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [captureProgress]);
 
   return null;
 }
