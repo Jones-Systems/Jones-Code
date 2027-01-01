@@ -1026,6 +1026,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly readLatestProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterTurnInput["readLatestProviderTurnOrdinal"];
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly stoppedBeforeTurn?: Effect.Effect<boolean>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
@@ -3006,21 +3007,22 @@ export const layer: Layer.Layer<
             );
             rootTurnOwnershipTracked = true;
             storedEventCount = stored;
-            const interruptStoppedTurn = Effect.gen(function* () {
-              const providerThread = yield* Ref.get(latestProviderThread);
-              const routing = yield* Ref.get(eventRouting);
-              if (routing.rootTurnEnded) return;
-              // Steering also supersedes an attempt. Only a recorded Stop should end its children.
-              const closeSession =
-                input.session.closeSessionOnStop === true &&
-                (yield* input.loadRunInterruptReason?.() ?? Effect.undefined) !== undefined;
-              yield* input.session.interruptTurn({
-                providerThread,
-                providerTurnId: routing.rootProviderTurnId ?? startedRootTurn.id,
-                retainStopAfterCallerTimeout: true,
-                ...(closeSession ? { requestRuntimeRestart: true } : {}),
-              });
-            }).pipe(
+            const interruptStoppedTurn = Effect.fn("RunExecutionService.interruptStoppedTurn")(
+              function* (recoverStop: boolean) {
+                const providerThread = yield* Ref.get(latestProviderThread);
+                const routing = yield* Ref.get(eventRouting);
+                if (routing.rootTurnEnded) return;
+                // Steering also supersedes an attempt. Only a recorded Stop should end its children.
+                const closeSession =
+                  input.session.closeSessionOnStop === true &&
+                  (yield* input.loadRunInterruptReason?.() ?? Effect.undefined) !== undefined;
+                yield* input.session.interruptTurn({
+                  providerThread,
+                  providerTurnId: routing.rootProviderTurnId ?? startedRootTurn.id,
+                  retainStopAfterCallerTimeout: true,
+                  ...(recoverStop || closeSession ? { requestRuntimeRestart: true } : {}),
+                });
+              },
               Effect.retry({ times: 2, schedule: Schedule.spaced("15 seconds") }),
               Effect.catchCauseIf(
                 (cause) => !Cause.hasInterruptsOnly(cause),
@@ -3032,7 +3034,7 @@ export const layer: Layer.Layer<
               ),
             );
             if (owned === false) {
-              yield* interruptStoppedTurn.pipe(Effect.forkIn(scope));
+              yield* interruptStoppedTurn(false).pipe(Effect.forkIn(scope));
             } else if (owned === undefined) {
               // Keep consuming native events while ownership is unavailable. Retry the read
               // under the Stop lock without holding it across the delay.
@@ -3044,9 +3046,14 @@ export const layer: Layer.Layer<
               rootTurnOwnershipRetry = yield* threadCommands
                 .withLock(
                   input.run.threadId,
-                  Effect.flatMap(attemptIsLive, (live) =>
-                    live ? checkOwnership : Effect.succeed(true),
-                  ),
+                  Effect.gen(function* () {
+                    if (!(yield* attemptIsLive)) return true;
+                    // A recorded Stop is decisive even while the ordinary run read fails.
+                    // Without that evidence, keep consuming and retry for a live attempt.
+                    if (input.stoppedBeforeTurn && (yield* input.stoppedBeforeTurn))
+                      return "stopped" as const;
+                    return yield* checkOwnership;
+                  }),
                 )
                 .pipe(
                   // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
@@ -3057,7 +3064,11 @@ export const layer: Layer.Layer<
                       ),
                     ),
                   }),
-                  Effect.flatMap((stillOwned) => (stillOwned ? Effect.void : interruptStoppedTurn)),
+                  Effect.flatMap((stillOwned) =>
+                    stillOwned === true
+                      ? Effect.void
+                      : interruptStoppedTurn(stillOwned === "stopped"),
+                  ),
                   Effect.forkIn(scope),
                 );
             } else if (

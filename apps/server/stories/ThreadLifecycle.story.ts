@@ -573,9 +573,19 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
   it.effect(
     "[#66252] archiving a thread while its turn is starting never starts the provider turn",
     () => {
-      const story = Story.make({ name: "lifecycle-archive-starting-turn" });
       const parent = Thread.ref("archive-starting-parent");
       const fork = Thread.ref("archive-starting-fork");
+      const starts: string[] = [];
+      const story = Story.make({
+        name: "lifecycle-archive-starting-turn",
+        providers: {
+          codex: {
+            observeTurnCall: (_, call) => {
+              if ("message" in call) starts.push(call.message.text);
+            },
+          },
+        },
+      });
       return story(
         Story.runningTurn(parent, "seed thread"),
         Story.emit(Provider.turnCompleted(parent)),
@@ -587,6 +597,11 @@ describe("Spec: Thread Lifecycle (Settle and Archive)", () => {
         Story.when(Thread.archive(fork)),
         Story.runs(fork, ["interrupted"]),
         Story.when(Thread.unarchive(fork)),
+        // Jones retains the native copy across caller cancellation. Even if it
+        // finishes after unarchive, the cancelled start must never reach the adapter.
+        Story.succeed(Provider.forkThread),
+        Story.runs(fork, ["interrupted"]),
+        Story.projection(fork, () => assert.deepEqual(starts, ["seed thread"])),
         Story.shell(fork, (shell) => assert.isNull(shell.activeRunId)),
       );
     },

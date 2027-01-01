@@ -813,11 +813,18 @@ describe("Regressions: Run Execution", () => {
         assert.isTrue(
           p.providerThreads.every((providerThread) => providerThread.status === "idle"),
         );
+        // Jones saves the last provider snapshot on EOF, including the buffered paragraph.
         assert.deepEqual(
           p.messages
             .filter((message) => message.role === "assistant")
             .map((message) => [message.text, message.streaming]),
-          [["Shown.\n\n", false]],
+          [["Shown.\n\nHeld back", false]],
+        );
+        assert.deepEqual(
+          p.turnItems.flatMap((item) =>
+            item.type === "assistant_message" ? [[item.text, item.streaming]] : [],
+          ),
+          [["Shown.\n\nHeld back", false]],
         );
         assert.deepEqual(
           p.turnItems.flatMap((item) =>

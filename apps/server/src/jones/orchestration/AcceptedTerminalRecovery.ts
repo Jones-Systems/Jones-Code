@@ -199,15 +199,19 @@ export function makeTerminalNormalizer() {
   });
 }
 
-// Stop can settle the run before a completion reaches storage. Preserve only the
-// exact turn's completion, so a concurrent history check cannot mark it dropped.
-// A restart that changed the active attempt still fails the transactional guard.
-export function stoppedCompletion(
+// Only the exact turn may close after Stop. A newly reported completion can
+// still correct a history check, but a held write must respect a later Stop.
+export function stoppedTurnUpdate(
   terminal: Terminal,
   input: CurrentWrite,
+  keepLaterEnd: boolean,
 ): CurrentWrite | undefined {
-  if (terminal.status !== "completed" || input.expectedStatus !== "running") return;
-  const completion = input.events.find(
+  if (
+    (terminal.status !== "completed" && terminal.status !== "interrupted") ||
+    input.expectedStatus !== "running"
+  )
+    return;
+  const update = input.events.find(
     (event) =>
       event.type === "provider-turn.updated" &&
       event.threadId === input.threadId &&
@@ -215,10 +219,10 @@ export function stoppedCompletion(
       event.payload.runAttemptId === input.activeAttemptId &&
       event.payload.id === terminal.providerTurnId &&
       event.payload.providerThreadId === terminal.providerThreadId &&
-      event.payload.status === "completed" &&
-      event.payload.promptDropped !== true,
+      event.payload.status === terminal.status &&
+      (terminal.status === "interrupted" || event.payload.promptDropped !== true),
   );
-  if (completion === undefined) return;
+  if (update === undefined) return;
   return {
     threadId: input.threadId,
     runId: input.runId,
@@ -226,7 +230,8 @@ export function stoppedCompletion(
     ...(input.runtimeEvidence === undefined ? {} : { runtimeEvidence: input.runtimeEvidence }),
     expectedProviderThreadId: terminal.providerThreadId,
     expectedStatus: "interrupted",
-    events: [completion],
+    keepEndedProviderTurns: keepLaterEnd || terminal.status === "interrupted",
+    events: [update],
   };
 }
 

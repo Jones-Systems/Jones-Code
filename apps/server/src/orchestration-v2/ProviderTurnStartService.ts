@@ -804,21 +804,25 @@ export const layer: Layer.Layer<
           turnItemTypes: ["run_interrupt_request"],
           turnItemRunIds: [input.runId],
         });
-      const loadRunInterruptRequest = () =>
-        interruptRequests().pipe(
-          Effect.map(({ turnItems }) =>
-            turnItems.find((item) => item.type === "run_interrupt_request"),
-          ),
-          Effect.catchCause(() => Effect.undefined),
-        );
       const readStop = Effect.fnUntraced(
         function* (providerTurnId: ProviderTurnId | null) {
-          const run = yield* projectionStore.getRun(input.threadId, input.runId);
+          // Read the attempt and Stop together, independently of the acknowledgement's getRun.
+          const { runs, turnItems } = yield* projectionStore.getThreadRecords(
+            input.threadId,
+            ["runs", "turnItems"],
+            {
+              runIds: [input.runId],
+              turnItemTypes: ["run_interrupt_request"],
+              turnItemRunIds: [input.runId],
+            },
+          );
+          const run = runs.find((candidate) => candidate.id === input.runId);
           if (run?.activeAttemptId !== input.attemptId) return false;
           if (run.status !== "running" && run.status !== "interrupted") return false;
-          const request = yield* loadRunInterruptRequest();
+          const request = turnItems.find((item) => item.type === "run_interrupt_request");
           if (
             request === undefined ||
+            request.status === "cancelled" ||
             request.nodeId !== run.rootNodeId ||
             request.providerThreadId !== input.providerThreadId
           )
@@ -6683,6 +6687,7 @@ export const layer: Layer.Layer<
             !acceptedAttempts.some((source) => source.nativeThreadId !== undefined)),
         readLatestProviderTurnOrdinal: runControls.readLatestProviderTurnOrdinal,
         shouldStartProviderTurn: runControls.shouldStartProviderTurn,
+        stoppedBeforeTurn: runControls.wasStopped,
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
         loadRunInterruptReason: runControls.loadRunInterruptReason,

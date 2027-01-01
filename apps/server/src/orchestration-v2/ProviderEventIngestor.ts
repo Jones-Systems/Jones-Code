@@ -2,7 +2,7 @@ import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTermi
 import {
   makeTerminalNormalizer,
   makeTerminalPublisher,
-  stoppedCompletion,
+  stoppedTurnUpdate,
   retryAdmissionUnavailable,
 } from "../jones/orchestration/AcceptedTerminalRecovery.ts";
 import {
@@ -1322,9 +1322,13 @@ export const layer: Layer.Layer<
             : eventSink.writeIfRunCurrent(terminalWrite).pipe(retryLockTimeout)
         ).pipe(Effect.mapError(mapWriteError));
         if (!result.committed && input.event.type === "turn.terminal") {
-          const stopped = stoppedCompletion(input.event, terminalWrite);
+          const stopped = stoppedTurnUpdate(
+            input.event,
+            terminalWrite,
+            input.keepLaterEnd === true,
+          );
           if (stopped !== undefined) {
-            const late = yield* publishTerminal(input.event, "stopped-completion", {
+            const late = yield* publishTerminal(input.event, "stopped-turn", {
               type: "current",
               input: stopped,
             }).pipe(Effect.mapError(mapWriteError));
