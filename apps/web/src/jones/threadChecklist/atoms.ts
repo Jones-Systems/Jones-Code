@@ -6,6 +6,7 @@ import {
 import {
   createThreadChecklistAtoms,
   supportsEnhancedThreadChecklists,
+  supportsThreadChecklistSubtasks,
   supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
@@ -39,6 +40,7 @@ export interface ThreadChecklistViewState {
   /** The server keeps several named checklists per thread and accepts `checklistId`. */
   readonly multipleSupported: boolean;
   readonly enhancedSupported: boolean;
+  readonly subtasksSupported: boolean;
   readonly hasLiveSnapshot: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
@@ -103,6 +105,7 @@ export function useThreadChecklist(
     supported,
     multipleSupported,
     enhancedSupported,
+    subtasksSupported: supportsThreadChecklistSubtasks(serverConfig?.environment),
     hasLiveSnapshot: subscribed && connected && state?.status === "live",
     loading,
     failed,

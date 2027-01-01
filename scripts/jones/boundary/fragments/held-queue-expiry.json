@@ -1,10 +1,26 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "held-queue-expiry",
-  "jonesOwnedPaths": [],
+  "jonesOwnedPaths": ["apps/server/src/jones/cli/heldMessage.ts"],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/cli/thread.test.ts",
+      "to": "apps/server/src/jones/cli/heldMessage.ts"
+    },
+    {
+      "from": "apps/server/src/cli/thread.ts",
+      "to": "apps/server/src/jones/cli/heldMessage.ts"
+    },
+    {
+      "from": "apps/server/src/cli/thread.ts",
+      "to": "packages/contracts/src/jones/queuedRunHold.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/orchestration/QueuedRunHoldReport.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
       "to": "apps/server/src/jones/orchestration/QueueHoldStore.ts"
@@ -24,6 +40,10 @@
     {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/orchestration/HeldQueueExpiry.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/queuedRunHold.ts"
     }
   ]
 }

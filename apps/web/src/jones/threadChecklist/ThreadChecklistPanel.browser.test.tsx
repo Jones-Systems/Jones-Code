@@ -1,3 +1,4 @@
+import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
@@ -107,6 +108,7 @@ const viewState = (
   supported: true,
   multipleSupported: true,
   enhancedSupported: true,
+  subtasksSupported: false,
   hasLiveSnapshot: true,
   loading: false,
   failed: false,
@@ -170,7 +172,11 @@ function useFakeChecklistServer(initial: ReadonlyArray<ThreadChecklist>) {
           input.note ?? null,
         );
         const next = [...checklist.items];
-        next.splice(input.position ?? next.length, 0, { ...item, details: input.details ?? null });
+        next.splice(input.position ?? next.length, 0, {
+          ...item,
+          parentId: input.parentId ?? null,
+          details: input.details ?? null,
+        });
         const previous = new Map(checklist.items.map((entry) => [entry.id, entry] as const));
         return {
           ...checklist,
@@ -195,7 +201,9 @@ function useFakeChecklistServer(initial: ReadonlyArray<ThreadChecklist>) {
     onRemoveItem: async ({ checklistId, itemId }) => {
       updateChecklist(checklistId, (checklist) => ({
         ...checklist,
-        items: positioned(checklist.items.filter((item) => item.id !== itemId)),
+        items: positioned(
+          checklist.items.filter((item) => item.id !== itemId && item.parentId !== itemId),
+        ),
       }));
       return true;
     },
@@ -234,11 +242,12 @@ function useFakeChecklistServer(initial: ReadonlyArray<ThreadChecklist>) {
 function PanelHarness(props: {
   readonly initial: ReadonlyArray<ThreadChecklist>;
   readonly withCard?: string;
+  readonly subtasks?: boolean;
   readonly onOpenInSidePanel?: (checklistId: string) => void;
 }) {
   const server = useFakeChecklistServer(props.initial);
   const [selected, setSelected] = useState<string | null>(null);
-  const state = viewState(server.checklists);
+  const state = viewState(server.checklists, { subtasksSupported: props.subtasks ?? false });
   return (
     <div className="flex gap-4">
       <div className="h-[640px] w-[380px]">
@@ -268,7 +277,55 @@ const itemOrder = (root: Element, scope = '[data-testid="thread-checklist-panel"
     element.getAttribute("data-checklist-item-id"),
   );
 
+const exhibit = () =>
+  makeChecklist("default", "Gallery opening", [
+    makeItem("print", "Prepare the prints", "open", "Exhibition", 0),
+    {
+      ...makeItem("frame", "Choose frames", "waiting", "Exhibition", 1, "Waiting for samples"),
+      parentId: "print",
+    },
+    { ...makeItem("label", "Write artwork labels", "done", "Exhibition", 2), parentId: "print" },
+    makeItem("lighting", "Check the lighting", "open", "Exhibition", 3),
+    makeItem("invite", "Send invitations", "done", "Guests", 4),
+  ]);
+
 describe("ThreadChecklist web components", () => {
+  it("supports keyboard disclosure, subtask creation, status context and confirmed removal", async () => {
+    await using screen = await render(
+      <PanelHarness initial={[exhibit()]} subtasks withCard="default" />,
+    );
+    const panel = screen.getByTestId("thread-checklist-panel");
+    const card = screen.getByTestId("thread-checklist-chat-card");
+    const disclosure = panel.getByRole("button", {
+      name: "Subtasks for Prepare the prints, 1 of 2 done",
+    });
+    await expect.element(disclosure).toBeVisible();
+    (disclosure.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(itemOrder(screen.container)).toEqual(["print", "lighting", "invite"]);
+    await expect.element(card.getByText("Choose frames")).toBeVisible();
+    await panel.getByRole("button", { name: "Waiting 1" }).click();
+    await expect.element(panel.getByText("Subtask of Prepare the prints")).toBeVisible();
+    expect(itemOrder(screen.container)).toEqual(["frame"]);
+    await panel.getByRole("button", { name: "All 5" }).click();
+    await panel.getByRole("button", { name: "Add subtask to Prepare the prints" }).click();
+    await userEvent.keyboard("Mount prints{Enter}");
+    await expect.element(card.getByText("Mount prints")).toBeVisible();
+    await expect.element(panel.getByText("Mount prints")).toBeVisible();
+    await panel.getByRole("checkbox", { name: 'Mark "Mount prints" as done' }).click();
+    await expect
+      .element(card.getByRole("button", { name: "Subtasks for Prepare the prints, 2 of 3 done" }))
+      .toBeVisible();
+    await panel.getByRole("button", { name: "Remove item" }).first().click();
+    await expect.element(panel.getByText("Remove this item and 3 subtasks?")).toBeVisible();
+    await panel.getByRole("button", { name: "Remove", exact: true }).click();
+    expect(itemOrder(screen.container)).toEqual(["lighting", "invite"]);
+    await expect
+      .element(card.getByTestId("thread-checklist-chat-card-progress"))
+      .toHaveTextContent("1/2");
+  });
+
   it("renders Thread Details checklist entry with combined progress and invokes onOpen", async () => {
     const onOpen = vi.fn();
     await using screen = await render(
@@ -691,6 +748,7 @@ describe("ThreadChecklist web components", () => {
         onSelectChecklist={() => {}}
       />,
     );
+    expect(screen.container.querySelector('[aria-label^="Add subtask"]')).toBeNull();
     expect(itemOrder(screen.container)).toEqual(["0", "1", "2"]);
     expect(screen.container.querySelectorAll("[data-checklist-item-id] ul > li")).toHaveLength(2);
     await screen.getByRole("button", { name: "Show 3 more completed items" }).click();
@@ -986,6 +1044,21 @@ describe("ThreadChecklist web components", () => {
     await expect.element(screen.getByText("Six")).toBeVisible();
     await screen.getByRole("button", { name: "Show 2 more" }).click();
     expect(itemOrder(screen.container, "section")).toHaveLength(14);
+    await screen.getByRole("button", { name: "Show fewer" }).click();
+    const nested = makeChecklist("default", "Release", [
+      owner,
+      ...items.map((item) => ({ ...item, parentId: owner.id })),
+    ]);
+    await screen.rerender(
+      <ThreadChecklistChatCardView
+        state={viewState([nested], { subtasksSupported: true })}
+        callbacks={noopCallbacks()}
+        checklistId="default"
+      />,
+    );
+    expect(itemOrder(screen.container, "section")).toHaveLength(12);
+    await screen.getByRole("button", { name: "Subtasks for Decide, 0 of 13 done" }).click();
+    expect(itemOrder(screen.container, "section")).toEqual(["choose"]);
   });
 
   it("explains a deleted checklist in a chat card", async () => {

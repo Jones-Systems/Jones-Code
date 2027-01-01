@@ -7,6 +7,7 @@ import {
   THREAD_CHECKLIST_MAX_ITEMS,
   type ThreadChecklist,
   type ThreadChecklistEvent,
+  ThreadChecklistItem,
 } from "@t3tools/contracts/jones/threadChecklist";
 import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -20,6 +21,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -46,6 +48,9 @@ import {
 import * as ThreadChecklistTools from "./mcpTools.ts";
 import * as ThreadChecklistService from "./ThreadChecklistService.ts";
 import { threadChecklistRpcHandlers } from "./ws.ts";
+
+const { parentId: _parentId, ...legacyItemFields } = ThreadChecklistItem.fields;
+const decodeLegacyItems = Schema.decodeEffect(Schema.Array(Schema.Struct(legacyItemFields)));
 
 const seedThread = (threadId: ThreadId, options?: { readonly deletedAt?: string | null }) =>
   Effect.gen(function* () {
@@ -77,6 +82,103 @@ const makeSqliteHarness = () => {
 };
 
 describe("ThreadChecklistService", () => {
+  it.effect(
+    "keeps parent links through flat RPC writes and rejects stale cascades atomically",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-nested");
+        yield* seedThread(threadId);
+        const service = yield* ThreadChecklistService.ThreadChecklistService;
+        const rpc = yield* threadChecklistRpcHandlers();
+        const methods = THREAD_CHECKLIST_RPC_METHODS;
+        const list = yield* service.create({
+          threadId,
+          title: "Exhibit",
+          items: [
+            { id: "a", text: "Frame", section: "Gallery" },
+            { id: "b", text: "Hang" },
+            {
+              id: "c",
+              text: "Cut",
+              parentId: "a",
+              section: "Ignored",
+              details: "Measure twice",
+              note: "First",
+            },
+            { id: "d", text: "Fit", parentId: "a" },
+          ],
+        });
+        assert.deepStrictEqual(ids(list), ["a", "c", "d", "b"]);
+        assert.strictEqual(list.items[1]?.section, "Gallery");
+        for (const [itemId, parentId, reason] of [
+          ["a", "a", "self_parent"],
+          ["c", "z", "missing_parent"],
+          ["b", "d", "nested_parent"],
+          ["a", "b", "nested_parent"],
+        ] as const) {
+          const error = yield* Effect.flip(service.updateItem({ threadId, itemId, parentId }));
+          assert.strictEqual(error.reason, reason);
+        }
+        assert.deepStrictEqual(yield* service.get(threadId), list);
+        const old = yield* rpc[methods.get]({ threadId });
+        const decoded = yield* decodeLegacyItems(old.checklist!.items);
+        assert.isFalse("parentId" in decoded[1]!);
+        const flat = decoded.map(({ id, text }) => ({ id, text }));
+        assert.deepStrictEqual(
+          flat.map((item) => item.id),
+          ["a", "c", "d", "b"],
+        );
+        yield* rpc[methods.upsert]({ threadId, items: flat });
+        yield* rpc[methods.updateItem]({ threadId, itemId: "c", status: "done" });
+        const reordered = yield* rpc[methods.reorderItems]({
+          threadId,
+          order: [{ itemId: "b" }, { itemId: "a", section: "Studio" }],
+        });
+        assert.deepStrictEqual(ids(reordered), ["b", "a", "d", "c"]);
+        const restored = yield* service.updateItem({ threadId, itemId: "c", status: "open" });
+        assert.deepStrictEqual(ids(restored), ["b", "a", "c", "d"]);
+        assert.include(restored.items[2], {
+          parentId: "a",
+          section: "Studio",
+          note: "First",
+          details: "Measure twice",
+        });
+        yield* Effect.flip(rpc[methods.upsert]({ threadId, items: flat.slice(0, 1) }));
+        for (const expectedSubtaskIds of [undefined, ["c"], ["c", "x"]]) {
+          const error = yield* Effect.flip(
+            rpc[methods.removeItem]({
+              threadId,
+              itemId: "a",
+              ...(expectedSubtaskIds ? { expectedSubtaskIds } : {}),
+            }),
+          );
+          assert.strictEqual(error.reason, "subtasks_changed");
+        }
+        assert.deepStrictEqual(yield* service.get(threadId), restored);
+        const completed = yield* service.updateItems({
+          threadId,
+          updates: [
+            { itemId: "c", status: "done" },
+            { itemId: "d", status: "done" },
+          ],
+        });
+        assert.strictEqual(completed.items.find((item) => item.id === "a")?.status, "open");
+        const reset = yield* rpc[methods.upsert]({
+          threadId,
+          acceptsEnhancedChecklist: true,
+          items: flat,
+          preserveExistingState: false,
+        });
+        assert.strictEqual(reset.items.find((item) => item.id === "c")?.parentId, "a");
+        const removed = yield* rpc[methods.removeItem]({
+          threadId,
+          itemId: "a",
+          expectedSubtaskIds: ["c", "d"],
+        });
+        assert.deepStrictEqual(ids(removed), ["b"]);
+      }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
   it.effect(
     "returns null when a thread has no checklist and rejects missing threads on writes",
     () =>
@@ -1035,6 +1137,15 @@ describe("ThreadChecklist CLI helpers", () => {
       checklist,
       summary: summarizeThreadChecklist(checklist),
     });
+    const nested = renderChecklistText({
+      threadId: checklist.threadId,
+      checklist: {
+        ...checklist,
+        items: [...checklist.items, { ...sampleChecklist.items[2]!, parentId: "db" }],
+      },
+      summary: summarizeThreadChecklist(checklist),
+    });
+    assert.include(nested, "2.   [ ] Wire RPC handlers (rpc) under db");
     assert.include(rendered, "1 needs you");
     assert.include(rendered, "[?] Apply SQLite migration (db)   needs you");
     assert.include(rendered, "Details: - One\n              - Two");
@@ -1100,6 +1211,14 @@ describe("ThreadChecklist CLI helpers", () => {
       );
       assert.strictEqual(fromObject.title, "Ship");
       assert.strictEqual(fromObject.items.length, 1);
+
+      const nested = yield* decodeChecklistSetPayload(
+        JSON.stringify([
+          { id: "group", text: "Prepare" },
+          { id: "child", text: "Inspect", parentId: "group" },
+        ]),
+      );
+      assert.strictEqual(nested.items[1]?.parentId, "group");
 
       const badPayload = yield* Effect.exit(
         decodeChecklistSetPayload(JSON.stringify([{ itemId: "wrong-key", text: "Nope" }])),
@@ -1392,10 +1511,17 @@ describe("Jones migration 199 ThreadChecklistsMulti", () => {
 
       yield* runJonesMigrationEntries(jonesMigrationEntries.filter(([id]) => id <= 216));
       const before = yield* sql`SELECT * FROM jones_thread_checklist_items ORDER BY position`;
-      yield* runJonesMigrationEntries(jonesMigrationEntries);
+      yield* runJonesMigrationEntries(jonesMigrationEntries.filter(([id]) => id < 222));
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_thread_checklist_items ORDER BY position`,
         before.map((row) => ({ ...row, details: null })),
+      );
+      yield* sql`UPDATE jones_thread_checklist_items SET note = 'Note', details = 'Detailed steps' WHERE item_id = 'b'`;
+      const populated = yield* sql`SELECT * FROM jones_thread_checklist_items ORDER BY position`;
+      yield* runJonesMigrationEntries(jonesMigrationEntries);
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM jones_thread_checklist_items ORDER BY position`,
+        populated.map((row) => ({ ...row, parent_item_id: null })),
       );
 
       assert.deepStrictEqual(
@@ -1576,6 +1702,32 @@ describe("ThreadChecklist MCP tools with multiple checklists", () => {
       assert.strictEqual(primary.checklist.checklistId, "default");
       assert.strictEqual(primary.checklist.items[0].text, "Tag release");
 
+      const update = (args: Record<string, unknown>) =>
+        call("t3_thread_checklist_update", { checklistId: "qa", ...args }).pipe(Effect.map(ok));
+      const nested = yield* update({
+        action: "add_items",
+        items: [
+          { id: "child", text: "Inspect", parentId: "tag" },
+          { id: "other", text: "Record" },
+        ],
+      });
+      assert.strictEqual(nested.checklist.items[1].parentId, "tag");
+      const moved = yield* update({
+        action: "update_items",
+        updates: [{ itemId: "child", parentId: "other" }],
+      });
+      assert.strictEqual(moved.checklist.items[2].parentId, "other");
+      const detached = yield* update({
+        action: "update_items",
+        updates: [{ itemId: "child", parentId: null }],
+      });
+      assert.isNull(detached.checklist.items[2].parentId);
+      const removed = yield* update({ action: "remove_items", itemIds: ["other"] });
+      assert.deepStrictEqual(removed.removedItemIds, ["other"]);
+      yield* update({ action: "update_items", updates: [{ itemId: "child", parentId: "tag" }] });
+      const cascade = yield* update({ action: "remove_items", itemIds: ["tag"] });
+      assert.deepStrictEqual(cascade.removedItemIds, ["tag", "child"]);
+      assert.deepStrictEqual(cascade.checklist.items, []);
       const missing = yield* call("t3_thread_checklist_read", { checklistId: "nope" });
       assert.isTrue(missing.isError);
       const missingMessage = JSON.parse(textOf(missing)).message as string;

@@ -27,14 +27,24 @@ describe("Superwhisper's macOS folder preference", () => {
 
   it.each([
     { name: "a successful read", error: null, expected: parent },
-    { name: "a failed read", error: new Error("Preference not found"), expected: null },
+    {
+      name: "a missing setting",
+      error: Object.assign(new Error("Preference not found"), { code: 1 }),
+      expected: null,
+    },
     {
       name: "a timed-out read",
       error: Object.assign(new Error("Preference read timed out"), {
         killed: true,
-        signal: "SIGKILL",
+        code: null,
+        signal: "SIGKILL" as const,
       }),
-      expected: null,
+      expected: "unread",
+    },
+    {
+      name: "a read that could not start",
+      error: Object.assign(new Error("Too many processes"), { code: "EAGAIN" }),
+      expected: "unread",
     },
   ])("reads only the Superwhisper preference and handles $name", async ({ error, expected }) => {
     const result = await readSuperwhisperAppFolderDirectory((file, args, options, callback) => {
@@ -42,7 +52,7 @@ describe("Superwhisper's macOS folder preference", () => {
       assert.deepEqual(args, ["read", "com.superduper.superwhisper", "appFolderDirectory"]);
       assert.include(options, { shell: false, timeout: 2_000, killSignal: "SIGKILL" });
       callback(error, `${parent}\n`);
-    });
+    }).catch((cause: unknown) => (cause === error ? "unread" : Promise.reject(cause)));
     assert.strictEqual(result, expected);
   });
 });

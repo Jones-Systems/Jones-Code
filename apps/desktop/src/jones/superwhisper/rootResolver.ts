@@ -16,6 +16,7 @@ import {
   type StatTuple,
 } from "./metaParser.ts";
 
+/** Resolves to null without a usable setting, and may reject when it could not be read. */
 export type AppFolderDirectoryReader = () => Promise<string | null>;
 
 export function readSuperwhisperAppFolderDirectory(
@@ -23,10 +24,10 @@ export function readSuperwhisperAppFolderDirectory(
     file: string,
     args: ReadonlyArray<string>,
     options: NodeChildProcess.ExecFileOptionsWithStringEncoding,
-    callback: (error: Error | null, stdout: string) => void,
+    callback: (error: NodeChildProcess.ExecFileException | null, stdout: string) => void,
   ) => void = NodeChildProcess.execFile,
 ): Promise<string | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     execFile(
       "/usr/bin/defaults",
       ["read", "com.superduper.superwhisper", "appFolderDirectory"],
@@ -37,7 +38,12 @@ export function readSuperwhisperAppFolderDirectory(
         killSignal: "SIGKILL",
         maxBuffer: 16 * 1024,
       },
-      (error, stdout) => resolve(error ? null : stdout.replace(/\n$/, "")),
+      (error, stdout) => {
+        // `defaults` exits with 1 when the setting does not exist. Anything else says nothing.
+        if (error === null) resolve(stdout.replace(/\n$/, ""));
+        else if (error.code === 1) resolve(null);
+        else reject(error);
+      },
     );
   });
 }
@@ -54,6 +60,31 @@ async function readAppFolderParent(reader: AppFolderDirectoryReader | undefined)
 async function isRecordingsDirectory(dir: string) {
   const stats = await readPathStats(dir);
   return stats.kind === "ready" && stats.stats.isDirectory();
+}
+
+/**
+ * Where Superwhisper records now, for a capture that already waits somewhere, or null when that is
+ * not certain. A setting that could not be read must not move it to a default folder.
+ */
+export async function findCurrentRecordingsDir(
+  options: Parameters<typeof resolveSuperwhisperRoot>[0],
+): Promise<string | null> {
+  const { readAppFolderDirectory } = options;
+  let isUnread = false;
+  const { recordingsDir } = await resolveSuperwhisperRoot({
+    ...options,
+    readAppFolderDirectory:
+      readAppFolderDirectory &&
+      (async () => {
+        try {
+          return await readAppFolderDirectory();
+        } catch (error) {
+          isUnread = true;
+          throw error;
+        }
+      }),
+  });
+  return isUnread || recordingsDir === null ? null : NodePath.resolve(recordingsDir);
 }
 
 export async function resolveSuperwhisperRoot({

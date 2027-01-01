@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -15,13 +16,16 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
+  OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadWaitResult } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -45,7 +49,12 @@ import {
   type HeldQueuedRunRow,
   type HeldQueueExpiryPrecondition,
 } from "./HeldQueueExpiryPrecondition.ts";
+import { type ThreadTools, waitForRun } from "../../cli/thread.ts";
+import { ThreadMessageHeldError } from "../cli/heldMessage.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { DependencyWakeCommit } from "../threadResultDependencies/DependencyCommit.ts";
+import { makeDependencyStore } from "../threadResultDependencies/DependencyStore.ts";
+import { notification } from "../threadResultDependencies/Wake.ts";
 import { makeQueueHoldStore, classifyQueueHoldEvents } from "./QueueHoldStore.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -634,6 +643,240 @@ describe("held queue expiry races", () => {
         })
         .pipe(Effect.provideService(HeldQueueExpiryCancel, yield* precondition(peer)));
       assert.equal((yield* f.run("peer-old")).status, "cancelled");
+    }).pipe(Effect.provide(testLayer)),
+  );
+});
+
+describe("held results a thread is still owed", () => {
+  /** Queues the wake a resolved `awaitResult` request sends, bound to it as the reactor binds it. */
+  const holdPeerResult = (f: Fixture, key: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeDependencyStore(sql, makeJonesTablePresence(sql));
+      const dependency = yield* store.prepare({
+        dependencyId: `dependency:${key}`,
+        operationId: `operation:${key}`,
+        waiterThreadId: f.threadId,
+        waiterRunId: null,
+        targetEnvironmentId: "environment:peer",
+        targetThreadId: ThreadId.make("thread:receiver"),
+        targetLabel: "Receiver",
+        scope: {
+          environmentId: EnvironmentId.make("environment:local"),
+          requestNamespace: "test",
+          thread: {
+            threadId: f.threadId,
+            providerSessionId: "session:test",
+            providerInstanceId: instanceId,
+          },
+        },
+        forwardedRequestKey: `forwarded:${key}`,
+        requestDigest: `digest:${key}`,
+        waiterGeneration: 0,
+      });
+      yield* store.resolve(dependency.dependencyId, 0, "fulfilled", "The answer");
+      const messageId = MessageId.make(`message:${key}`);
+      const resolved = (yield* store.get(dependency.dependencyId))!;
+      yield* f.orchestrator
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`send:${key}`),
+          threadId: f.threadId,
+          messageId,
+          text: "The answer",
+          notification: notification(resolved),
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        })
+        .pipe(
+          Effect.provideService(DependencyWakeCommit, {
+            dependencyId: dependency.dependencyId,
+            generation: resolved.generation,
+            waiterThreadId: f.threadId,
+            messageId,
+          }),
+        );
+      assert.equal((yield* store.get(dependency.dependencyId))?.state, "delivered");
+      const run = yield* f.run(key);
+      yield* f.putRestartHold(run);
+      return run;
+    });
+
+  /** Queues a delegated-task wake carrying one task's result, which nobody has read. */
+  const holdDelegatedResult = (f: Fixture, key: string) =>
+    Effect.gen(function* () {
+      const parent = yield* f.run("active");
+      const taskId = NodeId.make(`task:${key}`);
+      const now = yield* DateTime.now;
+      let writes = 0;
+      const putTask = (
+        state: NonNullable<OrchestrationV2Subagent["completionDelivery"]>["state"],
+      ) =>
+        f.store.apply({
+          id: EventId.make(`task:${key}:${++writes}`),
+          type: "subagent.updated",
+          threadId: f.threadId,
+          occurredAt: now,
+          payload: {
+            id: taskId,
+            threadId: f.threadId,
+            runId: parent.id,
+            parentNodeId: parent.rootNodeId!,
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: instanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: null,
+            prompt: "Synthetic task",
+            title: null,
+            model: null,
+            completionDelivery: { state, observedByRunId: null },
+            status: "completed",
+            result: "The task result",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+      yield* putTask("claimed");
+      yield* f.send(key, "queue_after_active", "server");
+      const message = yield* f.message(key);
+      yield* f.store.apply({
+        id: EventId.make(`wake:${key}`),
+        type: "message.updated",
+        threadId: f.threadId,
+        occurredAt: now,
+        payload: {
+          ...message,
+          delegatedCompletion: { parentRunId: parent.id, generation: 1, taskIds: [taskId] },
+        },
+      });
+      const openCohort = (messageId: MessageId, generation: number) =>
+        f.put({
+          ...parent,
+          delegatedCompletion: {
+            disposition: "open",
+            nextGeneration: generation + 1,
+            delivery: { generation, messageId, taskIds: [taskId] },
+          },
+        });
+      yield* openCohort(message.id, 1);
+      const run = yield* f.run(key);
+      yield* f.putRestartHold(run);
+      return { run, putTask, openCohort };
+    });
+
+  it.effect("keep their wakes past the expiry until resumed, while other automation expires", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const peer = yield* holdPeerResult(f, "peer-result");
+      const delegated = yield* holdDelegatedResult(f, "delegated-result");
+      // The same kind of message, with no result behind it.
+      yield* f.holdNew("monitor-old", "notification");
+      yield* f.holdNew("mcp-old", "mcp");
+      yield* TestClock.adjust("25 hours");
+
+      const result = yield* sweepHeldQueue({ expiryMs });
+      assert.sameMembers(
+        result.cancelled.map((entry) => entry.runId),
+        [(yield* f.run("monitor-old")).id, (yield* f.run("mcp-old")).id],
+      );
+      assert.equal(result.failed, 0);
+      for (const key of ["peer-result", "delegated-result"]) {
+        const run = yield* f.run(key);
+        assert.equal(run.status, "queued", key);
+        assert.isTrue(run.queueHeld, key);
+      }
+      // The check at commit keeps them even when a cancel names their exact expired hold.
+      for (const run of [peer, delegated.run]) {
+        const commandId = heldQueueExpiryCommandId(run.id);
+        const stale = yield* f.orchestrator
+          .dispatch({
+            type: "queued-run.cancel",
+            commandId,
+            threadId: f.threadId,
+            runId: run.id,
+          })
+          .pipe(
+            Effect.provideService(HeldQueueExpiryCancel, {
+              commandId,
+              threadId: f.threadId,
+              runId: run.id,
+              hold: yield* recordedHold(f, run),
+              expiryMs,
+            }),
+            Effect.flip,
+          );
+        assert.instanceOf(staleHeldQueueExpiry(stale), HeldQueueExpiryStale);
+      }
+
+      yield* resume(f);
+      for (const key of ["peer-result", "delegated-result"]) {
+        const run = yield* f.run(key);
+        assert.equal(run.status, "queued", key);
+        assert.isFalse(run.queueHeld, key);
+      }
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("a delegated wake expires once its result was read, not merely replaced", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const { run, putTask, openCohort } = yield* holdDelegatedResult(f, "delegated-result");
+      // Cancelling a replaced wake would still dispose the result its replacement carries.
+      yield* openCohort(MessageId.make("message:replacement"), 2);
+      yield* TestClock.adjust("25 hours");
+      assert.deepEqual(yield* sweepHeldQueue({ expiryMs }), { cancelled: [], kept: 0, failed: 0 });
+
+      yield* putTask("acknowledged");
+      const later = yield* sweepHeldQueue({ expiryMs });
+      assert.deepEqual(
+        later.cancelled.map((entry) => entry.runId),
+        [run.id],
+      );
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("a result that becomes owed after the sweep reads the queue keeps its wake", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const { run, putTask } = yield* holdDelegatedResult(f, "delegated-result");
+      yield* putTask("acknowledged");
+      yield* TestClock.adjust("25 hours");
+
+      const result = yield* sweepRacing(f, putTask("pending"));
+
+      assert.deepEqual(result, { cancelled: [], kept: 1, failed: 0 });
+      assert.equal((yield* f.run("delegated-result")).id, run.id);
+      assert.equal((yield* f.run("delegated-result")).status, "queued");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("a failed read of the evidence cancels nothing until it can be read again", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const sql = yield* SqlClient.SqlClient;
+      yield* f.holdNew("monitor-old", "notification");
+      yield* TestClock.adjust("25 hours");
+      const breakReads = sql`ALTER TABLE jones_thread_result_dependencies
+        RENAME COLUMN wake_message_id TO unreadable`;
+      const repairReads = sql`ALTER TABLE jones_thread_result_dependencies
+        RENAME COLUMN unreadable TO wake_message_id`;
+
+      yield* breakReads;
+      yield* sweepHeldQueue({ expiryMs }).pipe(Effect.flip);
+      assert.equal((yield* f.run("monitor-old")).status, "queued");
+      yield* repairReads;
+
+      // Broken only at commit: that cancel fails, and a later sweep retries it.
+      assert.deepEqual(yield* sweepRacing(f, breakReads), { cancelled: [], kept: 0, failed: 1 });
+      assert.equal((yield* f.run("monitor-old")).status, "queued");
+      yield* repairReads;
+      assert.lengthOf((yield* sweepHeldQueue({ expiryMs })).cancelled, 1);
     }).pipe(Effect.provide(testLayer)),
   );
 });
@@ -1302,3 +1545,93 @@ describe("queue hold reasons", () => {
   });
 });
 /* oxlint-enable t3code/no-mock-soup-in-tests */
+
+describe("waiting on a held message", () => {
+  const threadId = ThreadId.make("thread-1");
+  const runId = RunId.make("run-1");
+  const heldAt = "2026-11-10T00:00:00.000Z";
+  const slice = (reason?: string) => ({
+    threadId,
+    runId,
+    status: "queued",
+    timedOut: true,
+    ...(reason === undefined ? {} : { queueHold: { reason, heldAt } }),
+  });
+  const completed = { threadId, runId, status: "completed", timedOut: false };
+  const thread = (activeRunId: string | null, pendingRequestCount = 0) => ({
+    thread: { pendingRequestCount, activeRunId },
+  });
+
+  /** Answers each tool call with the next scripted response for that tool, and dies when it runs out. */
+  const scriptedTools = (waits: Array<unknown>, reads: Array<unknown>): ThreadTools => ({
+    call: ((tool: string) => {
+      const next = (tool === "t3_thread_wait" ? waits : reads).shift();
+      return next === undefined ? Effect.die(`unscripted ${tool} call`) : Effect.succeed(next);
+    }) as ThreadTools["call"],
+  });
+
+  it.effect.each(["stop", "inherited", "provider_failure", "unrecorded", "a-later-reason"])(
+    "stops and reports a %s hold, even behind a run in progress",
+    (reason) =>
+      Effect.gen(function* () {
+        const tools = scriptedTools([slice(reason), slice(reason)], [thread("run-0")]);
+        assert.deepStrictEqual(yield* waitForRun(tools, threadId, runId), {
+          type: "held",
+          hold: { reason, heldAt },
+        });
+      }),
+  );
+
+  it.effect.each(["restart", "checkout"])(
+    "waits out a %s hold while a run in progress can end it, and reports it otherwise",
+    (reason) =>
+      Effect.gen(function* () {
+        const released = scriptedTools([slice(reason), completed], [thread("run-0")]);
+        assert.deepStrictEqual(yield* waitForRun(released, threadId, runId), {
+          type: "ended",
+          runId,
+          status: "completed",
+        });
+        const stuck = scriptedTools([slice(reason), slice(reason)], [thread(null)]);
+        assert.deepStrictEqual(yield* waitForRun(stuck, threadId, runId), {
+          type: "held",
+          hold: { reason, heldAt },
+        });
+      }),
+  );
+
+  it.effect("keeps waiting when the hold ends while it is being checked", () =>
+    Effect.gen(function* () {
+      const tools = scriptedTools([slice("stop"), slice(), completed], [thread(null)]);
+      assert.equal((yield* waitForRun(tools, threadId, runId)).type, "ended");
+      const ended = scriptedTools([slice("stop"), completed], [thread(null)]);
+      assert.equal((yield* waitForRun(ended, threadId, runId)).type, "ended");
+    }),
+  );
+
+  it.effect("reports an open question first, and waits as before on a server without holds", () =>
+    Effect.gen(function* () {
+      const asking = scriptedTools([slice("stop"), slice("stop")], [thread(null, 1)]);
+      assert.deepStrictEqual(yield* waitForRun(asking, threadId, runId), { type: "needs_input" });
+      const older = scriptedTools([slice(), slice(), completed], [thread(null), thread(null)]);
+      assert.equal((yield* waitForRun(older, threadId, runId)).type, "ended");
+    }),
+  );
+
+  it("reads a wait result with or without a hold", () => {
+    const decode = Schema.decodeUnknownSync(OrchestratorMcpThreadWaitResult);
+    assert.deepStrictEqual(decode(slice("a-later-reason")).queueHold, {
+      reason: "a-later-reason",
+      heldAt,
+    });
+    assert.isUndefined(decode(slice()).queueHold);
+  });
+
+  it("asks for the checkout instead of Resume when the checkout is missing", () => {
+    const message = (reason: string) =>
+      new ThreadMessageHeldError({ threadId, hold: { reason, heldAt: null } }).message;
+    assert.include(message("stop"), "choose Resume");
+    assert.include(message("checkout"), "recover the checkout");
+    assert.notInclude(message("checkout"), "cancels");
+  });
+});

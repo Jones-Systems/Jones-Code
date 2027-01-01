@@ -35,6 +35,7 @@ import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import {
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadWaitResult,
+  type OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadReadInput,
@@ -200,6 +201,8 @@ export interface BoxThread {
   readonly readStarted: Deferred.Deferred<void>;
   readonly releaseRead: Deferred.Deferred<void>;
   readonly holdFirstStop: Ref.Ref<boolean>;
+  /** While set, the box refuses every Stop with this and records none. */
+  readonly stopFailure: Ref.Ref<OrchestratorMcpFailure | null>;
   readonly stopStarted: Deferred.Deferred<void>;
   readonly releaseStop: Deferred.Deferred<void>;
   /** Messages sent to the thread there after its launch, each starting a later run. */
@@ -262,6 +265,7 @@ export const makeBoxThread = Effect.gen(function* () {
     readStarted: yield* Deferred.make<void>(),
     releaseRead: yield* Deferred.make<void>(),
     holdFirstStop: yield* Ref.make(false),
+    stopFailure: yield* Ref.make<OrchestratorMcpFailure | null>(null),
     stopStarted: yield* Deferred.make<void>(),
     releaseStop: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
@@ -944,6 +948,8 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         ({ threadId }) => [threadId],
         (input) =>
           Effect.gen(function* () {
+            const refused = yield* Ref.get(thread.stopFailure);
+            if (refused !== null) return yield* refused;
             // A real orchestration there runs its own writer for the linked task's Stop.
             // Its link proof is StopIngress's to test; this box's thread has no link origin.
             const real = yield* Ref.get(thread.real);
@@ -1202,6 +1208,12 @@ export const makeLaptop = (
       read: OrchestratorMcpThreadReadResult,
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
     readonly afterScopedStop?: Effect.Effect<void>;
+    /** Runs after the link check and before the Stop itself is sent. */
+    readonly beforeScopedStop?: Effect.Effect<void>;
+    /** What the box advertises, as an older or upgraded box would. */
+    readonly capabilities?: (
+      result: OrchestratorMcpCapabilitiesResult,
+    ) => OrchestratorMcpCapabilitiesResult;
     /** Runs as each follow attempt here starts, on its follower's fiber. */
     readonly beforeFollow?: Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
     readonly beforeLaunchLookup?: Effect.Effect<void>;
@@ -1255,6 +1267,8 @@ export const makeLaptop = (
       observeStopCall === undefined &&
       recoveryHooks?.read === undefined &&
       recoveryHooks?.afterScopedStop === undefined &&
+      recoveryHooks?.beforeScopedStop === undefined &&
+      recoveryHooks?.capabilities === undefined &&
       recoveryHooks?.beforeLaunchLookup === undefined
         ? PeerForwarding.layer
         : Layer.effect(
@@ -1269,9 +1283,15 @@ export const makeLaptop = (
                   recoveryHooks?.beforeLaunchLookup !== undefined
                 )
                   return recoveryHooks.beforeLaunchLookup.pipe(Effect.andThen(forwarded));
+                const advertise = recoveryHooks?.capabilities;
+                if (tool.name === "orchestrator_capabilities" && advertise !== undefined)
+                  return forwarded.pipe(
+                    Effect.map((result) => advertise(result as never) as never),
+                  );
                 if (tool.name !== "t3_delegated_task_stop") return forwarded;
                 observeStopCall?.(input as ScopedStopInput);
-                return forwarded.pipe(
+                return (recoveryHooks?.beforeScopedStop ?? Effect.void).pipe(
+                  Effect.andThen(forwarded),
                   Effect.tap(() => recoveryHooks?.afterScopedStop ?? Effect.void),
                   Effect.tapError(observeStopFailure ?? (() => Effect.void)),
                 );
