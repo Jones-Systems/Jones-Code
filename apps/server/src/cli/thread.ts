@@ -11,6 +11,7 @@ import {
   AutoRoutingFamily,
   type AutoRoutingFamily as RoutingFamily,
 } from "@t3tools/contracts/jones/accountRouting";
+import type { QueuedRunHold } from "@t3tools/contracts/jones/queuedRunHold";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OrchestratorMcpFailure,
@@ -48,6 +49,7 @@ import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 import * as ServerConfig from "../config.ts";
+import { needsRelease, ThreadMessageHeldError } from "../jones/cli/heldMessage.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
@@ -168,6 +170,7 @@ const ThreadCliError = Schema.Union([
   ThreadUsageError,
   ThreadProjectNotFoundError,
   ThreadNeedsInputError,
+  ThreadMessageHeldError,
   ThreadRunEndedError,
 ]);
 const isThreadCliError = Schema.is(ThreadCliError);
@@ -442,8 +445,8 @@ const PROJECT_ID_PATTERN =
 /**
  * A project id, or a path inside a project's folder (deepest project wins).
  * A path inside a git worktree resolves as the same path in the repository's
- * other checkouts. An explicitly tracked folder resolves to its project when
- * neither a registered root nor a linked checkout already matches.
+ * other checkouts. When no registered root matches either way, an explicitly
+ * tracked folder resolves to its project by the same rules.
  */
 export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
   tools: ThreadTools,
@@ -568,26 +571,32 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
   }
   if (containingMatch?.absent) return containingMatch.project;
 
-  const resolveTrackedFolder = Effect.fnUntraced(function* () {
-    const depths = yield* Effect.forEach(projects, (project) =>
+  const resolveTrackedFolder = Effect.fnUntraced(function* (linkedTargets: readonly string[] = []) {
+    const tracked = yield* Effect.forEach(projects, (project) =>
       Effect.gen(function* () {
         const trackedRoots = yield* Effect.forEach(
           (project.trackedFolders ?? []).filter((folder) => folder.discovered !== true),
           (folder) => realPath(folder.path),
         );
-        const depth = trackedRoots.reduce(
-          (longest, root) =>
-            contains(root, checkoutTarget) ? Math.max(longest, root.length) : longest,
-          0,
-        );
-        return { project, depth };
+        return { project, trackedRoots };
       }),
     );
-    const deepest = Math.max(0, ...depths.map(({ depth }) => depth));
-    if (deepest === 0) return yield* projectNotFound();
-    const [match, ...others] = depths
-      .filter(({ depth }) => depth === deepest)
-      .map(({ project }) => project);
+    const matches = new Map<ProjectId, (typeof projects)[number]>();
+    for (const candidate of [checkoutTarget, ...linkedTargets]) {
+      let deepest = 0;
+      const closest = [];
+      for (const { project, trackedRoots } of tracked) {
+        for (const root of trackedRoots) {
+          if (root.length < deepest || !contains(root, candidate)) continue;
+          if (root.length > deepest) closest.length = 0;
+          deepest = root.length;
+          closest.push(project);
+        }
+      }
+      for (const project of closest) matches.set(project.id, project);
+      if (candidate === checkoutTarget && matches.size > 0) break;
+    }
+    const [match, ...others] = matches.values();
     if (match === undefined) return yield* projectNotFound();
     if (others.length > 0) {
       const names = [match, ...others].map((project) => `${project.title} (${project.id})`);
@@ -608,9 +617,11 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
   if (ownCheckout === undefined) return yield* resolveTrackedFolder();
   const relative = path.relative(ownCheckout, checkoutTarget);
   const matches = new Map<ProjectId, (typeof projects)[number]>();
-  for (const checkout of listed) {
-    if (checkout === ownCheckout) continue;
-    const checkoutMatches = containingRoots(path.join(checkout, relative));
+  const linkedTargets = listed
+    .filter((checkout) => checkout !== ownCheckout)
+    .map((checkout) => path.join(checkout, relative));
+  for (const candidate of linkedTargets) {
+    const checkoutMatches = containingRoots(candidate);
     const deepestLength = checkoutMatches[0]?.root.length;
     for (const { project, root } of checkoutMatches) {
       if (root.length !== deepestLength) break;
@@ -618,7 +629,7 @@ export const resolveProject = Effect.fn("cli.thread.resolveProject")(function* (
     }
   }
   const [match, ...others] = matches.values();
-  if (match === undefined) return yield* resolveTrackedFolder();
+  if (match === undefined) return yield* resolveTrackedFolder(linkedTargets);
   if (others.length > 0) {
     const names = [match, ...others].map((project) => `${project.title} (${project.id})`);
     return yield* new ThreadUsageError({
@@ -786,7 +797,8 @@ type WaitOutcome =
       readonly status: OrchestratorMcpThreadStatus;
       readonly output?: Schema.Json;
     }
-  | { readonly type: "needs_input" };
+  | { readonly type: "needs_input" }
+  | { readonly type: "held"; readonly hold: QueuedRunHold };
 
 /**
  * Whether the thread has nothing left to do: no active run and no delegated
@@ -878,6 +890,13 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
         const recheck = yield* waitSlice(1);
         return recheck.timedOut ? ({ type: "needs_input" } satisfies WaitOutcome) : ended(recheck);
       }
+      if (needsRelease(waited.queueHold, thread.activeRunId !== null)) {
+        // A release or the run's end since the slice would make this report stale.
+        const recheck = yield* waitSlice(1);
+        if (!recheck.timedOut) return ended(recheck);
+        if (recheck.queueHold !== undefined)
+          return { type: "held", hold: recheck.queueHold } satisfies WaitOutcome;
+      }
     }
   });
   const outcome = yield* ownRun;
@@ -944,13 +963,14 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
 ) {
   const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
   const runId = outcome.type === "ended" ? (outcome.runId ?? input.runId) : input.runId;
-  const status = outcome.type === "ended" ? outcome.status : "waiting";
+  const status =
+    outcome.type === "ended" ? outcome.status : outcome.type === "held" ? "held" : "waiting";
   const reply =
     status === "completed"
       ? yield* runResultText(tools, input.threadId, runId, "assistant_message")
       : null;
   const error =
-    status === "completed" || status === "waiting"
+    status === "completed" || status === "waiting" || status === "held"
       ? null
       : yield* runResultText(tools, input.threadId, runId, "error");
   if (input.json) {
@@ -961,6 +981,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
       status,
       reply,
       error,
+      ...(outcome.type === "held" ? { hold: outcome.hold } : {}),
       ...(output === undefined ? {} : { output }),
     });
   } else if (reply !== null) {
@@ -968,6 +989,9 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
   }
   if (outcome.type === "needs_input") {
     return yield* new ThreadNeedsInputError({ threadId: input.threadId });
+  }
+  if (outcome.type === "held") {
+    return yield* new ThreadMessageHeldError({ threadId: input.threadId, hold: outcome.hold });
   }
   if (status !== "completed") {
     return yield* new ThreadRunEndedError({
@@ -1125,6 +1149,10 @@ const decodeThreadId = (value: string) =>
     ),
   );
 
+// Older servers refuse arguments they do not know, naming them in quotes.
+const refusesExcludeLocalSubagents = (error: { readonly _tag: string; readonly message: string }) =>
+  error._tag === "ThreadToolFailedError" && error.message.includes('"excludeLocalSubagents"');
+
 const threadListCommand = Command.make("list", {
   ...projectLocationFlags,
   project: Flag.String("project").pipe(
@@ -1141,13 +1169,32 @@ const threadListCommand = Command.make("list", {
       Effect.fn("cli.thread.list")(function* (tools) {
         const project = yield* resolveProject(tools, flags.project);
         const threads: Array<OrchestratorMcpThreadListRow> = [];
-        let cursor: number | null = 0;
-        while (cursor !== null) {
-          const page: OrchestratorMcpThreadListResult = yield* tools.call(
+        const listPage = (cursor: number, excludeLocalSubagents: boolean) =>
+          tools.call(
             "t3_thread_list",
-            { projectId: project.id, includeSubagents: true, limit: 100, cursor },
+            {
+              projectId: project.id,
+              includeSubagents: true,
+              ...(excludeLocalSubagents ? { excludeLocalSubagents } : {}),
+              limit: 100,
+              cursor,
+            },
             OrchestratorMcpThreadListResult,
           );
+        let excludeLocalSubagents = true;
+        let cursor: number | null = 0;
+        while (cursor !== null) {
+          const pageCursor: number = cursor;
+          const page: OrchestratorMcpThreadListResult = yield* listPage(
+            pageCursor,
+            excludeLocalSubagents,
+          ).pipe(
+            Effect.catchIf(refusesExcludeLocalSubagents, () => {
+              excludeLocalSubagents = false;
+              return listPage(pageCursor, false);
+            }),
+          );
+          // Servers without excludeLocalSubagents still return local subagents.
           threads.push(
             ...page.threads.filter((thread) => thread.relationshipToParent !== "subagent"),
           );
@@ -1313,8 +1360,8 @@ const PendingQuestions = Schema.Struct({
 const PendingRequestAnswered = Schema.Struct({ sequence: NonNegativeInt });
 
 /**
- * A fixed choice or checkbox named by the message, or the original text when custom answers
- * are allowed. A checkbox must be sent as a list so ACP forms don't treat it as "Other".
+ * Resolve a named option before falling back to custom text. A checkbox must be sent
+ * as a list so ACP forms don't treat it as "Other".
  */
 function messageAnswer(
   question: (typeof PendingQuestions.Type)["questions"][number],
@@ -1322,7 +1369,7 @@ function messageAnswer(
 ) {
   if (question.multiSelect === true && (question.minSelections ?? 1) > 1) return null;
   const allowsCustomAnswer = question.allowCustomAnswer !== false;
-  if (allowsCustomAnswer && question.multiSelect !== true) return message;
+  if (question.options.length === 0) return allowsCustomAnswer ? message : null;
   const options = question.options.map(({ label, value }) => ({ label, value: value ?? label }));
   // Provider values are exact: two options can differ only in whitespace.
   const exact = options.some(({ value }) => value === message);

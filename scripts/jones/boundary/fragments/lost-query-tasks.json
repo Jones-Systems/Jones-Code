@@ -1,0 +1,16 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "lost-query-tasks",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/LostQueryTasks.ts",
+    "apps/server/src/jones/provider/LostQueryTasks.integration.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "to": "apps/server/src/jones/provider/LostQueryTasks.ts"
+    }
+  ]
+}

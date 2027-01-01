@@ -47,6 +47,7 @@ import {
   computeMacosSwapRateMiBPerSec,
   layerWithOptions,
   parseMacosVmStat,
+  readHostStartAdmission,
   resolveHostAdmissionPolicy,
   type HostStartAdmissionBrokerService,
 } from "./HostStartAdmissionBroker.ts";
@@ -1561,4 +1562,131 @@ describe("HostLoad", () => {
       }),
     );
   });
+});
+
+describe("HostStartAdmissionBroker holds across a clock change", () => {
+  const HOUR_MS = 60 * 60_000;
+  const mac = (memoryLevel: number) => ({
+    logicalCpus: 10,
+    load1: 2,
+    congestion: { kind: "cpu_busy" as const, cpuPercent: 20 },
+    memoryLevel,
+  });
+  const withMemoryLevel = <A, E>(
+    body: (
+      broker: HostStartAdmissionBrokerService,
+      setMemoryLevel: (level: number) => Effect.Effect<void>,
+    ) => Effect.Effect<A, E>,
+  ) =>
+    Effect.suspend(() => {
+      let sample = mac(1);
+      return Effect.flatMap(HostStartAdmissionBroker, (broker) =>
+        body(broker, (level) => Effect.sync(() => void (sample = mac(level)))),
+      ).pipe(
+        Effect.provide(
+          layerWithOptions({
+            policy: resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }),
+            sampleHostLoad: Effect.sync(() => sample),
+            sampleSwapMiBPerSec: Effect.succeed(0),
+          }),
+        ),
+      );
+    });
+  /** Moves the wall clock only. Going back leaves the test clock's monotonic time alone. */
+  const setWallClockBack = TestClock.adjust(-HOUR_MS);
+
+  it.effect("ends a memory hold 60 seconds after pressure when the clock is set back", () =>
+    withMemoryLevel((broker, setMemoryLevel) =>
+      Effect.gen(function* () {
+        yield* setMemoryLevel(2);
+        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+
+        yield* setMemoryLevel(1);
+        yield* setWallClockBack;
+        yield* TestClock.adjust("50 seconds");
+        const held = yield* broker.tryAdmit(makeRunRequest(1));
+        assert.isFalse(held.admitted);
+        if (!held.admitted) {
+          // Callers compare the next check with the wall clock as it is now.
+          const nextCheck = DateTime.add(yield* DateTime.now, { seconds: 15 });
+          assert.equal(held.wakeAtMs, DateTime.toEpochMillis(nextCheck));
+          assert.equal(held.status.nextEligibleAt, DateTime.formatIso(nextCheck));
+        }
+        yield* TestClock.adjust("10 seconds");
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+      }),
+    ),
+  );
+
+  it.effect("ends a batch cooldown on time after the clock is set back", () =>
+    withMemoryLevel((broker) =>
+      Effect.gen(function* () {
+        for (let index = 1; index <= HOST_ADMISSION_MAC_MINI_BATCH_CAP; index += 1) {
+          assert.isTrue(
+            (yield* broker.tryAdmit({ ...makeRunRequest(index), continuesWork: true })).admitted,
+          );
+        }
+        const next = { ...makeRunRequest(99), continuesWork: true };
+        assert.isFalse((yield* broker.tryAdmit(next)).admitted);
+        yield* setWallClockBack;
+        yield* TestClock.adjust(HOST_ADMISSION_BATCH_COOLDOWN_MS);
+        assert.isTrue((yield* broker.tryAdmit(next)).admitted);
+      }),
+    ),
+  );
+
+  it.effect("names the hold only for the run that is held, until it starts or is stopped", () =>
+    withMemoryLevel((broker, setMemoryLevel) =>
+      Effect.gen(function* () {
+        const held = makeRunRequest(1);
+        const stopped = makeRunRequest(2);
+        const running = { ...makeRunRequest(3), continuesWork: true };
+        // Another run of the held thread, such as the one that replaced it.
+        const replacement = RunId.make("run:r-1-replacement");
+        yield* setMemoryLevel(2);
+        assert.isFalse((yield* broker.tryAdmit(held)).admitted);
+        assert.isFalse((yield* broker.tryAdmit(stopped)).admitted);
+        // A hold that names no run, such as an agent pool's, belongs to no run.
+        assert.isFalse(
+          (yield* broker.tryAdmit({
+            key: "pool:slot-1",
+            threadId: running.threadId,
+            lane: "worker_launch",
+          })).admitted,
+        );
+        assert.isTrue((yield* broker.tryAdmit(running)).admitted);
+
+        assert.isTrue((yield* broker.heldRunStatus(held.runId))?.hostLoad?.memoryHeld);
+        assert.isUndefined(yield* broker.heldRunStatus(running.runId));
+        assert.isUndefined(yield* broker.heldRunStatus(replacement));
+
+        yield* broker.cancelHeld({ runId: stopped.runId });
+        assert.isUndefined(yield* broker.heldRunStatus(stopped.runId));
+        assert.isDefined(yield* broker.heldRunStatus(held.runId));
+
+        yield* setMemoryLevel(1);
+        yield* TestClock.adjust("60 seconds");
+        assert.isTrue((yield* broker.tryAdmit(held)).admitted);
+        assert.isUndefined(yield* broker.heldRunStatus(held.runId));
+      }),
+    ),
+  );
+
+  it.effect("adds the run's hold to the host state only when a client asks about a run", () =>
+    withMemoryLevel((broker, setMemoryLevel) =>
+      Effect.gen(function* () {
+        const held = makeRunRequest(1);
+        yield* setMemoryLevel(2);
+        assert.isFalse((yield* broker.tryAdmit(held)).admitted);
+
+        const answerFor = (runId: RunId) => readHostStartAdmission(broker, { runId });
+        assert.isTrue((yield* answerFor(held.runId))?.runHold?.hostLoad?.memoryHeld);
+        // The host is held for this run too, but the run itself is not waiting.
+        const other = yield* answerFor(RunId.make("run:r-2"));
+        assert.equal(other?.state, "held");
+        assert.isNull(other?.runHold);
+        assert.notProperty(yield* readHostStartAdmission(broker, {}), "runHold");
+      }),
+    ),
+  );
 });

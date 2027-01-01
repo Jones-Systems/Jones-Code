@@ -131,18 +131,33 @@ export function resolveQueuedEditExit(input: {
 }
 
 /**
- * Why a queued message can't be opened in the composer now, or null when it
- * can. An open question takes the composer over for its answer, so an edit
- * begun then would happen out of sight and could be sent before it is seen.
+ * The model an edited queued message is pinned to: the pick made while editing, else its own.
+ * Undefined while it follows the thread, so saving other changes leaves it following.
+ */
+export function pinnedQueuedEditModel(edit: {
+  readonly modelSelection: ModelSelection;
+  readonly followsThreadSelection: boolean;
+  readonly pickedModel?: ModelSelection;
+}): ModelSelection | undefined {
+  return edit.pickedModel ?? (edit.followsThreadSelection ? undefined : edit.modelSelection);
+}
+
+/**
+ * Why a queued message can't be opened in the composer now, or null when it can. An open
+ * question takes the composer over, so an edit could be sent before it is seen. Another
+ * message's open edit would lose what was typed.
  */
 export function queuedRunEditBlockedReason(
   input: {
     readonly openQuestionCount: number;
+    readonly otherEditOpen?: boolean;
   },
   resolve: M = mSource,
 ): string | null {
-  return input.openQuestionCount > 0
-    ? resolve(msg("Answer the question to edit queued messages"))
+  if (input.openQuestionCount > 0)
+    return resolve(msg("Answer the question to edit queued messages"));
+  return input.otherEditOpen === true
+    ? resolve(msg("Save or cancel the current edit to edit another message"))
     : null;
 }
 

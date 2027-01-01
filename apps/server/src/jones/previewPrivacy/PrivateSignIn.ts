@@ -182,6 +182,8 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
 
   return {
     isPrivate,
+    // Playwright's buffered diagnostics cannot distinguish public and private events.
+    mayReadHistory: (key: string) => !isPrivate(key) && !families.get(key)?.starts,
     epoch,
     owner: (key: string) => {
       const family = families.get(key);
@@ -278,6 +280,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       else if (session.privateSignIn) {
         const family = familyOf(tabKey);
         family.private = true;
+        family.starts += 1;
         family.epoch = Symbol();
       }
     },

@@ -77,7 +77,6 @@ it.effect("a restored database has the same content and logs as a migrated one",
     const template = makeMigrationTemplate();
     const migrated = yield* inFreshDatabase(
       collectLogs(runMigrations()).pipe(
-        // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- legacy Jones pipeline keeps its sequential shape
         Effect.flatMap(({ entries }) =>
           fingerprintDatabase().pipe(Effect.map((fingerprint) => ({ entries, fingerprint }))),
         ),
@@ -89,7 +88,6 @@ it.effect("a restored database has the same content and logs as a migrated one",
     assert.equal(template.status(), "verifying");
     const restored = yield* inFreshDatabase(
       collectLogs(template.wrap(runMigrations())).pipe(
-        // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- legacy Jones pipeline keeps its sequential shape
         Effect.flatMap(({ entries }) =>
           Effect.all({ fingerprint: fingerprintDatabase(), rows: seededRows }).pipe(
             Effect.map((result) => ({ ...result, entries })),
@@ -196,7 +194,6 @@ const storedFiles = (directory: string) =>
 
 const migratedReference = inFreshDatabase(
   collectLogs(runMigrations()).pipe(
-    // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- keeps the order of the other cases
     Effect.flatMap(({ entries }) =>
       fingerprintDatabase().pipe(Effect.map((fingerprint) => ({ entries, fingerprint }))),
     ),
@@ -227,7 +224,6 @@ it.effect("a later process restores the stored template without running migratio
       const secondRuns = countedMigrations();
       const restored = yield* inFreshDatabase(
         collectLogs(second.wrap(secondRuns.migrate)).pipe(
-          // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- keeps the order of the other cases
           Effect.flatMap(({ entries }) =>
             Effect.all({ fingerprint: fingerprintDatabase(), rows: seededRows }).pipe(
               Effect.map((result) => ({ ...result, entries })),
@@ -311,7 +307,6 @@ it.effect("a stored template that does not restore its fingerprint falls back to
       const runs = countedMigrations();
       const result = yield* inFreshDatabase(
         collectLogs(template.wrap(runs.migrate)).pipe(
-          // oxlint-disable-next-line effecttsgo/flat-map-map-to-zip-with -- keeps the order of the other cases
           Effect.flatMap(({ entries }) =>
             fingerprintDatabase().pipe(Effect.map((fingerprint) => ({ entries, fingerprint }))),
           ),

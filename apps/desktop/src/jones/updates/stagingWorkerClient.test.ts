@@ -17,7 +17,11 @@ import {
   forkJonesStagingChild,
   type JonesStagingChild,
 } from "./stagingWorkerClient.ts";
-import { JONES_STAGING_WORKER_PROTOCOL } from "./stagingWorkerProtocol.ts";
+import {
+  JONES_STAGING_WORKER_PROTOCOL,
+  stagingFailureDetails,
+  stagingWorkerFailure,
+} from "./stagingWorkerProtocol.ts";
 
 const handle = "a".repeat(64);
 const token = "11111111-1111-4111-8111-111111111111";
@@ -84,6 +88,27 @@ const prepareJob = {
 } as unknown as Extract<import("./stagingJobs.ts").JonesStagingJob, { kind: "prepare" }>;
 
 describe("createJonesStagingWorker", () => {
+  it("carries a path-free preparation cause through IPC and a confirmed worker exit", async () => {
+    const child = fakeChild();
+    const worker = createJonesStagingWorker(() => child.child);
+    const error = stagingWorkerFailure(
+      new Error("incomplete or unknown Mac stage /private/file", {
+        cause: Object.assign(new Error("/secret/path"), { code: "ENOENT" }),
+      }),
+      true,
+    );
+    expect(JSON.stringify(error)).not.toContain("/");
+    const result = worker.run(prepareJob).catch((cause: unknown) => stagingFailureDetails(cause));
+    await child.ready;
+    child.reply({ type: "error", error: JSON.parse(JSON.stringify(error)) });
+    child.exit(1);
+    expect(await result).toEqual({
+      artifactReady: true,
+      category: "an incomplete or unknown Mac stage needs cleanup",
+      code: "ENOENT",
+    });
+  });
+
   it("reports transfer samples for the bound job up to copy admission", async () => {
     const child = fakeChild();
     const worker = createJonesStagingWorker(() => child.child);
@@ -493,6 +518,42 @@ describe("createJonesStagingWorker", () => {
 });
 
 describe("jonesStagingWorker process", () => {
+  function forkWithJob(job: string) {
+    const hooks = `import { registerHooks } from "node:module";
+      registerHooks({ load: (url, context, next) => url.endsWith("/stagingJobs.ts")
+        ? { format: "module", shortCircuit: true, source: ${JSON.stringify(job)} }
+        : next(url, context) });`;
+    return NodeChildProcess.fork(workerEntry, [], {
+      execArgv: ["--import", `data:text/javascript,${encodeURIComponent(hooks)}`],
+    });
+  }
+
+  it("reports the completed transfer and sanitized cause from the forked process", async () => {
+    const child =
+      forkWithJob(`export const runJonesStagingJob = async (_job, { onArtifactReady }) => {
+      onArtifactReady();
+      throw new Error("An incomplete or unknown Mac stage needs exact cleanup", {
+        cause: Object.assign(new Error("/private/secret"), {code: "ENOENT"})});
+    };`);
+    const exited = NodeEvents.EventEmitter.once(child, "exit");
+    const reply = NodeEvents.EventEmitter.once(child, "message");
+    child.send({ protocol: JONES_STAGING_WORKER_PROTOCOL, job: { kind: "prepare", token } });
+    const [message] = await reply;
+    await exited;
+    expect(message).toMatchObject({
+      type: "error",
+      jobId: token,
+      error: {
+        cause: {
+          category: "an incomplete or unknown Mac stage needs cleanup",
+          code: "ENOENT",
+          artifactReady: true,
+        },
+      },
+    });
+    expect(JSON.stringify(message)).not.toContain("/");
+  });
+
   it.each([
     { decision: "continue", code: 0, finished: true },
     { decision: undefined, code: 1, finished: false },
@@ -506,13 +567,7 @@ describe("jonesStagingWorker process", () => {
         await new Promise((resolve) => setTimeout(resolve, 200));
         writeFileSync(${JSON.stringify(copied)}, "");
       };`;
-    const hooks = `import { registerHooks } from "node:module";
-      registerHooks({ load: (url, context, next) => url.endsWith("/stagingJobs.ts")
-        ? { format: "module", shortCircuit: true, source: ${JSON.stringify(job)} }
-        : next(url, context) });`;
-    const child = NodeChildProcess.fork(workerEntry, [], {
-      execArgv: ["--import", `data:text/javascript,${encodeURIComponent(hooks)}`],
-    });
+    const child = forkWithJob(job);
     const exited = NodeEvents.EventEmitter.once(child, "exit");
     child.send({ protocol: JONES_STAGING_WORKER_PROTOCOL, job: { kind: "prepare", token } });
     await NodeEvents.EventEmitter.once(child, "message");

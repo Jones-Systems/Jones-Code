@@ -15,14 +15,6 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/threadChecklist.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/threadChecklistRpc.ts"
-    },
-    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/threadChecklistRpc.ts"
     },
@@ -61,10 +53,6 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
       "to": "apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/threadChecklistOrdering.ts"
     },
     {
       "from": "packages/shared/src/toolOutput.ts",

@@ -296,10 +296,10 @@ it.effect("transient start refusal at enqueue does not discard the durable conti
     name: "silence-transient-refusal",
     deferEffectsAfter: pending,
     startRefusalProbeLayer: Layer.succeed(StartRefusalProbe.Probe, {
-      open: () =>
+      check: () =>
         Effect.sync(() => {
           if (!open) refused++;
-          return open;
+          return open ? "open" : "closed";
         }),
     }),
   })(
@@ -321,7 +321,10 @@ it.effect("a pre-prompt start retry keeps the silence override when restarts are
     Story.runningTurn(thread, "retry"),
     Story.emit(silent("codex_silence_stop_confirmed")),
     Story.call(Provider.startTurn, { threadId: thread }),
-    Story.fail(Provider.startTurn, Provider.startError("transport unavailable")),
+    Story.fail(
+      Provider.startTurn,
+      Provider.startError("Prompt refused", { refusedBeforePrompt: true }),
+    ),
     Story.runs(thread, ["failed", "failed"]),
     Story.advance("1 minute"),
     Story.turnStarts(thread, /Before you repeat/),
@@ -330,15 +333,27 @@ it.effect("a pre-prompt start retry keeps the silence override when restarts are
   ),
 );
 
+it.effect("does not repeat a silence continuation when delivery is unknown", () =>
+  story(
+    Story.runningTurn(thread, "retry"),
+    Story.emit(silent("codex_silence_stop_confirmed")),
+    Story.call(Provider.startTurn, { threadId: thread, text: /Before you repeat/ }),
+    Story.fail(Provider.startTurn, Provider.startError("transport unavailable")),
+    Story.runs(thread, ["failed", "failed"]),
+    Story.advance("1 day"),
+    Story.runs(thread, ["failed", "failed"]),
+  ),
+);
+
 it.effect("a refusal that still applies at dispatch blocks continuation", () => {
   let checked = false;
   return Story.make({
     name: "silence-dispatch-refusal",
     startRefusalProbeLayer: Layer.succeed(StartRefusalProbe.Probe, {
-      open: () =>
+      check: () =>
         Effect.sync(() => {
           checked = true;
-          return false;
+          return "closed";
         }),
     }),
   })(

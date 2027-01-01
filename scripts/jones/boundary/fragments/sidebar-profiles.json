@@ -16,6 +16,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/sidebarProfiles.ts"
+    },
+    {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/sidebarProfiles/service.ts"
     },
@@ -74,6 +78,10 @@
     {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/sidebarProfiles/useSidebarProfileFilter.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/useAllWorkstreamProfiles.ts"
     },
     {
       "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",

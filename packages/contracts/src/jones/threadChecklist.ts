@@ -81,6 +81,7 @@ export const ThreadChecklistItem = Schema.Struct({
   status: ThreadChecklistItemStatus,
   section: Schema.NullOr(ThreadChecklistSection),
   note: Schema.NullOr(ThreadChecklistNote),
+  parentId: Schema.optionalKey(Schema.NullOr(ThreadChecklistItemId)),
   details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
   position: NonNegativeInt,
   createdAt: IsoDateTime,
@@ -211,6 +212,7 @@ export const ThreadChecklistItemDraft = Schema.Struct({
   status: Schema.optionalKey(ThreadChecklistItemStatus),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  parentId: Schema.optionalKey(Schema.NullOr(ThreadChecklistItemId)),
   details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 export type ThreadChecklistItemDraft = typeof ThreadChecklistItemDraft.Type;
@@ -222,6 +224,7 @@ export const ThreadChecklistToolItemDraft = Schema.Struct({
   checked: Schema.optionalKey(Schema.Boolean),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  parentId: Schema.optionalKey(Schema.NullOr(ThreadChecklistItemId)),
   details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 export type ThreadChecklistToolItemDraft = typeof ThreadChecklistToolItemDraft.Type;
@@ -247,6 +250,7 @@ export const ThreadChecklistToolResult = Schema.Struct({
   threadId: ThreadId,
   checklist: Schema.NullOr(ThreadChecklist),
   summary: ThreadChecklistSummary,
+  removedItemIds: Schema.optionalKey(Schema.Array(ThreadChecklistItemId)),
   cleared: Schema.optionalKey(Schema.Boolean),
   /** The checklist a `clear` deleted. */
   clearedChecklistId: Schema.optionalKey(ThreadChecklistId),
@@ -278,6 +282,7 @@ export const ThreadChecklistAddItemInput = Schema.Struct({
   status: Schema.optionalKey(ThreadChecklistItemStatus),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  parentId: Schema.optionalKey(Schema.NullOr(ThreadChecklistItemId)),
   details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
   position: Schema.optionalKey(NonNegativeInt),
 });
@@ -292,11 +297,16 @@ export const ThreadChecklistUpdateItemInput = Schema.Struct({
   status: Schema.optionalKey(ThreadChecklistItemStatus),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  parentId: Schema.optionalKey(Schema.NullOr(ThreadChecklistItemId)),
   details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 export type ThreadChecklistUpdateItemInput = typeof ThreadChecklistUpdateItemInput.Type;
 
 export const ThreadChecklistRemoveItemInput = Schema.Struct({
+  /** A stale or legacy client must never remove unseen subtasks. */
+  expectedSubtaskIds: Schema.optionalKey(
+    Schema.Array(ThreadChecklistItemId).check(Schema.isMaxLength(THREAD_CHECKLIST_MAX_ITEMS)),
+  ),
   ...checklistResponseOptions,
   threadId: ThreadId,
   checklistId: Schema.optionalKey(ThreadChecklistId),
@@ -382,9 +392,23 @@ export class ThreadChecklistError extends Schema.TaggedError<ThreadChecklistErro
   "ThreadChecklistError",
   {
     code: ThreadChecklistErrorCode,
+    reason: Schema.optionalKey(
+      Schema.Literals(["missing_parent", "self_parent", "nested_parent", "subtasks_changed"]),
+    ),
   },
 ) {
   override get message(): string {
-    return ERROR_MESSAGES[this.code];
+    switch (this.reason) {
+      case "missing_parent":
+        return "Choose an existing parent in this checklist.";
+      case "self_parent":
+        return "An item cannot be its own parent.";
+      case "nested_parent":
+        return "A subtask cannot have subtasks of its own.";
+      case "subtasks_changed":
+        return "Review the subtasks in an updated client before removing them.";
+      default:
+        return ERROR_MESSAGES[this.code];
+    }
   }
 }

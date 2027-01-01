@@ -590,6 +590,7 @@ export function makeSteerDeliveryReader(
     end,
     previousAttemptId,
     systemDelivery = false,
+    legacyUnread = false,
     lostProcess = false,
   }: {
     run: OrchestrationV2Run;
@@ -601,6 +602,8 @@ export function makeSteerDeliveryReader(
     end: SteerEnd;
     previousAttemptId?: OrchestrationV2RunAttempt["id"];
     systemDelivery?: boolean;
+    /** The provider's own history proves this unread, and no outbox record could. */
+    legacyUnread?: boolean;
     lostProcess?: boolean;
   }) {
     const provenOffer =
@@ -670,6 +673,7 @@ export function makeSteerDeliveryReader(
     const lacksProof =
       evidence !== "read" &&
       !systemDelivery &&
+      !legacyUnread &&
       proof === undefined &&
       (previousAttemptId !== undefined ||
         lostProcess ||

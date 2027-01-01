@@ -5,7 +5,6 @@
     "apps/server/src/jones/cli/managedRuntime.ts",
     "apps/server/src/jones/cli/managedRuntime.test.ts",
     "apps/web/src/jones/updates/clientUpdateBanner.tsx",
-    "apps/web/src/jones/updates/clientUpdateBanner.test.tsx",
     "apps/web/src/jones/updates/fixtures/client-update-notices-entry.tsx",
     "apps/web/src/jones/updates/fixtures/client-update-notices.html",
     "apps/server/src/orchestration-v2/ServerUpdateContinuationPolicy.ts",
@@ -84,7 +83,6 @@
     "apps/server/src/jones/updates/trialStartup.ts",
     "apps/web/src/jones/updates/JonesUpdateControls.tsx",
     "apps/web/src/jones/updates/JonesBuildStatus.tsx",
-    "apps/web/src/jones/updates/JonesBuildStatus.test.tsx",
     "apps/web/src/jones/updates/buildVersion.ts",
     "apps/web/src/jones/updates/buildVersion.test.ts",
     "apps/web/src/jones/updates/disclosure.tsx",
@@ -196,7 +194,8 @@
     "apps/desktop/tsconfig.json",
     "apps/desktop/src/backend/DesktopBackendConfiguration.ts",
     "apps/server/src/background/BackgroundPolicy.ts",
-    "scripts/smoke-cli-archive.ts"
+    "scripts/smoke-cli-archive.ts",
+    "apps/mobile-nitro/src/features/settings/EnvironmentsScreen.tsx"
   ],
   "tombstones": [
     "apps/desktop/src/jones/updates/jonesColdOwnerSource.test.ts",
@@ -338,10 +337,6 @@
     {
       "from": "apps/desktop/src/updates/DesktopUpdates.ts",
       "to": "apps/desktop/src/jones/updates/previewUpdateTarget.ts"
-    },
-    {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/jonesUpdates.ts"
     },
     {
       "from": "packages/contracts/src/ipc.ts",
@@ -582,6 +577,54 @@
     {
       "from": "apps/server/src/persistence/Sqlite.ts",
       "to": "apps/server/src/jones/updates/migrationPlan.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "packages/client-runtime/src/jones/updates/jonesUpdates.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "packages/shared/src/jones/buildTime.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "apps/mobile/src/jones/updates/jonesUpdates.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/EnvironmentScreen.tsx",
+      "to": "apps/mobile/src/jones/updates/buildVersion.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/UpdateAllServersSection.tsx",
+      "to": "apps/mobile/src/jones/updates/buildVersion.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/UpdateAllServersSection.tsx",
+      "to": "packages/client-runtime/src/jones/updates/jonesUpdates.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/useEnvironmentUpdate.ts",
+      "to": "packages/client-runtime/src/jones/updates/jonesUpdates.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/settings/useEnvironmentUpdate.ts",
+      "to": "apps/mobile/src/jones/updates/buildVersion.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/settings/UpdateAllServersSection.tsx",
+      "to": "apps/mobile/src/jones/updates/buildVersion.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/settings/UpdateAllServersSection.tsx",
+      "to": "packages/client-runtime/src/jones/updates/jonesUpdates.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/settings/useEnvironmentUpdate.ts",
+      "to": "apps/mobile/src/jones/updates/JonesUpdateControls.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/settings/useEnvironmentUpdate.ts",
+      "to": "apps/mobile/src/jones/updates/buildVersion.ts"
     }
   ]
 }

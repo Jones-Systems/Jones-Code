@@ -1,7 +1,12 @@
+import { makeRefusedStarts } from "../jones/provider/RefusedStarts.ts";
 import { TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts";
 import { interactiveRead } from "../jones/serverParallelism/readClassification.ts";
 import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import { withRuntimeUseClaim } from "../jones/cleanup/RuntimeUseClaim.ts";
+import {
+  CurrentTransferSource,
+  readTransferSource,
+} from "../jones/providerRetirement/transferSource.ts";
 import { isAccountTransferDetach } from "../jones/providerRetirement/accountTransferRetirement.ts";
 import {
   isRecoveryStartReplacement,
@@ -325,11 +330,17 @@ export const layerExecutor: Layer.Layer<
           case "provider-runtime.continue": {
             const sourceRunId = effect.request.sourceRunId;
             return continueRestartedRun({
+              ...(Option.isSome(database)
+                ? { refusedStarts: makeRefusedStarts(database.value).read(effect.threadId) }
+                : {}),
               threadId: effect.threadId,
               sourceRunId,
               ...(effect.request.processLossCount === undefined
                 ? {}
                 : { processLossCount: effect.request.processLossCount }),
+              ...(effect.request.unheldQueuedRunIds === undefined
+                ? {}
+                : { unheldQueuedRunIds: effect.request.unheldQueuedRunIds }),
               ...(effect.request.cause === undefined ? {} : { cause: effect.request.cause }),
               ...(effect.request.continueWithoutPreference === undefined
                 ? {}
@@ -388,6 +399,10 @@ export const layerExecutor: Layer.Layer<
                     ? {}
                     : { handoffProviderThread: request.handoffProviderThread }),
                 }),
+              ),
+              Effect.provideServiceEffect(
+                CurrentTransferSource,
+                readTransferSource(effect, commandReceipts, database),
               ),
               Effect.mapError(
                 (cause) =>
@@ -1274,6 +1289,7 @@ export const layerExecutor: Layer.Layer<
                   {
                     threadId: effect.threadId,
                     requestId: effect.commandId,
+                    requestedAt: DateTime.makeUnsafe(effect.createdAt),
                     providerThreadId: request.providerThreadId,
                     checkpointId: request.checkpointId,
                     scopeId: request.scopeId,

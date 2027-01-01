@@ -14,7 +14,6 @@ import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 const guideDiffFiles = vi.hoisted(() => new Map<string, FileDiffMetadata>());
-vi.mock(import("./guide/useReviewGuideWriter"), () => ({ useReviewGuideWriter: vi.fn() }));
 vi.mock(import("./guide/useGuideDiffFiles"), () => ({
   useGuideDiffFiles: () => ({
     files: guideDiffFiles,
@@ -38,7 +37,8 @@ const { diffAtom, shown } = await vi.hoisted(async () => {
           "@@ -1,3 +1,3 @@",
           "-before()",
           `+${shown.addition}`,
-          " one()",
+          "-one()",
+          "+  one()",
           " two()",
           "",
         ].join("\n"),
@@ -67,7 +67,6 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 import { useChatShortcuts } from "../chat/useChatShortcuts";
-import { useReviewGuideWriter } from "./guide/useReviewGuideWriter";
 import PullRequestCodeTab from "./PullRequestCodeTab";
 import { PullRequestGuideTab } from "./PullRequestGuideTab";
 import { pullRequestReviewKey, usePullRequestReviewStore } from "./pullRequestReviewStore";
@@ -91,6 +90,15 @@ const threeStopGuide: PullRequestReviewGuide = {
     notes: [],
     questions: [],
   })),
+};
+
+const writer = {
+  isPending: false,
+  error: null,
+  data: { guide: threeStopGuide, run: null, currentHeadSha: "head" },
+  running: false,
+  canWrite: false,
+  write: async () => {},
 };
 
 const getShortcutContext = () => ({
@@ -133,13 +141,6 @@ function ChatBeside({
 }
 
 it("steps with J and K beside a chat, also after a stop button or while the chat is maximized away", async () => {
-  vi.mocked(useReviewGuideWriter).mockReturnValue({
-    query: { isPending: false, error: null } as never,
-    data: { guide: threeStopGuide, run: null, currentHeadSha: "head" },
-    running: false,
-    canWrite: false,
-    write: async () => {},
-  });
   const composerKeys: string[] = [];
 
   const tree = (maximizedAway: boolean) => (
@@ -148,7 +149,7 @@ it("steps with J and K beside a chat, also after a stop button or while the chat
       <PullRequestGuideTab
         environmentId={EnvironmentId.make("environment")}
         reference={reference}
-        title="Test pull request"
+        writer={writer}
         workspaceRoot="/workspace"
         active
         getShortcutContext={getShortcutContext}
@@ -195,13 +196,6 @@ it("steps with J and K beside a chat, also after a stop button or while the chat
 });
 
 it("leaves a non-Latin key to a shortcut configured on it", async () => {
-  vi.mocked(useReviewGuideWriter).mockReturnValue({
-    query: { isPending: false, error: null } as never,
-    data: { guide: threeStopGuide, run: null, currentHeadSha: "head" },
-    running: false,
-    canWrite: false,
-    write: async () => {},
-  });
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "j", command: "rightPanel.toggle", when: "rightPanelOpen" },
   ]);
@@ -214,7 +208,7 @@ it("leaves a non-Latin key to a shortcut configured on it", async () => {
     <PullRequestGuideTab
       environmentId={EnvironmentId.make("environment")}
       reference={{ ...reference, number: 2 }}
-      title="Test pull request"
+      writer={writer}
       workspaceRoot="/workspace"
       active
       getShortcutContext={() => ({ ...getShortcutContext(), rightPanelOpen: true })}
@@ -354,16 +348,17 @@ describe("a line comment in the code tab", () => {
     await expect.element(input).toHaveValue("Unsent review note");
   });
 
-  it("brings back a half-typed line comment after the whitespace view changed", async () => {
+  it("keeps a half-typed line comment open when showing whitespace changes", async () => {
     await using opened = await openCodeTab();
     const { screen, input, pickFirstLine } = opened;
     await pickFirstLine();
     await input.fill("Unsent review note");
 
     await screen.getByRole("button", { name: "Show whitespace changes" }).click();
-    await expect.element(input).not.toBeInTheDocument();
-
-    await pickFirstLine();
+    await expect
+      .element(screen.getByRole("button", { name: "Hide whitespace changes" }))
+      .toBeVisible();
+    await expect.element(input).toBeVisible();
     await expect.element(input).toHaveValue("Unsent review note");
   });
 

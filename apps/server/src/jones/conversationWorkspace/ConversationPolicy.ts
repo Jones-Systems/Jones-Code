@@ -24,6 +24,7 @@ import {
   createConversationDirectory,
   placementRefusals,
   disposeConversationDirectory,
+  identityChanged,
   inspectConversationDirectory,
   resumeConversationDirectory,
   ownsConversationPath,
@@ -106,10 +107,76 @@ const HandoffRecordSchema = Schema.Struct({
 });
 const decodeBinding = Schema.decodeEffect(Schema.fromJsonString(BindingRecord));
 const decodeSnapshot = Schema.decodeEffect(Schema.fromJsonString(SnapshotRecord));
-const decodeHandoff = Schema.decodeEffect(Schema.fromJsonString(HandoffRecordSchema));
+export const decodeHandoff = Schema.decodeEffect(Schema.fromJsonString(HandoffRecordSchema));
 const encodeBinding = Schema.encodeEffect(Schema.fromJsonString(BindingRecord));
 const encodeSnapshot = Schema.encodeEffect(Schema.fromJsonString(SnapshotRecord));
 const encodeHandoff = Schema.encodeEffect(Schema.fromJsonString(HandoffRecordSchema));
+const decodeBranch = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ branch: Schema.String })),
+);
+export const unconfirmedSetup = {
+  status: "failed",
+  detail: "Project setup is unconfirmed. It may already have run.",
+} as const;
+export const setupNote = (setup: WorktreeMcpSetupScriptStatus | null) =>
+  setup?.status === "failed"
+    ? `${setup.detail} Check the checkout before relying on it. Do not blindly repeat setup.`
+    : "";
+
+// The caller binds last. A committed resume therefore proves all shared checkouts were
+// bound, even if the process died before recording the caller's attachment or setup.
+export const recoverCommittedHandoff = Effect.fn("ConversationPolicy.recoverCommittedHandoff")(
+  function* (sql: SqlClient.SqlClient, threadId: ThreadId, commandKey: string) {
+    const [row] = yield* sql<{ record: string }>`
+    SELECT record FROM jones_conversation_handoffs
+    WHERE thread_id = COALESCE((
+      SELECT json_extract(binding, '$.ownerThreadId') FROM jones_conversation_bindings
+      WHERE thread_id = ${threadId}
+    ), ${threadId})`;
+    if (row === undefined) return unconfirmedSetup;
+    const record = yield* decodeHandoff(row.record);
+    if (
+      commandKey !==
+        `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(record.requestId)}` ||
+      record.path === null
+    )
+      return unconfirmedSetup;
+    if (record.phase === "done") return record.setup;
+    const setup =
+      record.setup ??
+      (record.phase === "setup_issued"
+        ? unconfirmedSetup
+        : ({
+            status: "failed",
+            detail: "Project setup did not run before the handoff was interrupted.",
+          } as const));
+    const { branch } = yield* decodeBranch(record.request);
+    const result: WorktreeMcpHandoffResult = {
+      worktreePath: record.path,
+      branch,
+      baseRef: record.baseRef,
+      startedFromOrigin: record.startedFromOrigin,
+      setupScript: setup,
+      continuation: { status: "scheduled", delivery: "queued" },
+      note: `Recovered the checkout at ${record.commit}. Continuation scheduled. ${setupNote(setup)}`,
+    };
+    const next = yield* encodeHandoff({
+      ...record,
+      setup,
+      result,
+      phase: "done",
+      revision: record.revision + 1,
+    });
+    if (record.phase === "checkout_created")
+      yield* sql`UPDATE jones_conversation_bindings SET binding=json_set(binding, '$.state', 'attached')
+      WHERE thread_id=${threadId} AND json_extract(binding,'$.state')='conversation'`;
+    yield* sql`UPDATE jones_conversation_handoffs SET record=${next}
+    WHERE thread_id=${record.threadId} AND record=${row.record}`;
+    return setup;
+  },
+  (effect, sql) => effect.pipe(sql.withTransaction),
+);
+
 export class ConversationWorkspaceError extends Schema.TaggedError<ConversationWorkspaceError>()(
   "ConversationWorkspaceError",
   {
@@ -121,6 +188,7 @@ export class ConversationWorkspaceError extends Schema.TaggedError<ConversationW
       "handoff_conflict",
       "handoff_unknown",
       "directory_nonempty",
+      "shared_directory_busy",
     ]),
     threadId: Schema.String,
     placementRule: Schema.optional(
@@ -136,6 +204,8 @@ export class ConversationWorkspaceError extends Schema.TaggedError<ConversationW
   },
 ) {
   override get message() {
+    if (this.reason === "shared_directory_busy")
+      return "This thread's private folder has to be replaced, but an agent is still working in it. Wait for that work to finish, then send the message again.";
     return this.placementRule === undefined
       ? `Conversation workspace: ${this.reason}.`
       : `${placementRefusals[this.placementRule]}.`;
@@ -219,6 +289,24 @@ export class HandoffBlocked extends Schema.TaggedError<
 
 export const isHandoffBlocked = Schema.is(HandoffBlocked);
 
+export interface TurnDirectoryInput {
+  readonly threadId: string;
+  /** Where the thread's current provider session was opened. */
+  readonly sessionCwd: string | null;
+  /** Whether a provider still runs work for this thread after its turn ended. */
+  readonly hasBackgroundWork: (threadId: string) => Effect.Effect<boolean>;
+}
+
+export interface TurnDirectory {
+  /** A folder this thread has left, where its provider session may still run. */
+  readonly previousPath: string | null;
+  /** The folder this call replaced. Its contents were not touched. */
+  readonly replaced: {
+    readonly path: string;
+    readonly reason: "conversation_dir_nonempty" | "absent" | "replaced";
+  } | null;
+}
+
 type TurnAttachment = (
   threadId: ThreadId,
   runId: string,
@@ -258,6 +346,10 @@ export class ConversationPolicy extends Context.Service<
       threadId: string,
       parentThreadId: string,
     ) => Effect.Effect<void, ConversationWorkspaceError>;
+    /** Moves the thread to a new empty folder when its current one can no longer host a turn. */
+    readonly prepareTurnDirectory: (
+      input: TurnDirectoryInput,
+    ) => Effect.Effect<TurnDirectory, ConversationWorkspaceError>;
     readonly startTurn: (
       threadId: string,
       runId: string,
@@ -329,6 +421,13 @@ const make = Effect.gen(function* () {
     },
     (effect, threadId) => effect.pipe(NodeSqliteClient.readOnly, wrap(threadId)),
   );
+  // Threads that share a folder share its owner, so one lock orders every change to that folder.
+  const withFolderLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
+    lookup(threadId).pipe(
+      Effect.flatMap((binding) =>
+        directoryLocks.withLock(binding?.ownerThreadId ?? threadId, effect),
+      ),
+    );
   const assertOwner = Effect.fn("ConversationPolicy.assertOwner")(function* (input: {
     readonly threadId: string;
     readonly projectId: string;
@@ -384,6 +483,32 @@ const make = Effect.gen(function* () {
     },
     (effect, input) => effect.pipe(wrap(input.threadId)),
   );
+  // Removes a new folder only while it is empty and no binding names it.
+  const discardUnpublished = (threadId: string, directory: DirectoryIdentity) =>
+    lookup(threadId).pipe(
+      Effect.flatMap((persisted) =>
+        persisted?.path === directory.path
+          ? Effect.succeed("retained" as const)
+          : io(threadId, "storage", () => disposeConversationDirectory(directory)),
+      ),
+      Effect.tap((outcome) =>
+        outcome === "conversation_dir_nonempty"
+          ? Effect.logError("conversation_dir_nonempty", {
+              threadId,
+              path: directory.path,
+              owner: threadId,
+            })
+          : Effect.void,
+      ),
+      Effect.catch((cause) =>
+        Effect.logError("conversation_directory_cleanup_unknown", {
+          threadId,
+          path: directory.path,
+          owner: threadId,
+          cause,
+        }),
+      ),
+    );
   const allocate = Effect.fn("ConversationPolicy.allocate")(function* (
     input: ConversationAllocationInput,
   ) {
@@ -427,34 +552,7 @@ const make = Effect.gen(function* () {
           yield* save(binding);
         }).pipe(sql.withTransaction, wrap(input.threadId))
       : save(binding);
-    yield* publish.pipe(
-      Effect.onError(() =>
-        lookup(input.threadId).pipe(
-          Effect.flatMap((persisted) =>
-            persisted?.path === directory.path
-              ? Effect.succeed("retained" as const)
-              : io(input.threadId, "storage", () => disposeConversationDirectory(directory)),
-          ),
-          Effect.tap((outcome) =>
-            outcome === "conversation_dir_nonempty"
-              ? Effect.logError("conversation_dir_nonempty", {
-                  threadId: input.threadId,
-                  path: directory.path,
-                  owner: input.threadId,
-                })
-              : Effect.void,
-          ),
-          Effect.catch((cause) =>
-            Effect.logError("conversation_directory_cleanup_unknown", {
-              threadId: input.threadId,
-              path: directory.path,
-              owner: input.threadId,
-              cause,
-            }),
-          ),
-        ),
-      ),
-    );
+    yield* publish.pipe(Effect.onError(() => discardUnpublished(input.threadId, directory)));
     return binding;
   });
   const inherit = Effect.fn("ConversationPolicy.inherit")(function* (
@@ -481,6 +579,102 @@ const make = Effect.gen(function* () {
     },
     (effect, threadId) => effect.pipe(wrap(threadId)),
   );
+  /** The threads still assigned to a folder. Attached and deleted ones have left it. */
+  const folderMembers = Effect.fn("ConversationPolicy.folderMembers")(function* (path: string) {
+    // A start that has not taken this folder yet reads its binding again under the folder lock,
+    // so only a start that recorded its turn here counts as working in it.
+    const rows = yield* sql<{ binding: string; working: number }>`
+      SELECT b.binding, EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=b.thread_id AND (
+          r.status IN ('running','waiting')
+          OR (r.status IN ('preparing','starting') AND r.run_id=b.active_run_id))
+      ) AS working
+      FROM jones_conversation_bindings b
+      JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id
+      WHERE json_extract(b.binding, '$.path')=${path}
+        AND json_extract(b.binding, '$.state') != 'attached' AND t.deleted_at IS NULL
+      ORDER BY b.thread_id`;
+    return yield* Effect.forEach(rows, (row) =>
+      decodeBinding(row.binding).pipe(
+        Effect.map((binding) => ({ binding, working: row.working === 1 })),
+      ),
+    );
+  });
+  const prepareTurnDirectory = Effect.fn("ConversationPolicy.prepareTurnDirectory")(
+    function* (input: TurnDirectoryInput) {
+      const { threadId } = input;
+      const binding = yield* lookup(threadId);
+      const unchanged: TurnDirectory = { previousPath: null, replaced: null };
+      if (binding === null || binding.state === "attached") return unchanged;
+      const disk = yield* io(threadId, "storage", () => inspectConversationDirectory(binding));
+      if (disk === "empty" || (disk === "absent" && binding.state !== "conversation")) {
+        // Settlement kept this folder for files that are gone now. Reopen it like any settled one.
+        if (binding.state === "conversation_dir_nonempty")
+          yield* save({ ...binding, state: "disposed" });
+        if (input.sessionCwd === null || input.sessionCwd === binding.path) return unchanged;
+        // An interrupted start can have moved the thread without ending its old session.
+        const left = yield* sql`SELECT 1 FROM jones_conversation_obligations
+          WHERE path=${input.sessionCwd} AND thread_id=${binding.ownerThreadId}`;
+        return left.length === 0 ? unchanged : { ...unchanged, previousPath: input.sessionCwd };
+      }
+      const busy = new ConversationWorkspaceError({ threadId, reason: "shared_directory_busy" });
+      const idleMembers = Effect.fn("ConversationPolicy.idleMembers")(function* () {
+        const members = yield* folderMembers(binding.path);
+        if (members.some((member) => member.working && member.binding.threadId !== threadId))
+          return yield* busy;
+        return members;
+      });
+      for (const member of yield* idleMembers())
+        if (yield* input.hasBackgroundWork(member.binding.threadId)) return yield* busy;
+      const { excluded, registered } = yield* resolvePlacement({
+        threadId,
+        projectId: binding.projectId,
+        projectRoot: binding.commonDirectory,
+        baseRef: binding.baseRef,
+      });
+      const publish = Effect.fn("ConversationPolicy.publishTurnDirectory")(
+        function* (directory: DirectoryIdentity) {
+          const members = yield* idleMembers();
+          if (!members.some((member) => member.binding.threadId === threadId))
+            return yield* new ConversationWorkspaceError({ threadId, reason: "handoff_conflict" });
+          yield* sql`INSERT INTO jones_conversation_obligations(thread_id,path,reason)
+            VALUES(${binding.ownerThreadId},${binding.path},${disk}) ON CONFLICT(path) DO NOTHING`;
+          // Every sharer moves, so a later worktree handoff still finds the whole group.
+          for (const { binding: member } of members)
+            yield* save({
+              ...member,
+              ...directory,
+              state:
+                member.threadId === threadId
+                  ? "conversation"
+                  : member.state === "conversation_dir_nonempty"
+                    ? "disposed"
+                    : member.state,
+            });
+        },
+        (effect) => effect.pipe(sql.withTransaction),
+      );
+      yield* io(threadId, "storage", () =>
+        createConversationDirectory(config.stateDir, excluded, registered),
+      ).pipe(
+        Effect.flatMap((directory) =>
+          publish(directory).pipe(Effect.onError(() => discardUnpublished(threadId, directory))),
+        ),
+        Effect.uninterruptible,
+      );
+      yield* Effect.logWarning("conversation_directory_replaced", {
+        threadId,
+        owner: binding.ownerThreadId,
+        reason: disk,
+      });
+      const replaced: TurnDirectory = {
+        previousPath: binding.path,
+        replaced: { path: binding.path, reason: disk },
+      };
+      return replaced;
+    },
+    (effect, { threadId }) => effect.pipe(wrap(threadId)),
+  );
   const startTurn = Effect.fn("ConversationPolicy.startTurn")(
     function* (threadId: string, runId: string) {
       let binding = yield* lookup(threadId);
@@ -499,8 +693,12 @@ const make = Effect.gen(function* () {
         binding.state === "conversation_dir_nonempty"
       )
         return yield* new ConversationWorkspaceError({ threadId, reason: "directory_nonempty" });
-      if (directoryState === "absent")
-        return yield* new ConversationWorkspaceError({ threadId, reason: "storage" });
+      if (directoryState !== "empty")
+        return yield* new ConversationWorkspaceError({
+          threadId,
+          reason: "storage",
+          ...(directoryState === "replaced" ? { cause: new Error(identityChanged) } : {}),
+        });
       const previous = yield* sql<{
         snapshot: string;
       }>`SELECT snapshot FROM jones_conversation_turns WHERE run_id=${runId} AND thread_id=${threadId}`;
@@ -524,7 +722,7 @@ const make = Effect.gen(function* () {
       }
       return {
         binding: { ...turnBinding, ...snapshot },
-        context: `Conversation workspace: cwd ${turnBinding.path}. Source commit ${snapshot.commit} (base ${snapshot.baseRef}), recorded for run ${runId}. Read source with t3_source_read, t3_source_list, t3_source_search and t3_source_history. Root instructions at this commit: ${instructions.join(", ") || "none"}; read them through t3_source_read. Before writing or opening a terminal, call t3_worktree_handoff with a stable clientRequestId and continuationPrompt; it checks out this recorded commit and ends this turn. If background work blocks attachment, wait for it to finish and repeat the same request. You can delegate before attachment with a new child worktree (workspaceStrategy.type "worktree" or isolation "worktree"). Project instructions and memory are not automatically loaded in this directory. This is not an OS or provider filesystem barrier.`,
+        context: `Conversation workspace: cwd ${turnBinding.path}. Source commit ${snapshot.commit} (base ${snapshot.baseRef}), recorded for run ${runId}. Read source with t3_source_read, t3_source_list, t3_source_search and t3_source_history. Root instructions at this commit: ${instructions.join(", ") || "none"}; read them through t3_source_read. If you know you will write, attach early, before long work. Before writing or opening a terminal, call t3_worktree_handoff with a stable clientRequestId. It checks out this recorded commit and ends this turn. The thread resumes automatically in the new worktree. If background work blocks attachment, wait for it to finish and repeat the same request. You can delegate before attachment with a new child worktree (workspaceStrategy.type "worktree" or isolation "worktree"). Project instructions and memory are not automatically loaded in this directory. This is not an OS or provider filesystem barrier.`,
       };
     },
     (effect, threadId) => effect.pipe(wrap(threadId)),
@@ -725,16 +923,25 @@ const make = Effect.gen(function* () {
         ),
       ),
     ),
-    inherit,
+    inherit: Effect.fn("ConversationPolicy.inherit")((threadId, parentThreadId) =>
+      withFolderLock(parentThreadId, inherit(threadId, parentThreadId)),
+    ),
+    prepareTurnDirectory: Effect.fn("ConversationPolicy.prepareTurnDirectory")((input) =>
+      withFolderLock(input.threadId, prepareTurnDirectory(input)),
+    ),
     startTurn: Effect.fn("ConversationPolicy.startTurn")((threadId, runId) =>
-      directoryLocks.withLock(threadId, startTurn(threadId, runId)),
+      withFolderLock(threadId, startTurn(threadId, runId)),
     ),
     snapshot,
     readHandoff,
     source,
     acceptsCwd,
-    markAttached,
-    dispose,
+    markAttached: Effect.fn("ConversationPolicy.markAttached")((threadId) =>
+      withFolderLock(threadId, markAttached(threadId)),
+    ),
+    dispose: Effect.fn("ConversationPolicy.dispose")((threadId, attached) =>
+      withFolderLock(threadId, dispose(threadId, attached)),
+    ),
     assertAttached,
     reserveHandoff,
     updateHandoff,

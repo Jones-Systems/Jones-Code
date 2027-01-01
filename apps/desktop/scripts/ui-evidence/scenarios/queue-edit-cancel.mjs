@@ -475,8 +475,22 @@ export async function openLocalAcpProviderForm(ctx) {
   const dialog = ctx.page.getByRole("dialog", { name: "Add provider", exact: true });
   await dialog.waitFor({ state: "visible" });
   await dialog.getByRole("button", { name: "Show more", exact: true }).click();
-  await dialog.getByRole("button", { name: "Local ACP command", exact: true }).click();
+  await dialog.getByRole("button", { name: "Set up manually", exact: true }).click();
+  await ctx.page.getByRole("menuitem", { name: "Run a local command", exact: true }).click();
   return dialog;
+}
+
+export async function fillLocalAcpProviderForm(dialog, { command, args, label }) {
+  await dialog.getByLabel("Command", { exact: true }).fill(command);
+  await dialog.getByLabel("Command", { exact: true }).press("Tab");
+  for (let index = 0; index < args.length; index++) {
+    await dialog.getByRole("button", { name: "Add argument", exact: true }).click();
+    await dialog.getByLabel(`Argument ${index + 1}`, { exact: true }).fill(args[index]);
+    await dialog.getByLabel(`Argument ${index + 1}`, { exact: true }).press("Tab");
+  }
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await dialog.getByLabel("Label", { exact: true }).fill(label);
+  return dialog.getByLabel("Instance ID", { exact: true }).inputValue();
 }
 
 export async function openProviderSettings(ctx) {
@@ -577,17 +591,11 @@ export default async function queueEditCancel(ctx, options = {}) {
           await closeSettingsModal(await configureFollowUpBehavior(ctx, "Queue"));
           await openProviderSettings(ctx);
           const dialog = await openLocalAcpProviderForm(ctx);
-          await dialog.getByLabel("Executable", { exact: true }).fill("/usr/bin/node");
-          await dialog.getByLabel("Executable", { exact: true }).press("Tab");
-          const args = [agentFile, "--state-dir", directory, "--run-id", runId];
-          for (let index = 0; index < args.length; index++) {
-            await dialog.getByRole("button", { name: "Add argument", exact: true }).click();
-            await dialog.getByLabel(`Argument ${index + 1}`, { exact: true }).fill(args[index]);
-            await dialog.getByLabel(`Argument ${index + 1}`, { exact: true }).press("Tab");
-          }
-          await dialog.getByRole("button", { name: "Next", exact: true }).click();
-          await dialog.getByLabel("Label", { exact: true }).fill(`JE06 ${runId}`);
-          fixture.instanceId = await dialog.getByLabel("Instance ID", { exact: true }).inputValue();
+          fixture.instanceId = await fillLocalAcpProviderForm(dialog, {
+            command: "/usr/bin/node",
+            args: [agentFile, "--state-dir", directory, "--run-id", runId],
+            label: `JE06 ${runId}`,
+          });
           ctx.assert(Boolean(fixture.instanceId), "Ordinary UI produced a provider instance ID");
           await dialog.getByRole("button", { name: "Add instance", exact: true }).click();
           await dialog.waitFor({ state: "hidden" });

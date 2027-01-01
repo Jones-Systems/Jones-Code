@@ -7,6 +7,15 @@
   "uiExcludeGlobs": ["**/*.test.*", "**/*.browser.test.*", "**/*.spec.*", "**/*.stories.*"],
   "scenarios": [
     {
+      "id": "pullRequestVersion",
+      "title": "Running version in the chat pull request preview",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/components/pullRequest/PullRequestLinkPreview.tsx",
+        "apps/web/src/jones/pullRequestReads/PullRequestVersionStatus.tsx"
+      ]
+    },
+    {
       "id": "threadDetailsSideChat",
       "title": "Thread Details & Side Chat",
       "defaultThemes": ["dark", "light"],
@@ -116,6 +125,30 @@
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx",
         "apps/web/src/jones/dispatcher/MainsIndicator.tsx"
       ]
+    },
+    {
+      "id": "sidebarAllWorkstreams",
+      "title": "All Workstreams by profile",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/jones/sidebarProfiles/WorkstreamProfileDisclosure.tsx",
+        "apps/web/src/jones/sidebarProfiles/useAllWorkstreamProfiles.ts"
+      ]
+    },
+    {
+      "id": "sidebarProfileIcons",
+      "title": "Sidebar profile icons",
+      "defaultThemes": ["dark", "light"],
+      "covers": [
+        "apps/web/src/jones/sidebarProfiles/**",
+        "apps/web/src/components/settings/ProjectIconPickerDialog.tsx"
+      ]
+    },
+    {
+      "id": "composerWorkstreamPicker",
+      "title": "Composer Workstream picker",
+      "defaultThemes": ["dark", "light"],
+      "covers": ["apps/web/src/jones/composer/*Workstream*.tsx"]
     }
   ]
 }

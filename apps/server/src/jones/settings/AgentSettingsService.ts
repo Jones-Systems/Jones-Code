@@ -402,7 +402,14 @@ const make = Effect.gen(function* () {
     if (projectPatches.size > 0)
       patch.projectSettingsOverrides = Object.fromEntries(projectPatches);
     const decoded = yield* decodePatch(patch, { onExcessProperty: "error" }).pipe(
-      Effect.mapError((cause) => new AgentSettingsError({ code: "invalid_value", cause })),
+      Effect.mapError(
+        (cause) =>
+          new AgentSettingsError({
+            code: "invalid_value",
+            cause,
+            ...(keys.length === 1 && keys[0] !== undefined ? { key: keys[0] } : {}),
+          }),
+      ),
     );
     return { patch: decoded, replace };
   });

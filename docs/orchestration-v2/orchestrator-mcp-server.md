@@ -478,6 +478,19 @@ Waits for a selected run to become `completed`, `failed`, `cancelled`,
 time; an idle thread returns immediately. A timeout reports the latest durable
 status and does not cancel work.
 
+While the waited run is queued and held, the result carries `queueHold` with
+`reason` (`stop`, `restart`, `provider_failure`, `inherited`, `checkout` or
+`unrecorded`) and `heldAt`. A held run does not start by waiting longer. Stop
+holds the queue until someone chooses Resume; a `restart` hold ends with the
+restart's continuation, and a `checkout` hold once the checkout is recovered.
+`t3 thread send --wait` returns a hold that needs a person, with exit code 2.
+
+The server cancels automated messages held for 24 hours by default. It keeps
+messages a person typed in the app, and wakes whose delegated or `awaitResult`
+result is still owed. Messages from MCP clients, including the `t3` CLI, count
+as automated: both sign in with the same local access, so the server cannot
+tell a person's shell from an agent's.
+
 ### `t3_thread_interrupt`
 
 Interrupts a selected active run through the normal V2 `run.interrupt` command.

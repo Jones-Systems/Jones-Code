@@ -21,6 +21,7 @@ import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
 import { executionProjection } from "./executionSelection.ts";
+import { provideCapturedSources } from "../providerRetirement/transferSource.ts";
 
 export class ExecutionSessionRevalidationError extends Schema.TaggedError<ExecutionSessionRevalidationError>()(
   "ExecutionSessionRevalidationError",
@@ -41,7 +42,7 @@ export class WriterRetirementProofMissingError extends Schema.TaggedError<Writer
 }
 
 /** Mirrors the orchestrator's probe: a failed probe cannot confirm that the work ended. */
-const sessionHasBackgroundWork = Effect.fn("jones.prepareExecutionSession.backgroundWork")(
+export const sessionHasBackgroundWork = Effect.fn("jones.prepareExecutionSession.backgroundWork")(
   function* (
     sessions: Sessions.ProviderSessionManagerV2["Service"],
     detaching: OrchestrationV2ThreadProjection["providerSessions"][number],
@@ -448,4 +449,4 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
       cause: "Run changed before replacement.",
     });
   return replacement;
-});
+}, provideCapturedSources);

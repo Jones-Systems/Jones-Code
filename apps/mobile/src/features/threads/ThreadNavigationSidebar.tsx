@@ -297,6 +297,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = useThreadListSearchMatches({
     threads,
     projects,
+    projectDisplayNameByKey,
     environmentLabelsById,
     environmentIds: searchEnvironmentIds,
     projectRefs: selectedProjectScope?.projectRefs ?? null,
@@ -941,6 +942,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 ref={listRef}
                 onLayout={shelfAnchor.sync}
                 onLoad={shelfAnchor.sync}
+                onTouchStart={threadSearch.holdOrder}
                 renderScrollComponent={NativeScrollView}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
@@ -1014,6 +1016,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 ref={listRef}
                 onLayout={shelfAnchor.sync}
                 onLoad={shelfAnchor.sync}
+                onTouchStart={threadSearch.holdOrder}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
                 ListHeaderComponent={workstreams.controls}

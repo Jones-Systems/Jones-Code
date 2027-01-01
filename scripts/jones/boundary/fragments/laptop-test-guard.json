@@ -6,7 +6,8 @@
     "apps/marketing/vite.config.ts",
     "apps/web/scripts/verify-built-boot.ts",
     "scripts/metrics/web/client-metrics.ts",
-    "scripts/smoke-desktop-app.ts"
+    "scripts/smoke-desktop-app.ts",
+    "vite.package.config.ts"
   ],
   "tombstones": [],
   "allowedImports": [
@@ -22,6 +23,10 @@
       "to": "scripts/jones/laptop-test-guard.ts"
     },
     { "from": "scripts/metrics/web/client-metrics.ts", "to": "scripts/jones/laptop-test-guard.ts" },
-    { "from": "scripts/smoke-desktop-app.ts", "to": "scripts/jones/laptop-test-guard.ts" }
+    { "from": "scripts/smoke-desktop-app.ts", "to": "scripts/jones/laptop-test-guard.ts" },
+    {
+      "from": "vite.package.config.ts",
+      "to": "scripts/jones/laptop-test-guard.ts"
+    }
   ]
 }

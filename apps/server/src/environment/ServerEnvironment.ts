@@ -18,6 +18,7 @@ import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThread
 import { QUEUED_STEER_BATCH_CAPABILITY } from "@t3tools/contracts/jones/queuedSteerBatch";
 import { SETTLEMENT_ORIGINS_CAPABILITY } from "@t3tools/contracts/jones/settlementOrigins";
 import { SETTLEMENT_RESTORE_CAPABILITY } from "@t3tools/contracts/jones/settlementRestore";
+import { SIDEBAR_PROFILES_ICON_VERSION } from "@t3tools/contracts/jones/sidebarProfiles";
 import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
 import {
   WORKSPACE_FETCH_VERSION,
@@ -269,12 +270,13 @@ export const make = Effect.gen(function* () {
       supportsThreadChecklists: true,
       supportsMultipleThreadChecklists: true,
       supportsEnhancedThreadChecklists: true,
+      supportsThreadChecklistSubtasks: true,
       supportsIngressProvenance: true,
       supportsMessageIngressProvenance: true,
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },
-      sidebarProfiles: { version: 1 },
+      sidebarProfiles: { version: SIDEBAR_PROFILES_ICON_VERSION },
       // Version 2 adds the review-time settings routes.
       voiceReview: { version: 2 },
       settlementOrigins: SETTLEMENT_ORIGINS_CAPABILITY,
@@ -291,6 +293,7 @@ export const make = Effect.gen(function* () {
       worktreeDefaultBase: true,
       attachmentUploads: true,
       accessTokenRenewal: true,
+      connectSessionRenewal: true,
       sessionKeyPairing: true,
       questionAttachments: true,
       fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
@@ -298,6 +301,8 @@ export const make = Effect.gen(function* () {
       pullRequestChecks: true,
       issues: true,
       issueLinkedThreads: true,
+      gitHubIssueSummaries: true,
+      guestShareList: true,
       gitLabIssueSummaries: true,
       reviewFileGroups: true,
       issueTrackerAccounts: true,
@@ -315,6 +320,7 @@ export const make = Effect.gen(function* () {
       storageCleanup: true,
       installRetention: true,
       installCopies: true,
+      runStartHold: true,
       storageCleanupRun: true,
       deleteOldToolCalls: true,
       databaseStorage: true,

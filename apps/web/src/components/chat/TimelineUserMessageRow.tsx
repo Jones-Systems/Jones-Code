@@ -1,6 +1,7 @@
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { agentMessageHeaderLinksTo } from "../../jones/agentMessages/header";
 import { PendingSendStatus } from "../../jones/pendingSends/PendingSendStatus";
+import { UnconfirmedPrompt } from "../../jones/pendingSends/UnconfirmedPrompt";
 import { useMessageOriginBadge } from "../../jones/messageOrigins/atoms";
 import { MessageOriginMarker } from "../../jones/messageOrigins/MessageOriginMarker";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
@@ -501,6 +502,7 @@ function ThreadMovedRow(props: {
   return (
     <TimelineSystemDivider
       icon={MonitorUpIcon}
+      centerDetail
       // A read-only view has no environment of its own to name as the destination.
       label={fromLabel !== null && !showDestination ? gt`Thread moved from` : gt`Thread moved`}
       detail={
@@ -550,9 +552,10 @@ function AutomationMessageRow({
   return (
     <div className="group flex flex-col items-end gap-1" data-user-message-attribution="automation">
       <UserMessageDeliveryMarker row={row} />
+      <UnconfirmedPrompt item={row.projectedItem?.item} copy={{ text }} />
       <div
         className={cn(
-          "min-w-0 max-w-[80%] rounded-2xl bg-message text-message-foreground",
+          "min-w-0 max-w-[80%] rounded-2xl bg-message text-message-foreground [--code-block-backdrop:var(--message-surface)]",
           BUBBLE_CHIP_CLASS_NAME,
           expanded && "w-full",
         )}
@@ -927,6 +930,12 @@ function UserTimelineRow({
         });
   const copyText =
     resolvedContext.text || mediaCopyRecords.map(formatComposerContextReference).join("\n");
+  const copy = contextClipboardFragment
+    ? {
+        text: copyText,
+        extraFlavors: { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: contextClipboardFragment },
+      }
+    : { text: plainText };
   const copySnapshot = async (id: string) => {
     const image = userImages.find((candidate) => candidate.id === id);
     const record = resolvedContext.records
@@ -1174,19 +1183,7 @@ function UserTimelineRow({
         {typeof revertTurnCount === "number" && (
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
-        {copyText && (
-          <MessageCopyButton
-            text={contextClipboardFragment ? copyText : plainText}
-            {...(contextClipboardFragment
-              ? {
-                  extraFlavors: {
-                    [COMPOSER_CONTEXT_CLIPBOARD_MIME]: contextClipboardFragment,
-                  },
-                }
-              : {})}
-            variant="ghost"
-          />
-        )}
+        {copyText && <MessageCopyButton {...copy} variant="ghost" />}
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}
@@ -1231,6 +1228,7 @@ function UserTimelineRow({
         </div>
       ) : null}
       <UserMessageDeliveryMarker row={row} />
+      <UnconfirmedPrompt item={row.projectedItem?.item} copy={copy} />
       {mediaAboveText ? (
         <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}
@@ -1259,7 +1257,10 @@ function UserTimelineRow({
           BUBBLE_CHIP_CLASS_NAME,
           userMessage.attribution === "guest"
             ? guestBubbleClassName(false)
-            : !mediaOnly && !fileCardsOnly && !audioOnly && "bg-message",
+            : !mediaOnly &&
+                !fileCardsOnly &&
+                !audioOnly &&
+                "bg-message [--code-block-backdrop:var(--message-surface)]",
           !folded && !mediaOnly && !fileCardsOnly && !audioOnly && "p-3",
           folded && expanded && "w-full",
         )}

@@ -5,9 +5,16 @@
     "apps/web/src/jones/pendingSends/",
     "packages/client-runtime/src/operations/jonesPreparedTurn.ts"
   ],
-  "hookPaths": ["apps/web/src/components/ThreadRouteView.tsx"],
+  "hookPaths": [
+    "apps/web/src/components/ThreadRouteView.tsx",
+    "apps/web/src/lib/draftHasUnsentWork.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/chat/MessagesTimeline.browser.test.tsx",
+      "to": "packages/contracts/src/jones/interruptedPrompt.ts"
+    },
     {
       "from": "apps/web/src/components/ChatView.tsx",
       "to": "apps/web/src/jones/pendingSends/hooks.ts"
@@ -31,6 +38,10 @@
     {
       "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
       "to": "apps/web/src/jones/pendingSends/PendingSendStatus.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
+      "to": "apps/web/src/jones/pendingSends/UnconfirmedPrompt.tsx"
     },
     {
       "from": "apps/web/src/components/chat/useAttachmentPreviewHandoff.ts",
@@ -95,6 +106,14 @@
     {
       "from": "apps/web/src/connection/platform.ts",
       "to": "apps/web/src/jones/pendingSends/planCreation.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.browser.test.tsx",
+      "to": "apps/web/src/jones/pendingSends/store.ts"
+    },
+    {
+      "from": "apps/web/src/lib/draftHasUnsentWork.ts",
+      "to": "apps/web/src/jones/pendingSends/store.ts"
     }
   ]
 }

@@ -37,10 +37,13 @@ import { readStopAfterRemoteReservation } from "../provider/RecoveryStartParentS
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 
 type LaunchTool = typeof ProjectToolkit.tools.t3_thread_launch;
-const ConcreteRemoteLaunch = Schema.Struct({
-  ...ProjectToolkit.tools.t3_thread_launch.parametersSchema.fields,
-  modelSelection: Schema.optional(ModelSelection),
-});
+// Toolkit registration also loads forwarding. Read the project tool only after both modules load.
+const ConcreteRemoteLaunch = Schema.suspend(() =>
+  Schema.Struct({
+    ...ProjectToolkit.tools.t3_thread_launch.parametersSchema.fields,
+    modelSelection: Schema.optional(ModelSelection),
+  }),
+);
 export type LaunchResult = Tool.Success<LaunchTool>;
 type Request = Extract<
   OrchestrationV2ServerCommand,
@@ -119,7 +122,7 @@ const StoredAdmission = Schema.Struct({
 });
 const decodeEnvelope = Schema.decodeUnknownSync(StoredEnvelope);
 const decodeLaunched = Schema.decodeUnknownSync(
-  ProjectToolkit.tools.t3_thread_launch.successSchema,
+  Schema.suspend(() => ProjectToolkit.tools.t3_thread_launch.successSchema),
 );
 const decodeAdmission = Schema.decodeUnknownSync(StoredAdmission);
 const storageFailure = () =>
@@ -550,6 +553,46 @@ export const makeFollowUps = Effect.gen(function* () {
       sql`INSERT INTO jones_direct_remote_child_sends (environment_id, forwarded_key)
         VALUES (${environmentId}, ${forwardedKey}) ON CONFLICT DO NOTHING`.pipe(
         Effect.asVoid,
+        Effect.mapError(storageFailure),
+      ),
+    // An answer is already accepted by the peer. It has no SEND to replay or prove.
+    // Commit the exact read binding in the same transaction as its new parent task.
+    recordAnswer: Effect.fn("FollowUpIntent.recordAnswer")(function* (
+      commandId: CommandId,
+      taskId: NodeId,
+      parentThreadId: ThreadId,
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      runId: RunId,
+      linkGeneration: string,
+    ) {
+      const request = { parentThreadId, environmentId, threadId, runId };
+      const envelope = { kind: "remote-answer/v1", request, linkGeneration };
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO jones_remote_delegation_intents
+        (command_id, task_id, request_json, envelope_json, status, created_at)
+        VALUES (${commandId}, ${taskId}, ${canonicalJson(request)}, ${encodeJson(envelope)}, 'recorded', ${now})`.pipe(
+        Effect.mapError(storageFailure),
+      );
+    }),
+    answerGeneration: (
+      taskId: NodeId,
+      parentThreadId: ThreadId,
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      runId: RunId,
+    ) =>
+      sql<{
+        generation: string;
+      }>`SELECT json_extract(envelope_json, '$.linkGeneration') AS generation
+        FROM jones_remote_delegation_intents WHERE task_id = ${taskId} AND status = 'recorded'
+        AND json_extract(envelope_json, '$.kind') = 'remote-answer/v1'
+        AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+        AND json_extract(envelope_json, '$.request.environmentId') = ${environmentId}
+        AND json_extract(envelope_json, '$.request.threadId') = ${threadId}
+        AND json_extract(envelope_json, '$.request.runId') = ${runId} LIMIT 1`.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map((rows) => rows[0]?.generation),
         Effect.mapError(storageFailure),
       ),
     isRecordedTask: (taskId: NodeId) =>

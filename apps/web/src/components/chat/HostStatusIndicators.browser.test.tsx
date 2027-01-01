@@ -18,7 +18,7 @@ vi.mock("../../hostStatus", async (importOriginal) => ({
 let container: HTMLDivElement;
 let root: Screen;
 let receive: (snapshot: HostStatusSnapshot | null) => void;
-let observerDisconnected: boolean;
+const observed = new Set<Element>();
 
 async function setupTest(): Promise<AsyncDisposable> {
   let initialized = false;
@@ -26,8 +26,11 @@ async function setupTest(): Promise<AsyncDisposable> {
   async function cleanup() {
     const screen = initialized ? root : undefined;
     try {
+      // The window shares one observer. Unmount must release both the container and measurement.
+      const mounted = observed.size;
       await act(async () => screen?.unmount());
-      expect(observerDisconnected).toBe(true);
+      expect(mounted).toBe(2);
+      expect(observed.size).toBe(0);
     } finally {
       try {
         await screen?.[Symbol.asyncDispose]();
@@ -44,20 +47,18 @@ async function setupTest(): Promise<AsyncDisposable> {
     vi.setSystemTime(new Date("2026-10-21T12:00:00.000Z"));
     clearRetainedHostStatus(EnvironmentId.make("remote-a"));
     clearRetainedHostStatus(EnvironmentId.make("remote-b"));
-    observerDisconnected = false;
+    expect(observed.size).toBe(0);
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        targets = new Set<Element>();
         observe(target: Element) {
-          this.targets.add(target);
+          observed.add(target);
         }
         unobserve(target: Element) {
-          this.targets.delete(target);
+          observed.delete(target);
         }
         disconnect() {
-          this.targets.clear();
-          observerDisconnected = true;
+          throw new Error("A single component must not disconnect the shared observer");
         }
       },
     );

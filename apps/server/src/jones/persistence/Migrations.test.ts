@@ -15,6 +15,7 @@ import {
 } from "./JonesMigrations.ts";
 import { runJonesMigrations } from "./JonesMigrationGuard.ts";
 import { insertTestEvent, pruneEventLogLikeUpstream } from "./prunedEventLog.testkit.ts";
+import { makeQuestionAnswerStore } from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import { readPreparedCheckout } from "../orchestration/PreparedCheckout.ts";
 import {
   immediateDelegatedStartBirth,
@@ -557,8 +558,12 @@ it.effect(
           [217, "ThreadChecklistDetails"],
           [218, "UnofferedClaudePrompts"],
           [219, "BulletproofTimers"],
-          [220, "CodexGoalRestarts"],
-          [221, "MessageAccountChoices"],
+          [221, "SidebarProfileIcons"],
+          [222, "AnswerRecovery"],
+          [223, "RefusedStarts"],
+          [224, "ThreadChecklistSubtasks"],
+          [225, "CodexGoalRestarts"],
+          [226, "MessageAccountChoices"],
         ],
       );
       assert.deepStrictEqual(
@@ -581,6 +586,77 @@ it.effect(
     }).pipe(Effect.provide(memory)),
 );
 
+it.effect("adds sparse icons to a database with v1 sidebar profiles and memberships", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+    yield* runJonesMigrations(jonesMigrationEntries.filter(([id]) => id < 221));
+    yield* sql`INSERT INTO jones_sidebar_profiles VALUES (
+      'work', 'Work', '#123456', 'n', '2026-12-27T10:00:00.000Z', '2026-12-27T10:00:00.000Z', NULL, 1, 'mini')`;
+    yield* sql`INSERT INTO jones_sidebar_profile_members VALUES (
+      'workstream', 'billing', 'work', '2026-12-27T10:00:00.000Z', 1, 'mini')`;
+    yield* sql`UPDATE jones_sidebar_profile_meta SET value = 4 WHERE key = 'sequence'`;
+    const profiles = yield* sql`SELECT * FROM jones_sidebar_profiles`;
+    const members = yield* sql`SELECT * FROM jones_sidebar_profile_members`;
+    const upstream = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+
+    yield* runMigrations();
+
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profiles`, profiles);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profile_members`, members);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profile_meta`, [
+      { key: "sequence", value: 4 },
+    ]);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profile_icons`, []);
+    assert.deepEqual(
+      yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`,
+      upstream,
+    );
+    assert.equal(
+      (yield* readLedger).find((row) => row.migration_id === 221)?.name,
+      "SidebarProfileIcons",
+    );
+  }).pipe(Effect.provide(memory)),
+);
+
+it.effect(
+  "upgrades old answer receipts once and refuses an older build without changing either ledger",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+      const older = jonesMigrationEntries.filter(([id]) => id <= 221);
+      yield* runJonesMigrations(older);
+      const upstream = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+      yield* sql`INSERT INTO jones_remote_admission_question_answers VALUES ('old', 'digest', 'thread', 'request', 31)`;
+      yield* runMigrations();
+      const ledger = yield* readLedger;
+      const result = yield* Effect.exit(runJonesMigrations(older));
+      assert.ok(Exit.isFailure(result));
+      assert.include(
+        Cause.pretty(result.cause),
+        "Candidate older than this database (Jones migration 222)",
+      );
+      yield* runMigrations();
+      assert.deepEqual(yield* readLedger, ledger);
+      assert.deepEqual(
+        yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`,
+        upstream,
+      );
+      assert.deepEqual(
+        yield* makeQuestionAnswerStore(sql).response({
+          admissionId: "old",
+          bindingDigest: "digest",
+          threadId: ThreadId.make("thread"),
+          requestId: "request",
+        }),
+        { sequence: 31 },
+      );
+      assert.deepEqual(yield* sql`SELECT * FROM jones_pending_remote_answers`, []);
+      assert.deepEqual(yield* sql`SELECT * FROM jones_refused_starts`, []);
+    }).pipe(Effect.provide(memory)),
+);
+
 it.effect("rejects a future ledger gap instead of skipping a pending lower registered ID", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -599,12 +675,12 @@ it.effect("rejects a future ledger gap instead of skipping a pending lower regis
   }).pipe(Effect.provide(memory)),
 );
 
-it.effect("a database at 219 adds goal restarts and then backfills message account choices", () =>
+it.effect("a database at 224 adds goal restarts and then backfills message account choices", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const through = (limit: number) => jonesMigrationEntries.filter(([id]) => id <= limit);
     yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
-    yield* runJonesMigrations(through(219));
+    yield* runJonesMigrations(through(224));
     yield* sql`INSERT INTO jones_task_stop_unoffered_prompts
       (provider_turn_id, thread_id, run_id, attempt_id, provider_thread_id)
       VALUES ('turn', 'thread', 'run', 'attempt', 'provider-thread')`;
@@ -618,14 +694,14 @@ it.effect("a database at 219 adds goal restarts and then backfills message accou
     yield* sql`INSERT INTO jones_codex_failover_queued_runs
       (run_id, thread_id, inherited_at, updated_at) VALUES ('run-inherited', 'thread',
         '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z')`;
-    assert.deepStrictEqual(yield* runJonesMigrations(through(220)), [[220, "CodexGoalRestarts"]]);
+    assert.deepStrictEqual(yield* runJonesMigrations(through(225)), [[225, "CodexGoalRestarts"]]);
     assert.deepStrictEqual(
       yield* sql`SELECT name FROM sqlite_master
         WHERE name IN ('jones_codex_goal_restarts', 'jones_message_account_choices')`,
       [{ name: "jones_codex_goal_restarts" }],
     );
-    assert.deepStrictEqual(yield* runJonesMigrations(through(221)), [
-      [221, "MessageAccountChoices"],
+    assert.deepStrictEqual(yield* runJonesMigrations(through(226)), [
+      [226, "MessageAccountChoices"],
     ]);
     assert.deepStrictEqual(
       yield* sql`SELECT message_id, thread_id, choice, updated_at FROM jones_message_account_choices`,
@@ -647,7 +723,7 @@ it.effect("a database at 219 adds goal restarts and then backfills message accou
         provider_thread_id: "provider-thread",
       },
     ]);
-    assert.deepStrictEqual(yield* runJonesMigrations(through(221)), []);
+    assert.deepStrictEqual(yield* runJonesMigrations(through(226)), []);
     assert.deepStrictEqual(yield* runMigrations(), []);
   }).pipe(Effect.provide(memory)),
 );
@@ -906,8 +982,12 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [217, "ThreadChecklistDetails"],
       [218, "UnofferedClaudePrompts"],
       [219, "BulletproofTimers"],
-      [220, "CodexGoalRestarts"],
-      [221, "MessageAccountChoices"],
+      [221, "SidebarProfileIcons"],
+      [222, "AnswerRecovery"],
+      [223, "RefusedStarts"],
+      [224, "ThreadChecklistSubtasks"],
+      [225, "CodexGoalRestarts"],
+      [226, "MessageAccountChoices"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
@@ -1057,6 +1137,44 @@ it.effect(
       assert.deepStrictEqual(yield* readState, after);
       assert.deepStrictEqual(yield* sql`PRAGMA foreign_key_check`, []);
     }).pipe(Effect.provide(memory)),
+);
+
+it.effect("upgrades upstream 187–192 before running the remaining Jones migrations", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 186 });
+    yield* runJonesMigrations(jonesMigrationEntries.filter(([id]) => id <= 186));
+    yield* sql`CREATE TEMP TRIGGER require_upstream_head BEFORE INSERT ON jones_sql_migrations
+      WHEN (SELECT MAX(migration_id) FROM effect_sql_migrations) < 192
+      BEGIN SELECT RAISE(ABORT, 'Jones migration ran before upstream 192'); END`;
+    assert.deepEqual(
+      (yield* runMigrations()).map(([id]) => id),
+      [187, 188, 189, 190, 191, 192],
+    );
+    const columns = yield* sql<{ readonly name: string | null; readonly desc: number }>`
+      SELECT name, "desc" FROM pragma_index_xinfo('orchestration_v2_projection_runs_thread_instance_idx')
+      WHERE key = 1 ORDER BY seqno
+    `;
+    assert.deepEqual(
+      columns.map(({ name, desc }) => [name, desc]),
+      [
+        ["thread_id", 0],
+        ["provider_instance_id", 0],
+        [null, 1],
+        ["completed_at", 1],
+        ["ordinal", 1],
+        ["run_id", 1],
+      ],
+    );
+    const rows = yield* sql<{ readonly migration_id: number }>`
+      SELECT migration_id FROM jones_sql_migrations WHERE migration_id > 186 ORDER BY migration_id
+    `;
+    assert.deepEqual(
+      rows.map((row) => row.migration_id),
+      jonesMigrationEntries.filter(([id]) => id > 186).map(([id]) => id),
+    );
+    assert.deepEqual(yield* runMigrations(), []);
+  }).pipe(Effect.provide(memory)),
 );
 
 it.effect("current independent Jones history needs no migration write transaction", () =>
@@ -1411,28 +1529,28 @@ it.effect(
         resultSequence: 111,
       });
 
-      // 2. Upgrade through upstream 182–186 and re-verify Jones ledger separation.
+      // 2. Upgrade through upstream 182–192 and re-verify Jones ledger separation.
       const applied = yield* runMigrations();
       assert.deepEqual(
         applied.map(([id]) => id),
-        [182, 183, 184, 185, 186],
+        [182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192],
       );
 
       const upstreamLedger = yield* sql<{ readonly migration_id: number; readonly name: string }>`
         SELECT migration_id, name FROM effect_sql_migrations
-        WHERE migration_id BETWEEN 182 AND 186 ORDER BY migration_id
+        WHERE migration_id BETWEEN 182 AND 192 ORDER BY migration_id
       `;
       const jonesLedger = yield* sql<{ readonly migration_id: number; readonly name: string }>`
         SELECT migration_id, name FROM jones_sql_migrations
-        WHERE migration_id BETWEEN 182 AND 186 ORDER BY migration_id
+        WHERE migration_id BETWEEN 182 AND 192 ORDER BY migration_id
       `;
       assert.deepEqual(
         upstreamLedger.map((row) => row.migration_id),
-        [182, 183, 184, 185, 186],
+        [182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192],
       );
       assert.deepEqual(
         jonesLedger.map((row) => row.migration_id),
-        [182, 183, 184, 185, 186],
+        [182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192],
       );
       for (const row of upstreamLedger) {
         const jonesRow = jonesLedger.find(

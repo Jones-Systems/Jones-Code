@@ -4,6 +4,7 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   isWebhookDedupeTemplate,
   scheduledTaskModelSelectionsEqual,
+  scheduledTaskEffectiveIntervalMs,
   scheduledTaskThreadMode,
   type ScheduledTask,
   type ScheduledTaskThreadMode,
@@ -69,7 +70,7 @@ export function scheduleDraftForTask(task: Pick<ScheduledTask, "schedule">): Sch
       return {
         ...DEFAULT_SCHEDULE,
         mode: "interval",
-        intervalMinutes: String(Math.max(1, task.schedule.everyMs / 60_000)),
+        intervalMinutes: String(scheduledTaskEffectiveIntervalMs(task.schedule.everyMs) / 60_000),
       };
     case "webhook":
       return {

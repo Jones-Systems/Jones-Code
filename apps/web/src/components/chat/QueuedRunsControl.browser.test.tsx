@@ -1,12 +1,23 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   formatComposerContextReference,
   toComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
+import {
+  SKILL_REQUIRES_NEW_TURN_CODE,
+  OrchestrationV2DispatchCommandError,
+} from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
@@ -20,7 +31,7 @@ const state = vi.hoisted(() => ({
   workflow: null as unknown,
   queuedRunStart: undefined as boolean | undefined,
   review: vi.fn(),
-  promote: vi.fn(async (_input: unknown): Promise<void> => undefined),
+  promote: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 
 vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => ({
@@ -132,6 +143,7 @@ vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
 }));
 
 import "~/index.css";
+import { ToastProvider } from "../ui/toast";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 
@@ -147,7 +159,7 @@ function setup() {
   state.workflow = null;
   state.queuedRunStart = undefined;
   state.review.mockReset();
-  state.promote.mockReset().mockResolvedValue(undefined);
+  state.promote.mockReset().mockResolvedValue(AsyncResult.success(undefined));
 }
 
 const baseProps = {
@@ -629,8 +641,8 @@ describe("QueuedRunsControl empty composer Enter", () => {
     let finishSend: (() => void) | undefined;
     state.promote.mockImplementation(
       () =>
-        new Promise<void>((resolve) => {
-          finishSend = resolve;
+        new Promise<unknown>((resolve) => {
+          finishSend = () => resolve(AsyncResult.success(undefined));
         }),
     );
     const first = {
@@ -1209,6 +1221,77 @@ it("shares the hover tooltip between Remove and Edit and keeps it when Edit is d
   await act(() => vi.advanceTimersByTime(100));
   expect(page.getByText("Edit in the composer").element()).toBeVisible();
   expect(page.getByText("Remove from queue").query()).toBeNull();
+});
+
+it("keeps a blocked skill confirmation available and blocks edits during the send", async () => {
+  setup();
+  const workflow = {
+    activeRun: { id: "run:active", activeAttemptId: "attempt:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: "run:queued", userMessageId: "message:queued" },
+        text: "$review",
+        attachments: [],
+      },
+      {
+        run: { id: "run:later", userMessageId: "message:later" },
+        text: "Later",
+        attachments: [],
+      },
+    ],
+  };
+  state.workflow = workflow;
+  const removal = Promise.withResolvers<unknown>();
+  const retry = Promise.withResolvers<unknown>();
+  state.promote
+    .mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: CommandId.make("cmd:steer"),
+            commandType: "queued-message.promote-to-steer",
+            message: "Skill requires a new turn",
+            code: SKILL_REQUIRES_NEW_TURN_CODE,
+          }),
+        ),
+      ),
+    )
+    .mockReturnValueOnce(removal.promise)
+    .mockReturnValueOnce(retry.promise);
+  const ref = createRef<QueuedRunsControlHandle>();
+  using thread = threadRegistry(nativeThread);
+  await using _screen = await renderUi(
+    inRegistry(
+      thread.registry,
+      <ToastProvider position="bottom-left">
+        <QueuedRunsControl {...baseProps} ref={ref} />
+      </ToastProvider>,
+    ),
+  );
+  await act(async () => {
+    ref.current?.steerNext(false);
+  });
+  const confirm = page.getByRole("button", { name: "Stop turn and send" });
+  await page.getByRole("button", { name: "Remove queued message" }).nth(1).click();
+  await confirm.click();
+  expect(state.promote).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    removal.resolve(AsyncResult.success(undefined));
+  });
+  // A removed row stays reserved until the server stops listing it.
+  state.workflow = { ...workflow, queuedRuns: workflow.queuedRuns.slice(0, 1) };
+  await act(() => thread.write({ ...nativeThread, runs: [workflow.queuedRuns[0]!.run] }));
+  const edit = page.getByRole("button", { name: "Edit queued message" }).first();
+  await expect.element(edit).toBeEnabled();
+  await confirm.click();
+  expect(state.promote).toHaveBeenCalledTimes(3);
+  expect(ref.current?.editLatest(false)).toBe(false);
+  await expect.element(edit).toBeDisabled();
+  await act(async () => {
+    retry.resolve(AsyncResult.success(undefined));
+  });
+  await expect.element(edit).toBeEnabled();
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {

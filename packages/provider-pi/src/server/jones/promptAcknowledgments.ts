@@ -8,6 +8,7 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { piRecordField, piRecordNumber, piRecordString, type PiRpcRecord } from "../rpc.ts";
 
@@ -17,9 +18,21 @@ export interface PiPromptSend {
   readonly providerTurnId: TurnId;
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
+  readonly inlineContextLength?: number;
   readonly steer?: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
+  readonly onUnconfirmed?: ProviderAdapter.ProviderAdapterSteerInput["onUnconfirmed"];
 }
+
+/**
+ * A steer held during a compaction already shows as `pending`, which otherwise proves Pi has not
+ * read it. Save that its read is unknown before offering it, so a lost reply cannot send it twice.
+ * False means the save did not finish: keep the steer unsent, and the end of the turn requeues it.
+ */
+export const mayReleaseHeldPrompt = (held: PiPromptSend) =>
+  held.onUnconfirmed === undefined
+    ? Effect.succeed(true)
+    : held.onUnconfirmed.pipe(Effect.timeoutOption("2 seconds"), Effect.map(Option.isSome));
 
 type PendingPrompt = PiPromptSend & { readonly id: string };
 

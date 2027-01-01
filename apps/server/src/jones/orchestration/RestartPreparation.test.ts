@@ -12,6 +12,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -20,6 +21,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -28,12 +31,20 @@ import * as Sqlite from "../../persistence/Sqlite.ts";
 import type * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as SupersededTerminalTrace from "./SupersededTerminalTrace.ts";
 import * as RestartPreparation from "./RestartPreparation.ts";
+import { ProviderTransferRefused } from "../providerRetirement/transferPreflight.ts";
 import { SteerOutcomeUnknown } from "./LateSteer.ts";
 import {
   ProviderAdapterCloseSessionError,
   type RuntimeRetirementReceipt,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 
+const encodeStopIdentity = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      request: Schema.Struct({ target: Schema.Struct({ binding: ProviderRuntimeBinding }) }),
+    }),
+  ),
+);
 const stores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
   Layer.provideMerge(Sqlite.layerMemory),
 );
@@ -790,4 +801,132 @@ it.effect.each([false, true])(
       assert.deepEqual(calls, wrongReceipt ? ["detach"] : ["detach", "start"]);
       if (!wrongReceipt) yield* f.preparation.assertThreadOpen(f.target.threadId);
     }).pipe(Effect.provide(testLayer)),
+);
+
+const failedDetach = (threadId: ThreadId, cause: unknown = "synthetic detach failure") =>
+  Effect.fail(new RestartPreparation.RestartPreparationError({ threadId, stage: "detach", cause }));
+
+const recordStopped = Effect.fn(function* (commandId: string, binding: ProviderRuntimeBinding) {
+  const sql = yield* SqlClient.SqlClient;
+  const identity = yield* encodeStopIdentity({ request: { target: { binding } } });
+  yield* sql`INSERT INTO jones_runtime_stop_intents (command_id, thread_id, identity_json)
+    VALUES (${commandId}, ${binding.threadId}, ${identity})`;
+  yield* sql`INSERT INTO jones_runtime_stop_observations (command_id, phase, result)
+    VALUES (${commandId}, 'completed', 'stopped')`;
+});
+
+it.effect("a held detach opens once the stop of its exact runtime is recorded", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    yield* f.preparation
+      .run({
+        effect: f.effect,
+        interrupt: f.completeOld,
+        detach: failedDetach(f.target.threadId),
+        start: Effect.die("the failed successor must not start"),
+      })
+      .pipe(Effect.exit);
+    yield* recordStopped("command:other", { ...f.binding, runtimeGeneration: "other" });
+    assert.isTrue(
+      Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
+      "another runtime's stop is no proof",
+    );
+    yield* recordStopped("command:held", f.binding);
+    yield* f.preparation.assertThreadOpen(f.target.threadId);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each([false, true])(
+  "a held detach observes a retirement published after it failed (wrong receipt=%s)",
+  (wrongReceipt) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const closed = yield* Deferred.make<RuntimeRetirementReceipt>();
+      let published = false;
+      let observations = 0;
+      yield* f.preparation
+        .run({
+          effect: f.effect,
+          interrupt: f.completeOld,
+          detach: failedDetach(f.target.threadId),
+          captureRetirement: () =>
+            Effect.sync(() =>
+              published
+                ? {
+                    binding: f.binding,
+                    awaitRetired: Effect.sync(() => observations++).pipe(
+                      Effect.andThen(Deferred.await(closed)),
+                    ),
+                  }
+                : null,
+            ),
+          start: Effect.die("the failed successor must not start"),
+        })
+        .pipe(Effect.exit);
+      const check = Effect.exit(f.preparation.assertThreadOpen(f.target.threadId));
+      assert.isTrue(Exit.isFailure(yield* check));
+      published = true;
+      assert.isTrue(Exit.isFailure(yield* check), "a pending retirement is no proof");
+      assert.isTrue(Exit.isFailure(yield* check));
+      const receipt: RuntimeRetirementReceipt = {
+        binding: wrongReceipt ? { ...f.binding, runtimeGeneration: "successor" } : f.binding,
+        evidence: "producer_exited",
+      };
+      yield* Deferred.succeed(closed, receipt);
+      yield* TestClock.adjust("1 second");
+      assert.equal(Exit.isSuccess(yield* check), !wrongReceipt);
+      assert.equal(observations, 1, "one shared observer per hold");
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("hold listeners hear each release once, until their scope closes", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const heard: Array<ThreadId> = [];
+    const muted: Array<ThreadId> = [];
+    yield* f.preparation.subscribeHoldReleased((threadId) => {
+      heard.push(threadId);
+      throw new Error("a broken listener must not keep the hold");
+    });
+    yield* f.preparation
+      .subscribeHoldReleased((threadId) => muted.push(threadId))
+      .pipe(Effect.scoped);
+    yield* f.preparation
+      .run({
+        effect: f.effect,
+        interrupt: f.completeOld,
+        detach: failedDetach(f.target.threadId),
+        start: Effect.die("the failed successor must not start"),
+      })
+      .pipe(Effect.exit);
+    yield* f.preparation.resolveAfterTeardown({ ...f.binding, runtimeGeneration: "other" });
+    assert.deepEqual(heard, []);
+    yield* f.preparation.resolveAfterTeardown(f.binding);
+    yield* f.preparation.resolveAfterTeardown(f.binding);
+    yield* f.preparation.assertThreadOpen(f.target.threadId);
+    assert.deepEqual(heard, [f.target.threadId]);
+    assert.deepEqual(muted, []);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a transfer refused before anything was detached leaves no hold", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const result = yield* f.preparation
+      .run({
+        effect: f.effect,
+        interrupt: f.completeOld,
+        detach: failedDetach(
+          f.target.threadId,
+          new ProviderTransferRefused({
+            providerSessionId: f.binding.providerSessionId,
+            reason: "exit_unprovable",
+          }),
+        ),
+        start: Effect.die("the failed successor must not start"),
+      })
+      .pipe(Effect.exit);
+    assert.isTrue(Exit.isFailure(result));
+    yield* f.preparation.assertThreadOpen(f.target.threadId);
+  }).pipe(Effect.provide(testLayer)),
 );
