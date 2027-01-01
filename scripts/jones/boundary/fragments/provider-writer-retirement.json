@@ -59,6 +59,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+      "to": "apps/server/src/jones/persistence/EventLogPruneBoundary.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
       "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"
     },
     {

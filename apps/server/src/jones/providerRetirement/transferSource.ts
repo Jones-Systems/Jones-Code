@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import type * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
+import { readEventLogPrunedThrough } from "../persistence/EventLogPruneBoundary.ts";
 import { ACCOUNT_CONTINUED, SELECTION_CHANGED } from "./accountTransferRetirement.ts";
 
 /**
@@ -58,7 +59,9 @@ export const provideCapturedSources = <A, E, R>(
   );
 
 const decodeRecorded = Schema.decodeUnknownEffect(
-  Schema.Array(Schema.Struct({ binding: Schema.fromJsonString(ProviderRuntimeBinding) })),
+  Schema.Array(
+    Schema.Struct({ sequence: Schema.Int, binding: Schema.fromJsonString(ProviderRuntimeBinding) }),
+  ),
 );
 
 /** Reads what a switch's detach was accepted for: its recorded handoff, or the history it followed. */
@@ -85,7 +88,7 @@ export const readTransferSource = Effect.fn("jones.readTransferSource")(
     const sql = database.value;
     // The session's latest recorded writer when the command was accepted.
     const rows = yield* sql`
-      SELECT json_object(
+      SELECT sequence, json_object(
                'threadId', json_extract(payload_json, '$.appThreadId'),
                'providerThreadId', json_extract(payload_json, '$.id'),
                'providerSessionId', json_extract(payload_json, '$.providerSessionId'),
@@ -107,8 +110,12 @@ export const readTransferSource = Effect.fn("jones.readTransferSource")(
       ORDER BY sequence DESC
       LIMIT 1
     `;
-    const recorded = yield* decodeRecorded(rows);
-    return recorded.length === 0 ? undefined : recorded.map(({ binding }) => binding);
+    const recorded = (yield* decodeRecorded(rows))[0];
+    // Pruning publishes its boundary before deleting, so read it last: at or below it, a newer
+    // writer may be gone and this row may not be the one the command saw.
+    if (recorded === undefined || recorded.sequence <= (yield* readEventLogPrunedThrough(sql)))
+      return undefined;
+    return [recorded.binding];
   },
   // Without the record the detach behaves as it did before this check existed.
   Effect.catchCause((cause) =>
