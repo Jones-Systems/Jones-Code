@@ -244,6 +244,7 @@ describe("makeSharedAcpProcesses", () => {
       yield* agent.say({ id, result: {} });
       yield* Fiber.join(closing);
       yield* Fiber.join(reopening);
+      expect(yield* a.runtime.sessionsClosed!).toEqual(["session-1"]);
       const proof = yield* a.runtime.processExitConfirmed!.pipe(
         Effect.forkChild({ startImmediately: true }),
       );
@@ -323,13 +324,19 @@ describe("makeSharedAcpProcesses", () => {
           Effect.forkChild({ startImmediately: true }),
         );
         expect(proof.pollUnsafe()).toBeUndefined();
+        const sessionsClosed = yield* a.runtime.sessionsClosed!.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        expect(sessionsClosed.pollUnsafe()).toBeUndefined();
         yield* agent.say(chunk("session-2", "still here"));
         expect(yield* Queue.take(b.updates)).toBe("session-2:still here");
         const c = yield* connect("c");
         yield* c.runtime.start();
         expect(agents).toHaveLength(2);
+        expect(yield* c.runtime.sharedWithOthers!).toBe(false);
         yield* b.close;
         expect(yield* Fiber.join(proof)).toBe(true);
+        expect(sessionsClosed.pollUnsafe()).toBeUndefined();
         yield* c.close;
       }),
   );
