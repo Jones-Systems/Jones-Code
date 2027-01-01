@@ -3,6 +3,7 @@ import { DISPATCHER_SLOT_VERSION, DispatcherDestinationUnreachable } from "./jon
 import { DestructiveGuardHoldId } from "./jones/destructiveGuardHold.ts";
 import { CheckoutOwedReason } from "./jones/checkoutOwed.ts";
 import { HistoryProvenance, HistorySource } from "./jones/historyMirror.ts";
+import { QueuedRunHold } from "./jones/queuedRunHold.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
   HostStartAdmissionSnapshot,
@@ -15,6 +16,7 @@ import {
   ThreadResultRequest,
 } from "./jones/threadResultDependency.ts";
 import {
+  DelegatedTaskStopUnconfirmed,
   LinkedMessagePolicy,
   RemoteTaskObservation,
   RemoteTaskSendProof,
@@ -381,6 +383,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   remoteObservation: Schema.optional(RemoteTaskObservation),
   hostAdmission: Schema.optional(HostStartAdmissionStatus),
   waitReason: Schema.optionalKey(OrchestratorMcpRemoteWaitReason),
+  /** The task ended here, but its Stop in the linked environment is still owed. */
+  unconfirmedStop: Schema.optionalKey(DelegatedTaskStopUnconfirmed),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),
@@ -1063,6 +1067,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
   timedOut: Schema.Boolean,
+  /** Why the waited run stays queued. Present only while it is held. */
+  queueHold: Schema.optional(QueuedRunHold),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(
@@ -1723,6 +1729,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
             nextResetAt: Schema.optionalKey(IsoDateTime),
           }),
         ),
+        delegatedTaskStop: Schema.optionalKey(DelegatedTaskStopUnconfirmed),
       }),
     ),
     deliveryDisposition: Schema.optionalKey(DispatcherDestinationUnreachable),

@@ -138,6 +138,7 @@ export async function loadConsumedLedger(stateFilePath?: string) {
   let writeChain = Promise.resolve();
   let writeSeq = 0;
   let dirty = false;
+  let writeError: string | null = null;
 
   const writeSnapshot = async () => {
     if (stateFilePath === undefined || !dirty) return;
@@ -152,7 +153,11 @@ export async function loadConsumedLedger(stateFilePath?: string) {
       await NodeFSP.mkdir(NodePath.dirname(stateFilePath), { recursive: true });
       await NodeFSP.writeFile(temporary, JSON.stringify(payload, null, 2), "utf8");
       await NodeFSP.rename(temporary, stateFilePath);
-    } catch {
+      writeError = null;
+    } catch (error) {
+      // The next write, or the one at quit, holds these entries too.
+      dirty = true;
+      writeError = (error as NodeJS.ErrnoException).code ?? "unknown";
       await NodeFSP.rm(temporary, { force: true }).catch(() => undefined);
     }
   };
@@ -197,8 +202,11 @@ export async function loadConsumedLedger(stateFilePath?: string) {
       upsert(entry);
       scheduleWrite();
     },
-    flush(): Promise<void> {
-      return writeChain;
+    /** Waits until everything is saved. Resolves to the error code if it could not be. */
+    async flush(): Promise<string | null> {
+      await writeChain;
+      if (dirty) await (writeChain = writeChain.then(writeSnapshot));
+      return writeError;
     },
   };
 }
