@@ -376,7 +376,7 @@ it.effect.each(["decode", "write"] as const)(
       const queued = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[
         draftKey
       ]?.[0];
-      expect(queued).toEqual(message);
+      expect(queued).toEqual({ ...message, enqueueOrder: expect.any(Number) });
       if (!queued) throw new Error("Expected the durable queued upload");
       const prepared = yield* prepareQueuedMessageAttachments(queued);
       expect(prepared.status).toBe("ready");
@@ -400,7 +400,7 @@ it.effect("uploads again at send time when the server swept a finished upload", 
     const queued = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[
       draftKey
     ]?.[0];
-    expect(queued).toEqual(message);
+    expect(queued).toEqual({ ...message, enqueueOrder: expect.any(Number) });
     if (!queued) throw new Error("Expected the durable queued upload");
     const prepared = yield* prepareQueuedMessageAttachments(queued);
     expect(prepared.status).toBe("ready");
