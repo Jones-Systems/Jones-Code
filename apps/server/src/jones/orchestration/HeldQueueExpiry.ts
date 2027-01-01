@@ -42,10 +42,10 @@ export interface HeldQueueExpiryResult {
 }
 
 /**
- * Cancels held automatic messages older than `expiryMs` through `queued-run.cancel`, as a
- * person's cancel does. Each cancel commits only while the run keeps the expired hold the sweep
- * read, so a resume or newer hold in between keeps the run. Work waiting for a missing checkout
- * never expires: the owner was asked about it and nothing else would report the loss.
+ * Cancels held automatic messages older than `expiryMs`, each only while the run keeps the hold the
+ * sweep read. Work waiting for a missing checkout never expires, since the owner was asked about
+ * it, and neither does a wake whose result is still owed: nothing else would report the loss.
+ * A failed read of what is owed cancels nothing.
  */
 export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (options: {
   readonly expiryMs: number;

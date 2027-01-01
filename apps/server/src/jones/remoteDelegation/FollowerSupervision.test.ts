@@ -7,9 +7,32 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Random from "effect/Random";
 import * as TestClock from "effect/testing/TestClock";
-
 import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { makeStopContactGate } from "./retrySchedule.ts";
+import { CommandId, type NodeId } from "@t3tools/contracts/baseSchemas";
+import {
+  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { linkTo } from "../../peer/PeerLinks.testkit.ts";
+import * as RemoteDelegation from "../../peer/RemoteDelegation.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import {
+  delegateToBox,
+  makeBoxThread,
+  makeLaptop,
+  parentThreadId,
+  seedParent,
+  serveBox,
+} from "./RemoteDelegationHarness.testkit.ts";
 
 it.effect.each(["defect", "typed failure"] as const)(
   "%s retries with jitter even after exponential backoff reaches five minutes",
@@ -216,3 +239,228 @@ it.effect("a new Stop contacts the peer while an older Stop waits for its next c
     }),
   ),
 );
+
+const refusedStop = (reason?: string) =>
+  new OrchestratorMcpFailure({
+    code: "orchestration_error",
+    message: "Stop for this task's original run is still unconfirmed.",
+    ...(reason === undefined ? {} : { details: { delegatedTaskStop: { reason } } }),
+  });
+
+/** A cancelled task on the box whose Stop there is never confirmed until the test allows it. */
+const owedStop = (hooks?: {
+  readonly capabilities?: (
+    result: OrchestratorMcpCapabilitiesResult,
+  ) => OrchestratorMcpCapabilitiesResult;
+  readonly beforeScopedStop?: (relink: Effect.Effect<void>) => Effect.Effect<void>;
+}) =>
+  Effect.gen(function* () {
+    const thread = yield* makeBoxThread;
+    const b = yield* serveBox(thread);
+    const offers = yield* SubscriptionRef.make<
+      ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+    >([]);
+    const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+    const failed = yield* Queue.unbounded<void>();
+    const calls: Array<{ readonly name: string; readonly at: number }> = [];
+    const clock = yield* Clock.Clock;
+    const warnings: Array<unknown> = [];
+    let relink: Effect.Effect<void> = Effect.void;
+    const logger = Logger.make<unknown, void>(({ message }) => {
+      if (Array.isArray(message) && message[0] === "remote-delegation.stop-unconfirmed")
+        warnings.push(message[1]);
+    });
+    const a = yield* makeLaptop(
+      database,
+      offers,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (name) => calls.push({ name, at: clock.currentTimeMillisUnsafe() }),
+      undefined,
+      {
+        ...(hooks?.capabilities === undefined ? {} : { capabilities: hooks.capabilities }),
+        ...(hooks?.beforeScopedStop === undefined
+          ? {}
+          : { beforeScopedStop: hooks.beforeScopedStop(Effect.suspend(() => relink)) }),
+      },
+    ).pipe(
+      // Only the Stop's own spacing delays the next attempt.
+      Effect.provideService(
+        RemoteDelegation.FollowRetrySchedule,
+        Schedule.forever.pipe(Schedule.tap(() => Queue.offer(failed, undefined))),
+      ),
+      Effect.provide(Logger.layer([logger])),
+    );
+    yield* linkTo(a.links, b, "full-access");
+    yield* seedParent(a);
+    relink = linkTo(a.links, b, "full-access").pipe(Effect.asVoid, Effect.orDie);
+    const task = yield* delegateToBox(a);
+    const remoteChild = a.threads
+      .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [task.taskId] })
+      .pipe(Effect.map(({ subagents }) => subagents[0]?.remoteChild));
+    const status = a
+      .call("task_status", { taskId: task.taskId })
+      .pipe(Effect.map((result) => result.structuredContent as Record<string, unknown>));
+    return {
+      a,
+      thread,
+      taskId: task.taskId as NodeId,
+      failed,
+      calls,
+      warnings,
+      remoteChild,
+      status,
+    };
+  });
+
+const attemptsOf = (calls: ReadonlyArray<{ readonly name: string; readonly at: number }>) =>
+  calls.filter(({ name }) => name === "orchestrator_capabilities");
+
+const fixedJitter = Effect.provideService(Random.Random, {
+  nextDoubleUnsafe: () => 0,
+  nextIntUnsafe: () => 0,
+});
+
+it.effect.each([
+  { cause: "peer_version_unsupported", peer: "older" },
+  { cause: "missing_terminal_settlement", peer: "current" },
+] as const)(
+  "a Stop held by $cause is reported once and slows to fifteen minutes",
+  ({ cause, peer }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const owed = yield* owedStop({
+          capabilities: (result) => {
+            if (peer === "current") return result;
+            const { delegatedTaskStopVersion: _version, ...features } = result.features;
+            return { ...result, features };
+          },
+        });
+        yield* Ref.set(owed.thread.stopFailure, refusedStop("missing_terminal_settlement"));
+        owed.calls.length = 0;
+        yield* owed.a.call("task_cancel", { taskId: owed.taskId });
+        yield* Queue.take(owed.failed);
+        for (let attempt = 1; attempt < 14; attempt++) {
+          yield* TestClock.adjust("15 minutes");
+          yield* Queue.take(owed.failed);
+        }
+        expect(attemptsOf(owed.calls)).toHaveLength(14);
+
+        // Five minutes was the old ceiling, so nothing may be sent before twelve (80% of fifteen).
+        const refusedAt = yield* Clock.currentTimeMillis;
+        yield* TestClock.adjust("6 minutes");
+        yield* TestClock.adjust("6 minutes");
+        yield* Queue.take(owed.failed);
+        expect(attemptsOf(owed.calls).at(-1)!.at - refusedAt).toBe(12 * 60_000);
+
+        expect(owed.warnings).toEqual([
+          expect.objectContaining({ taskId: owed.taskId, reason: cause }),
+        ]);
+        expect((yield* owed.status).unconfirmedStop).toEqual({ reason: cause });
+        expect((yield* owed.remoteChild)?.stoppedThere).not.toBe(true);
+        expect(yield* Ref.get(owed.thread.stops)).toEqual([]);
+      }),
+    ).pipe(fixedJitter, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a newer Stop is sent at once while an older one waits out its slow retry", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const owed = yield* owedStop();
+      yield* Ref.set(owed.thread.stopFailure, refusedStop("missing_terminal_settlement"));
+      yield* owed.a.call("task_cancel", { taskId: owed.taskId });
+      yield* Queue.take(owed.failed);
+      for (let attempt = 1; attempt < 12; attempt++) {
+        yield* TestClock.adjust("15 minutes");
+        yield* Queue.take(owed.failed);
+      }
+      const before = yield* Clock.currentTimeMillis;
+      yield* Ref.set(owed.thread.stopFailure, null);
+      yield* owed.a.threads.stopDelegatedTasks({
+        threadId: parentThreadId,
+        commandId: CommandId.make("command:stop:newer-than-stuck"),
+      });
+      yield* owed.a.call("task_cancel", { taskId: owed.taskId, clientRequestId: "again" });
+      yield* confirmed(owed);
+      expect(yield* Clock.currentTimeMillis).toBe(before);
+    }),
+  ).pipe(fixedJitter, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a link replaced while its Stop is being sent parks without reaching the new link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      let replaced = 0;
+      const owed = yield* owedStop({
+        beforeScopedStop: (relink) =>
+          relink.pipe(Effect.tap(() => Effect.sync(() => (replaced += 1)))),
+      });
+      yield* owed.a.call("task_cancel", { taskId: owed.taskId });
+      yield* eventually(
+        owed.status.pipe(
+          Effect.map(
+            (status) =>
+              (status.unconfirmedStop as { reason?: string } | undefined)?.reason ===
+              "link_replaced",
+          ),
+        ),
+      );
+      expect(replaced).toBe(1);
+      expect(yield* Queue.size(owed.failed)).toBe(0);
+      expect(yield* Ref.get(owed.thread.stops)).toEqual([]);
+      expect((yield* owed.remoteChild)?.stoppedThere).not.toBe(true);
+      expect(yield* owed.a.projections.getOpenRemoteDelegatedTasks).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a Stop whose proof could not be read confirms once the read recovers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const owed = yield* owedStop();
+      yield* Ref.set(owed.thread.stopFailure, refusedStop("read_unavailable"));
+      yield* owed.a.call("task_cancel", { taskId: owed.taskId });
+      yield* Queue.take(owed.failed);
+      expect((yield* owed.status).unconfirmedStop).toEqual({ reason: "read_unavailable" });
+      yield* Ref.set(owed.thread.stopFailure, null);
+      yield* TestClock.adjust("2 seconds");
+      yield* confirmed(owed);
+      expect(yield* Ref.get(owed.thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
+      expect(yield* owed.status).not.toHaveProperty("unconfirmedStop");
+    }),
+  ).pipe(fixedJitter, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { sent: undefined, shown: "unreported" },
+  { sent: "a reason from a newer version", shown: "unreported" },
+])("a box that answers $sent keeps the ordinary retry and shows $shown", ({ sent, shown }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const owed = yield* owedStop();
+      yield* Ref.set(owed.thread.stopFailure, refusedStop(sent));
+      yield* owed.a.call("task_cancel", { taskId: owed.taskId });
+      yield* Queue.take(owed.failed);
+      for (let attempt = 1; attempt < 12; attempt++) {
+        yield* TestClock.adjust("5 minutes");
+        yield* Queue.take(owed.failed);
+      }
+      expect(owed.warnings).toEqual([
+        expect.objectContaining({ taskId: owed.taskId, reason: shown }),
+      ]);
+      expect((yield* owed.status).unconfirmedStop).toEqual({ reason: shown });
+    }),
+  ).pipe(fixedJitter, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+/** Polls a condition driven by real HTTP work, which the test clock does not pace. */
+const eventually = <E, R>(condition: Effect.Effect<boolean, E, R>) =>
+  condition.pipe(
+    Effect.tap((done) => (done ? Effect.void : TestClock.withLive(Effect.sleep("20 millis")))),
+    Effect.repeat({ until: (done) => done }),
+  );
+
+const confirmed = (owed: Effect.Success<ReturnType<typeof owedStop>>) =>
+  eventually(owed.remoteChild.pipe(Effect.map((remote) => remote?.stoppedThere === true)));

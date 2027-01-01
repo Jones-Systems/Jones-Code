@@ -21,6 +21,7 @@ import {
   PreviewAutomationSetColorSchemeResult,
   PreviewAutomationSnapshot,
   PreviewAutomationSnapshotMetadata,
+  PreviewAutomationSnapshotPixels,
   PreviewAutomationStatus,
   PreviewAutomationTabTargetInput,
   PreviewAutomationWaitForInput,
@@ -122,7 +123,7 @@ const PreviewSelectTabTool = safeBrowserTool(
 const PreviewDialogTool = browserTool(
   Tool.make("preview_dialog", {
     description:
-      "Answer `preview_status` dialogs with `promptText` for prompts. HTTP sign-in is user-only. Dismiss it with its `authChallengeId`.",
+      "Answer `preview_status` dialogs. HTTP sign-in is user-only. Dismiss it with its `authChallengeId`.",
     parameters: PreviewAutomationDialogInput,
     success: Schema.Union([PreviewActionReceipt, PreviewAutomationStatus]),
     failure: PreviewToolFailure,
@@ -205,7 +206,11 @@ export const PreviewSnapshotTool = safeBrowserTool(
         }),
       ),
     }),
-    success: Schema.Union([PreviewAutomationSnapshot, PreviewAutomationSnapshotMetadata]),
+    success: Schema.Union([
+      PreviewAutomationSnapshot,
+      PreviewAutomationSnapshotMetadata,
+      PreviewAutomationSnapshotPixels,
+    ]),
     failure: PreviewToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Inspect browser page"),

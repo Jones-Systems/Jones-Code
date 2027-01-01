@@ -30,6 +30,7 @@ import {
   wakeSteerSettlementId,
   wakeSteerUnconfirmedId,
 } from "../jones/orchestration/DelegatedWakeDelivery.ts";
+import { makeClaudeWakeRead } from "../jones/orchestration/ClaudeWakeRead.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -149,6 +150,7 @@ export const layer = Layer.effectDiscard(
     // The attempts of a delivery are shared by every request for it.
     const retryAttempts = new Map<string, number>();
     const delayedRetryKeys = new Set<string>();
+    const readWake = yield* makeClaudeWakeRead();
     const continuations = yield* KeyedLock.makeRunner<ThreadId>();
 
     const nextRetryDelay = (key: string) => {
@@ -319,7 +321,8 @@ export const layer = Layer.effectDiscard(
         if (request.delegatedCompletion !== undefined) {
           yield* outbox.awaitRestartContinuations(request.threadId);
         }
-        const projection = yield* readContinuation(request);
+        const projection = yield* readWake(request, readContinuation(request));
+        if (projection === undefined) return;
         if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
           yield* Effect.logInfo("orchestration-v2.provider-continuation.thread-archived", {
             threadId: request.threadId,

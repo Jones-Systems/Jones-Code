@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
 type FocusListener = (workstreamId: string) => void;
-type NamedRevealListener = () => void;
+type NamedRevealListener = (workstreamId: string) => void;
 
 const focusListeners = new Set<FocusListener>();
 const namedRevealListeners = new Set<NamedRevealListener>();
@@ -20,12 +20,15 @@ function subscribeWorkstreamSidebarFocus(listener: FocusListener): () => void {
   };
 }
 
-export function useRegisterNamedWorkstreamsReveal(reveal: () => void, enabled = true): void {
+export function useRegisterNamedWorkstreamsReveal(
+  reveal: NamedRevealListener,
+  enabled = true,
+): void {
   const onReveal = useStableCallback(reveal);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the mounted named-workstreams reveal callback with the module listener registry until unmount
   useEffect(() => {
     if (!enabled) return;
-    const listener: NamedRevealListener = () => onReveal();
+    const listener: NamedRevealListener = (workstreamId) => onReveal(workstreamId);
     namedRevealListeners.add(listener);
     return () => {
       namedRevealListeners.delete(listener);
@@ -75,7 +78,7 @@ export function useWorkstreamSidebarReveal(options: {
       options.expandSnoozedShelf();
     } else {
       for (const showNamed of namedRevealListeners) {
-        showNamed();
+        showNamed(workstreamId);
       }
     }
   });

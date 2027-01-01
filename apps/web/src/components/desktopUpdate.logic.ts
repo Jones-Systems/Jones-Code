@@ -150,6 +150,7 @@ export function getDesktopUpdateButtonTooltip(
     state.errorContext === "download" &&
     state.availableVersion
   ) {
+    if (state.jones?.phase === "error" && state.jones.message) return state.jones.message;
     return `Download failed for ${desktopUpdateVersionLabel(state, state.availableVersion)}. Click to retry.`;
   }
   if (state.status === "available") {

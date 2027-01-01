@@ -10,6 +10,7 @@ import {
   type ImportedHistoryCorrelation,
   type ImportedHistoryCorrelationStorage,
 } from "@t3tools/client-runtime/jones/imported-history/continuation";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import {
@@ -65,6 +66,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  createDraftSaveReporter,
   mergeSavedDraftAttachments,
   readSavedDrafts,
   UnreadableSavedDraft,
@@ -104,6 +106,7 @@ import type { DraftComposerAttachment, FileBackedComposerAttachment } from "../l
 import { SerializedAsyncQueue } from "../lib/serialized-async-queue";
 import { appAtomRegistry } from "./atom-registry";
 import {
+  composerAttachmentImportKeysAtom,
   abortComposerDraftOperations,
   abortComposerDraftOperationsWhere,
   hasComposerAttachmentImports,
@@ -129,6 +132,7 @@ import {
   type ArchivedOutboxRow,
 } from "../jones/accountRouting/cloudOutboxFence";
 import { AnswerReplyDraftSchema, type AnswerReply } from "../jones/mobileOrchestrator/draft";
+import { SubmittedDraft, submittedDrafts } from "../jones/outboxDurability/submittedDrafts";
 
 export { cloudOutboxArchiveFencesAtom } from "../jones/accountRouting/cloudOutboxFence";
 
@@ -574,6 +578,8 @@ export interface ComposerDraft {
     readonly reason: string;
     readonly attachmentIds?: ReadonlyArray<string>;
   };
+  /** Jones: sends whose outbox file is not known to be written yet. */
+  readonly submissions?: ReadonlyArray<SubmittedDraft> | undefined;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -677,6 +683,7 @@ const ComposerDraftSchema = Schema.Struct({
       attachmentIds: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
+  submissions: Schema.optional(Schema.Array(SubmittedDraft)),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -830,6 +837,14 @@ let persistedAutoAccountArchive: {
   readonly document: string;
   readonly restoredOwner: RestoredCloudOwner | undefined;
 } | null = null;
+const reportDraftSave = createDraftSaveReporter(() => {
+  void Promise.all([getMessages(), import("../components/ui/Dialog")]).then(([m, Dialog]) =>
+    Dialog.alert(
+      m(msg("Draft not saved")),
+      m(msg("Storage may be full. Copy your text before you close T3 Code.")),
+    ),
+  );
+});
 
 export function resetComposerDraftsLoadState(): void {
   loadPromise = null;
@@ -943,7 +958,8 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.orchestratorAnswerReply === undefined &&
     draft.orchestratorSubmission === undefined &&
     draft.lastOrchestratorRecoveryId === undefined &&
-    draft.orchestratorFailure === undefined
+    draft.orchestratorFailure === undefined &&
+    draft.submissions === undefined
   );
 }
 
@@ -1295,8 +1311,10 @@ export async function flushComposerDrafts(): Promise<void> {
             appAtomRegistry.get(stickyComposerModelSelectionAtom),
           ),
         );
+        reportDraftSave(true);
       } catch (error) {
         persistRetryNeeded = true;
+        reportDraftSave(false);
         throw error;
       }
     }
@@ -1369,7 +1387,8 @@ function isComposerAttachmentFileReferenced(fileUri: string): boolean {
     return true;
   }
   const referenceKey = composerAttachmentFileReferenceKey(fileUri);
-  const drafts = Object.values(appAtomRegistry.get(composerDraftsAtom));
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const drafts = [...Object.values(current), ...submittedDrafts(current)];
   const queuedMessages = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   ).flat();
@@ -1386,7 +1405,8 @@ function isComposerAttachmentUploadReferenced(
   environmentId: EnvironmentId,
   attachmentId: string,
 ): boolean {
-  const drafts = Object.values(appAtomRegistry.get(composerDraftsAtom));
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const drafts = [...Object.values(current), ...submittedDrafts(current)];
   const queuedMessages = Object.values(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   ).flat();
@@ -1529,10 +1549,12 @@ export function schedulePersistComposerState(): void {
           appAtomRegistry.get(stickyComposerModelSelectionAtom),
         );
         persistRetryNeeded = false;
+        reportDraftSave(true);
       } catch (error) {
         // Failed debounces leave no timer; final flush must retry after reading persisted ownership.
         persistRetryNeeded = true;
         console.warn("[composer-drafts] failed to persist drafts", error);
+        reportDraftSave(false);
       }
     });
   }, PERSIST_DEBOUNCE_MS);
@@ -2205,6 +2227,8 @@ export function appendComposerDraftAttachments(
   incoming: ReadonlyArray<DraftComposerAttachment>,
   options?: {
     readonly restore?: boolean;
+    /** Skips the caps but not the duplicate check; the send guards then ask the user to trim. */
+    readonly uncapped?: boolean;
     readonly appendReference?: boolean;
     readonly skipImageReferencesWithoutText?: boolean;
     readonly insertion?: ComposerDraftInsertion;
@@ -2239,7 +2263,7 @@ export function appendComposerDraftAttachments(
             seen.push(attachment);
             return true;
           });
-      if (options?.restore) {
+      if (options?.restore || options?.uncapped) {
         return { unique, accepted: unique };
       }
       const limit = options?.maxAttachments ?? PROVIDER_SEND_TURN_MAX_ATTACHMENTS;
@@ -2292,7 +2316,7 @@ export function appendComposerDraftAttachments(
           context: { version: 1, records },
         },
         options?.insertion,
-        options?.restore ? Infinity : COMPOSER_CONTEXT_MAX_RECORDS,
+        options?.restore || options?.uncapped ? Infinity : COMPOSER_CONTEXT_MAX_RECORDS,
       );
       if (!inserted) {
         rejected = attachments;
@@ -2476,11 +2500,13 @@ export function subscribeComposerDraftModelReconciliation(_input: {
 }
 
 /** Drafts holding something the user wrote, which a thread's move takes along. */
-export const unsentComposerDraftKeysAtom = Atom.map(composerDraftsAtom, (drafts) =>
-  Object.entries(drafts).flatMap(([key, draft]) =>
-    draft.text.length > 0 || draft.attachments.length > 0 ? [key] : [],
-  ),
-);
+export const unsentComposerDraftKeysAtom = Atom.make((get) => {
+  const keys = new Set(get(composerAttachmentImportKeysAtom));
+  for (const [key, draft] of Object.entries(get(composerDraftsAtom))) {
+    if (draft.text.length > 0 || draft.attachments.length > 0) keys.add(key);
+  }
+  return [...keys];
+});
 
 /**
  * Moves `from`'s unsent text, attachments and context to `to`, unless `to` has its own. An
@@ -2495,6 +2521,9 @@ export function moveComposerDraftContent(from: string, to: string): void {
   ) {
     return;
   }
+  // First: each write below re-runs the thread-move subscription, which would start this move again
+  // for as long as `from` had imports and `to` had nothing.
+  moveComposerAttachmentImports(from, to);
   updateComposerDrafts((current) => {
     const source = current[from];
     const destination = normalizeDraft(current[to]);
@@ -2507,7 +2536,6 @@ export function moveComposerDraftContent(from: string, to: string): void {
     });
     return clearComposerDraftContentState(moved, from);
   });
-  moveComposerAttachmentImports(from, to);
 }
 
 export function clearComposerDraftContentState(
@@ -2724,7 +2752,11 @@ export function undoComposerDraftMergeState(
 ): Record<string, ComposerDraft> {
   const existing = normalizeDraft(current[draftKey]);
   const modelSelectionUntouched = composerModelSelectionSnapshotIsCurrent(draftKey, merged);
-  if (modelSelectionUntouched && sameComposerDraftState(existing, merged)) {
+  if (
+    modelSelectionUntouched &&
+    existing.submissions === snapshot.submissions &&
+    sameComposerDraftState(existing, merged)
+  ) {
     return restoreComposerDraftSnapshotState(current, draftKey, snapshot);
   }
   const insertedText = merged.text.startsWith(snapshot.text)
@@ -2882,11 +2914,28 @@ export function newWorktreeBase(selection: ComposerDraftWorkspaceSelection | und
     : null;
 }
 
+/** A saved secret's reference names a file only that machine has. While a save runs, the text does not hold it yet. */
+export function isDraftTiedToMachine(draftKey: string): boolean {
+  return (
+    appAtomRegistry.get(composerContextImportsAtom)[draftKey] === true ||
+    pastedSecretReferenceFiles(getComposerDraftSnapshot(draftKey).text).length > 0
+  );
+}
+
+/** Returns false, leaving the draft as it was, when it is tied to another machine. */
 export function retargetNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
   options?: { readonly keepPullRequestWorkspace?: boolean; readonly keepWorktreeBase?: boolean },
-): void {
+): boolean {
+  const source = getComposerDraftSnapshot(draftKey).project;
+  if (
+    source !== undefined &&
+    source.environmentId !== project.environmentId &&
+    isDraftTiedToMachine(draftKey)
+  ) {
+    return false;
+  }
   updateComposerDrafts((current) => {
     const existing = current[draftKey];
     const stamp = existing?.project;
@@ -2935,9 +2984,10 @@ export function retargetNewTaskDraft(
       },
     };
   });
+  return true;
 }
 
-/** Retargets a saved draft after loading. Returns false if absent or cancelled before the write. */
+/** Retargets a saved draft after loading. Returns false if absent, cancelled or tied to its machine. */
 export async function retargetSavedNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
@@ -2946,8 +2996,7 @@ export async function retargetSavedNewTaskDraft(
   await waitForComposerDraftsLoaded();
   if (signal?.aborted || appAtomRegistry.get(composerDraftsAtom)[draftKey] === undefined)
     return false;
-  retargetNewTaskDraft(draftKey, project);
-  return true;
+  return retargetNewTaskDraft(draftKey, project);
 }
 
 export function findNewTaskDraftKeys(

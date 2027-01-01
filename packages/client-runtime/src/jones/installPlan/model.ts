@@ -24,6 +24,9 @@ import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import { jonesInstallBlock, type JonesUpdateObservation } from "../updates/installEligibility.ts";
 import type { FleetStatusReadState, InstallPlanDeviceObservation } from "./presentation.ts";
+import { planHasLaptopRecoveryDuty } from "./recoveryDuty.ts";
+
+export { planHasLaptopRecoveryDuty };
 
 const terminal = new Set<JonesOperationReceipt["phase"]>([
   "completed",
@@ -853,20 +856,6 @@ export function deviceHasRecoveryDuty(device: JonesInstallPlanDevice): boolean {
   // Stop and fence can affect only their original operation. Its exact terminal receipt
   // releases that hold once there is no unconfirmed launcher outcome.
   return device.abandoning === true || device.operations.some(outstanding);
-}
-
-/** A paused rollout gate alone does not indicate outstanding native work. */
-export function planHasLaptopRecoveryDuty(plan: JonesInstallPlan): boolean {
-  return (
-    (plan.laptop.stageAbandonment !== undefined &&
-      plan.laptop.stageAbandonment.status !== "retired") ||
-    plan.laptop.operations.some(
-      (o) =>
-        o.result === undefined ||
-        o.result.code === "native-unconfirmed" ||
-        ["running", "stop-requested", "held"].includes(o.result.status),
-    )
-  );
 }
 
 export function laptopSettled(plan: JonesInstallPlan): boolean {

@@ -29,10 +29,6 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/goalContinuity.ts"
-    },
-    {
       "from": "packages/provider-core/src/server/ProviderAdapter.ts",
       "to": "packages/provider-core/src/server/jones/GoalContinuityContext.ts"
     },

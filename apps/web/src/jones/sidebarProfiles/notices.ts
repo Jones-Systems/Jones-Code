@@ -12,6 +12,8 @@ export function profileFailureMessage(reason: SidebarProfilesFailureReason): str
       return m(msg("You have read-only access to this environment."));
     case "update_required":
       return m(msg("Update this environment to use profiles."));
+    case "icon_update_required":
+      return m(msg("Connect to a writable environment that supports profile icons."));
     case "profile_not_found":
       return m(msg("That profile was deleted."));
     case "thread_not_found":

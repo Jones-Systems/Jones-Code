@@ -9,10 +9,6 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/providerConversationReselection.ts"
-    },
-    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/providerConversationReselection.ts"
     },

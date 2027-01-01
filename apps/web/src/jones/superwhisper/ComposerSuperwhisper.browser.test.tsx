@@ -410,6 +410,31 @@ it("recovers a pending delivery while focused when delivery-ready was missed", a
   });
 });
 
+it("recovers a delivery while focused when every event about it was missed", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit, root } = bridgeFixture();
+  const delivery = deliveryFixture(target, "missed-every-event");
+  const arm = { ...armFixture(target, delivery.armId), state: "bound" as const };
+  const delivering = { ...arm, state: "delivering" as const, deliveryId: delivery.deliveryId };
+  mockSuccessfulTurn();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+  await act(() => emit({ type: "arm-updated", arm }));
+  let pending = [delivery];
+  bridge.getStatus.mockImplementation(async () => {
+    return { supported: true, root, activeArms: pending.map(() => delivering) };
+  });
+  bridge.listPendingDeliveries.mockImplementation(async () => pending);
+  bridge.acknowledgeDelivery.mockImplementation(async () => {
+    pending = [];
+    return { acknowledged: true };
+  });
+  await expect.poll(() => pending, { timeout: 5_000 }).toEqual([]);
+  await expect.poll(() => useSuperwhisperStore.getState().armsById).toEqual({});
+  expect(sendTurn).toHaveBeenCalledOnce();
+  expect(bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+});
+
 type AppModules = {
   readonly "/src/i18n/initializeI18n.ts": unknown;
   readonly "/src/composerDraftStore.ts": typeof import("../../composerDraftStore");

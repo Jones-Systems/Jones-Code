@@ -1,7 +1,7 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   compareSidebarProfileMemberships,
-  compareSidebarProfiles,
+  mergeSidebarProfile,
   SidebarProfilesError,
   type PutSidebarProfilesInput,
   type PutSidebarProfilesResult,
@@ -73,7 +73,7 @@ export function fakeProfileServer(
       if (rejecting) return Effect.fail(new SidebarProfilesError({ code: "storage_unavailable" }));
       for (const row of input.profiles) {
         const current = profiles.get(row.id);
-        if (!current || compareSidebarProfiles(row, current) > 0) profiles.set(row.id, row);
+        profiles.set(row.id, mergeSidebarProfile(current, row));
       }
       for (const row of input.memberships) {
         const key = `${row.kind}:${row.id}`;

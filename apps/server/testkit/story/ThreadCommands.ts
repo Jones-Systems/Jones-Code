@@ -3,6 +3,7 @@ import {
   type MessageId,
   type ProjectId,
   type RunId,
+  type RunAttemptId,
   type ScheduledTaskId,
   IsoDateTime,
   RuntimeRequestId,
@@ -126,6 +127,7 @@ interface SendOptions {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
   readonly explicitQueue?: true;
+  readonly idleCompaction?: "onReturn";
   readonly outputSchema?: OrchestrationV2Run["outputSchema"];
 }
 
@@ -154,6 +156,7 @@ const dispatchMessage = (
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
+  ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }),
   ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
@@ -357,7 +360,10 @@ export const Thread = {
   promoteQueued: (
     threadId: ThreadId,
     indexOrRunId: number | RunId = 0,
-    options: { readonly unattended?: boolean } = {},
+    options: {
+      readonly unattended?: boolean;
+      readonly restartForSkill?: "current" | RunAttemptId;
+    } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `queued-message.promote-to-steer (${String(indexOrRunId)})`,
@@ -378,6 +384,15 @@ export const Thread = {
         threadId: tid,
         queuedRunId: queued,
         targetRunId,
+        ...(options.restartForSkill === undefined
+          ? {}
+          : {
+              restartForSkillAttemptId:
+                options.restartForSkill === "current"
+                  ? (projection.runs.find((run) => run.id === targetRunId)?.activeAttemptId ??
+                    undefined)
+                  : options.restartForSkill,
+            }),
         ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
       };
     }),
@@ -519,6 +534,19 @@ export const Thread = {
       }),
   }),
 
+  snooze: (threadId: ThreadId, snoozedUntil: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.snooze (${snoozedUntil})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.snooze",
+        commandId: ctx.nextCommandId("snooze"),
+        threadId: tid,
+        snoozedUntil,
+      }),
+  }),
+
   /** `as` names the child thread so later steps can address it before its id is known. */
   delegate: (
     parentThreadId: ThreadId,
@@ -587,6 +615,7 @@ export const Thread = {
     index: number,
     remoteResultRunId: RunId,
     result: string,
+    openQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>,
   ): CommandBuilder =>
     delegatedTaskCommand("completeRemote", parentThreadId, index, (ctx, projection, taskId) =>
       Effect.succeed({
@@ -597,6 +626,7 @@ export const Thread = {
         status: "completed" as const,
         result,
         remoteResultRunId,
+        ...(openQuestionRequestIds === undefined ? {} : { openQuestionRequestIds }),
         stoppedThere: "ran-out" as const,
       }),
     ),
@@ -624,6 +654,21 @@ export const Thread = {
         commandId: ctx.nextCommandId("dispose-delegated"),
         parentThreadId: projection.thread.id,
         taskId,
+      }),
+    ),
+
+  setDelegatedWakePolicy: (
+    parentThreadId: ThreadId,
+    child: ThreadId | number = 0,
+    completionWake: "always" | "settled_only" = "always",
+  ): CommandBuilder =>
+    delegatedTaskCommand("wake-policy", parentThreadId, child, (ctx, projection, taskId) =>
+      Effect.succeed({
+        type: "delegated_task.wake-policy" as const,
+        commandId: ctx.nextCommandId("wake-policy"),
+        parentThreadId: projection.thread.id,
+        taskId,
+        completionWake,
       }),
     ),
 
@@ -898,7 +943,7 @@ export const Thread = {
 };
 
 function delegatedTaskCommand(
-  action: "acknowledge" | "dispose" | "completeRemote",
+  action: "acknowledge" | "dispose" | "completeRemote" | "wake-policy",
   parentThreadId: ThreadId,
   child: ThreadId | number,
   build: (

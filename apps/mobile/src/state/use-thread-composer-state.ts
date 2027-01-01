@@ -1,5 +1,6 @@
 import { uploadedComposerContext } from "../lib/composerContext";
 import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
+import { queueThreadDraft } from "../jones/outboxDurability/draftHandoff";
 import { captureFollowUpModelSelection } from "../jones/threadConfiguration/modelSelection";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
@@ -31,7 +32,6 @@ import {
   runStopRequested,
   threadSteersDuringCompaction,
 } from "@t3tools/client-runtime/state/thread-workflows";
-import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
 import {
   announcedRun,
   isDetailBehindShell,
@@ -411,21 +411,7 @@ export function useThreadComposerState(input: {
     ? resolveThreadModelSelection(serverConfig, selectedThread)
     : null;
   const modelSelection = selectedDraft.modelSelection ?? threadModelSelection;
-  const handoffSelection = isModelSelectionUnavailable(
-    serverConfig,
-    modelSelection,
-    selectedThread?.projectId ?? null,
-  )
-    ? null
-    : modelSelection;
   const providers = serverConfig?.providers;
-  const freshContext = selectedDraft.freshContext === true;
-  const selectPendingHandoff = useMemo(
-    () => (structure: ThreadStructure | null) =>
-      resolvePendingHandoff(structure, handoffSelection, providers ?? [], freshContext),
-    [handoffSelection, providers, freshContext],
-  );
-  const pendingHandoff = useThreadStructureValue(selectedThreadDetailRef, selectPendingHandoff);
   const runtimeMode = threadDraftSettings.runtimeMode ?? selectedThread?.runtimeMode ?? null;
   // Plan mode is not offered to users; every send runs in build mode.
   const interactionMode = selectedThread ? DEFAULT_PROVIDER_INTERACTION_MODE : null;
@@ -575,11 +561,11 @@ export function useThreadComposerState(input: {
     queuedRunEdit !== null ||
     selectedDraft.freshContext === true
       ? null
-      : (offeredPromptSuggestion(
+      : offeredPromptSuggestion(
           promptSuggestionQuery.data,
           latestRun,
           selectedThreadProjection?.projection.runs ?? [],
-        )?.text ?? null);
+        );
   const nowMinuteMs = useNowMinuteMs();
   const compactTokens =
     selectedDraft.freshContext === true
@@ -990,7 +976,8 @@ export function useThreadComposerState(input: {
     // An approval redirect must steer the waiting turn instead of queueing behind it.
     const activeTurnDefault = beforeDispatch !== undefined ? "steer" : followUpBehavior;
     const followUpAction = resolveComposerDispatchMode({
-      running: activeThreadBusy && canSteerActiveTurn,
+      running: activeThreadBusy,
+      canSteer: canSteerActiveTurn,
       alternateModifier: followUpOverride !== undefined && followUpOverride !== activeTurnDefault,
       activeTurnDefault,
     });
@@ -1117,9 +1104,10 @@ export function useThreadComposerState(input: {
     const messageId = MessageId.make(metadata.messageId);
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
-    const enqueuePromise = enqueueThreadOutboxMessage({
+    const enqueuePromise = queueThreadDraft(threadKey, {
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
+      threadProjectId: selectedThreadShell.projectId,
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,
@@ -1137,7 +1125,6 @@ export function useThreadComposerState(input: {
       ...(freshContext ? { freshContext: true } : {}),
       createdAt: metadata.createdAt,
     });
-    clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(
       () => {
@@ -1316,7 +1303,6 @@ export function useThreadComposerState(input: {
     cancelQueuedRunEdit,
     onRemoveQueuedEditAttachment,
     modelSelection,
-    pendingHandoff,
     canSwitchThreadProvider,
     runtimeMode,
     interactionMode,

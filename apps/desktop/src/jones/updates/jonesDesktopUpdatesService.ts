@@ -116,6 +116,13 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     platform: "darwin",
     initialState: yield* Ref.get(updateStateRef),
     disabledByEnv: input.disabledByEnv,
+    onStagingFailure: (details) =>
+      // The picker verifier bundles this service and may not import the app's logger.
+      Effect.runPromiseWith(context)(
+        Effect.logWarning("update staging failed").pipe(
+          Effect.annotateLogs({ component: "desktop-updates", ...details }),
+        ),
+      ),
     onDownloadProgressState: (state) => Effect.runPromiseWith(context)(setState(state)),
     onState: async (state) => {
       await Effect.runPromiseWith(context)(setState(state));

@@ -57,10 +57,6 @@
       "to": "packages/contracts/src/jones/queuedSteerBatch.ts"
     },
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/queuedSteerBatch.ts"
-    },
-    {
       "from": "packages/contracts/src/orchestrationV2.ts",
       "to": "packages/contracts/src/jones/queuedSteerBatch.ts"
     },

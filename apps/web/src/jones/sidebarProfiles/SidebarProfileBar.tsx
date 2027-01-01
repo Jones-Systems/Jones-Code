@@ -2,6 +2,7 @@ import {
   closestCenter,
   DndContext,
   type DragEndEvent,
+  type DragStartEvent,
   PointerSensor,
   useSensor,
   useSensors,
@@ -12,7 +13,7 @@ import { CSS } from "@dnd-kit/utilities";
 import type { SidebarProfile } from "@t3tools/contracts/jones/sidebarProfiles";
 import { plural, useGT } from "gt-react";
 import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, PlusIcon, TrashIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Menu, MenuItem, MenuPopup, MenuSeparator } from "../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
@@ -20,8 +21,10 @@ import { ensureLocalApi } from "../../localApi";
 import { personalStatusFilterColors } from "../workstreams/PersonalSidebarGroupHeader";
 import type { ProfileMark, ProfileMarks } from "./filter";
 import { showProfileFailure } from "./notices";
-import { profileColors, profileInitial } from "./presentation";
-import { ProfileEditor } from "./ProfileEditor";
+import { profileCircleStyle, profileColors, profileInitial } from "./presentation";
+import { ProfileDragGhost } from "./ProfileDragGhost";
+import { startProfileDrag } from "./profileDrag";
+import { ProfileGlyph } from "./ProfileGlyph";
 import { ProfileSwitchMotion } from "./ProfileSwitchMotion";
 import {
   selectSidebarProfile,
@@ -32,6 +35,9 @@ import {
 
 const DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
 const NO_MARK: ProfileMark = { input: 0, done: 0 };
+const ProfileEditor = lazy(() =>
+  import("./ProfileEditor").then(({ ProfileEditor }) => ({ default: ProfileEditor })),
+);
 
 /** The row of circles that chooses which profile the sidebar shows. */
 export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
@@ -45,6 +51,10 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   } | null>(null);
   const [menu, setMenu] = useState<{ readonly id: string; readonly anchor: Element } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const endDrag = useRef<ReturnType<typeof startProfileDrag> | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Releases the window pointer listeners if the sidebar closes during a drag.
+  useEffect(() => () => void endDrag.current?.(false), []);
   if (!supported || (profiles.length === 0 && !canEdit)) return null;
 
   const marks = JSON.parse(marksKey) as ProfileMarks;
@@ -58,7 +68,18 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
     if (!result.ok)
       showProfileFailure(gt`${{ name: menuProfile.name }} was not moved`, result.reason);
   };
+  const finishDrag = (drop: boolean) => {
+    const carried = endDrag.current?.(drop) ?? false;
+    endDrag.current = null;
+    return carried;
+  };
+  const lift = ({ active }: DragStartEvent) => {
+    finishDrag(false);
+    if (rowRef.current) endDrag.current = startProfileDrag(String(active.id), rowRef.current);
+  };
   const drop = async ({ active, over }: DragEndEvent) => {
+    // Released off the row, the circle opened in a pop-out pane or went nowhere.
+    if (finishDrag(true)) return;
     if (!canEdit || !over || active.id === over.id) return;
     const profile = profiles.find((item) => item.id === active.id);
     const index = profiles.findIndex((item) => item.id === over.id);
@@ -70,7 +91,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
     if (!menuProfile) return;
     const { id, name } = menuProfile;
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Delete the profile “${{ name }}”?\nIts Workstreams and threads stay and appear in All.`,
+      gt`Delete the profile “${{ name }}”?\nIts Workstreams and threads are kept.`,
     );
     if (!confirmed) return;
     const result = await sidebarProfilesController.remove(id);
@@ -79,7 +100,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   };
 
   return (
-    <div className="flex items-center gap-1.5 px-2 pt-1" data-sidebar-profile-bar>
+    <div ref={rowRef} className="flex items-center gap-1.5 px-2 pt-1" data-sidebar-profile-bar>
       <div
         role="group"
         aria-label={gt`Sidebar profiles`}
@@ -99,6 +120,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
           sensors={sensors}
           collisionDetection={closestCenter}
           modifiers={DRAG_MODIFIERS}
+          onDragStart={lift}
+          onDragCancel={() => void finishDrag(false)}
           onDragEnd={(event) => void drop(event)}
         >
           <SortableContext
@@ -106,11 +129,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
             strategy={horizontalListSortingStrategy}
           >
             {profiles.map((profile) => (
-              <SortableProfile
-                key={profile.id}
-                id={profile.id}
-                disabled={!canEdit || profiles.length < 2}
-              >
+              <SortableProfile key={profile.id} id={profile.id}>
                 <ProfileCircle
                   label={profile.name}
                   color={colors.get(profile.id)!}
@@ -123,7 +142,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
                     setMenuOpen(true);
                   }}
                 >
-                  {profileInitial(profile.name)}
+                  <ProfileGlyph icon={profile.icon} fallback={profileInitial(profile.name)} />
                 </ProfileCircle>
               </SortableProfile>
             ))}
@@ -163,7 +182,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
               disabled={!canEdit}
               onClick={() => setEditing({ profile: menuProfile, anchor: menu.anchor })}
             >
-              <PencilIcon aria-hidden /> {gt`Rename or change color…`}
+              <PencilIcon aria-hidden /> {gt`Edit profile…`}
             </MenuItem>
             <MenuItem disabled={!canEdit || menuIndex === 0} onClick={() => void move(-1)}>
               <ArrowLeftIcon aria-hidden /> {gt`Move left`}
@@ -182,12 +201,15 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         </Menu>
       ) : null}
       {editing ? (
-        <ProfileEditor
-          key={editing.profile?.id ?? "new"}
-          {...editing}
-          onClose={() => setEditing(null)}
-        />
+        <Suspense fallback={null}>
+          <ProfileEditor
+            key={editing.profile?.id ?? "new"}
+            {...editing}
+            onClose={() => setEditing(null)}
+          />
+        </Suspense>
       ) : null}
+      <ProfileDragGhost profiles={profiles} colors={colors} />
       <ProfileSwitchMotion
         name={active?.name ?? gt`All`}
         color={active ? colors.get(active.id)! : null}
@@ -196,26 +218,15 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   );
 }
 
-function SortableProfile({
-  id,
-  disabled,
-  children,
-}: {
-  readonly id: string;
-  readonly disabled: boolean;
-  readonly children: ReactNode;
-}) {
-  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id,
-    disabled,
-  });
+function SortableProfile({ id, children }: { readonly id: string; readonly children: ReactNode }) {
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
   return (
     <div
       ref={setNodeRef}
       {...listeners}
       data-sidebar-profile-dragging={isDragging ? "" : undefined}
       className={cn(
-        "flex shrink-0 motion-reduce:transition-none!",
+        "flex shrink-0 motion-reduce:transition-none! in-[[data-profile-drag]]:transform-none! in-[[data-profile-drag]]:transition-none!",
         isDragging && "relative z-10 cursor-grabbing",
       )}
       style={{ transform: CSS.Translate.toString(transform), transition }}
@@ -293,19 +304,7 @@ function ProfileCircle({
                 ? "text-foreground ring-2 ring-inset forced-colors:outline-2 forced-colors:-outline-offset-2"
                 : "text-foreground/65 hover:text-foreground",
             )}
-            style={
-              color === null
-                ? selected
-                  ? {
-                      ["--tw-ring-color" as string]:
-                        "color-mix(in srgb, var(--foreground) 65%, transparent)",
-                    }
-                  : undefined
-                : {
-                    backgroundColor: `color-mix(in srgb, ${color} ${selected ? 38 : 20}%, transparent)`,
-                    ["--tw-ring-color" as string]: color,
-                  }
-            }
+            style={profileCircleStyle(color, selected)}
           />
         }
       >

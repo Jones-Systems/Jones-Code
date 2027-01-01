@@ -1,4 +1,3 @@
-import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
@@ -16,6 +15,7 @@ import * as Hash from "effect/Hash";
 import * as Effect from "effect/Effect";
 
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
@@ -31,6 +31,7 @@ import {
 import { reviewBody, toMergeability, workflowRunIdOf } from "./gitHubPullRequestJson.ts";
 import * as Arr from "effect/Array";
 import type {
+  GitHubPullRequestChecksRead,
   GitHubPullRequestCore,
   GitHubPullRequestListItem,
   GitHubUnfinishedWorkflowRun,
@@ -87,10 +88,8 @@ const CAPABILITIES: PullRequestCapabilities = {
   withheldFileDiff: true,
 };
 
-const UNAVAILABLE_REQUIREMENT = {
-  missing:
-    "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.",
-};
+const GITHUB_DOT_COM_CREDENTIAL_MISSING =
+  "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.";
 
 /**
  * Asking somebody else for a review needs write access, which is the one thing here an author
@@ -395,7 +394,10 @@ export const make = Effect.gen(function* () {
       provider: SourceControlProviderKind.make("github"),
       operation,
       ...gitHubProviderFailure(error),
-      detail: error.message,
+      detail:
+        error._tag === "GitHubCliMissingError" && GitHubCredentials.isGitHubDotCom(error.host)
+          ? GITHUB_DOT_COM_CREDENTIAL_MISSING
+          : error.message,
       cause: error,
     });
 
@@ -405,7 +407,7 @@ export const make = Effect.gen(function* () {
 
   const readApprovals = (
     input: NumberedRef,
-    pullRequest: GitHubPullRequestCore,
+    pullRequest: GitHubPullRequestChecksRead,
   ): Effect.Effect<
     { readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>; readonly unavailable: boolean },
     GitHubPullRequestApi.GitHubPullRequestApiError
@@ -452,29 +454,24 @@ export const make = Effect.gen(function* () {
             ),
           );
 
-  const readDetail = Effect.fn("GitHubPullRequestProvider.readDetail")(function* (
-    input: NumberedRef,
-  ) {
-    const raw = yield* cli.getPullRequestDetail(input);
-    const { unfinishedWorkflowRuns, ...pullRequest } =
+  const withWorkflowRuns = Effect.fn("GitHubPullRequestProvider.withWorkflowRuns")(function* <
+    A extends GitHubPullRequestChecksRead,
+  >(input: NumberedRef, raw: A) {
+    const observed =
       raw.state !== "open"
-        ? {
-            ...raw,
-            jonesCheckObservation: undefined as PullRequestCheckObservation | undefined,
-            unfinishedWorkflowRuns: undefined as
-              | ReadonlyArray<GitHubUnfinishedWorkflowRun>
-              | undefined,
-          }
-        : {
-            ...raw,
-            ...(yield* cli.getPullRequestCheckObservation({
-              ...input,
-              headSha: raw.headSha,
-              baseBranch: raw.baseBranch,
-              headBranch: raw.headBranch,
-              checks: raw.checks,
-            })),
-          };
+        ? undefined
+        : yield* cli.getPullRequestCheckObservation({
+            ...input,
+            headSha: raw.headSha,
+            ...("baseBranch" in raw && typeof raw.baseBranch === "string"
+              ? { baseBranch: raw.baseBranch }
+              : {}),
+            headBranch: raw.headBranch,
+            checks: raw.checks,
+          });
+    const pullRequest =
+      observed === undefined ? raw : { ...raw, headSha: observed.headSha, checks: observed.checks };
+    const unfinishedWorkflowRuns = observed?.unfinishedWorkflowRuns;
     const [approvals, unfinishedRuns] = yield* Effect.zip(
       readApprovals(input, pullRequest),
       unfinishedWorkflowRuns !== undefined
@@ -484,7 +481,7 @@ export const make = Effect.gen(function* () {
     );
     return {
       ...pullRequest,
-      author: withAvatar(pullRequest.author, new Map(), input.host),
+      jonesCheckObservation: observed?.jonesCheckObservation,
       checks: withWorkflowApprovals(
         withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
         approvals.runs,
@@ -494,37 +491,21 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const readDetail = Effect.fn("GitHubPullRequestProvider.readDetail")(function* (
+    input: NumberedRef,
+  ) {
+    const pullRequest = yield* cli.getPullRequestDetail(input);
+    return {
+      ...(yield* withWorkflowRuns(input, pullRequest)),
+      author: withAvatar(pullRequest.author, new Map(), input.host),
+    };
+  });
+
   const readChecks = Effect.fn("GitHubPullRequestProvider.readChecks")(function* (
     input: NumberedRef,
   ) {
     const read = yield* cli.getPullRequestChecks(input);
-    if (read === null) return yield* readDetail(input);
-    const observed =
-      read.state !== "open"
-        ? {
-            headSha: read.headSha,
-            checks: read.checks,
-            jonesCheckObservation: undefined as PullRequestCheckObservation | undefined,
-            unfinishedWorkflowRuns: undefined as
-              | ReadonlyArray<GitHubUnfinishedWorkflowRun>
-              | undefined,
-          }
-        : yield* cli.getPullRequestCheckObservation({
-            ...input,
-            headSha: read.headSha,
-            checks: read.checks,
-          });
-    const unfinishedRuns =
-      observed.unfinishedWorkflowRuns !== undefined
-        ? observed.unfinishedWorkflowRuns
-        : yield* readUnfinishedRuns(input, read);
-    return {
-      state: read.state,
-      headSha: observed.headSha,
-      checks: withUnfinishedWorkflowRuns(observed.checks, unfinishedRuns),
-      workflowApprovalsRequired: 0,
-      jonesCheckObservation: observed.jonesCheckObservation,
-    };
+    return read === null ? yield* readDetail(input) : yield* withWorkflowRuns(input, read);
   });
 
   const asRepository = (input: {
@@ -535,7 +516,8 @@ export const make = Effect.gen(function* () {
   const provider = {
     kind: SourceControlProviderKind.make("github"),
     capabilities: CAPABILITIES,
-    unavailableRequirement: UNAVAILABLE_REQUIREMENT,
+    // What works differs per host, so the error's own detail says it.
+    unavailableRequirement: {},
     readsPublicHostWithoutCheckout: true,
     batchesReads: true,
     mergeMessageRewrite: removeAgentCredits,

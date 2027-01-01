@@ -15,6 +15,7 @@ import {
   type ServerSelfUpdateProgressEvent,
   type ServerSelfUpdateProgressStage,
   type ServerSelfUpdateResult,
+  type ServerUpdateRefusal,
 } from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
@@ -29,6 +30,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
 
 import {
@@ -51,8 +53,6 @@ import { forkParked } from "../serverActivation.ts";
 import {
   ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
-  pinnedRuntimeCommand,
-  PinnedRuntimeInstallError,
   pinnedRuntimePaths,
   PinnedRuntimePreflightBlockedError,
   prunePinnedRuntimes,
@@ -63,6 +63,7 @@ import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
 import {
   decodeServicePreflightResult,
   qualifiedServicePreflightFailure,
+  runStagedServicePreflight,
 } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import {
@@ -124,6 +125,21 @@ export class ServerSelfUpdate extends Context.Service<
     ) => Effect.Effect<never, ServerSelfUpdateError>;
   }
 >()("t3/cloud/selfUpdate/ServerSelfUpdate") {}
+
+// Nightlies ship several times a day, and every client config carries the list.
+const MAX_REFUSED_UPDATES = 20;
+
+/** Releases background staging refused until a restart. Clients can offer an older one than the
+ * newest, so each is kept. Client configs carry them. */
+export class RefusedUpdates extends Context.Service<
+  RefusedUpdates,
+  SubscriptionRef.SubscriptionRef<ReadonlyArray<ServerUpdateRefusal>>
+>()("t3/cloud/selfUpdate/RefusedUpdates") {}
+
+export const layerRefusedUpdates = Layer.effect(
+  RefusedUpdates,
+  SubscriptionRef.make<ReadonlyArray<ServerUpdateRefusal>>([]),
+);
 
 /**
  * A server starting from the runtime its launcher settled on means runtimes left by earlier
@@ -258,6 +274,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const installing = yield* Ref.make(false);
+  const refusedUpdates = yield* RefusedUpdates;
 
   yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
     Effect.forkScoped,
@@ -363,74 +380,13 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
               : Effect.void;
           return verifyStaged.pipe(
             Effect.andThen(
-              runner
-                .run({
-                  command: pinnedRuntimeCommand(runtime).command,
-                  args: [
-                    ...pinnedRuntimeCommand(runtime).args,
-                    "__service-preflight",
-                    "--database-path",
-                    serverConfig.dbPath,
-                    "--launcher-protocol",
-                    String(launcherProtocol),
-                  ],
-                  timeout: PREFLIGHT_TIMEOUT,
-                })
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new PinnedRuntimeInstallError({
-                        step: "running the staged service preflight",
-                        cause,
-                      }),
-                  ),
-                ),
-            ),
-            Effect.flatMap(
-              (
-                result,
-              ): Effect.Effect<
-                void,
-                PinnedRuntimeInstallError | PinnedRuntimePreflightBlockedError
-              > => {
-                if (result.code !== 0) {
-                  return Effect.fail(
-                    new PinnedRuntimeInstallError({
-                      step: "running the staged service preflight",
-                      exitCode: Number(result.code),
-                      stdoutLength: result.stdout.length,
-                      stderrLength: result.stderr.length,
-                    }),
-                  );
-                }
-                let parsed: unknown;
-                try {
-                  parsed = JSON.parse(result.stdout.trim());
-                } catch (cause) {
-                  return Effect.fail(
-                    new PinnedRuntimeInstallError({
-                      step: "decoding the staged service preflight",
-                      cause,
-                    }),
-                  );
-                }
-                const preflight = decodeServicePreflightResult(parsed, launcherProtocol);
-                if (preflight === undefined || preflight.version !== targetVersion) {
-                  return Effect.fail(
-                    new PinnedRuntimeInstallError({
-                      step: "verifying the staged service preflight",
-                    }),
-                  );
-                }
-                return preflight.status === "ready"
-                  ? Effect.void
-                  : Effect.fail(
-                      new PinnedRuntimePreflightBlockedError({
-                        version: targetVersion,
-                        reason: preflight.reason,
-                      }),
-                    );
-              },
+              runStagedServicePreflight({
+                runner,
+                runtime,
+                targetVersion,
+                databasePath: serverConfig.dbPath,
+                launcherProtocol,
+              }),
             ),
           );
         },
@@ -670,6 +626,20 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     let staged: string | undefined;
     // A refused runtime is deleted, so staging it again would download it every hour.
     let refused: string | undefined;
+    // Releases from before `untilRestart` do not say whether a refusal lasts. They check the
+    // launcher the way this build does, so this build's own preflight tells when that is why.
+    const launcherRefusesUntilRestart = runStagedServicePreflight({
+      runner,
+      runtime: pinnedRuntimePaths(path, serverConfig.baseDir, packageJson.version, platform),
+      targetVersion: packageJson.version,
+      databasePath: serverConfig.dbPath,
+      launcherProtocol: launcher.protocol,
+    }).pipe(
+      Effect.as(false),
+      Effect.catch((error) =>
+        Effect.succeed(isPreflightBlocked(error) && error.untilRestart === true),
+      ),
+    );
     const stageLatest = Effect.fn("cloud.server_self_update.stage_latest")(function* () {
       if ((yield* readAlwaysOn(secrets)) !== true) return;
       if (yield* Ref.get(installing)) return;
@@ -684,8 +654,13 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         return;
       yield* update({ targetVersion, stageOnly: true }).pipe(
         Effect.tapError((error) =>
-          Effect.sync(() => {
-            if (isPreflightBlocked(error.cause)) refused = targetVersion;
+          Effect.gen(function* () {
+            if (!isPreflightBlocked(error.cause)) return;
+            refused = targetVersion;
+            if (!(error.cause.untilRestart ?? (yield* launcherRefusesUntilRestart))) return;
+            yield* SubscriptionRef.update(refusedUpdates, (refusals) =>
+              [...refusals, { targetVersion, reason: error.reason }].slice(-MAX_REFUSED_UPDATES),
+            );
           }),
         ),
       );

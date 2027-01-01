@@ -464,6 +464,7 @@ export function HomeScreen(props: HomeScreenProps) {
   } = useThreadListSearchMatches({
     threads: props.threads,
     projects: props.projects,
+    projectDisplayNameByKey,
     environmentLabelsById,
     environmentIds: searchEnvironmentIds,
     projectRefs: scopedProjectGroup?.projectRefs ?? null,
@@ -1227,7 +1228,10 @@ export function HomeScreen(props: HomeScreenProps) {
                   shelfAnchor.sync();
                   activateVisibleRows(homeListItems);
                 }}
-                onTouchStart={(event) => trackListTouches(event, true)}
+                onTouchStart={(event) => {
+                  threadSearch.holdOrder?.();
+                  trackListTouches(event, true);
+                }}
                 onTouchEnd={(event) => trackListTouches(event, false)}
                 onTouchCancel={(event) => trackListTouches(event, false)}
                 renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}

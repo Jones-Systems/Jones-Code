@@ -589,6 +589,10 @@ export function installPlanPresentation(
             : laptopAlreadyRunning
               ? ALREADY_RUNNING_TEXT
               : (laptopCopy[laptopPhase] ?? "Not confirmed");
+  const downloadFailure =
+    laptopOperation?.step === "download" && (laptopPhase === "failed" || laptopPhase === "held")
+      ? laptopOperation.result?.message
+      : undefined;
   const laptopDownloadText =
     laptopPhase === "downloading" && laptopState?.provenance?.sourceSha === plan.target.sourceSha
       ? jonesDownloadProgressText(laptopState, options.resolve)
@@ -653,6 +657,7 @@ export function installPlanPresentation(
       phase: laptopPhase,
       copyKey: `laptop.${laptopPhase}`,
       text:
+        downloadFailure ??
         laptopDownloadText ??
         (laptopProgress?.text !== undefined && !explicitLaptopOutcome && laptopPhase !== "held"
           ? laptopProgress.text

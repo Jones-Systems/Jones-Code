@@ -23,10 +23,37 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`7f357eb71b` into browser action receipts at `1ba6dea1e7`. The catalog contains
+203 tools. Only the optional `actionId` on `preview_status`, `preview_act`,
+`preview_navigate`, `preview_dialog` and `preview_evaluate` differs from `main`.
+
+Regenerated in write mode on 2026-12-31 EST while merging T3 `5a1954c53dde`
+into Jones `4ff1fa7d8e9d`. All 203 tools keep their visibility. Optional inputs
+identify a dialog (`preview_dialog`), choose settlement (`pull_request_merge`),
+target a single skill attempt (`t3_queue`), preserve message context and sender
+on a linked handoff (`t3_thread_import`), and filter out local subagents
+(`t3_thread_list`). The `t3_thread_launch` attachment description now specifies
+fresh upload IDs. The eight-attachment limit stays in place.
+
 Regenerated in write mode on 2026-12-27 EST from `fdf55a2a3e` plus browser
 action receipts. The optional `actionId` changed the schemas of
 `preview_status`, `preview_act`, `preview_navigate`, `preview_dialog` and
 `preview_evaluate`.
+
+Regenerated in write mode on 2026-12-27 EST while merging `main` at
+`fc9fcf9f3e` into `f0f41ba5c0`. The catalog contains 203 tools. The two
+profile inputs keep icon support. All other entries match `main`, including
+both timer tools.
+
+Regenerated in write mode on 2026-12-27 EST while merging `main` at
+`cde5e98b79` into `1aa41c878d`. The catalog contains 201 tools. The
+`t3_profile_create` and `t3_profile_update` inputs include icons, and every
+other catalog entry matches `main`.
+
+Regenerated in write mode on 2026-12-27 EST from `1dd72e7be2` plus sidebar
+profile icons. Only `t3_profile_create` and `t3_profile_update` changed their
+input schemas. Both accept a Lucide icon, an emoji, or an explicit null.
 
 Regenerated in write mode on 2026-12-27 EST after merging `941755bae5` into
 `c441b7dbec`. The 203 tools include both timer tools and retain the five

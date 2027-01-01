@@ -141,19 +141,14 @@ describe("fixed native account journal adapter", () => {
         };
         yield* Effect.acquireRelease(
           Effect.sync(() => {
-            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
             process.env.HOME = f.home;
-            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
             process.env.XDG_STATE_HOME = NodePath.dirname(f.path);
-            // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
             process.env.XDG_DATA_HOME = f.home;
           }),
           () =>
             Effect.sync(() => {
               for (const key of ["HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"] as const) {
-                // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
                 if (original[key] === undefined) delete process.env[key];
-                // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
                 else process.env[key] = original[key];
               }
             }),

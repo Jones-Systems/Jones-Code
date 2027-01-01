@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import * as Access from "../../../mcp/McpToolAccess.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import { layerCallingEnvironment } from "../../peerTransport/CallingEnvironment.testkit.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
@@ -280,6 +281,7 @@ const routingFixture = (callerThreads = threads) =>
       Layer.provide(
         Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
       ),
+      Layer.provide(layerCallingEnvironment),
       Layer.provide(NodeCrypto.layer),
       Layer.provide(callerThreads),
     );

@@ -56,6 +56,7 @@ import {
   runPersonalPlacement,
 } from "../../jones/workstreams/personalPlacementOperation";
 import type { RetainedPersonalThreadPeek } from "../../jones/workstreams/personalThreadWindow";
+import type { AllWorkstreamProfiles } from "../../jones/sidebarProfiles/useAllWorkstreamProfiles";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 
 type DropPoint = { x: number; y: number };
@@ -111,6 +112,7 @@ export function WorkstreamNativeSidebar({
   rosterThreads = summaryThreads,
   snoozedWorkstreams = [],
   hiddenWorkstreamIds = [],
+  profileWorkstreams,
   renderThread,
   onOpenHistoryThread,
   externalDropRef,
@@ -138,6 +140,7 @@ export function WorkstreamNativeSidebar({
   snoozedWorkstreams?: readonly PersonalWorkstreamView[];
   /** Workstreams outside the selected sidebar profile. */
   hiddenWorkstreamIds?: Iterable<string>;
+  profileWorkstreams?: AllWorkstreamProfiles | undefined;
   onOpenHistoryThread?: (thread: PersonalThreadRef) => void;
   renderThread: (thread: EnvironmentThreadShell) => ReactNode;
   externalDropRef?: RefObject<NativeThreadExternalDrop | null>;
@@ -864,6 +867,7 @@ export function WorkstreamNativeSidebar({
           drafts={drafts}
           afterHeader={afterHeader}
           snoozedIds={snoozedIds}
+          profileWorkstreams={profileWorkstreams}
           onOpenHistoryThread={onOpenHistoryThread}
           rosterTotals={personalSidebarRosterTotals(state, rosterThreads)}
           dropTargetId={drop}

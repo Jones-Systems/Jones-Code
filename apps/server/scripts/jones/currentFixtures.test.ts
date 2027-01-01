@@ -311,6 +311,9 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 217, name: "ThreadChecklistDetails" },
           { id: 218, name: "UnofferedClaudePrompts" },
           { id: 219, name: "BulletproofTimers" },
+          { id: 221, name: "SidebarProfileIcons" },
+          { id: 222, name: "AnswerRecovery" },
+          { id: 223, name: "RefusedStarts" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

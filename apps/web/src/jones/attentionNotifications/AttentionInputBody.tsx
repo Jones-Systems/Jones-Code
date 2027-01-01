@@ -4,7 +4,7 @@ import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/threa
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { T } from "gt-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import {
@@ -16,6 +16,7 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { useEnvironment } from "../../state/environments";
 import { useProject, useQuietThreadProjection, useThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
+import { SuperwhisperEnterShortcut } from "../superwhisper/SuperwhisperEnterShortcut";
 import { markAnsweredLocally } from "./attentionStores";
 import type { AttentionEntry } from "./attentionStack";
 import { AttentionContextBody } from "./AttentionContextDrawer";
@@ -41,6 +42,7 @@ export function AttentionInputBody({
   headerActions?: ReactNode;
 }) {
   const { environmentId, threadId } = entry;
+  const questionRef = useRef<HTMLDivElement>(null);
   const threadRef = scopeThreadRef(environmentId, threadId);
   const projection = useQuietThreadProjection(threadRef)?.projection ?? null;
   const shell = useThreadShell(threadRef);
@@ -101,7 +103,7 @@ export function AttentionInputBody({
   }, [entry.key, responding]);
 
   return (
-    <div data-slot="attention-input-body" className="flex min-w-0 flex-col gap-2">
+    <div ref={questionRef} data-slot="attention-input-body" className="flex min-w-0 flex-col gap-2">
       {contextOpen ? (
         <AttentionContextBody threadRef={threadRef} requestId={entry.requestId} cwd={cwd} />
       ) : null}
@@ -129,6 +131,12 @@ export function AttentionInputBody({
           expandableOptionPreviews
           shortcutsEnabled={shortcutsEnabled}
           headerActions={headerActions}
+        />
+      )}
+      {requestId !== null && (
+        <SuperwhisperEnterShortcut
+          target={{ kind: "thread", ...threadRef }}
+          questionRef={questionRef}
         />
       )}
     </div>

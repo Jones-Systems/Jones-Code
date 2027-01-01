@@ -6,10 +6,6 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "packages/contracts/src/index.ts",
-      "to": "packages/contracts/src/jones/slotPool.ts"
-    },
-    {
       "from": "apps/server/src/mcp/toolkits/orchestrator/tools.ts",
       "to": "apps/server/src/jones/slotPool/tools.ts"
     },

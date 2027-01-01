@@ -390,6 +390,7 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
       const stopStore = makeTaskStopStore(sql);
       const confirmed = stopStore.confirmed(threadId, commandId);
       assert.isFalse(yield* confirmed);
+      assert.equal(yield* stopStore.proof(threadId, commandId), "cursor_roster_unclosed");
       const sealed = {
         id: EventId.make("event:owned-stop:unconfirmed-shell:shell-start-arrives"),
         type: "provider-thread.updated" as const,
@@ -426,6 +427,7 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
         })).committed,
       );
       assert.isFalse(yield* confirmed);
+      assert.equal(yield* stopStore.proof(threadId, commandId), "unsettled_effects");
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const controls = (yield* outbox.listByCommandId(commandId)).filter(
         ({ request }) => request.type === "provider-turn.interrupt-owned",
@@ -466,6 +468,10 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
       assert.isFalse(yield* confirmed);
       assert.isTrue(yield* outbox.succeed({ effectId: claim.id, workerId, claim }));
       assert.equal(yield* confirmed, outcome === "witnessed exit");
+      assert.equal(
+        yield* stopStore.proof(threadId, commandId),
+        outcome === "witnessed exit" ? "confirmed" : "pending_background_shells",
+      );
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -920,6 +926,7 @@ it.effect(
         yield* scope.confirmEffect(fanout.commandId);
       }
       assert.isFalse(yield* scope.confirmed(parent, commandId));
+      assert.equal(yield* scope.proof(parent, commandId), "unstopped_remote_subtask");
       const [stopped] = (yield* orchestrator.getThreadProjection(child)).subagents;
       assert.equal(stopped?.status, "interrupted");
       assert.isString(stopped?.result);
@@ -2898,6 +2905,8 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
             getThreadEventSequence: () => Effect.succeed(0),
             restartContinuationPending: () => Effect.succeed(false),
             delegatedTaskResultPending: () => Effect.succeed(false),
+            delegatedWaitState: (_thread, { subagents }) =>
+              Effect.succeed({ subagents, limitedRunIds: new Set<RunId>() }),
             recoveredQuestionPending: () => Effect.succeed(false),
             linkedDelegatedTaskState: (_thread, root, options) =>
               Effect.sync(() => {
@@ -2905,7 +2914,7 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
                 const owned = linkedDelegatedRuns(snapshot, root);
                 return {
                   resultRun: options.selectResult
-                    ? delegatedTaskResultRun(owned, snapshot.messages)
+                    ? delegatedTaskResultRun(owned, snapshot.messages, new Set())
                     : undefined,
                   questions: options.observeBlockingQuestions
                     ? { requests: [], resumeToken: "[]" }
@@ -2920,7 +2929,7 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
         Layer.provide(layerReceiptsTest),
       );
       const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
+        Effect.provide(yield* Layer.build(layerTest)),
       );
       const wait = {
         projectId,
@@ -2969,6 +2978,8 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
             getThreadEventSequence: () => Effect.succeed(0),
             restartContinuationPending: () => Effect.succeed(false),
             delegatedTaskResultPending: () => Effect.succeed(false),
+            delegatedWaitState: (_thread, { subagents }) =>
+              Effect.succeed({ subagents, limitedRunIds: new Set<RunId>() }),
             recoveredQuestionPending: () => Effect.succeed(false),
             streamStoredEventsFrom: () => Stream.never,
             getThreadRecords: () =>
@@ -2986,7 +2997,7 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
         Layer.provide(layerReceiptsTest),
       );
       const service = yield* ThreadManagementService.ThreadManagementService.pipe(
-        Effect.provide(layerTest),
+        Effect.provide(yield* Layer.build(layerTest)),
       );
       const fiber = yield* service
         .waitForThread({

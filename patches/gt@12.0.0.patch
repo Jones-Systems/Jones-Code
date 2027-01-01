@@ -1,0 +1,24 @@
+diff --git a/dist/react/jsx/utils/typeChecker.js b/dist/react/jsx/utils/typeChecker.js
+index c842c00..18e5296 100644
+--- a/dist/react/jsx/utils/typeChecker.js
++++ b/dist/react/jsx/utils/typeChecker.js
+@@ -116,6 +116,8 @@ async function loadTypeScript(file) {
+ 		loaded = typescriptByPackage.get(packageJson) ?? null;
+ 		if (!loaded) {
+ 			const load = (specifier) => import(pathToFileURL(resolve(specifier)).href);
++			// The @tsc-rs/typescript alias exports its native API under unstable/.
++			const nativePrefix = JSON.parse(fs.readFileSync(packageJson, "utf8")).name === "@tsc-rs/typescript" ? "typescript/unstable" : "typescript";
+ 			const main = await load("typescript");
+ 			const ts = main.default ?? main;
+ 			const [major = 0, minor = 0] = ts.versionMajorMinor.split(".").map(Number);
+@@ -124,8 +126,8 @@ async function loadTypeScript(file) {
+ 				ts
+ 			} : major > 7 || major === 7 && minor >= 1 ? {
+ 				kind: "native",
+-				sync: await load("typescript/sync"),
+-				ast: await load("typescript/ast")
++				sync: await load(nativePrefix + "/sync"),
++				ast: await load(nativePrefix + "/ast")
+ 			} : { kind: "unsupported" };
+ 			typescriptByPackage.set(packageJson, loaded);
+ 		}

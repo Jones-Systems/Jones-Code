@@ -986,14 +986,11 @@ it.effect.each(linkedLaunchStates)(
             generation: 1,
             followUp: { clientRequestId, requestDigest, threadCreatedAt },
           };
-          assert.isTrue(
-            Exit.isFailure(
-              yield* acceptDelegatedTaskStop({
-                ...input,
-                followUp: { ...input.followUp, requestDigest: "b".repeat(64) },
-              }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.exit),
-            ),
-          );
+          const forged = yield* acceptDelegatedTaskStop({
+            ...input,
+            followUp: { ...input.followUp, requestDigest: "b".repeat(64) },
+          }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.flip);
+          assert.deepEqual(forged.details, { delegatedTaskStop: { reason: "missing_send_proof" } });
           assert.equal(
             (yield* acceptDelegatedTaskStop(input).pipe(
               Effect.provideService(McpInvocationContext, scope),
@@ -1015,18 +1012,21 @@ it.effect.each(linkedLaunchStates)(
         };
         const stop = (input: typeof stopInput) =>
           acceptDelegatedTaskStop(input).pipe(Effect.provideService(McpInvocationContext, scope));
-        assert.isTrue(
-          Exit.isFailure(
-            yield* Effect.exit(
-              stop({
-                ...stopInput,
-                originalRunId: RunId.make("run:other"),
-              }),
-            ),
-          ),
-        );
+        const assertUnconfirmed = Effect.fnUntraced(function* (
+          reason: string,
+          input: typeof stopInput = stopInput,
+        ) {
+          const failure = yield* Effect.flip(stop(input));
+          // Peers from before the reason read only this message.
+          assert.equal(failure.message, "Stop for this task's original run is still unconfirmed.");
+          assert.deepEqual(failure.details, { delegatedTaskStop: { reason } });
+        });
+        yield* assertUnconfirmed("birth_verification_failed", {
+          ...stopInput,
+          originalRunId: RunId.make("run:other"),
+        });
         if (pendingControl) {
-          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          yield* assertUnconfirmed("unsettled_effects");
           const outbox = yield* EffectOutbox.EffectOutboxV2;
           const control = (yield* outbox.listByThreadId(threadId)).find(
             (item) => item.request.type === "provider-turn.interrupt-owned",
@@ -1042,7 +1042,7 @@ it.effect.each(linkedLaunchStates)(
               assert.isUndefined(request.backgroundTaskId);
             }
           }
-          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          yield* assertUnconfirmed("unsettled_effects");
           yield* sql`UPDATE orchestration_v2_effect_outbox SET status='running', lease_owner='fixture-control'
               WHERE effect_id=${control.id}`;
           if (state === "control-failed") {
@@ -1053,7 +1053,7 @@ it.effect.each(linkedLaunchStates)(
                 error: "Provider cannot stop the background task individually.",
               }),
             );
-            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            yield* assertUnconfirmed("lost_stop_effect");
             assert.deepEqual(
               (yield* outbox.listByThreadId(threadId))
                 .filter((item) => item.request.type === "provider-turn.interrupt-owned")
@@ -1068,7 +1068,7 @@ it.effect.each(linkedLaunchStates)(
           assert.isFalse(yield* settle());
           yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id=${control.id}`;
           if (liveAfterFailure) {
-            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            yield* assertUnconfirmed("live_turn_pending");
             const projections = yield* ProjectionStore.ProjectionStoreV2;
             const evidence = yield* projections.getThreadRecords(threadId, [
               "providerTurns",
@@ -1086,6 +1086,7 @@ it.effect.each(linkedLaunchStates)(
               occurredAt: completedAt,
               payload: { ...turn, status: "interrupted", completedAt },
             });
+            yield* assertUnconfirmed("missing_terminal_settlement");
             yield* projections.apply({
               id: EventId.make("event:scoped-stop:provider-settlement"),
               type: "run-attempt.updated",
@@ -1216,6 +1217,23 @@ const preparationSettled = (threadId: ThreadId) =>
       Stream.runHead,
     );
     return yield* threads.getThreadProjection(threadId);
+  });
+
+const awaitRetryOutcome = (threadId: ThreadId, runId: RunId, afterSequence: number) =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    return yield* threads
+      .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
+      .pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "run.updated" &&
+            event.payload.id === runId &&
+            event.payload.status !== "preparing",
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
   });
 
 function _scheduledTaskInput(id: string, targetProjectId: ProjectId) {
@@ -1486,24 +1504,23 @@ it.effect("refuses an initial Auto preparation retry after the registered root r
       assert.equal(setupAttempts, 1);
 
       currentPhysicalRoot = "/checkouts/retargeted-root";
+      const runId = failed.runs[0]!.id;
       const retryId = CommandId.make("auto-preparation-retarget:retry");
       const afterSequence = yield* threads.getThreadEventSequence(launched.threadId);
       yield* launches.retryPreparation({
         commandId: retryId,
         threadId: launched.threadId,
-        runId: failed.runs[0]!.id,
+        runId,
       });
-      const settled = yield* threads
-        .streamStoredEventsFrom({ threadId: launched.threadId, afterSequence })
-        .pipe(
-          Stream.filter(
-            (stored) =>
-              stored.event.type === "run.updated" &&
-              (stored.commandId === `${retryId}:fail` || stored.commandId === `${retryId}:release`),
-          ),
-          Stream.runHead,
-        );
-      assert.isTrue(Option.isSome(settled) && settled.value.commandId === `${retryId}:fail`);
+      const settled = yield* awaitRetryOutcome(launched.threadId, runId, afterSequence);
+      assert.match(
+        settled.commandId ?? "",
+        /^auto-preparation-retarget:retry:prepare:[0-9a-f-]+:fail$/,
+      );
+      assert.equal(
+        (yield* threads.getThreadProjection(launched.threadId)).runs[0]?.status,
+        "failed",
+      );
       assert.equal(setupAttempts, 1);
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, {
@@ -1523,7 +1540,8 @@ it.effect.each(["path", "branch", "detached", "before setup", "pruned", "unchang
       dispatch: (command, dispatch) =>
         changed === "before setup" &&
         command.type === "prepared-run.progress" &&
-        command.commandId === "retry-checkout:progress:setup"
+        command.phase === "setup" &&
+        command.retryStartedAt !== undefined
           ? dispatch({
               type: "thread.metadata.update",
               commandId: CommandId.make("replace-at-setup"),
@@ -1588,27 +1606,27 @@ it.effect.each(["path", "branch", "detached", "before setup", "pruned", "unchang
       const commandId = CommandId.make("retry-checkout");
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       yield* launches.retryPreparation({ threadId, runId, commandId });
-      yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
-        Stream.filter(
-          (s) =>
-            s.event.type === "run.updated" &&
-            (s.commandId === `${commandId}:fail` || s.commandId === `${commandId}:release`),
-        ),
-        Stream.runHead,
-      );
+      const settled = yield* awaitRetryOutcome(threadId, runId, afterSequence);
+      const projection = yield* threads.getThreadProjection(threadId);
       const allowed = changed === "unchanged";
-      assert.equal(
-        (yield* threads.getThreadProjection(threadId)).runs[0]?.status,
-        allowed ? "starting" : "failed",
-      );
+      assert.equal(projection.runs[0]?.status, allowed ? "starting" : "failed");
+      if (allowed) {
+        assert.match(settled.commandId ?? "", /^retry-checkout:prepare:[0-9a-f-]+:release$/);
+      } else if (changed === "before setup") {
+        assert.equal(projection.thread.worktreePath, "/repo-worktrees/replacement");
+        assert.match(settled.commandId ?? "", /^retry-checkout:prepare:[0-9a-f-]+:fail$/);
+      } else {
+        assert.equal(settled.commandId, `${commandId}:fail`);
+      }
       assert.lengthOf(harness.runSetup.mock.calls, allowed ? 2 : 1);
       assert.lengthOf(harness.createWorktree.mock.calls, 1);
-      const effects = yield* (yield* EffectOutbox.EffectOutboxV2).listByCommandId(
-        CommandId.make(`${commandId}:release`),
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const starts = (yield* outbox.listByThreadId(threadId)).filter(
+        (effect) => effect.request.type === "provider-turn.start",
       );
-      assert.lengthOf(
-        effects.filter((e) => e.request.type === "provider-turn.start"),
-        allowed ? 1 : 0,
+      assert.deepEqual(
+        starts.map((effect) => effect.commandId),
+        allowed ? [settled.commandId] : [],
       );
     }).pipe(Effect.provide(harness.layer));
   },
@@ -1694,12 +1712,8 @@ it.effect("a delayed retry receipt cannot repeat project-root setup during the n
       assert.equal(setups, 3);
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       yield* Deferred.succeed(finishB, undefined);
-      yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
-        Stream.filter(
-          ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
-        ),
-        Stream.runHead,
-      );
+      const released = yield* awaitRetryOutcome(threadId, runId, afterSequence);
+      assert.match(released.commandId ?? "", /^retry-b:prepare:[0-9a-f-]+:release$/);
       assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "starting");
       assert.deepEqual(
         harness.runSetup.mock.calls.map(([input]) => input.worktreePath),
@@ -1710,7 +1724,7 @@ it.effect("a delayed retry receipt cannot repeat project-root setup during the n
       );
       assert.deepEqual(
         starts.map((effect) => effect.commandId),
-        ["retry-b:release"],
+        [released.commandId],
       );
     }).pipe(
       Effect.ensuring(
@@ -1786,15 +1800,17 @@ it.effect(
           .pipe(Effect.exit);
         assert.isTrue(Exit.isFailure(late));
         assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "preparing");
+        const afterSequence = yield* threads.getThreadEventSequence(threadId);
         yield* Deferred.succeed(finish, undefined);
-        const settled = yield* preparationSettled(threadId);
-        assert.equal(settled.runs[0]?.status, "starting");
+        const released = yield* awaitRetryOutcome(threadId, runId, afterSequence);
+        assert.match(released.commandId ?? "", /^second:prepare:[0-9a-f-]+:release$/);
+        assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "starting");
         const starts = (yield* outbox.listByThreadId(threadId)).filter(
           (e) => e.request.type === "provider-turn.start",
         );
         assert.deepEqual(
           starts.map((e) => e.commandId),
-          ["second:release"],
+          [released.commandId],
         );
       }).pipe(
         Effect.ensuring(

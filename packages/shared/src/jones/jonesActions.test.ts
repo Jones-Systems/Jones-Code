@@ -3399,3 +3399,15 @@ describe("production desktop workflow selection", () => {
     });
   });
 });
+
+it("downloads again after external removal of the same indexed artifact attempt", async () => {
+  const { client } = fixture();
+  const candidate = await available(client);
+  const root = await cache();
+  const first = await client.stage(candidate, root);
+  await NodeFSP.rm(NodePath.dirname(NodePath.dirname(first.payloadPath)), { recursive: true });
+  const next = await client.stage(candidate, root);
+  expect(next.payloadPath).not.toBe(first.payloadPath);
+  expect(next.stagedHandle).toBe(first.stagedHandle);
+  expect(await client.stage(candidate, root)).toEqual(next);
+});
