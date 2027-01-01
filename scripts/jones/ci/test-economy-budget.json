@@ -57,7 +57,7 @@
       "jonesTestToProdLocRatio": 0
     },
     "apps/web": {
-      "jonesTestFiles": 0,
+      "jonesTestFiles": 1,
       "jonesTinyTestFiles": 0,
       "jonesTestToProdLocRatio": 0
     },
@@ -85,7 +85,7 @@
       "maxRuntimeSeconds": 1080
     },
     "apps/web": {
-      "maxJonesTestFiles": 421,
+      "maxJonesTestFiles": 422,
       "maxJonesTinyTestFiles": 43,
       "maxJonesTestToProdLocRatio": 1.61,
       "maxRuntimeSeconds": 600
