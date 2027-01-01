@@ -14,6 +14,8 @@ import { installSuperwhisperIpcHandlers } from "../jones/superwhisper/index.ts";
 import { installJarvisStatusIpcHandlers } from "../jones/jarvis/index.ts";
 import { installUiVariationsIpcHandlers } from "../jones/uiVariations/index.ts";
 import { installNotificationBadge } from "./methods/notificationBadge.ts";
+import * as ThreadNotificationsIpc from "./methods/threadNotifications.ts";
+import * as DesktopThreadNotifications from "../app/DesktopThreadNotifications.ts";
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
 import {
   getConnectionCatalog,
@@ -111,6 +113,10 @@ import { startFileDrag } from "./methods/fileDrag.ts";
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
   yield* installNotificationBadge();
+  yield* (yield* DesktopThreadNotifications.DesktopThreadNotifications).register;
+  yield* ipc.handle(ThreadNotificationsIpc.show);
+  yield* ipc.handle(ThreadNotificationsIpc.close);
+  yield* ipc.handle(ThreadNotificationsIpc.setReady);
   yield* PreviewIpc.installPreviewEventForwarding();
 
   yield* ipc.handle(AppActivationIpc.setReady);

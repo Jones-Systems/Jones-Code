@@ -1,8 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
 
 import { AttentionNotificationDock } from "./AttentionNotificationDock";
-import { getAttentionPanelBridge } from "./attentionPanelBridge";
+import { AttentionPanelWindow } from "./AttentionPanelWindow";
 import type { AttentionEntry } from "./attentionStack";
 import { useGuardHoldHandlers } from "./guardHoldActions";
 import { useGuardHoldDesktopNotifications } from "./guardHoldNotifications";
@@ -21,50 +20,14 @@ export function AttentionNotificationCoordinator() {
   const popout = useAttentionSurface(stack, "popout");
   const guardHolds = useGuardHoldHandlers();
   useGuardHoldDesktopNotifications(stack.entries);
-  const bridge = getAttentionPanelBridge();
-  const [panelFailed, setPanelFailed] = useState(false);
-  const popoutCount = popout.entries.length;
-  const wantsPanel = popoutCount > 0;
-
-  const openThread = (target: { readonly environmentId: string; readonly threadId: string }) => {
+  const onOpenThread = (entry: AttentionEntry) => {
+    if (entry.threadId === null) return;
+    void window.desktopBridge?.revealWindow();
     void navigate({
       to: "/$environmentId/$threadId",
-      params: { environmentId: target.environmentId, threadId: target.threadId },
+      params: { environmentId: entry.environmentId, threadId: entry.threadId },
     });
   };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens and closes the desktop pop-out window as requests are popped out and docked back
-  useEffect(() => {
-    if (bridge === null) return;
-    if (!wantsPanel) {
-      // Also covers a window left open by an earlier session of this one.
-      void bridge.closeAttentionPanel().catch(() => {});
-      return;
-    }
-    let cancelled = false;
-    void bridge
-      .openAttentionPanel()
-      .then((opened) => {
-        if (!cancelled) setPanelFailed(!opened);
-      })
-      .catch(() => {
-        if (!cancelled) setPanelFailed(true);
-      });
-    return () => {
-      cancelled = true;
-      // The next pop-out starts from a fresh attempt rather than the last one's failure.
-      setPanelFailed(false);
-    };
-  }, [bridge, wantsPanel]);
-
-  // The pop-out window asks this one to open a thread.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to thread-open requests from the pop-out window for the mounted lifetime
-  useEffect(() => bridge?.onFocusThread(openThread), [bridge, openThread]);
-
-  const onOpenThread = (entry: AttentionEntry) => {
-    if (entry.threadId !== null) openThread({ ...entry, threadId: entry.threadId });
-  };
-  const popoutFloatsHere = bridge === null || panelFailed;
 
   return (
     <>
@@ -78,19 +41,21 @@ export function AttentionNotificationCoordinator() {
         onDismissTombstone={dock.dismissTombstone}
         destructive={guardHolds}
       />
-      {popoutFloatsHere ? (
-        <AttentionNotificationDock
-          entries={popout.entries}
-          surface="popout"
-          layout="floating-top"
-          tombstones={popout.tombstones}
-          onOpenThread={onOpenThread}
-          onTogglePopout={popout.dockBack}
-          onHide={popout.hide}
-          onDismissTombstone={popout.dismissTombstone}
-          destructive={guardHolds}
-        />
-      ) : null}
+      <AttentionPanelWindow active={popout.entries.length > 0}>
+        {(layout) => (
+          <AttentionNotificationDock
+            entries={popout.entries}
+            surface="popout"
+            layout={layout}
+            tombstones={popout.tombstones}
+            onOpenThread={onOpenThread}
+            onTogglePopout={popout.dockBack}
+            onHide={popout.hide}
+            onDismissTombstone={popout.dismissTombstone}
+            destructive={guardHolds}
+          />
+        )}
+      </AttentionPanelWindow>
     </>
   );
 }

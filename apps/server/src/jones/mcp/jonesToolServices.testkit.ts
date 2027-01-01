@@ -8,6 +8,7 @@ import { UsageLimitSources } from "../../usage/UsageLimitSources.ts";
 import * as ReceiverInspection from "../remoteAdmissionIntegration/Inspection.ts";
 import * as ReceiverProtocol from "../remoteAdmissionIntegration/protocolTools.ts";
 import * as RemoteAdmissionIntake from "../remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
+import * as SidebarProfiles from "../sidebarProfiles/service.ts";
 import * as PersonalWorkstreams from "../workstreams/personal/service.ts";
 
 /**
@@ -22,6 +23,7 @@ export const layerUnused = Layer.mergeAll(
     isLiveClaim: () => false,
     register: () => {},
   }),
+  Layer.mock(SidebarProfiles.SidebarProfiles)({}),
   Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
   Layer.mock(StorageCleanup)({}),
   Layer.mock(UsageLimitSources)({}),

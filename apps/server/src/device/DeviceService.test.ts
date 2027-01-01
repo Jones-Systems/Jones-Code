@@ -706,9 +706,8 @@ it.effect.each([
   {
     name: "Node older than 22.12",
     exitCode: 1,
-    stderr: "private SSH diagnostics\nNode 22.12 or newer is required on the device host.",
-    reason:
-      "Connected over SSH, but this host's Node is older than 22.12. Install Node 22.12 or newer.",
+    stderr: "private SSH diagnostics\nNode 24 or newer is required on the device host.",
+    reason: "Connected over SSH, but this host's Node is older than 24. Install Node 24 or newer.",
   },
   {
     name: "missing npm",

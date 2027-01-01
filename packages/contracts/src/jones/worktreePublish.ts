@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "./threadToolIds.ts";
 import * as Schema from "effect/Schema";
 
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "../baseSchemas.ts";
@@ -254,7 +255,7 @@ export const WorktreePublishOwnerItem = Schema.Struct({
 export type WorktreePublishOwnerItem = typeof WorktreePublishOwnerItem.Type;
 
 export const WorktreePublishPeerSubmitInput = Schema.Struct({
-  threadId: ThreadId.check(Schema.isMaxLength(512)),
+  threadId: ThreadId.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
   checkoutId: Schema.optionalKey(sha256Hex),
   intent: WorktreePublishIntent,
   content: WorktreePublishContent,
@@ -263,7 +264,9 @@ export const WorktreePublishPeerSubmitInput = Schema.Struct({
   ),
   reason: reasonText,
   requesterEnvironmentId: Schema.optionalKey(EnvironmentId),
-  requesterThreadId: Schema.optionalKey(ThreadId.check(Schema.isMaxLength(512))),
+  requesterThreadId: Schema.optionalKey(
+    ThreadId.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
+  ),
   clientRequestId: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
 });
 export type WorktreePublishPeerSubmitInput = typeof WorktreePublishPeerSubmitInput.Type;
@@ -360,7 +363,7 @@ export type WorktreePublishReclaimResult = typeof WorktreePublishReclaimResult.T
 // MCP tool input/output schemas (requester side)
 export const WorktreePublishRequestMcpInput = Schema.Struct({
   sourceEnvironmentId: EnvironmentId,
-  threadId: ThreadId.check(Schema.isMaxLength(512)),
+  threadId: ThreadId.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
   checkoutId: Schema.optionalKey(sha256Hex),
   intent: Schema.optionalKey(WorktreePublishIntent),
   content: Schema.optionalKey(WorktreePublishContent),

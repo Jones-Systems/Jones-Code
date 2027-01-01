@@ -1,6 +1,5 @@
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
-import type * as Statement from "effect/sql/Statement";
 import type * as SqlError from "effect/sql/SqlError";
 import {
   makeStartCapacityQueue,
@@ -55,11 +54,13 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 
 import { forkParked } from "../serverActivation.ts";
 
 import {
   enqueue as enqueueEffects,
+  prepareEnqueue as prepareOutboxWrites,
   EffectOutboxError,
   NativeOrchestrationEffectPayloadV2,
   OrchestrationEffectRequestV2,
@@ -216,6 +217,10 @@ export interface EffectOutboxV2Shape {
   readonly awaitCompletion: (
     effectIds: ReadonlyArray<string>,
   ) => Effect.Effect<void, EffectOutboxError>;
+  /** The statements of `enqueue`, for a caller that sends them with its own. */
+  readonly prepareEnqueue: (
+    effects: ReadonlyArray<PendingOrchestrationEffectV2>,
+  ) => Effect.Effect<ReadonlyArray<Statement.Statement<unknown>>, EffectOutboxError>;
   readonly get: (
     effectId: string,
   ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
@@ -518,6 +523,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         WHERE thread_id = ${threadId}
           AND status = 'pending'
       `.pipe(
+        NodeSqliteClient.readOnly,
         Effect.map((rows) => lanesFromPendingRows(rows, settledEffectType)),
         Effect.orElseSucceed(() => EFFECT_LANES),
       );
@@ -693,9 +699,32 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         Effect.mapError((cause) => new EffectOutboxError({ operation, cause })),
       );
 
+    let lastClaimMs = 0;
+    // Rows written later than now predate a clock set back. Restart each row's own delay from this
+    // clock, or its thread waits until the old time comes around again.
+    const rescheduleAfterClockSetBack = (nowIso: string) =>
+      sql`
+        UPDATE orchestration_v2_effect_outbox
+        SET
+          available_at = strftime(
+            '%Y-%m-%dT%H:%M:%fZ',
+            ${nowIso},
+            printf(
+              '+%.3f seconds',
+              MAX(0, unixepoch(available_at, 'subsec') - unixepoch(updated_at, 'subsec'))
+            )
+          ),
+          updated_at = ${nowIso}
+        WHERE status = 'pending' AND updated_at > ${nowIso}
+      `;
+
+    const prepareEnqueue: EffectOutboxV2Shape["prepareEnqueue"] = (effects) =>
+      prepareOutboxWrites(sql, effects);
+
     const service: EffectOutboxV2Shape = {
       enqueue: (effects) =>
         enqueueEffects(effects).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+      prepareEnqueue,
       get: (effectId) =>
         sql<EffectRow>`
           SELECT *
@@ -1106,6 +1135,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }) {
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
+          const nowMs = DateTime.toEpochMillis(now);
+          if (nowMs < lastClaimMs) yield* rescheduleAfterClockSetBack(nowIso);
+          lastClaimMs = nowMs;
           // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
           const canClaimDeletedThreadCleanup = lane === undefined || lane === "housekeeping";
           const chooseStatement = withDeletionWriterFence(sql`candidate.thread_id`, (allowed) => {
@@ -1399,10 +1431,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             input?.lane === "control"
               ? { excluded: [], recheckAt: undefined }
               : capacityQueue.snapshot(yield* DateTime.now);
-          const rows = yield* guardedRows(
+          const readNext = guardedRows(
             sql`candidate.thread_id`,
-            (allowed) => sql<{ readonly available_at: string | null }>`
-            SELECT candidate.available_at AS available_at
+            (allowed) => sql<{ readonly available_at: string | null; readonly updated_at: string }>`
+            SELECT candidate.available_at, candidate.updated_at
             FROM orchestration_v2_effect_outbox AS candidate
             WHERE ${claimableCandidatePredicate(excluded, undefined, false, input?.lane, input?.delegateFilter)}
               AND ${allowed}
@@ -1410,7 +1442,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             LIMIT 1
           `,
           ).pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
-          const availableAt = rows[0]?.available_at;
+          let row = (yield* readNext)[0];
+          const nowIso = DateTime.formatIso(yield* DateTime.now);
+          // Claims cannot see a clock that was set back while the server was down.
+          if (row !== undefined && row.updated_at > nowIso) {
+            yield* rescheduleAfterClockSetBack(nowIso);
+            row = (yield* readNext)[0];
+          }
+          const availableAt = row?.available_at;
           if (availableAt === undefined || availableAt === null)
             return Option.fromNullishOr(recheckAt);
           const parsed = DateTime.make(availableAt);

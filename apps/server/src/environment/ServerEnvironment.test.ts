@@ -293,6 +293,8 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
           mode === "web" ? undefined : "desktop-managed",
         );
         expect(descriptor.capabilities).toMatchObject({
+          previewPrivateSignIn: true,
+          previewExclusivePrivateSignIn: true,
           settledWorktreeCleanup: true,
           storageCleanupRun: true,
           projectWorktreeCleanup: true,

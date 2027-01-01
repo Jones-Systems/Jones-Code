@@ -7,8 +7,7 @@
     "apps/server/src/jones/provider/antigravityUsageIdentity.test.ts",
     "packages/shared/src/jones/antigravityLimitPresentation.fixture.ts",
     "packages/shared/src/jones/antigravityLimitSamples.ts",
-    "apps/web/src/jones/usage/",
-    "apps/web/src/components/usage/UsagePage.jones.test.tsx"
+    "apps/web/src/jones/usage/"
   ],
   "hookPaths": [
     "apps/server/src/provider/AntigravityProvider.ts",

@@ -426,7 +426,7 @@ export function installPreviewBridge(
       listenerCount: updateListeners.size,
     });
   Object.defineProperty(window, "__jonesInstallPreview", {
-    value: Object.freeze({ snapshot }),
+    value: Object.freeze({ snapshot, sampleShowcaseDownload: plan.sampleShowcaseDownload }),
     configurable: false,
   });
   persist();

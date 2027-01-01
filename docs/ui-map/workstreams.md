@@ -27,11 +27,16 @@ badges** controls the icon, name, and fill for each environment.
 | Open group options and choose status filters                    | Header context menu and visible status filter controls                     | Header geometry, menu hit-testing and status-filter browser tests     |
 | Expand, collapse, hide and filter all Workstreams               | Sidebar Workstreams row above the named groups                             | Bulk-controls, status-filter and header browser tests                 |
 | Tune sidebar appearance                                         | Settings → Jones Code → Appearance, plus the sidebar appearance panel      | Appearance model, card, header, launcher and settings browser tests   |
-| Switch, create and edit [profiles](../user/sidebar-profiles.md) | Circles above environment pills; item menus; New Workstream form; composer | Profile app browser tests and shared controller tests                 |
+| Switch, edit or reorder [profiles](../user/sidebar-profiles.md) | Circles above environment pills; item menus; New Workstream form; composer | Profile app browser tests and shared controller tests                 |
+| Open a profile in a Focus Mode gutter                           | Drag its circle off the row onto a gutter or open pop-out                  | Workstream gutter browser tests                                       |
+| Expand and collapse profiles in All                             | Profile headings after Unassigned; navigate or filter to reveal matches    | Profile app browser tests and All Workstreams PR visuals              |
 | Inspect roster totals                                           | Bottom-right non-settled total; attention pills retain snooze rules        | Roster unit tests and filter/window/collapse browser coverage         |
 | Inspect connection availability                                 | Jones Code settings; ordinary per-environment rows                         | Personal settings browser tests and mobile presentation tests         |
 | Observe changes on another client                               | Subscription to the thread’s environment                                   | Shared controller tests; isolated two-client verification             |
 | Synchronize definitions between environments                    | Writable client connected to both copies                                   | Shared controller convergence tests; isolated two-server verification |
+
+The circle preview beside the profile name opens the Lucide and emoji picker. The keyboard test
+covers applying a choice, returning focus, and clearing the icon. [Profile editor browser test](../../apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx)
 
 Focused source coverage lives in [personalNative.browser.test.tsx](../../apps/web/src/jones/workstreams/personalNative.browser.test.tsx), [personalBulkControls.browser.test.tsx](../../apps/web/src/jones/workstreams/personalBulkControls.browser.test.tsx), [personalSettings.browser.test.tsx](../../apps/web/src/jones/workstreams/personalSettings.browser.test.tsx), [personalNotifications.test.ts](../../apps/web/src/jones/workstreams/personalNotifications.test.ts), [mobile controls](../../apps/mobile/src/features/workstreams/Controls.operations.test.tsx), [mobile presentation](../../apps/mobile/src/features/workstreams/personalPresentation.test.ts) and the shared controller’s adjacent tests. Source tests do not attest an installed client or a live cross-environment result.
 

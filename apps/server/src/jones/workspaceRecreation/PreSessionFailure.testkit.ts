@@ -205,6 +205,8 @@ export function registerPreSessionFailureTests<E>(makeHarness: (input: Input) =>
         expect(h.startRootRun).not.toHaveBeenCalled();
         if (notice.type === "error") {
           yield* assertTerminalQueueReaction(notice, "codex", null, "recovery", "start");
+          // A delayed withdrawal must apply a same-provider failure before the queue advances.
+          yield* assertTerminalQueueReaction(notice, "codex", null, "cancellation", "hold");
           // Another provider's ordinary failure is no reason to hold this one's queue.
           yield* assertTerminalQueueReaction(notice, "claudeAgent", null, "cancellation", "start");
           yield* assertTerminalQueueReaction(notice, "claudeAgent", null, "mode_change", "start");

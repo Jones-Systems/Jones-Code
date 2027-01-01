@@ -100,12 +100,11 @@ export const makeDesktopUpdateStateCell = Effect.fn("DesktopUpdates.stateCell")(
 
   const emitState = Ref.get(updateStateRef).pipe(Effect.flatMap((state) => send(state)));
 
+  const setStateLocked = (state: DesktopUpdateState) =>
+    Ref.set(updateStateRef, state).pipe(Effect.andThen(PubSub.publish(stateChanges, state)));
+
   const setState = (state: DesktopUpdateState): Effect.Effect<void> =>
-    stateMutex
-      .withPermits(1)(
-        Ref.set(updateStateRef, state).pipe(Effect.andThen(PubSub.publish(stateChanges, state))),
-      )
-      .pipe(Effect.andThen(emitState));
+    stateMutex.withPermits(1)(setStateLocked(state)).pipe(Effect.andThen(emitState));
 
   const updateState = (
     f: (state: DesktopUpdateState) => DesktopUpdateState,
@@ -117,5 +116,13 @@ export const makeDesktopUpdateStateCell = Effect.fn("DesktopUpdates.stateCell")(
       }),
     );
 
-  return { updateStateRef, stateChanges, stateMutex, emitState, setState, updateState };
+  return {
+    updateStateRef,
+    stateChanges,
+    stateMutex,
+    emitState,
+    setStateLocked,
+    setState,
+    updateState,
+  };
 });

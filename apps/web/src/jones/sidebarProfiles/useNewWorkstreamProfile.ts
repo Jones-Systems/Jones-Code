@@ -1,3 +1,4 @@
+import { workstreamFallbackProfileId } from "@t3tools/client-runtime/jones/sidebarProfiles";
 import { useState } from "react";
 import { useActiveSidebarProfile, useSidebarProfiles } from "./state";
 
@@ -5,12 +6,13 @@ import { useActiveSidebarProfile, useSidebarProfiles } from "./state";
 export function useNewWorkstreamProfile() {
   const { profiles } = useSidebarProfiles();
   const active = useActiveSidebarProfile();
-  // Undefined follows the active profile; null is a chosen "No profile".
-  const [picked, setPicked] = useState<string | null>();
-  const follows =
-    picked === undefined || (picked !== null && !profiles.some((profile) => profile.id === picked));
+  const [picked, setPicked] = useState<string>();
+  const membershipProfileId =
+    profiles.find((profile) => profile.id === picked)?.id ?? active?.id ?? null;
   return {
-    profileId: follows ? (active?.id ?? null) : picked,
+    profileId: membershipProfileId ?? workstreamFallbackProfileId(profiles),
+    // On All, an untouched picker uses the display fallback without saving a membership.
+    membershipProfileId,
     pick: setPicked,
     reset: () => setPicked(undefined),
   };

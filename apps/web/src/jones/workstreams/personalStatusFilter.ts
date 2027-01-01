@@ -243,7 +243,7 @@ export function usePersonalStatusSelection(
   globalVisibleThreads: readonly SidebarThreadSummary[],
   now?: string,
   activeThreadKey: string | null = null,
-): readonly SidebarThreadSummary[] {
+) {
   const filters = usePersonalStatusFilters(controllerState);
   let hasAnyActiveFilter = false;
   for (const filter of filters.values()) {
@@ -305,19 +305,17 @@ export function usePersonalStatusSelection(
     now,
   ).threads;
   const pinned = useThreadStatusSelection(candidates("pinned"), "pinned", "current", now).threads;
-  if (!hasAnyActiveFilter) return globalVisibleThreads;
-  return selectPersonalStatusThreads(
-    scopedThreads,
-    controllerState,
-    globalVisibleThreads,
+  return {
     filters,
-    {
-      all,
-      working,
-      input,
-      done,
-      "hide-working": hideWorking,
-      pinned,
-    },
-  );
+    threads: hasAnyActiveFilter
+      ? selectPersonalStatusThreads(scopedThreads, controllerState, globalVisibleThreads, filters, {
+          all,
+          working,
+          input,
+          done,
+          "hide-working": hideWorking,
+          pinned,
+        })
+      : globalVisibleThreads,
+  };
 }

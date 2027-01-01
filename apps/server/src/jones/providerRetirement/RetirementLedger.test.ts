@@ -125,6 +125,28 @@ it.effect(
     }),
 );
 
+it.effect("a retirement its owner completes outlives the close of its scope", () =>
+  Effect.gen(function* () {
+    const ledger = makeRetirementLedger();
+    const scope = yield* Scope.make();
+    const record = ledger.retain({
+      source: {},
+      scope,
+      providerSessionId: sessionId,
+      threadIds: new Set([threadId]),
+      kind: "transfer",
+      sessionWide: true,
+      bindings: [binding],
+    });
+    ledger.completeByOwner(record);
+    yield* ledger.completeScope(scope);
+    assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
+    assert.isFalse(yield* Deferred.isDone(record.completion));
+    yield* ledger.complete(record);
+    assert.isUndefined(ledger.find(sessionId, threadId));
+  }),
+);
+
 it("accepts only the exact captured source binding", () => {
   assert.isTrue(receiptMatches(binding, { ...binding }));
   for (const changed of [

@@ -217,6 +217,7 @@ function composerSendSettingsChanged(
 /** Watches for edits and attachment invalidation while a send waits for routing. */
 export function watchComposerSendEdits(
   draftTarget: ComposerThreadTarget,
+  contentChanged = composerDraftContentChanged,
 ): () => "ready" | "edited" | "attachments-cancelled" {
   const targetKey = composerTargetKey(draftTarget);
   const submittedImages = new Set(getPreparingComposerImages(targetKey));
@@ -228,9 +229,7 @@ export function watchComposerSendEdits(
     if (!preparedImagesJoiningDraft) {
       changed ||=
         composerSendSettingsChanged(draft, next) ||
-        (draft && next
-          ? composerDraftContentChanged(draft, next)
-          : composerDraftHasUserContent(draft ?? next));
+        (draft && next ? contentChanged(draft, next) : composerDraftHasUserContent(draft ?? next));
     }
     draft = next;
   });

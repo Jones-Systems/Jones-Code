@@ -56,6 +56,12 @@ choose **Show manual install recovery**, switch to a device and back, then use
 running versions or an unverified status. The fixture uses a synthetic bridge
 and preserves native installation and host state.
 
+The fixture's `?scenario=progress` route opens a plan with a synthetic **Test**
+download. [The browser scenario](../../apps/web/src/jones/installStatus/InstallStatusPanel.browser.test.tsx)
+feeds a moving transfer, a stalled sample and a resumed sample. Check the bytes
+and speed in the list, then open **Test update details** and check that the idle
+warning clears when the next moving sample arrives.
+
 The [destination shell journey](thread-chat.md#destination-shell-blocks) covers
 exact computer targeting, inline terminal lifetime, disabled states and shared
 Markdown toolbar consumers. PR #521 supplies two isolated-environment runtime

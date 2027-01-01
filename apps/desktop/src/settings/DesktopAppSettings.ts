@@ -28,7 +28,10 @@ import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isValidDistroName } from "../wsl/wslPathParsing.ts";
 
 const CustomFrontend = Schema.Union([
-  Schema.Struct({ directory: Schema.NonEmptyString }),
+  Schema.Struct({
+    directory: Schema.NonEmptyString,
+    variationAppCommit: Schema.optionalKey(Schema.NonEmptyString),
+  }),
   Schema.Struct({ server: Schema.NonEmptyString, publicKey: Schema.NonEmptyString }),
 ]);
 export type CustomFrontend = typeof CustomFrontend.Type;

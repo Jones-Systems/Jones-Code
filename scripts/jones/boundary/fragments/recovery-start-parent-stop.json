@@ -66,6 +66,10 @@
     {
       "from": "apps/server/src/orchestration-v2/runtimeLayer.ts",
       "to": "apps/server/src/jones/workspaceLifecycle/PreparedStartCheckout.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts",
+      "to": "apps/server/src/jones/workspaceLifecycle/PreparedStartCheckout.ts"
     }
   ]
 }

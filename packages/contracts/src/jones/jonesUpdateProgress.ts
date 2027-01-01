@@ -1,3 +1,4 @@
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 /**
@@ -43,6 +44,23 @@ export const JonesUpdateProgress = Schema.Struct({
   ),
 });
 export type JonesUpdateProgress = typeof JonesUpdateProgress.Type;
+
+/** Live transfer telemetry, separate from the retained step record. */
+export const JonesUpdateDownloadProgress = Schema.Struct({
+  receivedBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  totalBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  bytesPerSecond: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  stalled: Schema.Boolean,
+});
+export type JonesUpdateDownloadProgress = typeof JonesUpdateDownloadProgress.Type;
+
+const decodeDownloadProgress = Schema.decodeUnknownOption(JonesUpdateDownloadProgress);
+
+export function readJonesUpdateDownloadProgress(
+  value: unknown,
+): JonesUpdateDownloadProgress | undefined {
+  return Option.getOrUndefined(decodeDownloadProgress(value));
+}
 
 /** When the host last ran a check, and how it ended. The reason is sanitized and bounded. */
 export const JonesUpdateLastCheck = Schema.Struct({

@@ -1,29 +1,82 @@
-/**
- * The desktop shell's pop-out panel, exposed on its own global so the shared desktop bridge type
- * in the contracts package stays untouched. Absent in a plain browser, where the pop-out is a
- * floating panel inside the page instead.
- */
-export interface AttentionPanelBridge {
-  /** Shows the floating panel without taking focus. Resolves false when it could not open. */
-  readonly openAttentionPanel: () => Promise<boolean>;
-  readonly closeAttentionPanel: () => Promise<void>;
-  /** Brings the main window forward and opens the thread there. */
-  readonly focusMainThread: (target: {
-    readonly environmentId: string;
-    readonly threadId: string;
-  }) => Promise<boolean>;
-  /** Called in the main window when the panel asks to open a thread. Returns its unsubscribe. */
-  readonly onFocusThread: (
-    listener: (target: { readonly environmentId: string; readonly threadId: string }) => void,
-  ) => () => void;
+import type {
+  AnswerDraftStore,
+  DestructiveSelection,
+} from "@t3tools/client-runtime/jones/attention-notifications";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { isGuardDraftKey } from "./attentionStack";
+
+interface AttentionPanelBridge {
+  readonly onClosed: (listener: (name: string) => void) => () => void;
+  readonly readDrafts: () => string | null;
+  readonly saveDrafts: (value: string | null) => void;
 }
 
-const ATTENTION_PANEL_BRIDGE_KEY = "jonesAttentionPanel";
-
-export function getAttentionPanelBridge(): AttentionPanelBridge | null {
-  const bridge = (globalThis as unknown as Record<string, unknown>)[ATTENTION_PANEL_BRIDGE_KEY];
-  return typeof bridge === "object" && bridge !== null ? (bridge as AttentionPanelBridge) : null;
+/** Older desktop shells have only jonesAttentionPanel, which boots a separate app. */
+export function getAttentionPanelBridge(): AttentionPanelBridge | undefined {
+  return (globalThis as { jonesAttentionPopout?: AttentionPanelBridge }).jonesAttentionPopout;
 }
 
-/** The pop-out panel window loads the app at this path, so the root route can render only the panel. */
-export const ATTENTION_PANEL_PATH = "/jones-attention-panel";
+const decodeDrafts = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        note: Schema.optionalKey(Schema.String),
+        selection: Schema.optionalKey(
+          Schema.Array(
+            Schema.Tuple([
+              Schema.String,
+              Schema.Union([Schema.Boolean, Schema.Array(Schema.String)]),
+            ]),
+          ),
+        ),
+      }),
+    ),
+  ),
+);
+
+/** Questions already have savedAnswers. Approval drafts stay in memory and never restore leases. */
+export function mirrorGuardDrafts(store: AnswerDraftStore, bridge = getAttentionPanelBridge()) {
+  if (!bridge) return;
+  let previous = bridge.readDrafts();
+  const saved = decodeDrafts(previous ?? "[]");
+  if (Option.isSome(saved)) {
+    for (const { key, note, selection } of saved.value) {
+      if (!isGuardDraftKey(key)) continue;
+      const ticks: DestructiveSelection | undefined =
+        selection &&
+        new Map(
+          selection.map(
+            ([id, value]) => [id, typeof value === "boolean" ? value : new Set(value)] as const,
+          ),
+        );
+      store.setGuardDraft(key, {
+        ...(note !== undefined ? { note } : {}),
+        ...(ticks ? { selection: ticks } : {}),
+      });
+    }
+  }
+  return store.subscribe(() => {
+    const drafts = [];
+    for (const key of store.keys()) {
+      const draft = store.get(key)?.guardDraft;
+      if (!draft || !isGuardDraftKey(key)) continue;
+      drafts.push({
+        key,
+        note: draft.note,
+        selection:
+          draft.selection &&
+          Array.from(draft.selection, ([id, value]) => [
+            id,
+            typeof value === "boolean" ? value : [...value],
+          ]),
+      });
+    }
+    const next = drafts.length ? JSON.stringify(drafts) : null;
+    if (next !== previous) {
+      bridge.saveDrafts(next);
+      previous = next;
+    }
+  });
+}

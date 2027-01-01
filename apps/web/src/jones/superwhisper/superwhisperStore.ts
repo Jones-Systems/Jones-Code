@@ -1,5 +1,6 @@
 import {
   getSuperwhisperTargetKey,
+  isSuperwhisperKeyInThread,
   type DesktopSuperwhisperBridge,
   type SuperwhisperArmStatus,
   type SuperwhisperDeliveryPayload,
@@ -9,7 +10,11 @@ import {
 } from "@t3tools/contracts/jones/superwhisper";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  DraftId,
+  useComposerDraftStore,
+  type ComposerThreadTarget,
+} from "../../composerDraftStore";
 import {
   removeCaptureRecord,
   resetCaptureRecordsForTests,
@@ -408,6 +413,19 @@ export function resolveSuperwhisperTargetKey(
     if (ref?.environmentId === target.environmentId && ref.threadId === target.threadId) return key;
   }
   return direct;
+}
+
+/** A tab owns both its message recording and any pending question captures. */
+export function hasSuperwhisperCapture(target: ComposerThreadTarget): boolean {
+  const capture: SuperwhisperTarget =
+    typeof target === "string" ? { kind: "draft", draftId: target } : { kind: "thread", ...target };
+  const state = useSuperwhisperStore.getState();
+  const key = resolveSuperwhisperTargetKey(capture, state);
+  return [state.armIdByTargetKey, state.pendingByTarget].some((entries) =>
+    Object.keys(entries).some(
+      (candidate) => candidate === key || isSuperwhisperKeyInThread(candidate, capture),
+    ),
+  );
 }
 
 export function useSuperwhisperCaptureForTarget(target: SuperwhisperTarget | null) {

@@ -57,6 +57,7 @@ public final class T3HardwareKeyboardManager {
     add("toggleSidebar", "\\", .command, "Toggle Sidebar")
     add("toggleInspector", "i", [.command, .alternate], "Toggle Inspector")
     add("cycleHost", "h", [.command, .shift], "Next Machine")
+    add("arrangeThreads", "o", [.command, .alternate], "Arrange Threads")
 
     cachedCommands = commands
     return commands

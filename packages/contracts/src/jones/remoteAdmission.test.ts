@@ -22,17 +22,17 @@ const encodeAdvisoryJson = Schema.encodeSync(advisoryJson);
 
 describe("linked request advisory contract (K0-1)", () => {
   it("accepts exact ID/title limits and rejects the next code unit on every part", () => {
-    for (const [schema, field] of [
-      [LinkedRequestThread, "threadId"],
-      [LinkedRequestParent, "threadId"],
-      [LinkedRequestProject, "projectId"],
+    for (const [schema, field, max] of [
+      [LinkedRequestThread, "threadId", 4096],
+      [LinkedRequestParent, "threadId", 4096],
+      [LinkedRequestProject, "projectId", 256],
     ] as const) {
       const read = Schema.decodeUnknownSync(schema);
-      expect(read({ [field]: "i".repeat(256), title: "t".repeat(120) })).toEqual({
-        [field]: "i".repeat(256),
+      expect(read({ [field]: "i".repeat(max), title: "t".repeat(120) })).toEqual({
+        [field]: "i".repeat(max),
         title: "t".repeat(120),
       });
-      expect(() => read({ [field]: "i".repeat(257) })).toThrow();
+      expect(() => read({ [field]: "i".repeat(max + 1) })).toThrow();
       expect(() => read({ [field]: "id", title: "t".repeat(121) })).toThrow();
       expect(() => read({ [field]: " \t " })).toThrow();
       expect(() => read({ [field]: "id", title: "   " })).toThrow();

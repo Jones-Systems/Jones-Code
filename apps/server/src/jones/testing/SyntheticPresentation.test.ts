@@ -21,6 +21,8 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
+import * as Milestones from "../../milestones/OrchestrationMilestones.ts";
+import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import * as Keybindings from "../../keybindings.ts";
@@ -694,6 +696,8 @@ it.effect.each([
             requeuedEffects: 0,
           };
           const dependencies = Layer.mergeAll(
+            Layer.mock(Milestones.OrchestrationMilestones)({ start: () => Effect.void }),
+            ProviderRegistryMock.layer([]),
             Layer.mock(EventSink.EventSinkV2)({
               supersededTerminalTrace: SupersededTerminalTrace.make(),
             }),

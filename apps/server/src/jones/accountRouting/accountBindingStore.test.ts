@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { layerReaderDatabase, traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import mcpLaunchMigration from "../persistence/Migrations/112_JonesClientLaunchRequests.ts";
 import migration from "../persistence/Migrations/176_JonesAutoAccountBindings.ts";
 import routingPolicyMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
@@ -15,6 +16,35 @@ import { accountIdentityDigest } from "./accountBinding.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
 import type { FamilyRoutingPolicy, RoutingCandidate } from "./routingPolicy.ts";
 import { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
+
+it.effect("routes standalone binding reads to SQLite readers and sees uncommitted bindings", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const store = makeAccountBindingStore(sql, makeJonesTablePresence(sql));
+    const threadId = ThreadId.make("routing-thread");
+    const instanceId = ProviderInstanceId.make("account-a");
+    const digest = accountIdentityDigest("codex", "synthetic");
+    const { queries, trace } = traceSqlRouting();
+    assert.isUndefined(yield* store.read(threadId, instanceId).pipe(trace));
+    assert.isUndefined(yield* store.readProvenance(threadId).pipe(trace));
+    assert.isUndefined(
+      yield* store.readKeyedLaunch(CommandId.make("mcp-launch:v1:unclaimed")).pipe(trace),
+    );
+    assert.deepEqual(yield* store.listAccountKeys([instanceId]).pipe(trace), []);
+    assert.isAtLeast(queries.length, 4);
+    assert.deepEqual([...new Set(queries.map((row) => row.connection))], ["reader"]);
+
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* store.commit({ instanceId, digest }, [
+          { threadId, payload: { modelSelection: { instanceId, model: "synthetic" } } },
+        ]);
+        assert.equal(yield* store.read(threadId, instanceId), digest);
+        assert.deepEqual(yield* store.listAccountKeys([instanceId]), [{ instanceId, digest }]);
+      }),
+    );
+  }).pipe(Effect.provide(layerReaderDatabase)),
+);
 
 it.effect(
   "keeps the admission with the accepted creation across readers and rolls back with it",
@@ -174,6 +204,7 @@ describe("routing policy store", () => {
       const sql = yield* SqlClient.SqlClient;
       const store = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
       assert.isUndefined(yield* store.read(family, timestamp));
+      assert.isUndefined(yield* store.readEpoch(family, timestamp));
       yield* routingPolicyMigration;
       assert.isUndefined(yield* store.read(family, timestamp));
       const first = yield* store.save(edit, 0, timestamp);

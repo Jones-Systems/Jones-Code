@@ -217,6 +217,27 @@ and retain the original failure result. Unrelated UI changes do not need an
 installation rehearsal. The normal read-only candidate preflight remains the
 per-install migration check.
 
+### Give settings CLI access
+
+M Jones wants agents to be able to change Jones Code settings, so CLI access is
+part of building one. For a server setting:
+
+1. Put the schema in `packages/contracts/src/jones/`, then add the field to
+   `ServerSettings` and `ServerSettingsPatch` in `packages/contracts/src/settings.ts`.
+   Validate the patch, because a CLI write skips the checks a form makes. Patches
+   merge objects by key, so require every key of an object that must be replaced whole.
+2. Mark the key `read_write` in
+   `apps/server/src/jones/settings/AgentSettingsPolicy.ts`. `t3 settings` and the
+   `t3_settings_read` and `t3_settings_update` tools then cover it, on linked
+   computers too.
+3. Test a valid write, a refused write and a reset in `AgentSettingsService.test.ts`,
+   and check that an open client follows the change.
+4. Document the key and its values in [the CLI guide](../user/cli.md#change-settings).
+
+Use a separate command when a choice is not a setting, as `t3 checklist` does.
+`excluded` and `read_only` need M Jones's answer first, recorded in a comment
+beside the key.
+
 ## Coverage before completion
 
 The common failure is a change that works on the path tested but is missing

@@ -32,13 +32,12 @@ async function fixture() {
   return root;
 }
 
-describe("desktop packaged-worker qualification harness", () => {
-  it("binds external protocol-v2 requests and joins copy admission before accepting a result", async () => {
-    const root = await fixture();
-    const entry = NodePath.join(root, "protocol-worker.cjs");
-    await NodeFSP.writeFile(
-      entry,
-      `
+async function protocolFixture() {
+  const root = await fixture();
+  const entry = NodePath.join(root, "protocol-worker.cjs");
+  await NodeFSP.writeFile(
+    entry,
+    `
       const os = require('node:os');
       os.setPriority(os.constants.priority.PRIORITY_LOW);
       process.once('message', request => {
@@ -47,50 +46,69 @@ describe("desktop packaged-worker qualification harness", () => {
           process.send({ type: 'error', jobId: jobId ?? '', error: { name: 'BadRequest' } }, () => process.disconnect());
           return;
         }
+        const events = JSON.parse(process.env.SYNTHETIC_WORKER_EVENTS ?? '[]');
+        const sendEvents = () => {
+          for (const event of events) process.send({ jobId, ...event });
+        };
+        const afterAdmission = process.env.SYNTHETIC_EVENTS_AFTER_ADMISSION === '1';
+        if (!afterAdmission) sendEvents();
         if (request.job.kind !== 'prepare') {
           process.send({ type: 'result', jobId: process.env.SYNTHETIC_REPLY_JOB ?? jobId, value: { status: 'absent' } }, () => process.disconnect());
           return;
         }
         process.once('message', admission => {
+          if (afterAdmission) sendEvents();
           const matched = admission.type === 'admit' && admission.jobId === jobId && admission.decision === 'continue';
           process.send({ type: 'result', jobId, value: { admitted: matched } }, () => process.disconnect());
         });
         process.send({ type: 'admit-request', jobId });
       });
     `,
-    );
+  );
+  return {
+    root,
+    runtime: { executable: process.execPath, entry, env: { PATH: process.env.PATH } },
+  };
+}
+
+function prepareJob(root: string) {
+  return {
+    kind: "prepare",
+    candidate: {
+      schema: 1,
+      repository: "Jones-Systems/Jones-Code",
+      source: "a".repeat(40),
+      tree: "b".repeat(40),
+      installedSource: "c".repeat(40),
+      workflow: "synthetic",
+      workflowId: 1,
+      runId: 1,
+      runAttempt: 1,
+      ciRunId: 1,
+      artifactId: 1,
+      artifactName: "synthetic",
+      artifactDigest: "d".repeat(64),
+      artifactBytes: 2,
+      expiresAt: "2099-01-01T00:00:00Z",
+      version: "1.2.3",
+      platform: "darwin",
+      architecture: "arm64",
+    },
+    roots: { artifacts: root, apps: root },
+    platform: "darwin",
+  } as const;
+}
+
+const sample = {
+  type: "download-progress",
+  progress: { receivedBytes: 1, totalBytes: 2, bytesPerSecond: 1, stalled: false },
+};
+
+describe("desktop packaged-worker qualification harness", () => {
+  it("binds external protocol-v2 requests and joins copy admission before accepting a result", async () => {
+    const { root, runtime } = await protocolFixture();
     const jobs: Parameters<typeof runJob>[2] = [];
-    const runtime = { executable: process.execPath, entry, env: { PATH: process.env.PATH } };
-    const reply = await runJob(
-      runtime,
-      {
-        kind: "prepare",
-        candidate: {
-          schema: 1,
-          repository: "Jones-Systems/Jones-Code",
-          source: "a".repeat(40),
-          tree: "b".repeat(40),
-          installedSource: "c".repeat(40),
-          workflow: "synthetic",
-          workflowId: 1,
-          runId: 1,
-          runAttempt: 1,
-          ciRunId: 1,
-          artifactId: 1,
-          artifactName: "synthetic",
-          artifactDigest: "d".repeat(64),
-          artifactBytes: 1,
-          expiresAt: "2099-01-01T00:00:00Z",
-          version: "1.2.3",
-          platform: "darwin",
-          architecture: "arm64",
-        },
-        roots: { artifacts: root, apps: root },
-        platform: "darwin",
-      },
-      jobs,
-      new AbortController().signal,
-    );
+    const reply = await runJob(runtime, prepareJob(root), jobs, new AbortController().signal);
     expect(reply).toMatchObject({ type: "result", value: { admitted: true } });
     expect(jobs[0]).toMatchObject({
       phases: ["verifying"],
@@ -122,6 +140,57 @@ describe("desktop packaged-worker qualification harness", () => {
     ).rejects.toThrow("Unknown packaged worker IPC message");
     expect(jobs[2]?.reply).toBeUndefined();
   });
+
+  it("accepts download progress and its clear before copy admission", async () => {
+    const { root, runtime } = await protocolFixture();
+    const jobs: Parameters<typeof runJob>[2] = [];
+    const events = [sample, { ...sample, progress: null }];
+    await expect(
+      runJob(
+        { ...runtime, env: { ...runtime.env, SYNTHETIC_WORKER_EVENTS: JSON.stringify(events) } },
+        prepareJob(root),
+        jobs,
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({ type: "result", value: { admitted: true } });
+    expect(jobs[0]).toMatchObject({
+      phases: ["verifying"],
+      reply: "result",
+      childAbsence: "pass",
+      groupAbsence: "pass",
+      forcedCleanup: false,
+    });
+  });
+
+  it.each([
+    {
+      case: "malformed progress",
+      message: { ...sample, progress: { ...sample.progress, receivedBytes: -1 } },
+    },
+    { case: "progress without a payload", message: { type: sample.type } },
+    { case: "progress for another job", message: { ...sample, jobId: "other-job" } },
+    { case: "progress after copy admission", message: sample, afterAdmission: true },
+    { case: "progress on a reclaim job", message: sample, reclaim: true },
+    { case: "an unknown IPC message", message: { type: "unknown" } },
+  ])("rejects $case", async ({ message, afterAdmission, reclaim }) => {
+    const { root, runtime } = await protocolFixture();
+    await expect(
+      runJob(
+        {
+          ...runtime,
+          env: {
+            ...runtime.env,
+            SYNTHETIC_WORKER_EVENTS: JSON.stringify([message]),
+            ...(afterAdmission ? { SYNTHETIC_EVENTS_AFTER_ADMISSION: "1" } : {}),
+          },
+        },
+        reclaim ? { kind: "reclaim", updatesRoot: root, handle: "a".repeat(64) } : prepareJob(root),
+        [],
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Unknown packaged worker IPC message");
+  });
+
   const expected = {
     source: "a".repeat(40),
     tree: "b".repeat(40),

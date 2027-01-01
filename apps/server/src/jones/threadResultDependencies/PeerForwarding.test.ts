@@ -2,15 +2,22 @@
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { RemoteAdmissionEnvelope } from "@t3tools/contracts/jones/remoteAdmission";
 import type { ThreadResultRequest } from "@t3tools/contracts/jones/threadResultDependency";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import * as Schema from "effect/Schema";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadReadPage,
+  OrchestratorMcpThreadSendResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Projection from "../../orchestration-v2/ProjectionStore.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import { layerCallingEnvironment } from "../peerTransport/CallingEnvironment.testkit.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -20,7 +27,101 @@ import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts
 import * as Fixture from "./testkit.ts";
 import * as Exit from "effect/Exit";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
-import { admissionOperation, threadSendIdentity } from "./RemoteRequestProtocol.ts";
+import {
+  admissionOperation,
+  canRequestResult,
+  threadSendIdentity,
+} from "./RemoteRequestProtocol.ts";
+
+const decodeSend = Schema.decodeSync(OrchestratorMcpThreadSendResult);
+const encodeSend = Schema.encodeSync(OrchestratorMcpThreadSendResult);
+const decodeRead = Schema.decodeSync(OrchestratorMcpThreadReadPage);
+const decodeFulfill = Schema.decodeSync(
+  OrchestratorToolkit.tools.t3_thread_request_fulfill.parametersSchema,
+);
+const decodeRelease = Schema.decodeSync(
+  OrchestratorToolkit.tools.t3_thread_dependency_release.parametersSchema,
+);
+
+const nestedSender = () => {
+  let threadId = ThreadId.make(`mcp:launch:${"a".repeat(64)}`);
+  for (let i = 0; i < 4; i++) {
+    const namespace = encodeURIComponent(`thread:${threadId}`);
+    const commandId = CommandId.make(`command:mcp:${namespace}:delegate-task:child-${i}`);
+    threadId = derive.delegatedTaskThread({ commandId });
+  }
+  return threadId;
+};
+const sender = nestedSender();
+const { messageId } = threadSendIdentity(`thread:${sender}`, "ask");
+const requestId = `request:${messageId}`;
+const dependencyId = `dependency:${messageId}`;
+
+it("admits a full escaped client key but refuses an unanswerable request before dispatch", () => {
+  const key = "界".repeat(256);
+  const parent = `mcp:launch:${"a".repeat(64)}`;
+  const commandId = CommandId.make(
+    `command:mcp:${encodeURIComponent(`thread:${parent}`)}:delegate-task:${encodeURIComponent(key)}`,
+  );
+  const child = derive.delegatedTaskThread({ commandId });
+  const send = threadSendIdentity(`thread:${child}`, key);
+  assert.equal(child.length, 3991);
+  assert.equal(`dependency:${send.messageId}`.length, 7894);
+  assert.isTrue(canRequestResult(send.messageId));
+  assert.isFalse(canRequestResult(threadSendIdentity(`thread:${child}:${child}`, key).messageId));
+});
+
+it("t3_thread_send can return the complete dependency for a nested sender", () => {
+  assert.isAbove(sender.length, 512);
+  const receipt = {
+    threadId: "receiver",
+    messageId,
+    runId: "run",
+    status: "running",
+    delivery: "started",
+    dependency: { dependencyId, requestId, state: "awaiting" },
+  } as const;
+  const result = decodeSend(receipt);
+  assert.deepEqual(encodeSend(result), receipt);
+});
+
+it("t3_thread_request_fulfill accepts the exact ID from the nested send", () => {
+  const input = { requestId, outcome: "fulfilled", result: "Done" } as const;
+  assert.deepEqual(decodeFulfill(input), input);
+});
+
+it("rejects oversized result IDs at the tool boundary", () => {
+  const oversized = "x".repeat(8193);
+  assert.throws(() =>
+    decodeFulfill({ requestId: oversized, outcome: "fulfilled", result: "Done" }),
+  );
+  assert.throws(() => decodeRelease({ dependencyId: oversized }));
+});
+
+it("t3_thread_read preserves a stored request and t3_thread_dependency_release accepts its binding", () => {
+  const owed: ThreadResultRequest = {
+    requestId,
+    operationId: `result:${messageId}`,
+    messageId,
+    targetThreadId: ThreadId.make("receiver"),
+    originThreadId: sender,
+    originEnvironmentId: "local",
+    originLabel: "Child",
+    state: "pending",
+    result: null,
+    resolvedByRunId: null,
+    requesterReleased: false,
+  };
+  const read = decodeRead({
+    thread: { threadId: "receiver", title: "Target", owedRequests: [owed] },
+    recentRuns: [],
+    items: [],
+    nextPosition: null,
+    hasMore: false,
+  });
+  assert.deepEqual(read.thread.owedRequests, [owed]);
+  assert.equal(decodeRelease({ dependencyId }).dependencyId, dependencyId);
+});
 
 type Seen = {
   tool: string;
@@ -80,6 +181,7 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
                   schemaVersion: "t3.linked-message-policy/v1",
                   authenticatedOrigin: true,
                   incomingAcceptance: true,
+                  ...(mode === "old" ? {} : { maxThreadIdLength: 4096 }),
                 },
               } as never);
             if (input.tool === "orchestrator_capabilities")
@@ -147,6 +249,7 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
           }),
       }),
     ),
+    Layer.provide(layerCallingEnvironment),
     Layer.provide(NodeCrypto.layer),
     Layer.provideMerge(Fixture.layer),
   );
@@ -182,6 +285,41 @@ it.effect("capability denial occurs before any send or durable intent", () => {
     assert.deepEqual(yield* f.store.dependencies(f.waiter.id), []);
   }).pipe(Effect.provide(withPeer(seen, "old")));
 });
+
+it.effect.each(["old", "answered"] as const)(
+  "checks a long target before sending to a %s peer",
+  (mode) => {
+    const seen: Seen[] = [];
+    return Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const forwarding = yield* Forwarding.PeerForwarding;
+      const result = yield* forwarding
+        .call(scopeFor(f), OrchestratorToolkit.tools.t3_thread_send, EnvironmentId.make("peer"), {
+          threadId: sender,
+          message: "Need a result",
+          awaitResult: true,
+          clientRequestId: "long-target",
+        })
+        .pipe(Effect.result);
+      if (mode === "old") {
+        assert.isTrue(Result.isFailure(result));
+        if (Result.isFailure(result))
+          assert.include(result.failure.message, "up to 256 characters");
+        assert.deepEqual(
+          seen.map((call) => call.tool),
+          ["t3_thread_read"],
+        );
+        assert.deepEqual(yield* f.store.dependencies(f.waiter.id), []);
+      } else {
+        assert.isTrue(Result.isSuccess(result));
+        assert.equal(
+          seen.find((call) => call.tool === "t3_thread_send")?.arguments.threadId,
+          sender,
+        );
+      }
+    }).pipe(Effect.provide(withPeer(seen, mode)));
+  },
+);
 
 it.effect("a conflicting ordinary SEND key cannot leave a result duty behind", () => {
   const seen: Seen[] = [];

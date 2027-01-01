@@ -11,10 +11,11 @@ import { usePrivateSignIn } from "./usePrivateSignIn";
 export function PrivateSignInBar(props: {
   readonly threadRef: ScopedThreadRef;
   readonly snapshot: PreviewSessionSnapshot | null;
+  readonly canEnd?: boolean;
   readonly className?: string;
 }) {
   const control = usePrivateSignIn(props.threadRef, props.snapshot);
-  if (!control?.active) return null;
+  if (!control?.active || (props.canEnd === false && !control.warning)) return null;
   return (
     <div
       data-private-sign-in
@@ -25,12 +26,16 @@ export function PrivateSignInBar(props: {
     >
       <LockIcon aria-hidden className="size-3.5 shrink-0 text-info-foreground" />
       <p role="status" className="min-w-0 flex-1 basis-40 text-xs">
-        <span className="font-medium">
-          <T>Private sign-in.</T>
-        </span>{" "}
-        <span className="text-muted-foreground">
-          <T>Agents can't see or use this tab until you end it.</T>
-        </span>
+        {control.warning ?? (
+          <>
+            <span className="font-medium">
+              <T>Private sign-in.</T>
+            </span>{" "}
+            <span className="text-muted-foreground">
+              <T>Agents can't see or use this tab until you end it.</T>
+            </span>
+          </>
+        )}
       </p>
       <Button size="xs" disabled={control.busy} onClick={() => control.set(false)}>
         <T>End private sign-in</T>

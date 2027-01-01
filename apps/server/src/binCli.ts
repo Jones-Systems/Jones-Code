@@ -42,6 +42,7 @@ import type { connectCommand, statusCommand, upCommand } from "./cli/up.ts";
 import type { updateCommand } from "./cli/update.ts";
 import type { usageCommand } from "./cli/usage.ts";
 import type { workflowCommand } from "./cli/workflow.ts";
+import type { profileCommand } from "./jones/sidebarProfiles/cli.ts";
 import type { workstreamCommand } from "./cli/workstream.ts";
 import { isServerRunning } from "./cli/serverStop.ts";
 import { hasCloudPublicConfig } from "./cloud/hasCloudPublicConfig.ts";
@@ -149,6 +150,7 @@ type LoadedCliSubcommand =
   | typeof upCommand
   | typeof statusCommand
   | typeof serviceCommand
+  | typeof profileCommand
   | typeof workstreamCommand
   | typeof checklistCommand
   | typeof settingsCommand
@@ -297,6 +299,11 @@ function makeSubcommandEntries(
       load: () => import("./cli/service.ts").then((m) => m.serviceCommand),
     },
     {
+      name: "profile",
+      description: "Manage sidebar profiles on this or a linked server.",
+      load: () => import("./jones/sidebarProfiles/cli.ts").then((m) => m.profileCommand),
+    },
+    {
       name: "workstream",
       description: "Manage personal Workstreams on the running server.",
       load: () => import("./cli/workstream.ts").then((m) => m.workstreamCommand),
@@ -437,6 +444,8 @@ async function buildCli({
       ),
     ),
     Command.withSubcommands(subcommands),
+    // Scripts read a command's result from stdout. runServerCommand switches this back.
+    Command.provideSync(References.LogToStderr, true),
   );
 }
 

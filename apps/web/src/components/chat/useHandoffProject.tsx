@@ -1,7 +1,9 @@
+import { handoffTargetProjects } from "@t3tools/client-runtime/handoff-request";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 import { useGT } from "gt-react";
 import { useState } from "react";
 
@@ -29,10 +31,7 @@ export function useHandoffProject(
   const cloneTargets = useAddProjectTargets(source, useLogicalProjectEnvironments(source, false));
   const [picked, setPicked] = useState<{ environmentId: EnvironmentId; projectId: ProjectId }>();
   const synced = needsProject
-    ? sortProjectsByGroupOrder(
-        projects.filter((project) => project.environmentId === targetId),
-        sidebarProjectGroups,
-      )
+    ? sortProjectsByGroupOrder(handoffTargetProjects(projects, targetId), sidebarProjectGroups)
     : [];
   const candidates =
     needsProject && projectChoices
@@ -41,11 +40,8 @@ export function useHandoffProject(
           ...synced.filter((project) => !projectChoices.some(({ id }) => id === project.id)),
         ]
       : synced;
-  const key = source?.repositoryIdentity?.canonicalKey;
-  const matches =
-    key && !projectChoices
-      ? synced.filter((project) => project.repositoryIdentity?.canonicalKey === key)
-      : [];
+  const identity = source?.repositoryIdentity;
+  const matches = identity && !projectChoices ? projectsWithRepository(synced, identity) : [];
   const project =
     candidates.find(
       (candidate) => picked?.environmentId === targetId && picked?.projectId === candidate.id,
