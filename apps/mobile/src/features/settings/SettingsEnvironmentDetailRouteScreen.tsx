@@ -31,7 +31,7 @@ import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { T, useGT, useMessages } from "gt-react-native";
 import { type ReactNode, useRef, useState } from "react";
-import { Keyboard, type ViewInstance } from "react-native";
+import { Keyboard, View, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -292,7 +292,11 @@ function Environment({ presentation }: { readonly presentation: EnvironmentPrese
         />
         {isJones && version ? (
           <SettingsSection title={JONES_PRODUCT_NAME}>
-            <JonesBuildVersion build={mobileJonesBuildRef(version, jonesEnvironment, jonesState)} />
+            <View className="p-4">
+              <JonesBuildVersion
+                build={mobileJonesBuildRef(version, jonesEnvironment, jonesState)}
+              />
+            </View>
           </SettingsSection>
         ) : null}
         {isJones ? (
