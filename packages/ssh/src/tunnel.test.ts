@@ -1564,7 +1564,7 @@ server.listen(Number(flag("--port")), "127.0.0.1", () => {
     path.join(userdata, "server-runtime.json"),
     JSON.stringify({ version: 1, pid: process.pid, port, origin: "http://127.0.0.1:" + port }),
   );
-  console.log(port);
+  console.log(String(port));
 });
 `;
 
