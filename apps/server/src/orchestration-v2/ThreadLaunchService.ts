@@ -54,6 +54,7 @@ import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRe
 import * as AutoLaunchStrategy from "../jones/conversationWorkspace/LaunchStrategy.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import { logPreparationFailure } from "../jones/launchDiagnostics/preparationFailureLog.ts";
+import { makePreparationFailureRecorder } from "../jones/errorDesk/preparationFailures.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
 import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
@@ -546,6 +547,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
   // Retain the service's database and lifetime. Lazy legacy construction must
   // not borrow a request fiber's context when it first executes.
   const launchSql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const recordPreparationFailure = makePreparationFailureRecorder(launchSql);
   const legacyOutbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
   const legacyContext =
     yield* Effect.context<
@@ -2172,6 +2174,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       Effect.catchCause(() => Effect.succeed(true)),
     );
     return logPreparationFailure({ commandId: input.commandId, threadId, runId, cause }).pipe(
+      Effect.andThen(recordPreparationFailure({ runId, cause })),
       Effect.andThen(persistFailure),
       Effect.catchCause((persistCause) =>
         Effect.gen(function* () {
