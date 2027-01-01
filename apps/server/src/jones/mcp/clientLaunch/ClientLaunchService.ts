@@ -1,3 +1,6 @@
+import { firstLineTitle } from "../../../mcp/firstLineTitle.ts";
+import { besideLinkedLaunches } from "../../../mcp/spawnGroup.ts";
+import { callerThread } from "../../../mcp/McpInvocationContext.ts";
 import { CommandId } from "@t3tools/contracts/baseSchemas";
 import { AccountRoutingProvenance } from "@t3tools/contracts/jones/accountRouting";
 import type { ClientLaunchLookup } from "@t3tools/contracts/jones/clientLaunch";
@@ -446,12 +449,14 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
             ...(caller.caller === undefined ? {} : { senderThreadId: caller.caller.id }),
           },
         };
+  const launchedFrom = callerThread(caller.scope);
   const common = {
+    ...(launchedFrom === undefined ? {} : { launchedFrom }),
     holdPreparationAfterProgress: true as const,
     commandId: ids.commandId,
     threadId: ids.threadId,
     projectId,
-    title: input.title.trim(),
+    title: firstLineTitle(input.title) ?? input.title.trim(),
     ...(input.generateTitle === true ? { generateTitle: true } : {}),
     ...(caller.caller?.toolOverrides === undefined
       ? {}
@@ -461,8 +466,17 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
     createdBy: "agent" as const,
     creationSource: "mcp" as const,
   };
-  const invoke = (request: ThreadLaunch.ThreadLaunchInput) =>
-    launches.launch(request).pipe(Effect.mapError(unavailable));
+  const invoke = (request: ThreadLaunch.ThreadLaunchInput) => {
+    const launch = launches.launch(request).pipe(Effect.mapError(unavailable));
+    return caller.caller === undefined
+      ? launch
+      : besideLinkedLaunches(
+          threads,
+          caller.caller.id,
+          launch,
+          (result) => result.projection.thread.group,
+        );
+  };
   const getProject = Effect.gen(function* () {
     const projects = yield* Project.ProjectService;
     const project = yield* projects.getById(projectId).pipe(Effect.mapError(unavailable));

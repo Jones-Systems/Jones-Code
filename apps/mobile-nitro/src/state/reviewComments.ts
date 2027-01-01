@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
 import { readSavedComputers } from "../connection/storage.ts";
+import { readDocumentFileMovedFromCache } from "../platform/documentFile.ts";
 import { randomUUID, t3Platform } from "../platform/native.ts";
 import { appAtomRegistry } from "./registry.ts";
 
@@ -105,9 +106,10 @@ function mergePendingComments(
 /** Resolves false when the file could not be read; the next call reads it again. */
 function load(): Promise<boolean> {
   loading ??= Promise.resolve()
-    .then(() => t3Platform().readCacheFile(COMMENTS_FILE))
+    .then(() => readDocumentFileMovedFromCache(t3Platform(), COMMENTS_FILE))
     .then((raw) => {
       const document = raw === undefined ? undefined : decodeDocument(raw);
+      if (document?._tag === "None") throw new Error("Unreadable comments document");
       const current = appAtomRegistry.get(stateAtom);
       const next: Record<string, ReadonlyArray<PendingReviewComment>> = { ...current };
       let changed = false;
@@ -166,7 +168,7 @@ function save(): Promise<boolean> {
           items.length === 0 ? [] : [[key, items.map((item) => item.record)] as const],
         ),
       );
-      await t3Platform().writeCacheFile(COMMENTS_FILE, encodeDocument({ version: 1, comments }));
+      await t3Platform().writeDocumentFile(COMMENTS_FILE, encodeDocument({ version: 1, comments }));
       unsaved = false;
       return true;
     })

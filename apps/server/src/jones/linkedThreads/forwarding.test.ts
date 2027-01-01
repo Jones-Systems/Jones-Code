@@ -19,6 +19,7 @@ import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import { layerCallingEnvironment } from "../peerTransport/CallingEnvironment.testkit.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
@@ -65,6 +66,7 @@ it.effect(
     const copies: Parameters<Links.LinkedThreads["Service"]["recordRemoteLaunch"]>[0][] = [];
     let supportsObservation = false;
     const services = Layer.mergeAll(
+      layerCallingEnvironment,
       NodeCrypto.layer,
       Layer.mock(Threads.ThreadManagementService)({
         getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
@@ -237,6 +239,7 @@ const forwardingServices = (options: {
     });
   }
   return Layer.mergeAll(
+    layerCallingEnvironment,
     NodeCrypto.layer,
     Layer.mock(Threads.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
@@ -394,6 +397,7 @@ it.effect.each(inlineLaunchOutcomes)(
       let originLinks = 0;
       let offline = false;
       const services = Layer.mergeAll(
+        layerCallingEnvironment,
         NodeCrypto.layer,
         Layer.mock(Threads.ThreadManagementService)({
           getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
@@ -803,6 +807,7 @@ it.effect("S2: a forwarded send keeps one key across the caller's credentials", 
       Forwarding.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            layerCallingEnvironment,
             NodeCrypto.layer,
             Layer.mock(Threads.ThreadManagementService)({
               getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),

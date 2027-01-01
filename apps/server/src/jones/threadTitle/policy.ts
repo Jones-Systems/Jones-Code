@@ -116,6 +116,7 @@ export function decideTitle(input: {
       accepting !== 0 ||
       seed === undefined ||
       projection.thread.historyOrigin === "v1_import" ||
+      projection.thread.titleRenamed === true ||
       projection.thread.titleRegeneration != null ||
       (projection.thread.forkedFrom == null &&
         projection.thread.title !== "New thread" &&

@@ -260,6 +260,8 @@ export const readNamedTask = Effect.fn("RemoteDelegation.readNamedTask")(functio
       ({ status }) => status !== "queued",
     ),
     child.messages,
+    // This abandoned task has already excluded every queued run.
+    new Set(),
   );
   if (resultRun === undefined || send === undefined) return { ...state, resultRun };
   const reply = (type: "assistant_message" | "error") =>

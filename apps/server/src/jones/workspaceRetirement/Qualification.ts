@@ -691,6 +691,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     stage = "operation_state";
     for (const file of [
       "MERGE_HEAD",
+      "MERGE_AUTOSTASH",
       "FETCH_HEAD",
       "CHERRY_PICK_HEAD",
       "REVERT_HEAD",

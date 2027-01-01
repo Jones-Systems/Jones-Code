@@ -254,6 +254,7 @@ function dispatcher(send: (method: string, payload: unknown) => Promise<unknown>
       subscribeServerConfig: (input) => client.subscribeServerConfig(input ?? {}),
       inboundFrames: Effect.succeed(0),
       awaitingReply: Effect.succeed(false),
+      socketOpened: Effect.void,
       ready: Effect.void,
       probe: Effect.void,
       closed: Effect.never,

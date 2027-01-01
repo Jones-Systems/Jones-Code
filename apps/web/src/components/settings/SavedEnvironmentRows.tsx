@@ -256,11 +256,16 @@ export function SavedBackendListRow({
       (lastDescriptor === undefined ? null : { environment: lastDescriptor }),
   );
   const routeCount = connectionRoutes(environment.entry).length;
+  const serverVersion = versionMismatch
+    ? clientServerBuildLabels(versionMismatch).serverLabel.text
+    : null;
+  const lastKnownVersion =
+    serverVersion === null ? null : gt`Last known host version ${{ version: serverVersion }}`;
   const subtitleText = [
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
-    diagnosis ? null : resumingServerUpdate ? "Restarting" : status.text,
-    enabled && versionMismatch ? clientServerBuildLabels(versionMismatch).serverLabel.text : null,
+    diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
+    enabled && versionMismatch ? (isConnected ? serverVersion : lastKnownVersion) : null,
   ]
     .filter((value): value is string => value !== null)
     .join(" · ");
@@ -276,9 +281,13 @@ export function SavedBackendListRow({
       ? (connectionErrorText(environment.connection, messages) ??
         connectionStatusText(environment.connection, messages))
       : enabled
-        ? connectionStatusText(environment.connection)
-        : "Switched off"
-  }${versionMismatch ? `\nUpdate available: ${clientServerBuildDetail(versionMismatch)}` : ""}`;
+        ? connectionStatusText(environment.connection, messages)
+        : gt`Switched off`
+  }${
+    versionMismatch
+      ? `\n${isConnected ? gt`Update available: ${{ detail: clientServerBuildDetail(versionMismatch) }}` : lastKnownVersion}`
+      : ""
+  }`;
 
   return (
     <EnvironmentRow

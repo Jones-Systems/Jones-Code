@@ -1,3 +1,11 @@
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { AuthSettingsWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { RegistryContext } from "@effect/atom-react";
 import {
   DEFAULT_SIDEBAR_BUTTONS,
@@ -6,17 +14,21 @@ import {
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useState } from "react";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import { JonesSidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { SidebarButtonsEditor } from "../../jones/navigation/SidebarButtonsEditor";
-import { primaryServerSettingsAtom } from "../../state/server";
+import { primaryServerSettingsAtom, serverEnvironment } from "../../state/server";
+import { environmentSession } from "../../state/session";
+import { environmentCatalog } from "../../connection/catalog";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { SidebarProvider } from "../ui/sidebar";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 
+const environmentId = EnvironmentId.make("sidebar-test");
 const STORAGE_KEY = "t3code.hiddenNavigationEntries";
 
 function withHiddenOnDevice(entries: ReadonlyArray<string>): Disposable {
@@ -28,12 +40,37 @@ function withHiddenOnDevice(entries: ReadonlyArray<string>): Disposable {
   };
 }
 
-function SavedLayout({ sidebarButtons }: { readonly sidebarButtons: SidebarButtonLayout }) {
-  const [registry] = useState(() =>
-    AtomRegistry.make({
-      initialValues: [[primaryServerSettingsAtom, { ...DEFAULT_SERVER_SETTINGS, sidebarButtons }]],
-    }),
-  );
+function SavedLayout({
+  sidebarButtons,
+  connected = false,
+}: {
+  readonly sidebarButtons: SidebarButtonLayout;
+  readonly connected?: boolean;
+}) {
+  const [registry] = useState(() => {
+    const entry = {
+      enabled: true,
+      profile: Option.none(),
+      target: new PrimaryConnectionTarget({
+        environmentId,
+        label: "Test",
+        httpBaseUrl: "http://localhost:3773",
+        wsBaseUrl: "ws://localhost:3773",
+      }),
+    };
+    const seeded = { skipInitialRun: true };
+    return AtomRegistry.make({
+      initialValues: [
+        [primaryServerSettingsAtom, { ...DEFAULT_SERVER_SETTINGS, sidebarButtons }, seeded],
+        [connectionAtomRuntime.layer, Layer.effectContext(Effect.never), seeded],
+        [
+          environmentCatalog.catalogValueAtom,
+          { isReady: true, entries: connected ? new Map([[environmentId, entry]]) : new Map() },
+          seeded,
+        ],
+      ],
+    });
+  });
   return (
     <RegistryContext value={registry}>
       <SidebarProvider>
@@ -150,5 +187,60 @@ describe("SidebarNavigationSettings", () => {
     await expect
       .element(screen.getByRole("button", { name: "Reset sidebar buttons" }))
       .toBeVisible();
+  });
+
+  it("hides an entry in the sidebar editor and resets the saved layout", async () => {
+    // Jones replaces the device menu with a shared layout. Echo each saved patch as the server would.
+    using _cleanup = withHiddenOnDevice([]);
+    await page.viewport(900, 900);
+    const session: AuthSessionState = {
+      authenticated: true,
+      auth: {
+        policy: "loopback-browser",
+        bootstrapMethods: [],
+        sessionMethods: [],
+        sessionCookieName: "test",
+      },
+      scopes: [AuthSettingsWriteScope],
+    };
+    using _session = vi
+      .spyOn(environmentSession, "sessionStateAtom")
+      .mockReturnValue(Atom.make(AsyncResult.success(session)));
+    using saveSettings = vi
+      .spyOn(serverEnvironment.updateSettings, "run")
+      .mockReturnValue(Effect.succeed(DEFAULT_SERVER_SETTINGS));
+    await using screen = await render(
+      <SavedLayout connected sidebarButtons={DEFAULT_SIDEBAR_BUTTONS} />,
+    );
+    const bar = screen.getByRole("navigation", { name: "Bar" });
+    const resetButton = screen.getByRole("button", { name: "Reset sidebar buttons" });
+    const original = ["Settings", "Usage", "More"];
+    await expect.poll(() => buttonNames(bar.element())).toEqual(original);
+    await expect.element(resetButton).not.toBeInTheDocument();
+    const placement = screen.getByRole("combobox", { name: "Where to show Usage" });
+    await expect.element(placement).toHaveTextContent("In the bar");
+    await userEvent.click(placement);
+    await userEvent.click(page.getByRole("option", { name: "Hidden", exact: true }));
+    await expect.poll(() => saveSettings.mock.calls.length).toBe(1);
+    expect(saveSettings.mock.calls[0]![1].environmentId).toBe(environmentId);
+    const hidden = saveSettings.mock.calls[0]![1].input.patch.sidebarButtons!;
+    expect(hidden).toEqual({
+      bar: ["pullRequests", "uiVariations"],
+      more: ["requests", "prompts", "wrapped"],
+      hidden: ["usage"],
+    });
+    await screen.rerender(<SavedLayout connected key="hidden" sidebarButtons={hidden} />);
+    await expect.element(placement).toHaveTextContent("Hidden");
+    await expect.poll(() => buttonNames(bar.element())).toEqual(["Settings", "More"]);
+    await expect.element(resetButton).toBeVisible();
+    await userEvent.click(resetButton);
+    await expect.poll(() => saveSettings.mock.calls.length).toBe(2);
+    expect(saveSettings.mock.calls[1]![1].environmentId).toBe(environmentId);
+    const reset = saveSettings.mock.calls[1]![1].input.patch.sidebarButtons!;
+    expect(reset).toEqual(DEFAULT_SIDEBAR_BUTTONS);
+    await screen.rerender(<SavedLayout connected key="reset" sidebarButtons={reset} />);
+    await expect.element(placement).toHaveTextContent("In the bar");
+    await expect.poll(() => buttonNames(bar.element())).toEqual(original);
+    await expect.element(resetButton).not.toBeInTheDocument();
   });
 });

@@ -1,9 +1,14 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { getSuperwhisperTargetKey } from "@t3tools/contracts/jones/superwhisper";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { AnyRouter } from "@tanstack/react-router";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { draftHasUnsentWork } from "../../lib/draftHasUnsentWork";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
+import { pendingSends } from "../pendingSends/store";
+import { MessageId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import {
+  composerTargetKey,
   composerDraftHasUserContent,
   DraftId,
   flushComposerDraftStorage,
@@ -63,6 +68,63 @@ beforeEach(() => {
 afterEach(() => {
   useComposerDraftStore.persist.clearStorage();
   vi.clearAllMocks();
+});
+
+it("protects an otherwise empty side chat only while its recording, attachment or detached send is pending", () => {
+  const target = { environmentId: project.environmentId, threadId };
+  const other = { environmentId: EnvironmentId.make("other"), threadId };
+  const check = (pending: boolean) => {
+    expect(draftHasUnsentWork(target)).toBe(pending);
+    expect(draftHasUnsentWork(other)).toBe(false);
+  };
+  check(false);
+  const store = useSuperwhisperStore.getState();
+  const recording = armFixture({ kind: "thread", ...target });
+  const starting = Symbol();
+  const key = getSuperwhisperTargetKey(recording.target);
+  store.setPending(key, { phase: "starting", id: starting });
+  check(true);
+  store.upsertArm(recording);
+  store.clearPending(key, starting);
+  check(true);
+  store.removeArm(recording.armId, "cancelled");
+  check(false);
+  const question = armFixture(
+    { kind: "question", ...target, requestId: "request", questionId: "question" },
+    "question-arm",
+  );
+  store.upsertArm(question);
+  check(true);
+  store.removeArm(question.armId, "cancelled");
+  check(false);
+  const workKey = composerTargetKey(target);
+  pendingDraftWork.begin(workKey);
+  try {
+    check(true);
+  } finally {
+    pendingDraftWork.end(workKey);
+  }
+  check(false);
+  const entry = pendingSends.admit(target.environmentId, threadId, {
+    id: MessageId.make("side-message"),
+    role: "user",
+    text: "Waiting",
+    streaming: false,
+    runId: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  });
+  try {
+    check(true);
+    pendingSends.issuing(entry);
+    check(true);
+    pendingSends.finish(entry, "unknown");
+    check(true);
+    pendingSends.finish(entry, "accepted");
+    check(false);
+  } finally {
+    pendingSends.dismiss(entry);
+  }
 });
 
 it("advances same-arm snapshots and refreshes metadata without regressing", async () => {

@@ -6,6 +6,11 @@ import {
 } from "@t3tools/client-runtime/voice-input";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useId, useState } from "react";
+import {
+  isPageInView,
+  subscribePageInView,
+  subscribeDocumentReturn,
+} from "../../lib/documentActivity";
 import { ensureLocalApi } from "../../localApi";
 import { runEnvironmentSpeech } from "../../speech/runEnvironmentSpeech";
 import { OpenRouterIcon } from "../Icons";
@@ -73,7 +78,7 @@ export function OpenRouterSignIn({
     };
     // Asks about this sign-in, not whether a key exists, so replacing a saved key works too.
     const check = () => {
-      if (document.visibilityState !== "visible") return stop();
+      if (!isPageInView(window)) return stop();
       if (checking) return;
       const current = new AbortController();
       checking = current;
@@ -89,13 +94,15 @@ export function OpenRouterSignIn({
         },
       );
     };
+    const unsubscribeReturn = subscribeDocumentReturn(check);
+    const unsubscribeVisibility = subscribePageInView(() => {
+      if (!isPageInView(window)) stop();
+    }, window);
     check();
-    window.addEventListener("focus", check);
-    document.addEventListener("visibilitychange", check);
     return () => {
       stop();
-      window.removeEventListener("focus", check);
-      document.removeEventListener("visibilitychange", check);
+      unsubscribeReturn();
+      unsubscribeVisibility();
     };
   }, [waitingFor, prepared]);
 

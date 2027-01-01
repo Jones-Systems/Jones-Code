@@ -128,9 +128,9 @@ export function immediateDelegatedStartBirth(
   `;
 }
 
-// ThreadLaunch releases under the launch key plus ":release". Use that key to
-// find the original command directly, including the parent's multi-thread
-// delegation receipt. The release's sequence cannot date the child's input.
+// New preparation attempts add a UUID to the launch key. Check both exact forms
+// against the original receipt, including a parent's multi-thread delegation.
+// The release's sequence cannot date the child's input.
 export function preparedStartBirth(
   sql: SqlClient.SqlClient,
   input: {
@@ -140,9 +140,9 @@ export function preparedStartBirth(
   },
 ) {
   return sql<PreparedStartBirth>`
-    WITH released AS MATERIALIZED (
+    WITH release_attempt AS MATERIALIZED (
       SELECT receipt.result_sequence, finish.event_id, finish.payload_json AS run,
-        substr(receipt.command_id, 1, length(receipt.command_id) - length(':release')) AS launch_id,
+        substr(receipt.command_id, 1, length(receipt.command_id) - length(':release')) AS attempt_key,
         child.payload_json AS child, message.payload_json AS message,
         json_extract(child.payload_json, '$.lineage.parentThreadId') AS parent_id,
         json_extract(child.payload_json, '$.forkedFrom.nodeId') AS task_id,
@@ -184,6 +184,13 @@ export function preparedStartBirth(
         AND json_extract(finish.payload_json, '$.providerThreadId') = json_extract(run.payload_json, '$.providerThreadId')
         AND json_extract(finish.payload_json, '$.workspacePreparation') = json_extract(run.payload_json, '$.workspacePreparation')
         AND json_extract(finish.payload_json, '$.workspacePreparation.type') IN ('root', 'worktree', 'existing_worktree')
+    ), released AS (
+      SELECT *, attempt_key AS launch_id FROM release_attempt
+      UNION ALL
+      SELECT *, substr(attempt_key, 1, length(attempt_key) - 45) AS launch_id FROM release_attempt
+      WHERE substr(attempt_key, -45) GLOB ':prepare:????????-????-4???-[89ab]???-????????????'
+        AND length(replace(substr(attempt_key, -36), '-', '')) = 32
+        AND substr(attempt_key, -36) NOT GLOB '*[^0-9a-f-]*'
     )
     SELECT birth.command_id, birth.sequence, CASE WHEN accepted.command_type = 'delegated_task.request'
       THEN released.parent_id ELSE NULL END AS parent_id,

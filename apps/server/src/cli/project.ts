@@ -85,6 +85,23 @@ export class ProjectLiveServerDeclaredResponseError extends Schema.TaggedError<P
   }
 }
 
+export class ProjectLiveServerRefusedError extends Schema.TaggedError<ProjectLiveServerRefusedError>()(
+  "ProjectLiveServerRefusedError",
+  {
+    detail: Schema.String,
+    traceId: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
 export class ProjectLiveServerUndeclaredStatusError extends Schema.TaggedError<ProjectLiveServerUndeclaredStatusError>()(
   "ProjectLiveServerUndeclaredStatusError",
   {
@@ -262,6 +279,7 @@ export class ProjectPathTrailingWhitespaceError extends Schema.TaggedError<Proje
 export const ProjectCommandError = Schema.Union([
   ProjectCommandIdGenerationError,
   ProjectLiveServerDeclaredResponseError,
+  ProjectLiveServerRefusedError,
   ProjectLiveServerUndeclaredStatusError,
   ProjectTitleEmptyError,
   ProjectIdentifierEmptyError,
@@ -278,6 +296,13 @@ export type ProjectCommandError = typeof ProjectCommandError.Type;
 
 /** Names a server's error answer. Transport failures are handled by the caller. */
 function projectCommandErrorFromServerAnswer<E>(cause: E) {
+  if (isEnvironmentRequestInvalidError(cause) && cause.detail !== undefined) {
+    return new ProjectLiveServerRefusedError({
+      detail: cause.detail,
+      traceId: cause.traceId,
+      cause,
+    });
+  }
   if (isEnvironmentHttpCommonError(cause)) {
     return new ProjectLiveServerDeclaredResponseError({
       operation: "callLiveServer",
@@ -511,7 +536,11 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
                 Effect.mapError((cause) =>
                   isLiveServerUnanswered(cause)
                     ? new RunningServer.RunningServerNoReplyError({ origin, cause })
-                    : projectCommandErrorFromServerAnswer(cause),
+                    : command.type === "project.delete" &&
+                        isEnvironmentRequestInvalidError(cause) &&
+                        cause.reason === "project_not_empty"
+                      ? cause
+                      : projectCommandErrorFromServerAnswer(cause),
                 ),
                 Effect.asVoid,
               ),
@@ -597,6 +626,7 @@ const projectAddCommand = Command.make("add", {
         );
         const path = yield* Path.Path;
         const home = yield* HostProcess.HomeDirectory;
+        const sameFolder = (left: string, right: string) => path.relative(left, right) === "";
         const named = flags.track
           .map((folder) => {
             const resolved = path.resolve(expandHomePath(folder, home));
@@ -607,7 +637,8 @@ const projectAddCommand = Command.make("add", {
             };
           })
           .filter(
-            (folder, index, all) => all.findIndex((other) => other.path === folder.path) === index,
+            (folder, index, all) =>
+              all.findIndex((other) => sameFolder(other.path, folder.path)) === index,
           );
         // Re-adding an archived project's folder restores it, matching the clients.
         if (existingProject?.archivedAt != null) {
@@ -619,7 +650,7 @@ const projectAddCommand = Command.make("add", {
             .filter((folder) => folder.discovered !== true)
             .map((folder) => ({ path: folder.path, name: folder.name }));
           const added = named.filter(
-            (folder) => !kept.some((existing) => existing.path === folder.path),
+            (folder) => !kept.some((existing) => sameFolder(existing.path, folder.path)),
           );
           if (kept.length + added.length > PROJECT_TRACKED_FOLDERS_MAX) {
             return yield* new ProjectTooManyTrackedFoldersError({

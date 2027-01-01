@@ -325,12 +325,11 @@ const boundedContentUri = (value: string | null | undefined): string => {
   return uri.toLowerCase().startsWith("data:") ? "" : uri;
 };
 
-export function acpContentBlockDisplayText(
-  content: EffectAcpSchema.ContentBlock,
-): string | undefined {
+/** The agent's own words: a message or thought is shown whole, however it is chunked. */
+export function acpContentBlockFullText(content: EffectAcpSchema.ContentBlock): string | undefined {
   switch (content.type) {
     case "text":
-      return boundedContentText(content.text);
+      return content.text;
     case "resource_link": {
       const label =
         boundedContentMetadata(content.title, 512) ||
@@ -342,7 +341,7 @@ export function acpContentBlockDisplayText(
     }
     case "resource": {
       if ("text" in content.resource) {
-        return boundedContentText(content.resource.text);
+        return content.resource.text;
       }
       const mimeType = boundedContentMetadata(content.resource.mimeType, 256);
       const uri = boundedContentUri(content.resource.uri);
@@ -360,6 +359,13 @@ export function acpContentBlockDisplayText(
     case "_t3_unknown":
       return `[Unsupported ACP content: ${boundedContentMetadata(content.originalType, 128) || "unknown"}]`;
   }
+}
+
+export function acpContentBlockDisplayText(
+  content: EffectAcpSchema.ContentBlock,
+): string | undefined {
+  const text = acpContentBlockFullText(content);
+  return text === undefined ? undefined : boundedContentText(text);
 }
 
 function sanitizeAcpToolCallContent(
@@ -1731,7 +1737,7 @@ export function sessionUpdateCountsAsLoadReplayActivity(
 export interface SessionLoadGate {
   readonly active: boolean;
   readonly sessionId: string;
-  readonly lastActivityAtMillis: number | undefined;
+  readonly lastActivityAtNanos: bigint | undefined;
   readonly idleGap: Duration.Duration;
   readonly initializeResult: EffectAcpSchema.InitializeResponse;
   readonly candidateConfigOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
@@ -1745,10 +1751,9 @@ export const waitForSessionLoadReplayIdle = Effect.fn(
   const pollInterval = Duration.millis(25);
   while (true) {
     const gate = yield* Ref.get(input.gateRef);
-    if (Option.isSome(gate) && gate.value.active && gate.value.lastActivityAtMillis !== undefined) {
-      const idleGapMillis = Duration.toMillis(gate.value.idleGap);
-      const nowMillis = yield* Clock.currentTimeMillis;
-      if (nowMillis - gate.value.lastActivityAtMillis >= idleGapMillis) {
+    if (Option.isSome(gate) && gate.value.active && gate.value.lastActivityAtNanos !== undefined) {
+      const now = yield* Clock.monotonicTimeNanos;
+      if (now - gate.value.lastActivityAtNanos >= Duration.toNanosUnsafe(gate.value.idleGap)) {
         return syntheticLoadSessionResponseFromInitialize(gate.value.initializeResult);
       }
     }

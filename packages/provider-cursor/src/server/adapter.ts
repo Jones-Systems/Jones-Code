@@ -3672,11 +3672,14 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         const resolveCursorSkillText = Effect.fn("CursorAdapter.resolveCursorSkillText")(function* (
           rawText: string,
           cwd: string | undefined,
+          inlineContextLength = 0,
         ) {
-          if (!hasCursorSkillMention(rawText) && cursorSlashSkillNames(rawText).size === 0)
+          // Mentions in inline handoff history are history, not this turn's skill.
+          const ownText = rawText.slice(inlineContextLength);
+          if (!hasCursorSkillMention(ownText) && cursorSlashSkillNames(ownText).size === 0)
             return rawText;
           const skillsByName = yield* Cache.get(cursorSkills, cwd);
-          const text = rewriteCursorSkillMentions(rawText, new Set(skillsByName.keys()));
+          const text = rewriteCursorSkillMentions(ownText, new Set(skillsByName.keys()));
           const invoked = yield* Effect.forEach(cursorSlashSkillNames(text), (name) => {
             const skill = skillsByName.get(name);
             return skill?.userInvocationOnly === true
@@ -3686,7 +3689,10 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 )
               : Effect.succeed([]);
           });
-          return appendCursorInvokedSkills(text, invoked.flat());
+          return appendCursorInvokedSkills(
+            rawText.slice(0, inlineContextLength) + text,
+            invoked.flat(),
+          );
         });
         const resolveUserMessage = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
@@ -3711,6 +3717,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               text: yield* resolveCursorSkillText(
                 rawText,
                 turnInput.runtimePolicy.cwd ?? undefined,
+                turnInput.inlineContextLength,
               ),
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
@@ -4362,8 +4369,14 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 runtimePolicy: threadInput.runtimePolicy ?? input.runtimePolicy,
                 providerThread: threadInput.providerThread,
               });
+              // Every shell change is published, so a thread not published yet has none.
+              const published = yield* Ref.get(publishedProviderThread);
               return {
                 ...providerThread,
+                pendingBackgroundTasks:
+                  published?.id === threadInput.providerThread.id
+                    ? published.pendingBackgroundTasks
+                    : [],
                 nativeMetadata: {
                   ...providerThread.nativeMetadata,
                   cursorStoreCwd: agent.storeCwd,

@@ -12,6 +12,7 @@ import {
   AuthSessionId,
   CommandId,
   ProjectId,
+  RunId,
   RuntimeRequestId,
   EnvironmentId,
   ThreadId,
@@ -55,6 +56,7 @@ import migrateCommandReceipts from "../../persistence/Migrations/002_Orchestrati
 import migrateCore from "../persistence/Migrations/116_JonesRemoteAdmission.ts";
 import migrateIntegration from "../persistence/Migrations/118_JonesRemoteAdmissionIntegration.ts";
 import migrateResults from "../persistence/Migrations/133_JonesThreadResultDependencies.ts";
+import migrateAnswerRecovery from "../persistence/Migrations/222_JonesAnswerRecovery.ts";
 import migrateQuestionAnswers from "../persistence/Migrations/178_JonesRemoteAdmissionQuestionAnswers.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import { interruptedSql } from "../liveness/interruptedSql.testkit.ts";
@@ -1990,7 +1992,7 @@ it.effect.each([false, true])(
 );
 
 const questionReceiptRecovery = (
-  ["linked", "independent", "unproven reserved identity"] as const
+  ["linked", "linked with run", "independent", "unproven reserved identity"] as const
 ).flatMap(
   (answeredBy) =>
     [
@@ -2005,6 +2007,7 @@ it.effect.each(questionReceiptRecovery)(
     Effect.gen(function* () {
       yield* migrateCommandReceipts;
       yield* migrateQuestionAnswers;
+      yield* migrateAnswerRecovery;
       const receipts = yield* CommandReceipts.CommandReceiptStoreV2;
       const sql = yield* SqlClient.SqlClient;
       yield* sql`ALTER TABLE orchestration_command_receipts
@@ -2017,6 +2020,15 @@ it.effect.each(questionReceiptRecovery)(
         answers: { one: ["answer"] },
       };
       const sequence = 37;
+      const started =
+        answeredBy === "linked with run"
+          ? {
+              runId: RunId.make("run:answer"),
+              status: "queued" as const,
+              message: "Which?\nanswer",
+            }
+          : undefined;
+      let sends = 0;
       const buildReceiver = () =>
         Layer.build(receiverLayer(() => Effect.succeed(pass))).pipe(
           Effect.map((services) => Context.get(services, Intake.RemoteAdmissionIntake)),
@@ -2043,6 +2055,7 @@ it.effect.each(questionReceiptRecovery)(
             "t3_pending_request",
             () =>
               Effect.gen(function* () {
+                sends++;
                 const binding = (yield* LinkedQuestionAnswerCommand)!;
                 expect(binding).toMatchObject({ threadId, requestId: answer.requestId });
                 const reservedId = questionAnswerCommandId(binding);
@@ -2054,8 +2067,8 @@ it.effect.each(questionReceiptRecovery)(
                   .withTransaction(
                     Effect.gen(function* () {
                       expect(yield* recordResponse(committed)).toBe(true);
-                      if (answeredBy === "linked")
-                        yield* makeQuestionAnswerStore(sql).record(binding, sequence);
+                      if (answeredBy === "linked" || started !== undefined)
+                        yield* makeQuestionAnswerStore(sql).record(binding, sequence, started);
                     }),
                   )
                   .pipe(Effect.orDie);
@@ -2091,8 +2104,9 @@ it.effect.each(questionReceiptRecovery)(
       );
       yield* restarted.resumeApproved();
       const retry = restarted.invoke("t3_pending_request", answer, invocation);
-      if (answeredBy === "linked") {
-        expect(yield* retry).toEqual({ sequence });
+      expect(sends).toBe(1);
+      if (answeredBy === "linked" || started !== undefined) {
+        expect(yield* retry).toEqual(started ? { sequence, started } : { sequence });
       } else {
         expect((yield* retry.pipe(Effect.asVoid, Effect.flip)).message).toContain(
           "may or may not have taken effect",

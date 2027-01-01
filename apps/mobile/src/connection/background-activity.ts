@@ -16,6 +16,14 @@ import { AppState } from "react-native";
 
 import * as MobileStorage from "../persistence/mobile-storage";
 
+export const appState: BackgroundActivity.AppStateSource = {
+  current: () => AppState.currentState,
+  onChange: (listener) => {
+    const subscription = AppState.addEventListener("change", listener);
+    return () => subscription.remove();
+  },
+};
+
 const REPORT_INTERVAL_MS = 25_000;
 const LEASE_TTL_MS = 45_000;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
@@ -29,13 +37,7 @@ const clientId = MobileStorage.MobileStorage.pipe(
 const activity = BackgroundActivity.makeBackgroundActivity({
   clientKind: "mobile",
   clientId,
-  appState: {
-    current: () => AppState.currentState,
-    onChange: (listener) => {
-      const subscription = AppState.addEventListener("change", listener);
-      return () => subscription.remove();
-    },
-  },
+  appState,
 });
 
 function normalizeAppState(
