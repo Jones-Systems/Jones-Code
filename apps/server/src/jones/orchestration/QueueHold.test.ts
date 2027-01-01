@@ -1,16 +1,24 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
+  type RunId,
   ThreadId,
   ScheduledTaskId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -25,6 +33,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import { makeDatabaseFile, makeSqlFault } from "../testing/SqlFaults.testkit.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -985,4 +994,240 @@ it.effect(
         ),
       ),
     ),
+);
+
+const supervisedRuntime = (
+  databaseLayer: NonNullable<ProviderReplayHarness.ProviderReplayLayerOptions["databaseLayer"]>,
+  options: ProviderReplayHarness.ProviderReplayLayerOptions = {},
+) =>
+  ProviderReplayHarness.layerWithRegistryAndServices(
+    { name: "subscriber-supervision" },
+    ProviderAdapterRegistry.layerSingle(adapter),
+    { databaseLayer, runEffectWorker: false, ...options },
+  );
+
+/** A thread with one starting run and one message queued behind it. */
+const queuedThread = Effect.fnUntraced(function* (name: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make(`thread:${name}`);
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create:${name}`),
+    threadId,
+    projectId: ProjectId.make("project:supervision"),
+    title: name,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  for (const message of ["first", "second"])
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`send:${name}:${message}`),
+      threadId,
+      messageId: MessageId.make(`message:${name}:${message}`),
+      text: message,
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+  const runs = Effect.map(orchestrator.getThreadProjection(threadId), (projection) =>
+    projection.runs.toSorted((left, right) => left.ordinal - right.ordinal),
+  );
+  const [first, second] = yield* runs;
+  assert.equal(second!.status, "queued");
+  const stop = orchestrator.dispatch({
+    type: "thread.stop",
+    commandId: CommandId.make(`stop:${name}`),
+    threadId,
+  });
+  return { name, threadId, first: first!, second: second!, runs, stop };
+});
+type QueuedThread = Effect.Success<ReturnType<typeof queuedThread>>;
+
+let recorded = 0;
+const write = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  event: Pick<OrchestrationV2DomainEvent, "type" | "payload"> & { readonly runId?: RunId },
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  yield* sink.write({
+    events: [
+      {
+        ...event,
+        id: EventId.make(`supervision:${++recorded}`),
+        threadId,
+        occurredAt: yield* DateTime.now,
+      } as OrchestrationV2DomainEvent,
+    ],
+  });
+});
+const complete = Effect.fnUntraced(function* (thread: QueuedThread) {
+  const now = yield* DateTime.now;
+  yield* write(thread.threadId, {
+    type: "run.updated",
+    runId: thread.first.id,
+    payload: { ...thread.first, status: "completed", startedAt: now, completedAt: now },
+  });
+});
+const startsSecond =
+  (thread: QueuedThread) =>
+  ({ event }: OrchestrationV2StoredEvent) =>
+    event.type === "run.updated" &&
+    event.payload.id === thread.second.id &&
+    event.payload.status === "starting";
+/** Waits for the queued run to start, whether that happened before or after this call. */
+const started = Effect.fnUntraced(function* (thread: QueuedThread) {
+  const sink = yield* EventSink.EventSinkV2;
+  yield* sink
+    .stream({ threadId: thread.threadId, eventType: "run.updated" })
+    .pipe(
+      Stream.filter(startsSecond(thread)),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.timeout("12 seconds"),
+    );
+});
+const assertHeld = Effect.fnUntraced(function* (thread: QueuedThread) {
+  const held = (yield* thread.runs).find((run) => run.id === thread.second.id)!;
+  assert.equal(held.status, "queued");
+  assert.isTrue(held.queueHeld);
+});
+
+const isGlobalSequenceRead = (query: string) =>
+  query.includes("MAX(sequence) AS sequence") && !query.includes("stream_id = ?");
+const isQueueRead = (query: string) => query.includes("SELECT 1 AS ready FROM");
+
+it.live("queues still advance after the first read of every subscriber failed", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const fault = yield* makeSqlFault(isGlobalSequenceRead);
+    let watermarkRead = false;
+    const layer = supervisedRuntime(database(), {
+      wrapEventSink: (sink) => ({
+        ...sink,
+        // The startup watermark succeeds. The reads that open each subscription do not.
+        latestSequence: (input) =>
+          sink.latestSequence(input).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (input !== undefined || watermarkRead) return;
+                watermarkRead = true;
+                fault.state.remaining = Number.POSITIVE_INFINITY;
+              }),
+            ),
+          ),
+      }),
+    }).pipe(Layer.provide(fault.layer));
+    yield* Effect.gen(function* () {
+      yield* Queue.take(fault.state.failed);
+      const one = yield* queuedThread("one");
+      const two = yield* queuedThread("two");
+      const stopped = yield* queuedThread("stopped");
+      yield* stopped.stop;
+      fault.state.remaining = 0;
+      yield* Effect.forEach([stopped, one, two], complete, { discard: true });
+      yield* Effect.all([started(one), started(two)]);
+      yield* assertHeld(stopped);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a failed final queue read starts the next message once, without new input", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const fault = yield* makeSqlFault(isQueueRead);
+    yield* Effect.gen(function* () {
+      const thread = yield* queuedThread("retry");
+      fault.state.remaining = 2;
+      yield* complete(thread);
+      yield* started(thread);
+      assert.equal(fault.state.remaining, 0);
+      const sink = yield* EventSink.EventSinkV2;
+      const starts = yield* sink
+        .stream({
+          threadId: thread.threadId,
+          eventType: "run.updated",
+          throughSequence: yield* sink.latestSequence(),
+        })
+        .pipe(Stream.filter(startsSecond(thread)), Stream.runCollect);
+      assert.lengthOf(starts, 1);
+    }).pipe(Effect.provide(supervisedRuntime(database()).pipe(Layer.provide(fault.layer))));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("Stop during the retry delay keeps the queue held", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const fault = yield* makeSqlFault(isQueueRead);
+    yield* Effect.gen(function* () {
+      const stopped = yield* queuedThread("stop-wins");
+      const control = yield* queuedThread("control");
+      fault.state.remaining = 1;
+      yield* complete(stopped);
+      yield* Queue.take(fault.state.failed);
+      yield* stopped.stop;
+      // This retry needs two delays, so the stopped thread's single retry has run by then.
+      fault.state.remaining = 2;
+      yield* complete(control);
+      yield* started(control);
+      yield* assertHeld(stopped);
+    }).pipe(Effect.provide(supervisedRuntime(database()).pipe(Layer.provide(fault.layer))));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("one thread's blocked tool boundary does not delay another thread's", () =>
+  Effect.gen(function* () {
+    const database = yield* makeDatabaseFile();
+    const release = yield* Deferred.make<void>();
+    const checked = yield* Queue.unbounded<ThreadId>();
+    const layer = supervisedRuntime(database(), {
+      wrapProjectionStore: (store) => ({
+        ...store,
+        hasQueuedToolBoundaryWork: (threadId, runId) =>
+          Queue.offer(checked, threadId).pipe(
+            Effect.andThen(
+              threadId === ThreadId.make("thread:busy") ? Deferred.await(release) : Effect.void,
+            ),
+            Effect.andThen(store.hasQueuedToolBoundaryWork(threadId, runId)),
+          ),
+      }),
+    });
+    const boundary = Effect.fnUntraced(function* (thread: QueuedThread) {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projection = yield* orchestrator.getThreadProjection(thread.threadId);
+      const root = projection.nodes.find((node) => node.id === thread.first.rootNodeId)!;
+      yield* write(thread.threadId, {
+        type: "node.updated",
+        runId: thread.first.id,
+        payload: {
+          ...root,
+          id: NodeId.make(`node:tool:${thread.name}`),
+          parentNodeId: root.id,
+          kind: "tool_call",
+          status: "completed",
+          nativeItemRef: {
+            driver: ProviderDriverKind.make("codex"),
+            nativeId: `tool:${thread.name}`,
+            strength: "strong",
+          },
+        },
+      });
+    });
+    yield* Effect.gen(function* () {
+      const busy = yield* queuedThread("busy");
+      const other = yield* queuedThread("other");
+      yield* boundary(busy);
+      yield* boundary(other);
+      assert.equal(yield* Queue.take(checked), busy.threadId);
+      assert.equal(yield* Queue.take(checked).pipe(Effect.timeout("5 seconds")), other.threadId);
+      yield* Deferred.succeed(release, undefined);
+    }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
