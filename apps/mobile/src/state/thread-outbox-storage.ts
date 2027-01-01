@@ -68,6 +68,11 @@ async function getMessageFile(messageId: MessageId) {
   return new File(await getOutboxDirectory(), messageFileName(messageId));
 }
 
+/** Whether a message's file is there, also when it cannot be read. */
+export async function threadOutboxMessageIsStored(messageId: MessageId): Promise<boolean> {
+  return (await getMessageFile(messageId)).exists;
+}
+
 export const expoThreadOutboxStorage: ThreadOutboxStorage = {
   load: async () => {
     const messages: QueuedThreadMessage[] = [];

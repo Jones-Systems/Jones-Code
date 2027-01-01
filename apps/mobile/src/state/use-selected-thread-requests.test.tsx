@@ -138,6 +138,12 @@ vi.mock("./use-thread-outbox", async () => {
   return { dispatchingQueuedMessageIdsAtom: Atom.make({}), useThreadOutboxMessages: () => ({}) };
 });
 vi.mock("./thread-outbox", () => ({ enqueueThreadOutboxMessage: services.enqueue }));
+vi.mock("../jones/outboxDurability/draftHandoff", () => ({
+  queueThreadDraft: (_draftKey: string, message: unknown) => {
+    services.chat = "";
+    return Reflect.apply(services.enqueue, undefined, [message]);
+  },
+}));
 vi.mock("./queued-run-edit", () => ({
   useQueuedRunEdit: () => null,
   getQueuedRunEdit: () => null,

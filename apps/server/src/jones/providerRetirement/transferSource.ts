@@ -39,7 +39,7 @@ export function transferSourceReplaced(
   );
 }
 
-export const recordedBinding = (thread: OrchestrationV2ProviderThread) => {
+const recordedBinding = (thread: OrchestrationV2ProviderThread) => {
   const generation = thread.runtimeIdentity?.runtimeGeneration;
   return generation === undefined ? undefined : runtimeBinding(thread, generation);
 };

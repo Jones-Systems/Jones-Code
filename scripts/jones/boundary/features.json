@@ -595,9 +595,10 @@
       "id": "thread-sidebar-focus",
       "tests": [
         "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
-        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx"
       ],
-      "scope": "Left-clicking the thread title in the shared web and desktop chat header opens the sidebar, clears sidebar search, expands any hidden/collapsed/windowed workstream group or snoozed shelf containing the thread, smoothly scrolls the thread row to the center of the sidebar, and applies a brief focus highlight matching workstream sidebar focus. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
+      "scope": "Left-clicking the thread title in the shared web and desktop chat header switches a selected profile to the thread's profile or to All for an unassigned thread. All stays selected if already active. The reveal opens the sidebar, clears search, waits for the interactive list, expands the thread's hidden/collapsed/windowed Workstream or snoozed shelf, centers the row, and briefly highlights it. Route navigation preserves the selected profile. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
     },
     {
       "id": "device-presentation",
@@ -1875,13 +1876,15 @@
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
+        "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
         "packages/provider-pi/src/server/adapter.test.ts",
         "packages/provider-pi/src/server/jones/adapterSuite.test.ts"
       ],
-      "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
+      "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. Claude keeps buffered results through transient reader admission failures and checks the original wake token before dispatch. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
     },
     {
       "id": "recovery-start-parent-stop",
@@ -4577,6 +4580,7 @@
       "id": "held-queue-expiry",
       "tests": [
         "apps/server/src/jones/orchestration/HeldQueueExpiry.test.ts",
+        "apps/server/src/jones/mcp/admissionReplay.integration.test.ts",
         "apps/server/src/jones/orchestration/QueuedOwnerMessage.test.ts",
         "apps/server/src/jones/orchestration/QueueHold.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -4587,7 +4591,7 @@
         "apps/server/src/jones/workMode/WorkMode.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts"
       ],
-      "scope": "Held queued runs record when and why they were held (stop, restart, provider_failure, inherited) in the sparse Jones table jones_queue_holds (Jones migration 147), keyed by upstream run ID with no reference to upstream tables. The accepted-shared EventSink writes and deletes those rows inside the transaction that appends the hold or release events, classifying them by event and command type (run.created behind held work, provider-runtime.reconcile, thread.stop and run.interrupt) or by an explicit intent on the provider-failure system write; no Jones field enters an upstream payload, event, column or wire contract. Releasing, cancelling or deleting a held run's thread removes its row; a missing table or row reads as a hold recorded before reasons existed. A completed restart continuation releases the restart holds recorded before it completed and the queue drains in order; Stop replaces a restart hold, Stop holds and failed or interrupted continuations release nothing, planned-update continuity keeps its own threads, and a new message still never releases a hold. After startup recovery and then hourly, held automatic messages older than T3CODE_HELD_QUEUE_EXPIRY_HOURS (default 24, age from the recorded hold or else the request time) are cancelled through queued-run.cancel, which disposes delegated-completion cohorts as a person's cancel does; client-typed user messages and unclassifiable messages never expire. Each expiry cancel names the hold the sweep read through a Jones context reference; the queued-action basis carries it to the accepting EventSink transaction, which re-reads the run, its message and its recorded hold with the sweep's own query and keeps the run, leaving no receipt, when it was resumed, held again, is not yet expired or carries a typed message. An expiry command ID without its precondition is rejected rather than accepted as a plain cancel. Small EventSink.ts, Orchestrator.ts and server.ts hooks keep their upstream owners. Synthetic in-memory fixtures; no live-database or installed-runtime claim."
+      "scope": "Held queued runs record when and why they were held (stop, restart, provider_failure, inherited) in the sparse Jones table jones_queue_holds (Jones migration 147), keyed by upstream run ID with no reference to upstream tables. The accepted-shared EventSink writes and deletes those rows inside the transaction that appends the hold or release events, classifying them by event and command type (run.created behind held work, provider-runtime.reconcile, thread.stop and run.interrupt) or by an explicit intent on the provider-failure system write; no Jones field enters an upstream payload, event or column. t3_thread_wait reports the hold of a waited queued run in the optional queueHold result field, and t3 thread --wait stops with that hold when a person has to release it. Releasing, cancelling or deleting a held run's thread removes its row; a missing table or row reads as a hold recorded before reasons existed. A completed restart continuation releases the restart holds recorded before it completed and the queue drains in order; Stop replaces a restart hold, Stop holds and failed or interrupted continuations release nothing, planned-update continuity keeps its own threads, and a new message still never releases a hold. After startup recovery and then hourly, held automatic messages older than T3CODE_HELD_QUEUE_EXPIRY_HOURS (default 24, age from the recorded hold or else the request time) are cancelled through queued-run.cancel, which disposes delegated-completion cohorts as a person's cancel does; client-typed user messages and unclassifiable messages never expire, and neither does a wake that carries an unread delegated-task result or a bound awaitResult answer; a failed read of that evidence cancels nothing, in the sweep and again at commit. CLI messages expire as automated, because no server-trusted signal separates a person's shell from an agent's. Each expiry cancel names the hold the sweep read through a Jones context reference; the queued-action basis carries it to the accepting EventSink transaction, which re-reads the run, its message and its recorded hold with the sweep's own query and keeps the run, leaving no receipt, when it was resumed, held again, is not yet expired or carries a typed message. An expiry command ID without its precondition is rejected rather than accepted as a plain cancel. Small EventSink.ts, Orchestrator.ts and server.ts hooks keep their upstream owners. Synthetic in-memory fixtures; no live-database or installed-runtime claim."
     },
     {
       "id": "workstreams-personal",
@@ -5131,13 +5135,14 @@
     },
     {
       "id": "host-start-admission",
-      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, host load hold for new agents on Linux and macOS, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
+      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, host load hold for new agents on Linux and macOS, reserved control/owner lanes, per-environment MCP/RPC controls, Settings UI, and the hold reason on the exact held run on web and mobile. Holds last for monotonic elapsed time. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
       "tests": [
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts",
         "apps/server/src/jones/hostAdmission/tools.test.ts",
         "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx",
-        "packages/contracts/src/jones/hostStartAdmission.test.ts"
+        "packages/contracts/src/jones/hostStartAdmission.test.ts",
+        "packages/client-runtime/src/jones/threadActivityLabel.test.ts"
       ]
     },
     {
@@ -5314,7 +5319,7 @@
         "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.test.ts",
         "apps/desktop/src/backend/DesktopBackendManager.test.ts"
       ],
-      "scope": "Timed scheduled tasks start on time and fail visibly. The poll scan only claims due tasks and dispatches them through a bounded, single-flight dispatcher, so one stalled task never delays another. A timed dispatch is bounded at 90 seconds with the stage it stopped in; a failure before dispatch is recorded with a retry time, and a run stuck running with no in-process owner is recovered. A timed run the update fence refuses is restored untouched and replays under its occurrence's command id, while webhook deliveries keep their durable hold. Fixed-time grace is judged when the dispatch starts. Scheduled wakes skip the worker batch cap but still honor a macOS swap hold, the scheduler reports busy sources and clock jumps, MCP summaries add run diagnostics, and the macOS desktop holds an App Nap guard while its local backend runs."
+      "scope": "Timed scheduled tasks start on time and fail visibly. The poll scan only claims due tasks and dispatches them through a bounded, single-flight dispatcher, so one stalled task never delays another. A timed dispatch is bounded at 90 seconds with the stage it stopped in; a failure before dispatch is recorded with a retry time, and a run stuck running with no in-process owner is recovered. A one-time run whose command receipt cannot be read during that recovery stays pending and is checked again on the next scan, without spending or resending it. A timed run the update fence refuses is restored untouched and replays under its occurrence's command id, while webhook deliveries keep their durable hold. Fixed-time grace is judged when the dispatch starts. Scheduled wakes skip the worker batch cap but still honor a macOS swap hold, the scheduler reports busy sources and clock jumps, MCP summaries add run diagnostics, and the macOS desktop holds an App Nap guard while its local backend runs."
     },
     {
       "id": "live-subscription-state",
@@ -5705,6 +5710,17 @@
         "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
       ],
       "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
+    },
+    {
+      "id": "mobile-outbox-durability",
+      "tests": [
+        "apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+        "apps/mobile/src/state/use-composer-drafts.test.ts"
+      ],
+      "scope": "The Expo app saves a sent message to its outbox before the saved draft lets go of the text, keeps queued messages in the order they were sent whatever the clock does, and turns an unsent message into a listed draft when its thread was deleted elsewhere. Nitro storage is separate and unchanged."
     }
   ]
 }

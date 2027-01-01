@@ -3,6 +3,7 @@ import { DISPATCHER_SLOT_VERSION, DispatcherDestinationUnreachable } from "./jon
 import { DestructiveGuardHoldId } from "./jones/destructiveGuardHold.ts";
 import { CheckoutOwedReason } from "./jones/checkoutOwed.ts";
 import { HistoryProvenance, HistorySource } from "./jones/historyMirror.ts";
+import { QueuedRunHold } from "./jones/queuedRunHold.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
   HostStartAdmissionSnapshot,
@@ -1063,6 +1064,8 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
   timedOut: Schema.Boolean,
+  /** Why the waited run stays queued. Present only while it is held. */
+  queueHold: Schema.optional(QueuedRunHold),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
   resultRun: Schema.optional(
