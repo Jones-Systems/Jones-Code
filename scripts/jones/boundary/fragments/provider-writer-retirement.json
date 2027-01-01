@@ -44,10 +44,6 @@
       "to": "apps/server/src/jones/providerRetirement/antigravitySubagents.ts"
     },
     {
-      "from": "apps/server/src/provider/acp/AntigravityChildWork.test.ts",
-      "to": "apps/server/src/jones/providerRetirement/antigravitySubagents.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
       "to": "apps/server/src/jones/providerRetirement/exclusiveSource.ts"
     },
