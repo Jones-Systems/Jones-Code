@@ -1,13 +1,20 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "provider-recovery-delivery",
-  "jonesOwnedPaths": [],
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/orchestration/ClaudeWakeRead.ts",
+    "apps/server/src/jones/orchestration/ClaudeWakeRead.test.ts"
+  ],
   "hookPaths": [
     "apps/server/src/orchestration-v2/NotificationMailbox.ts",
     "packages/provider-core/src/server/ProviderContinuationRequests.ts"
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderContinuationService.ts",
+      "to": "apps/server/src/jones/orchestration/ClaudeWakeRead.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
       "to": "apps/server/src/jones/orchestration/DelegatedWakeDelivery.ts"

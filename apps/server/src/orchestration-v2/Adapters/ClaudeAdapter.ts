@@ -13812,6 +13812,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             driver: CLAUDE_PROVIDER,
             detail: buffered?.detail ?? null,
             ...(notification === null ? {} : { notification }),
+            // The lock keeps the check out of a native ID adoption. Release it before dispatch,
+            // which can itself retire this wake.
+            dispatchIfCurrent: (dispatch) =>
+              sdkMessageLock
+                .withPermits(1)(
+                  Effect.sync(() => {
+                    const latch = Ref.getUnsafe(requestedContinuations).get(
+                      resolveAdoptedNativeThreadId(nativeThreadId),
+                    );
+                    return latch?.token === token && latch.retired === null;
+                  }),
+                )
+                .pipe(
+                  Effect.flatMap((current) =>
+                    current ? Effect.asSome(dispatch) : Effect.succeedNone,
+                  ),
+                ),
             clearIfCurrent: retire,
             onRunEndedWithoutStarting: retire,
           });

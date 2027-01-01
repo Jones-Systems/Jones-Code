@@ -5463,6 +5463,21 @@ describe("ClaudeAdapter background wake turns", () => {
       );
       yield* harness.awaitContinuation(1);
     });
+  it.effect("rechecks a Claude wake without holding the SDK lock during dispatch", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* _parkWakeOnOpus(harness, "guard");
+      yield* harness.offerAndWait(wakeResult);
+      const wake = yield* Queue.take(harness.continuationReceipts);
+      // Retirement itself needs the SDK lock. It must be able to run during dispatch.
+      assert.isFunction(wake.dispatchIfCurrent);
+      const first = yield* wake.dispatchIfCurrent!(wake.clearIfCurrent!());
+      assert.equal(first._tag, "Some");
+      const stale = yield* wake.dispatchIfCurrent!(Effect.die("stale dispatch"));
+      assert.equal(stale._tag, "None");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   const _lastReportedTurnModel = (harness: Effect.Success<typeof makeWakeHarness>) =>
     harness.events.findLast((event) => event.type === "provider_turn.updated")?.providerTurn.model;
 
