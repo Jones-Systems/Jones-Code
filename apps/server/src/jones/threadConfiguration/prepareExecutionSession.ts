@@ -21,6 +21,7 @@ import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
 import { executionProjection } from "./executionSelection.ts";
+import { provideCapturedSources } from "../providerRetirement/transferSource.ts";
 
 export class ExecutionSessionRevalidationError extends Schema.TaggedError<ExecutionSessionRevalidationError>()(
   "ExecutionSessionRevalidationError",
@@ -448,4 +449,4 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
       cause: "Run changed before replacement.",
     });
   return replacement;
-});
+}, provideCapturedSources);

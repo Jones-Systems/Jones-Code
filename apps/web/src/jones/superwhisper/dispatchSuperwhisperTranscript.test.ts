@@ -39,6 +39,7 @@ import {
   draftFanoutSelectionsAtom,
   prepareTurnAttachments,
 } from "../../components/chat/chatViewSend";
+import { clearSubmittedComposer } from "../../components/chat/composerSendRecovery";
 import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
 import {
   addPreparingComposerImages,
@@ -67,7 +68,11 @@ import {
   recordComposerCursor,
   rehydrateComposerCursorsForTests,
 } from "./composerCursor";
-import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
+import {
+  dispatchSuperwhisperTranscript,
+  sendLateTranscriptAlone,
+} from "./dispatchSuperwhisperTranscript";
+import { rehydrateLateTranscripts, useLateTranscripts } from "./lateTranscriptReview";
 import { chooseCuts, splitTranscript, type QuestionMark } from "./splitTranscript";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 import {
@@ -202,6 +207,7 @@ function newDraft(environmentId = localId) {
 
 beforeEach(() => {
   useSuperwhisperStore.getState().resetForTests();
+  useLateTranscripts.setState({ entries: [] });
   useComposerDraftStore.persist.clearStorage();
   useComposerDraftStore.setState({
     draftsByThreadKey: {},
@@ -597,6 +603,158 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
   expect(toast?.timeout).toBe(2_500);
   expect(toast?.actionProps).toBeUndefined();
   expect(options.navigate).not.toHaveBeenCalled();
+});
+
+describe("a recording that outlives its message", () => {
+  beforeEach(() => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    });
+  });
+  const late = () => useLateTranscripts.getState().entries;
+  /** What the Send button does to the composer. */
+  const sendByHand = (
+    target: Parameters<typeof clearSubmittedComposer>[0]["composerDraftTarget"],
+  ) =>
+    expect(
+      clearSubmittedComposer({
+        routeThreadKey: "route",
+        currentRouteThreadKeyRef: { current: "elsewhere" },
+        composerDraftTarget: target,
+        promptRef: { current: "" },
+        expectedDraft: useComposerDraftStore.getState().getComposerDraft(target),
+        isCurrentSend: () => true,
+        resetCursor: () => {},
+      }),
+    ).not.toBeNull();
+
+  it.each(["an armed recording", "a recording that is still starting"])(
+    "keeps %s away from the next message once its own was sent by hand",
+    async (phase) => {
+      const { store, draftId, target, threadId } = newDraft();
+      const ref = scopeThreadRef(localId, threadId);
+      const options = createOptions(ref);
+      const armed = Promise.withResolvers<ReturnType<typeof armFixture>>();
+      options.bridge.arm.mockReturnValue(armed.promise);
+      vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+      const arming = armSuperwhisperTarget(target);
+      if (phase === "an armed recording") {
+        armed.resolve(armFixture(target));
+        await arming;
+      }
+      store.setPrompt(draftId, "Message A");
+      sendByHand(draftId);
+      armed.resolve(armFixture(target));
+      await arming;
+      store.markDraftThreadPromoting(draftId, ref);
+      store.finalizePromotedDraftThread(draftId);
+      store.setPrompt(ref, "Message B");
+      const before = store.getComposerDraft(ref);
+
+      const delivery = deliveryFixture(target, `late-${phase}`);
+      await dispatchSuperwhisperTranscript(delivery, options);
+
+      expect(options.sendTurn).not.toHaveBeenCalled();
+      expect(store.getComposerDraft(ref)).toBe(before);
+      expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+      expect(lastToast()).toMatchObject({ type: "warning" });
+      // A reload still has the words.
+      useLateTranscripts.setState({ entries: [] });
+      rehydrateLateTranscripts();
+      expect(late()).toMatchObject([
+        { delivery: { text: delivery.text, target: { kind: "thread", ...ref } } },
+      ]);
+    },
+  );
+
+  it("sends the reviewed words alone and keeps them when that fails", async () => {
+    const { store, draftId, target, threadId } = newDraft();
+    const ref = scopeThreadRef(localId, threadId);
+    const options = createOptions(ref);
+    useSuperwhisperStore.getState().upsertArm(armFixture(target));
+    store.setPrompt(draftId, "Message A");
+    sendByHand(draftId);
+    store.setPrompt(draftId, "Message B");
+    const delivery = deliveryFixture(target, "late-send-alone");
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    options.sendTurn.mockImplementationOnce(async ({ environmentId, input: { message } }) => {
+      const messageId = message.messageId!;
+      pendingSends.admit(environmentId, threadId, {
+        id: messageId,
+        role: "user",
+        text: message.text,
+        streaming: false,
+        runId: null,
+        createdAt,
+        updatedAt: createdAt,
+      });
+      pendingSends.failBeforeDispatch(environmentId, threadId, messageId);
+      return AsyncResult.failure(Cause.die(new Error("Refused")));
+    });
+    await sendLateTranscriptAlone(late()[0]!, options);
+    expect(late()).toHaveLength(1);
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("Message B");
+
+    await sendLateTranscriptAlone(late()[0]!, options);
+    expect(options.sendTurn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          // The refused id would only repeat its refusal.
+          message: expect.objectContaining({
+            text: delivery.text,
+            messageId: `superwhisper:${delivery.deliveryId}:1`,
+          }),
+        }),
+      }),
+    );
+    expect(late()).toEqual([]);
+    expect(store.getComposerDraft(ref)?.prompt).toBe("Message B");
+  });
+
+  it.each([
+    { to: "another computer", environmentId: remoteId, held: true },
+    { to: "another project on the same computer", environmentId: localId, held: false },
+  ])("handles a draft moved to $to", async ({ to, environmentId, held }) => {
+    const { store, draftId, target } = newDraft();
+    const options = createOptions();
+    useSuperwhisperStore.getState().upsertArm(armFixture(target));
+    store.setPrompt(draftId, "Moved draft");
+    const project = projectFixture(environmentId, "destination");
+    store.setLogicalProjectDraftThreadId(
+      "destination",
+      scopeProjectRef(environmentId, project.id),
+      draftId,
+    );
+    vi.mocked(readProject).mockReturnValue(project);
+
+    await dispatchSuperwhisperTranscript(deliveryFixture(target, `moved-${to}`), options);
+
+    expect(options.sendTurn).toHaveBeenCalledTimes(held ? 0 : 1);
+    expect(late()).toHaveLength(held ? 1 : 0);
+    if (held) expect(store.getComposerDraft(draftId)?.prompt).toBe("Moved draft");
+  });
+
+  it("still sends by itself with text typed while it was recording", async () => {
+    const { store, draftId, target } = newDraft();
+    const options = createOptions();
+    useSuperwhisperStore.getState().upsertArm(armFixture(target));
+    store.setPrompt(draftId, "First");
+    store.setPrompt(draftId, "First, edited");
+    const delivery = deliveryFixture(target, "same-message");
+    await dispatchSuperwhisperTranscript(delivery, options);
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          message: expect.objectContaining({ text: `First, edited\n\n${delivery.text}` }),
+        }),
+      }),
+    );
+    expect(late()).toEqual([]);
+  });
 });
 
 it.each(["cancelled", "held", "expired"] as const)(

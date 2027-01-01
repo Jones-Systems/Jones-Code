@@ -67,17 +67,19 @@ export function useCurrentRuntimeStop() {
           status: "unknown" as const,
           reason: "Another client action owns the original stop. No new stop was sent.",
         };
+      const readTarget = async () => {
+        const result = await capture({
+          environmentId: ref.environmentId,
+          input: { threadId: ref.threadId },
+        });
+        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        return result.value;
+      };
       return restartCapturedCurrentRuntime(ref.threadId, capability, {
         ...currentRuntimeStopPointerStore(key),
         commandId: () => CommandId.make(`command:runtime-stop:${randomUUID()}`),
-        capture: async () => {
-          const result = await capture({
-            environmentId: ref.environmentId,
-            input: { threadId: ref.threadId },
-          });
-          if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-          return result.value;
-        },
+        capture: readTarget,
+        readCurrentTarget: readTarget,
         submit: async (input) => {
           const result = await submit({ environmentId: ref.environmentId, input });
           if (result._tag === "Failure") throw squashAtomCommandFailure(result);

@@ -6,9 +6,45 @@ import {
   type SuperwhisperQuestionTarget,
 } from "@t3tools/contracts/jones/superwhisper";
 import { create } from "zustand";
+import { usePendingUserInputAnswers } from "../../questionAttachments";
 import { useQuestionMarks } from "./questionMarks";
 import type { QuestionMark } from "./splitTranscript";
 import { useSuperwhisperStore } from "./superwhisperStore";
+
+// The review belongs to the whole answer draft. Another recording, an option pick or a
+// renderer reload must not turn an earlier uncertain answer into permission to send.
+const reviewPrefix = "jones.superwhisper.review:";
+const heldDrafts = new Set<string>();
+
+export function holdQuestionDraftForReview(key: string) {
+  heldDrafts.add(key);
+  try {
+    globalThis.localStorage?.setItem(reviewPrefix + key, "1");
+  } catch {
+    // The in-memory hold still applies when the browser can't save the draft.
+  }
+}
+
+export function questionDraftNeedsReview(key: string): boolean {
+  if (heldDrafts.has(key)) return true;
+  try {
+    return globalThis.localStorage?.getItem(reviewPrefix + key) === "1";
+  } catch {
+    return true;
+  }
+}
+
+usePendingUserInputAnswers.subscribe((answers, previous) => {
+  for (const key of Object.keys(previous)) {
+    if (key in answers) continue;
+    heldDrafts.delete(key);
+    try {
+      globalThis.localStorage?.removeItem(reviewPrefix + key);
+    } catch {
+      // A stale hold only requires a manual send.
+    }
+  }
+});
 
 export interface QuestionCapture {
   readonly phase: SuperwhisperArmState | "starting" | "cancelling" | "settled";
@@ -24,7 +60,7 @@ export interface QuestionCapturesState {
 }
 
 /** The question the capture started on, for a capture whose marks are missing. */
-export function questionMarksForArm(
+function questionMarksForArm(
   arm: Pick<SuperwhisperArmStatus, "armId" | "armedAt"> & {
     readonly target: SuperwhisperQuestionTarget;
   },

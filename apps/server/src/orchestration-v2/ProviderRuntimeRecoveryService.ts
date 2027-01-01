@@ -9,6 +9,7 @@ import {
   recoveryResendEffect,
   resendCommandId,
 } from "../jones/provider/UnsentStartProof.ts";
+import * as InterruptedPrompt from "../jones/provider/InterruptedPrompt.ts";
 import {
   type CheckedPreparedCheckout,
   PreparedStartCheckout,
@@ -288,6 +289,13 @@ export const make = Effect.gen(function* () {
           refusals: originalAdmission.value.refusals,
         })
       : undefined;
+  const provesUnclaimedRestart = Option.isSome(receipts)
+    ? InterruptedPrompt.makeUnclaimedRestartProof({
+        outbox,
+        receipts: receipts.value,
+        sink: eventSink,
+      })
+    : undefined;
   const proveRecoveryUnsent =
     Option.isSome(sql) && Option.isSome(receipts) && Option.isSome(unattendedAdmission)
       ? makeRecoveryUnsentStartProof(sql.value, {
@@ -774,7 +782,7 @@ export const make = Effect.gen(function* () {
                 )).values(),
             ];
       // The committed workspace move already has its own continuation. Preserve owner holds.
-      const handoffResume = WorkspaceInterrupt.pendingResume(queuedRuns, queuedMessages);
+      const queuedResume = WorkspaceInterrupt.pendingResume(queuedRuns, queuedMessages);
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
@@ -857,6 +865,18 @@ export const make = Effect.gen(function* () {
         restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
           Effect.mapError(readFailed),
         );
+      // The queue may have promoted that continuation just before the cut.
+      const promotedResume =
+        queuedResume === undefined
+          ? InterruptedPrompt.promotedHandoffResume(startCandidates, queuedMessages)
+          : undefined;
+      const unsentResumeStart =
+        promotedResume !== undefined &&
+        (yield* certifiedUnsent(projection, promotedResume)) &&
+        !(yield* stopRequested(promotedResume))
+          ? promotedResume
+          : undefined;
+      const handoffResume = queuedResume ?? unsentResumeStart;
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of startCandidates) {
@@ -937,7 +957,22 @@ export const make = Effect.gen(function* () {
             );
           }),
       );
-      const keptRuns = [...retryableRuns, ...resentRuns];
+      const keptRuns = [
+        ...retryableRuns,
+        ...resentRuns,
+        ...(unsentResumeStart === undefined ? [] : [unsentResumeStart]),
+      ];
+      if (unsentResumeStart !== undefined) {
+        events.push({
+          id: yield* allocateEventId(),
+          type: "run.updated",
+          threadId: projection.thread.id,
+          runId: unsentResumeStart.id,
+          providerInstanceId: unsentResumeStart.providerInstanceId,
+          occurredAt: now,
+          payload: InterruptedPrompt.requeuedHandoffResume(unsentResumeStart),
+        });
+      }
       for (const run of keptRuns) {
         for (const attempt of projection.attempts.filter(
           (candidate) => candidate.id === run.activeAttemptId && candidate.status === "running",
@@ -1175,7 +1210,28 @@ export const make = Effect.gen(function* () {
                     }),
                 ),
               )).turnItems;
-      const unsentResumePromptIds = new Set(unsentResumePrompts.map((item) => item.id));
+      const interruptedPrompts = yield* InterruptedPrompt.recoverInterruptedPrompts({
+        projection,
+        cutRuns: runs,
+        projections,
+        stopRequested,
+        provesUnclaimedRestart,
+        now,
+      }).pipe(Effect.mapError(readFailed));
+      for (const item of interruptedPrompts.items) {
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          occurredAt: now,
+          payload: item,
+        });
+      }
+      const rewrittenPromptIds = new Set([
+        ...unsentResumePrompts.map((item) => item.id),
+        ...interruptedPrompts.itemIds,
+      ]);
       for (const item of unsentResumePrompts) {
         if (item.type !== "user_message") continue;
         const active =
@@ -1356,7 +1412,7 @@ export const make = Effect.gen(function* () {
         for (const item of projection.turnItems.filter(
           (candidate) =>
             candidate.runId === run.id &&
-            !unsentResumePromptIds.has(candidate.id) &&
+            !rewrittenPromptIds.has(candidate.id) &&
             (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
             !isAppOwnedDelegationItem(candidate) &&
             // A link card waits on the user, not the run, and answers by message.
@@ -1444,10 +1500,12 @@ export const make = Effect.gen(function* () {
                         title: "Auto-resume stopped",
                         message: `Auto-resume is off for this thread because the server crashed ${crashedResumes} times while resuming it after the usage limit. Resume it yourself or send a message to try again.`,
                       }
-                    : {
-                        title: trigger === "startup" ? "Server restarted" : "Server shut down",
-                        message: detail,
-                      }),
+                    : interruptedPrompts.unconfirmedRunIds.has(run.id)
+                      ? InterruptedPrompt.unconfirmedPromptNotice(trigger)
+                      : {
+                          title: trigger === "startup" ? "Server restarted" : "Server shut down",
+                          message: detail,
+                        }),
                 }),
           },
         });

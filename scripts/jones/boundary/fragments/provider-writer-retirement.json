@@ -24,6 +24,9 @@
     "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
     "apps/server/src/jones/providerRetirement/transferBindings.ts",
     "apps/server/src/jones/providerRetirement/transferBindings.test.ts",
+    "apps/server/src/jones/providerRetirement/exclusiveSource.ts",
+    "apps/server/src/jones/providerRetirement/transferPreflight.ts",
+    "apps/server/src/jones/providerRetirement/transferSource.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.test.ts",
     "apps/server/src/jones/providerRetirement/writerAbsence.ts",
@@ -35,6 +38,42 @@
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/providerRetirement/exclusiveSource.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+      "to": "apps/server/src/jones/providerRetirement/exclusiveSource.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "to": "apps/server/src/jones/providerRetirement/transferPreflight.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/providerRetirement/transferPreflight.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "to": "apps/server/src/jones/providerRetirement/transferSource.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/providerRetirement/transferSource.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+      "to": "apps/server/src/jones/providerRetirement/transferSource.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+      "to": "apps/server/src/jones/persistence/EventLogPruneBoundary.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+      "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
       "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"

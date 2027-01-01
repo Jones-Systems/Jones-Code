@@ -72,6 +72,7 @@
     "./jones/ingressProvenance": "./src/jones/ingressProvenance.ts",
     "./jones/installCopies": "./src/jones/installCopies.ts",
     "./jones/installPlan": "./src/jones/installPlan.ts",
+    "./jones/interruptedPrompt": "./src/jones/interruptedPrompt.ts",
     "./jones/jarvisStatus": "./src/jones/jarvisStatus.ts",
     "./jones/jonesOperations": "./src/jones/jonesOperations.ts",
     "./jones/jonesUpdateDiagnostics": "./src/jones/jonesUpdateDiagnostics.ts",

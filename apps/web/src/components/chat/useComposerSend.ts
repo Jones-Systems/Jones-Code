@@ -42,6 +42,7 @@ import {
 } from "../../jones/threadConfiguration/composerSelection";
 import { useImportedHistoryComposer } from "../../jones/importedHistory/useImportedHistoryComposer";
 import { presentLaunchedThreadShell } from "../../jones/pendingSends/launchedThreadShell";
+import { noteComposerSentByHand } from "../../jones/superwhisper/lateTranscriptReview";
 import { clearSubmittedComposer } from "./composerSendRecovery";
 import {
   mergeDirectPreviewAnnotation,
@@ -847,6 +848,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const wasFollowUpDraft = sendsDraft && isFollowUpDraft(composerDraftTarget);
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
+        noteComposerSentByHand(composerDraftTarget);
         clearComposerDraftContent(composerDraftTarget);
         writeToEditor("");
       }
@@ -1708,6 +1710,7 @@ export function useComposerSend(input: ComposerSendInput) {
             draftBeforeDecline
         ) {
           promptRef.current = "";
+          noteComposerSentByHand(composerDraftTarget);
           clearComposerDraftContent(composerDraftTarget);
           composerRef.current?.resetCursorState();
         }

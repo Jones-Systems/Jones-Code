@@ -1,3 +1,7 @@
+import {
+  anySourceKeepsThread,
+  canProveProviderSwitch,
+} from "../jones/providerRetirement/transferPreflight.ts";
 import { makeRefusedStarts } from "../jones/provider/RefusedStarts.ts";
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
 import { sideChatRunsSinceContextBoundary } from "../jones/linkedThreads/sideChatBoundary.ts";
@@ -349,6 +353,7 @@ import * as SubscriberSupervision from "../jones/orchestration/SubscriberSupervi
 import * as ArmedRelease from "../jones/startRefusal/ArmedRelease.ts";
 import * as StartRefusal from "../jones/startRefusal/Store.ts";
 import * as StartRefusalProbe from "../jones/startRefusal/Probe.ts";
+import { makeUnclaimedRestartProof } from "../jones/provider/InterruptedPrompt.ts";
 import { makeUnsentStartProof } from "../jones/provider/UnsentStartProof.ts";
 import {
   isCurrentReplayOwner,
@@ -4781,19 +4786,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Nobody waits on a queued start to refuse it. A handoff runs in its own session, so a
       // busy one stays up; a restart resumes the busy session's native thread, so wait instead.
       // A fresh run resumes nothing, so it never waits.
-      if (
+      const waitsForBackgroundWork =
         busySessionIds.size > 0 &&
         !freshContext &&
-        switchPlan?.transition.type === "restart_and_resume"
-      ) {
+        switchPlan?.transition.type === "restart_and_resume";
+      // Jones: admission would refuse the source and fail this message, so it stays queued until
+      // that session has closed.
+      const waitsForSourceExit = yield* anySourceKeepsThread(
+        providerSessions,
+        threadId,
+        (switchPlan?.releaseProviderSessionIds ?? []).filter((id) => !busySessionIds.has(id)),
+      );
+      if (waitsForBackgroundWork || waitsForSourceExit) {
         if (options?.reviewed !== undefined)
           return yield* new OrchestratorDispatchError({
             commandId,
             commandType: "thread.imported-history.start",
-            cause: "Reviewed queued start cannot replace a busy provider session.",
+            cause: waitsForBackgroundWork
+              ? "Reviewed queued start cannot replace a busy provider session."
+              : "Reviewed queued start cannot replace a provider session that is still open.",
           });
         yield* Effect.logInfo(
-          "Holding the queue: the replaced provider session still runs background work",
+          waitsForBackgroundWork
+            ? "Holding the queue: the replaced provider session still runs background work"
+            : "Holding the queue: the replaced provider cannot prove its agent exited",
           { threadId, runId: queuedRun.id, providerSessionIds: Array.from(busySessionIds) },
         );
         yield* writeSystemEvents(
@@ -5937,6 +5953,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.orElseSucceed(() => undefined),
   );
 
+  const provesUnclaimedRestart = makeUnclaimedRestartProof({
+    outbox: effectOutbox,
+    receipts: commandReceipts,
+    sink: eventSink,
+  });
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -6135,7 +6157,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // No outbox history is normal for older projections. Only a successful lookup
       // can put that input back on hold. A retained claim still requires journal proof.
-      const legacyUnread = read === false && attempts.length === 0;
+      const legacyUnread =
+        attempts.length === 0 &&
+        (read === false ||
+          // Jones: recovery reopens the prompt of a steering restart no worker ever claimed.
+          (recovering &&
+            item.status === "pending" &&
+            run.status === "cancelled" &&
+            (yield* provesUnclaimedRestart(run, message))));
       const provedUnsent = proof !== undefined || legacyUnread;
       if (item.status !== "pending" && !provedUnsent) continue;
       const stopped = yield* hasRunStop(threadId, run.id);
@@ -12584,7 +12613,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (ownerExplicit || pendingOwner !== undefined) &&
           target.status === "running" &&
           turns.supportsInterrupt;
-        if (providerSwitchWaitsForTurn(turns) && !ownerCanRestart) {
+        if (
+          (providerSwitchWaitsForTurn(turns) && !ownerCanRestart) ||
+          // Jones: interrupting a source that can never prove its exit would strand the thread.
+          (turns.supportsQueuedMessages &&
+            !(yield* canProveProviderSwitch(providerSessions, projection, target)))
+        ) {
           dispatchMode = { type: "queue_after_active" };
         }
       }
