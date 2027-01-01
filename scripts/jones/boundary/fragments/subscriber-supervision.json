@@ -1,0 +1,24 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "subscriber-supervision",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/startRefusal/ArmedRelease.ts",
+    "apps/server/src/jones/testing/SqlFaults.testkit.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/SubscriberSupervision.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/AcceptedTerminalRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/startRefusal/ArmedRelease.ts"
+    }
+  ]
+}

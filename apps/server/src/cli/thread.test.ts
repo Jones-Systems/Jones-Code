@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
@@ -25,6 +26,7 @@ import * as Command from "effect/cli/Command";
 import { vi } from "vite-plus/test";
 
 import { profileCommand } from "../jones/sidebarProfiles/cli.ts";
+import { ThreadMessageHeldError } from "../jones/cli/heldMessage.ts";
 import { routingCommand } from "../jones/cli/accountRouting.ts";
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
@@ -1618,6 +1620,120 @@ it.effect("--wait stops when the thread waits for an answer instead of polling f
 
     assert.deepStrictEqual(yield* waitForRun(tools, threadId, runId), { type: "needs_input" });
   }),
+);
+
+it.effect("Jones: send --wait --json prints the hold and exits with 2", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-held-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const heldAt = "2026-11-10T00:00:00.000Z";
+    const threadRead = {
+      thread: {
+        threadId,
+        projectId: "project-1",
+        title: "Held",
+        createdBy: "user",
+        creationSource: "web",
+        status: "queued",
+        latestRunId: runId,
+        activeRunId: null,
+        providerInstanceId: "codex",
+        model: "test",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        linkedPullRequest: null,
+        titleRegeneration: null,
+        branch: null,
+        worktreePath: null,
+        parentThreadId: null,
+        relationshipToParent: null,
+        runCount: 1,
+        itemCount: 0,
+        pendingRequestCount: 0,
+        archived: false,
+        settled: false,
+        settledAt: null,
+        snoozed: false,
+        snoozedUntil: null,
+        createdAt: heldAt,
+        updatedAt: heldAt,
+      },
+      recentRuns: [],
+      items: [],
+      nextPosition: null,
+      hasMore: false,
+    };
+    const error = yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      threadId,
+      "Go on",
+      "--wait",
+      "--json",
+      "--base-dir",
+      baseDir,
+    ]).pipe(
+      Effect.provideService(ThreadToolSessionConnector, () =>
+        Effect.succeed({
+          call: (tool) =>
+            tool === "t3_pending_request"
+              ? Effect.succeed({ structuredContent: { requestIds: [] } })
+              : tool === "t3_thread_send"
+                ? Effect.succeed({
+                    structuredContent: {
+                      threadId,
+                      messageId: "message-1",
+                      runId,
+                      status: "queued",
+                      delivery: "queued",
+                    },
+                  })
+                : tool === "t3_thread_wait"
+                  ? Effect.succeed({
+                      structuredContent: {
+                        threadId,
+                        runId,
+                        status: "queued",
+                        timedOut: true,
+                        queueHold: { reason: "stop", heldAt },
+                      },
+                    })
+                  : tool === "t3_thread_read"
+                    ? Effect.succeed({ structuredContent: threadRead })
+                    : Effect.die(`unexpected ${tool} call`),
+        }),
+      ),
+      Effect.flip,
+    );
+    assert.instanceOf(error, ThreadMessageHeldError);
+    assert.equal((error as ThreadMessageHeldError)[Runtime.errorExitCode], 2);
+    assert.include((error as ThreadMessageHeldError).message, "the thread was stopped");
+    assert.deepStrictEqual(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      threadId,
+      runId,
+      status: "held",
+      reply: null,
+      error: null,
+      hold: { reason: "stop", heldAt },
+    });
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
 );
 
 it.effect("start sends each --option as a typed model option", () =>

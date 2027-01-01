@@ -308,22 +308,18 @@ export const sourceCases = {
       const resumed = await resumeConversationDirectory(staleDeviceIdentity);
       NodeAssert.equal(resumed.path, identity.path);
       // A different inode at the same path must still be rejected.
-      await NodeAssert.rejects(
-        inspectConversationDirectory({
-          ...resumed,
-          inode: `${BigInt(resumed.inode) + 1n}`,
-        }),
-        /Conversation directory identity changed/,
-      );
+      const rejected = async (identity: typeof resumed) => {
+        NodeAssert.equal(await inspectConversationDirectory(identity), "replaced");
+        for (const change of [disposeConversationDirectory, resumeConversationDirectory])
+          await NodeAssert.rejects(change(identity), /Conversation directory identity changed/);
+      };
+      await rejected({ ...resumed, inode: `${BigInt(resumed.inode) + 1n}` });
       // Replacing the directory with a symlink must also be rejected.
       const target = NodePath.join(root, "symlink-target");
       await NodeFSP.mkdir(target);
       await NodeFSP.rmdir(resumed.path);
       await NodeFSP.symlink(target, resumed.path, NodePath.sep === "\\" ? "junction" : "dir");
-      await NodeAssert.rejects(
-        inspectConversationDirectory(resumed),
-        /Conversation directory identity changed/,
-      );
+      await rejected(resumed);
       await NodeFSP.unlink(resumed.path);
     }),
 };
