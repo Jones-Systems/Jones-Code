@@ -121,8 +121,6 @@ const makeReopenableMemoryDatabase = Effect.gen(function* () {
 // orchestrator/persistence/replay path real while eliminating hundreds of git spawns.
 beforeAll(() =>
   Effect.gen(function* () {
-    const previousStackTraceLimit = Error.stackTraceLimit;
-    Error.stackTraceLimit = 0;
     const original = ReplayWorkspace.checkpointWorkspace;
     const makeScratchWorkspace = Effect.fn("CodexInlineHandoffRejection.scratchWorkspace")(
       function* (name: string) {
@@ -146,10 +144,12 @@ beforeAll(() =>
           ThreadViewers.layer,
         ),
       );
+    yield* Effect.addFinalizer(() => Effect.sync(() => workspaceSpy.mockRestore()));
     const cachedHolderIdentity = yield* Effect.promise(() => Reservation.holderIdentity());
     const holderSpy = vi
       .spyOn(Reservation, "holderIdentity")
       .mockImplementation(() => Promise.resolve(cachedHolderIdentity));
+    yield* Effect.addFinalizer(() => Effect.sync(() => holderSpy.mockRestore()));
     const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
     const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
       originalMakeVcsDriver.pipe(
@@ -160,6 +160,7 @@ beforeAll(() =>
         })),
       ),
     );
+    yield* Effect.addFinalizer(() => Effect.sync(() => vcsSpy.mockRestore()));
     const originalDutyIdentity = DutyIdentity.dutyIdentity;
     const dutySpy = vi.spyOn(DutyIdentity, "dutyIdentity").mockImplementation((worktree) =>
       nonGitWorkspaces.has(worktree)
@@ -170,21 +171,13 @@ beforeAll(() =>
           })
         : originalDutyIdentity(worktree),
     );
+    yield* Effect.addFinalizer(() => Effect.sync(() => dutySpy.mockRestore()));
     const spy = vi
       .spyOn(ReplayWorkspace, "checkpointWorkspace")
       .mockImplementation((name, files) =>
         files === undefined ? makeScratchWorkspace(name) : original(name, files),
       );
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        Error.stackTraceLimit = previousStackTraceLimit;
-        spy.mockRestore();
-        vcsSpy.mockRestore();
-        dutySpy.mockRestore();
-        holderSpy.mockRestore();
-        workspaceSpy.mockRestore();
-      }),
-    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
   }),
 );
 

@@ -123,8 +123,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 // per story on an unchanged dummy README.
 beforeAll(() =>
   Effect.gen(function* () {
-    const previousStackTraceLimit = Error.stackTraceLimit;
-    Error.stackTraceLimit = 0;
     const { scratchWorkspaces } = sharedFixtureState;
     const original = ReplayWorkspace.checkpointWorkspace;
     const makeScratchWorkspace = Effect.fn("DelegatedTasks.scratchWorkspace")(function* (
@@ -136,10 +134,20 @@ beforeAll(() =>
       yield* Effect.addFinalizer(() => Effect.sync(() => scratchWorkspaces.delete(dir)));
       return dir;
     }, Effect.provide(NodeServices.layer));
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedFixtureState.psLstart = undefined;
+      }),
+    );
     // Warm up and verify the process migration template before concurrent stories start.
     yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
     yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
     sharedFixtureState.supportContext = yield* Layer.build(ProviderTurnStartFixtures.layer);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedFixtureState.supportContext = undefined;
+      }),
+    );
     const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
     const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
       originalMakeVcsDriver.pipe(
@@ -150,20 +158,13 @@ beforeAll(() =>
         })),
       ),
     );
+    yield* Effect.addFinalizer(() => Effect.sync(() => vcsSpy.mockRestore()));
     const spy = vi
       .spyOn(ReplayWorkspace, "checkpointWorkspace")
       .mockImplementation((name, files) =>
         files === undefined ? makeScratchWorkspace(name) : original(name, files),
       );
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        Error.stackTraceLimit = previousStackTraceLimit;
-        sharedFixtureState.supportContext = undefined;
-        sharedFixtureState.psLstart = undefined;
-        spy.mockRestore();
-        vcsSpy.mockRestore();
-      }),
-    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
   }),
 );
 

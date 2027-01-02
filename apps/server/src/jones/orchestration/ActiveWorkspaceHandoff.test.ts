@@ -88,8 +88,6 @@ const quiet = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 beforeAll(() =>
   Effect.gen(function* () {
-    const previousStackTraceLimit = Error.stackTraceLimit;
-    Error.stackTraceLimit = 0;
     const scratchWorkspaces = new Set<string>();
     const original = ReplayWorkspace.checkpointWorkspace;
     const makeScratchWorkspace = Effect.fn("ActiveWorkspaceHandoff.scratchWorkspace")(function* (
@@ -113,10 +111,13 @@ beforeAll(() =>
           ThreadViewers.layer,
         ),
       );
+    yield* Effect.addFinalizer(() => Effect.sync(() => workspaceSpy.mockRestore()));
     const hostCwd = process.cwd();
     const cachedCwdIdentity = yield* Effect.promise(() => DutyIdentity.dutyIdentity(hostCwd));
     const cachedHolderIdentity = yield* Effect.promise(() => Reservation.holderIdentity());
     const tmpRoot = NodeOS.tmpdir();
+    const tmpSep = tmpRoot.includes("\\") ? "\\" : "/";
+    const tmpPrefix = tmpRoot.endsWith(tmpSep) ? tmpRoot : `${tmpRoot}${tmpSep}`;
     const hostGitCache = new Map<string, Promise<Buffer>>();
     const originalGit = Filesystem.git;
     const gitSpy = vi.spyOn(Filesystem, "git").mockImplementation((cwd, args, timeout) => {
@@ -131,9 +132,11 @@ beforeAll(() =>
       }
       return originalGit(cwd, args, timeout);
     });
+    yield* Effect.addFinalizer(() => Effect.sync(() => gitSpy.mockRestore()));
     const holderSpy = vi
       .spyOn(Reservation, "holderIdentity")
       .mockImplementation(() => Promise.resolve(cachedHolderIdentity));
+    yield* Effect.addFinalizer(() => Effect.sync(() => holderSpy.mockRestore()));
     const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
     const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
       originalMakeVcsDriver.pipe(
@@ -145,10 +148,15 @@ beforeAll(() =>
         })),
       ),
     );
+    yield* Effect.addFinalizer(() => Effect.sync(() => vcsSpy.mockRestore()));
     const originalDutyIdentity = DutyIdentity.dutyIdentity;
     const dutySpy = vi.spyOn(DutyIdentity, "dutyIdentity").mockImplementation((worktree) => {
       if (worktree === hostCwd) return Promise.resolve(cachedCwdIdentity);
-      if (scratchWorkspaces.has(worktree) || worktree.startsWith(tmpRoot)) {
+      if (
+        scratchWorkspaces.has(worktree) ||
+        worktree === tmpRoot ||
+        worktree.startsWith(tmpPrefix)
+      ) {
         return Promise.resolve({
           status: "unbound" as const,
           reason: "native_worktree_identity_unavailable" as const,
@@ -157,22 +165,13 @@ beforeAll(() =>
       }
       return originalDutyIdentity(worktree);
     });
+    yield* Effect.addFinalizer(() => Effect.sync(() => dutySpy.mockRestore()));
     const spy = vi
       .spyOn(ReplayWorkspace, "checkpointWorkspace")
       .mockImplementation((name, files) =>
         files === undefined ? makeScratchWorkspace(name) : original(name, files),
       );
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        Error.stackTraceLimit = previousStackTraceLimit;
-        spy.mockRestore();
-        vcsSpy.mockRestore();
-        dutySpy.mockRestore();
-        holderSpy.mockRestore();
-        gitSpy.mockRestore();
-        workspaceSpy.mockRestore();
-      }),
-    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
   }),
 );
 
