@@ -1,6 +1,7 @@
 import {
   collectInlineContextIds,
   formatInlineContextReference,
+  removeInlineContextReference,
 } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -10,6 +11,10 @@ import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
+import {
+  stripAttachmentOnlyBootstrapPrompt,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
 import { type M, msg } from "gt-react";
 
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
@@ -19,6 +24,8 @@ import {
   asKnownContextRecord,
   attachmentContextRecord,
   copyableAttachmentContextRecord,
+  fileContextReference,
+  imageContextReference,
 } from "../../lib/composerContextRecords";
 import {
   useComposerDraftStore,
@@ -31,7 +38,12 @@ import {
   restoreFailedComposerSend,
 } from "../../components/chat/composerSendRecovery";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
-import { isFileAttachment, isImageAttachment } from "../../types";
+import {
+  isFileAttachment,
+  isImageAttachment,
+  type ChatFileAttachment,
+  type ChatImageAttachment,
+} from "../../types";
 import type { PendingSend } from "./store";
 
 // A launch may promote its draft while the first message is still unconfirmed.
@@ -110,14 +122,70 @@ function preparedCopySource(prepared: PreparedThreadTurn) {
   };
 }
 
+function attachmentForEnvironment(
+  attachment: ComposerImageAttachment | ComposerFileAttachment,
+  environmentId: EnvironmentId,
+): ComposerImageAttachment | ComposerFileAttachment {
+  if (
+    attachment.type === "file" &&
+    attachment.uploadedAttachmentId !== undefined &&
+    attachment.uploadEnvironmentId !== undefined &&
+    attachment.uploadEnvironmentId !== environmentId
+  ) {
+    const {
+      uploadedAttachmentId: _uploadedAttachmentId,
+      uploadEnvironmentId: _uploadEnvironmentId,
+      ...withoutForeignUpload
+    } = attachment;
+    return withoutForeignUpload;
+  }
+  return attachment;
+}
+
+function prepareFallbackPendingCopy(entry: Pick<PendingSend, "environmentId" | "message">) {
+  const source = entry.message;
+  const withoutBootstrap = stripAttachmentOnlyBootstrapPrompt(source.text);
+  const copyableAttachments: Array<{
+    readonly attachment: ChatImageAttachment | ChatFileAttachment;
+    readonly attachmentId: string;
+  }> = [];
+  const copyableContextIds = new Set<string>();
+  const copyableLocalIds = new Set<string>();
+  const uncopyableContextIds = new Set<string>();
+  for (const attachment of source.attachments ?? []) {
+    if (!isImageAttachment(attachment) && !isFileAttachment(attachment)) continue;
+    const contextId = toKindScopedComposerContextId(attachment.type, attachment.id);
+    const upload = readAttachmentUpload(attachment.id);
+    if (upload?.status === "ready" && upload.environmentId === entry.environmentId) {
+      copyableAttachments.push({ attachment, attachmentId: upload.attachmentId });
+      copyableContextIds.add(contextId);
+      copyableLocalIds.add(attachment.id);
+    } else {
+      uncopyableContextIds.add(contextId);
+    }
+  }
+  for (const candidate of source.context?.records ?? []) {
+    const record = asKnownContextRecord(candidate);
+    if (record?.kind !== "image" && record?.kind !== "file") continue;
+    if (!copyableContextIds.has(record.contextId) && !copyableLocalIds.has(record.attachmentId)) {
+      uncopyableContextIds.add(record.contextId);
+    }
+  }
+  const baseText =
+    uncopyableContextIds.size === 0
+      ? withoutBootstrap
+      : removeInlineContextReference(withoutBootstrap, uncopyableContextIds).prompt;
+  return { baseText, copyableAttachments };
+}
+
 /** Whether Copy on this pending row can reproduce at least some message text or attachment. */
 export function canCopyPendingMessage(
-  entry: Pick<PendingSend, "message" | "prepared" | "savedKey" | "copy">,
+  entry: Pick<PendingSend, "environmentId" | "message" | "prepared" | "savedKey" | "copy">,
 ): boolean {
   if (entry.prepared !== undefined || entry.savedKey !== undefined) {
     const source = entry.prepared ? preparedCopySource(entry.prepared) : entry.message;
     return (
-      source.text.trim().length > 0 ||
+      stripAttachmentOnlyBootstrapPrompt(source.text).trim().length > 0 ||
       (source.attachments?.some(
         (attachment) => isImageAttachment(attachment) || isFileAttachment(attachment),
       ) ??
@@ -125,14 +193,8 @@ export function canCopyPendingMessage(
     );
   }
   if (entry.copy !== undefined) return true;
-  if (entry.message.text.trim().length > 0) return true;
-  return (
-    entry.message.attachments?.some(
-      (attachment) =>
-        (isImageAttachment(attachment) || isFileAttachment(attachment)) &&
-        readAttachmentUpload(attachment.id)?.status === "ready",
-    ) ?? false
-  );
+  const { baseText, copyableAttachments } = prepareFallbackPendingCopy(entry);
+  return baseText.trim().length > 0 || copyableAttachments.length > 0;
 }
 
 /** Copies a saved, prepared, or failed message with any server-backed or in-memory attachments. */
@@ -150,7 +212,9 @@ export function copyPendingMessage(
   }
   const serverBacked = entry.prepared !== undefined || entry.savedKey !== undefined;
   const source = entry.prepared ? preparedCopySource(entry.prepared) : entry.message;
-  const inline = new Set(collectInlineContextIds(source.text));
+  const fallback = serverBacked ? null : prepareFallbackPendingCopy(entry);
+  const baseText = fallback ? fallback.baseText : stripAttachmentOnlyBootstrapPrompt(source.text);
+  const inline = new Set(collectInlineContextIds(baseText));
   const records: ComposerContextRecord[] = serverBacked
     ? [...(source.context?.records ?? [])]
     : (source.context?.records ?? []).filter((candidate) => {
@@ -159,14 +223,17 @@ export function copyPendingMessage(
         return inline.has(candidate.contextId);
       });
   const chips: string[] = [];
-  for (const attachment of source.attachments ?? []) {
-    if (!isImageAttachment(attachment) && !isFileAttachment(attachment)) continue;
-    let attachmentId = attachment.id;
-    if (!serverBacked) {
-      const upload = readAttachmentUpload(attachment.id);
-      if (upload?.status !== "ready") continue;
-      attachmentId = upload.attachmentId;
-    }
+  const attachmentsToCopy: ReadonlyArray<{
+    readonly attachment: ChatImageAttachment | ChatFileAttachment;
+    readonly attachmentId: string;
+  }> = fallback
+    ? fallback.copyableAttachments
+    : (source.attachments ?? []).flatMap((attachment) =>
+        isImageAttachment(attachment) || isFileAttachment(attachment)
+          ? [{ attachment, attachmentId: attachment.id }]
+          : [],
+      );
+  for (const { attachment, attachmentId } of attachmentsToCopy) {
     const known = records
       .map(asKnownContextRecord)
       .find(
@@ -178,7 +245,13 @@ export function copyPendingMessage(
     if (!known) records.push(record);
     if (!inline.has(record.contextId)) chips.push(formatInlineContextReference(record));
   }
-  const text = [source.text, chips.join(" ")].filter(Boolean).join("\n");
+  const text =
+    chips.length === 0
+      ? baseText
+      : baseText.trim().length > 0
+        ? `${baseText}\n${chips.join(" ")}`
+        : chips.join(" ");
+  if (text.trim().length === 0 && records.length === 0) return;
   writeMessageToClipboard(
     text,
     records.length === 0
@@ -206,14 +279,15 @@ interface FailedDraftCopyInput {
 
 function buildCopyableDraftPayload(input: FailedDraftCopyInput) {
   const { environmentId, threadId, draftText, outgoingMessageContext, attachments } = input;
-  const hasText = draftText.trim().length > 0;
+  const withoutBootstrap = stripAttachmentOnlyBootstrapPrompt(draftText);
+  const hasText = withoutBootstrap.trim().length > 0;
   let hasUnrestorableContext =
     outgoingMessageContext !== undefined &&
     (outgoingMessageContext.checkoutRecreation !== undefined ||
       outgoingMessageContext.checkoutRecovery !== undefined ||
       outgoingMessageContext.ownerAnswer !== undefined ||
       outgoingMessageContext.guest !== undefined);
-  const inlineContextIds = new Set(collectInlineContextIds(draftText));
+  const inlineContextIds = new Set(collectInlineContextIds(withoutBootstrap));
   const failedRecords: ComposerContextRecord[] = [];
   const screenshotContextIds = new Set<string>();
   const contextAttachmentIds = new Set<string>();
@@ -235,11 +309,22 @@ function buildCopyableDraftPayload(input: FailedDraftCopyInput) {
   const failedFiles = new Map<string, File>();
   const standaloneReferences: string[] = [];
   const copiedAttachmentIds = new Set<string>();
+  const uncopyableContextIds = new Set<string>();
   let allAttachmentsCopyable = true;
   for (const attachment of attachments) {
-    const record = copyableAttachmentContextRecord(attachment, readAttachmentUpload(attachment.id));
+    const rawUpload = readAttachmentUpload(attachment.id);
+    const upload = rawUpload?.environmentId === environmentId ? rawUpload : undefined;
+    const record = copyableAttachmentContextRecord(
+      attachmentForEnvironment(attachment, environmentId),
+      upload,
+    );
     if (!record) {
       allAttachmentsCopyable = false;
+      uncopyableContextIds.add(
+        attachment.type === "image"
+          ? imageContextReference(attachment).contextId
+          : fileContextReference(attachment).contextId,
+      );
       continue;
     }
     failedRecords.push(record);
@@ -261,15 +346,20 @@ function buildCopyableDraftPayload(input: FailedDraftCopyInput) {
       break;
     }
   }
+  const copyableText =
+    uncopyableContextIds.size === 0
+      ? withoutBootstrap
+      : removeInlineContextReference(withoutBootstrap, uncopyableContextIds).prompt;
+  const hasCopyableText = copyableText.trim().length > 0;
   const hasContent = hasText || attachments.length > 0;
-  const hasCopyableContent = hasText || copiedAttachmentIds.size > 0;
+  const hasCopyableContent = hasCopyableText || copiedAttachmentIds.size > 0;
   const canRestoreByCopy = hasContent && allAttachmentsCopyable && !hasUnrestorableContext;
   // Attachments sent beside the text get a chip, so the copy carries every one of them.
   const failedText =
     standaloneReferences.length === 0
-      ? draftText
-      : hasText
-        ? `${draftText}\n${standaloneReferences.join(" ")}`
+      ? copyableText
+      : hasCopyableText
+        ? `${copyableText}\n${standaloneReferences.join(" ")}`
         : standaloneReferences.join(" ");
   const failedFragment =
     failedRecords.length === 0

@@ -1,5 +1,10 @@
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import {
+  ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  toKindScopedComposerContextId,
+} from "@t3tools/shared/composerContextReferences";
 import { act, render } from "../../../test/render";
 import { pendingSends } from "./store";
 import { PendingSendStatus } from "./PendingSendStatus";
@@ -119,32 +124,40 @@ it("omits Copy on a failed row with only uncopyable attachments and no text", as
       for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
     },
   };
-  pendingSends.admit(environmentId, threadId, {
-    id: messageId,
-    role: "user",
-    text: "",
-    attachments: [
-      {
-        type: "file",
-        id: "unbacked-only",
-        name: "notes.pdf",
-        mimeType: "application/pdf",
-        sizeBytes: 12,
-        downloadable: false,
-      },
-    ],
-    runId: null,
-    createdAt: "2026-10-26T20:00:00Z",
-    updatedAt: "2026-10-26T20:00:00Z",
-    streaming: false,
+  const inlineChip = formatInlineContextReference({
+    kind: "file",
+    contextId: toKindScopedComposerContextId("file", "unbacked-only"),
+    label: "notes.pdf",
   });
-  pendingSends.failBeforeDispatch(environmentId, threadId, messageId);
+  for (const text of ["", ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, inlineChip]) {
+    for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
+    pendingSends.admit(environmentId, threadId, {
+      id: messageId,
+      role: "user",
+      text,
+      attachments: [
+        {
+          type: "file",
+          id: "unbacked-only",
+          name: "notes.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 12,
+          downloadable: false,
+        },
+      ],
+      runId: null,
+      createdAt: "2026-10-26T20:00:00Z",
+      updatedAt: "2026-10-26T20:00:00Z",
+      streaming: false,
+    });
+    pendingSends.failBeforeDispatch(environmentId, threadId, messageId);
 
-  await using screen = await render(
-    <PendingSendStatus environmentId={environmentId} threadId={threadId} messageId={messageId} />,
-  );
-  await expect.element(screen.getByText("Couldn't send")).toBeVisible();
-  await expect
-    .element(screen.getByRole("button", { name: "Copy", exact: true }))
-    .not.toBeInTheDocument();
+    await using screen = await render(
+      <PendingSendStatus environmentId={environmentId} threadId={threadId} messageId={messageId} />,
+    );
+    await expect.element(screen.getByText("Couldn't send")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Copy", exact: true }))
+      .not.toBeInTheDocument();
+  }
 });

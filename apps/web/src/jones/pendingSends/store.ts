@@ -273,6 +273,17 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
         delivery: "uncertain",
       }));
     },
+    restoreRejected(entryKey: string) {
+      update(entryKey, (entry) => ({
+        ...entry,
+        issued: true,
+        delivery: "failed",
+        working: false,
+        inFlight: false,
+        retry: undefined,
+        onRejected: undefined,
+      }));
+    },
     confirmThreadCreation(environmentId: EnvironmentId, threadId: ThreadId, messageId: MessageId) {
       const entry = get(environmentId, threadId, messageId);
       if (entry) update(entry.key, (entry) => ({ ...entry, creationAccepted: true }));

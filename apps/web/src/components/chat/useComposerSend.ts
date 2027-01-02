@@ -1972,6 +1972,20 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let sendSettled = false;
     let keptDraftRejected = false;
+    const isOnSendRoute = () => {
+      const pathname = router.state.location.pathname;
+      if (isThreadRoutePathname(pathname, scopeThreadRef(environmentId, threadIdForSend))) {
+        return true;
+      }
+      if (!draftId) return false;
+      const parts = pathname.replace(/\/$/, "").split("/");
+      if (parts.length !== 3 || parts[0] !== "" || parts[1] !== "draft") return false;
+      try {
+        return decodeURIComponent(parts[2]!) === draftId;
+      } catch {
+        return false;
+      }
+    };
     const notifyOffThreadRejection = (description: string, creationAccepted: boolean) => {
       if (draftId) {
         notifyOffThreadFailedSend({
@@ -2109,7 +2123,7 @@ export function useComposerSend(input: ComposerSendInput) {
         });
         if (copyAction) pendingSends.copyWith(entry.key, copyAction);
       }
-      if (sendSettled && !draftInForeground) {
+      if (sendSettled && !draftInForeground && !isOnSendRoute()) {
         notifyOffThreadRejection(
           hasKeptDraft ? m(msg("Your new draft was kept.")) : m(msg("Failed to send message.")),
           creationAccepted,
@@ -2439,53 +2453,83 @@ export function useComposerSend(input: ComposerSendInput) {
         waitForSession: true,
       });
       if (!accountRouting) {
-        let retryingBeforePrepare = false;
-        resendBeforePrepare = async () => {
-          if (retryingBeforePrepare) return;
-          const current = pendingSends.get(environmentId, threadIdForSend, messageIdForSend);
-          if (!current || current.delivery !== "failed" || current.restored) return;
-          retryingBeforePrepare = true;
-          const nextMessageId = newMessageId();
-          const nextCreatedAt = new Date().toISOString();
-          const nextTurnInput = buildTurnInput(nextMessageId, nextCreatedAt);
-          const nextKey = pendingSends.admit(environmentId, threadIdForSend, {
-            id: nextMessageId,
-            role: "user",
-            text: nextTurnInput.message.text,
-            ...(nextTurnInput.message.attachments.length > 0
-              ? { attachments: optimisticMessageAttachments(composerAttachmentsSnapshot) }
-              : {}),
-            ...(nextTurnInput.message.context ? { context: nextTurnInput.message.context } : {}),
-            runId: null,
-            createdAt: nextCreatedAt,
-            updatedAt: nextCreatedAt,
-            streaming: false,
-            ...(turnDispatchMode === "queue" ? { inputIntent: "queued_turn" as const } : {}),
-          });
-          if (current.sidebarThread) {
-            pendingSends.attachThread(environmentId, threadIdForSend, current.sidebarThread);
-          }
-          pendingSends.dismiss(current.key);
-          const retryResult = await startThreadTurn({
-            environmentId,
-            input: nextTurnInput,
-          });
-          if (retryResult._tag === "Failure") {
-            const nextPending = pendingSends.get(environmentId, threadIdForSend, nextMessageId);
-            if (nextPending?.delivery === "failed" && !nextPending.restored) {
-              const copyAction = createCopyFailedMessageAction({
-                environmentId,
-                threadId: threadIdForSend,
-                draftText: sendSnapshot.draftText,
-                outgoingMessageContext,
-                attachments: composerAttachmentsSnapshot,
-                m,
-              });
-              if (copyAction) pendingSends.copyWith(nextKey, copyAction);
+        const createResendBeforePrepare = (
+          targetMessageId: MessageId,
+        ): (() => Promise<unknown>) => {
+          let started = false;
+          return async () => {
+            if (started) return;
+            const current = pendingSends.get(environmentId, threadIdForSend, targetMessageId);
+            if (!current || current.delivery !== "failed" || current.restored) return;
+            started = true;
+            const nextMessageId = newMessageId();
+            const nextCreatedAt = new Date().toISOString();
+            const nextTurnInput = buildTurnInput(nextMessageId, nextCreatedAt);
+            const nextOptimisticAttachments =
+              nextTurnInput.message.attachments.length > 0
+                ? optimisticMessageAttachments(
+                    composerAttachmentsSnapshot.map((attachment) =>
+                      attachment.type === "image"
+                        ? {
+                            ...attachment,
+                            previewUrl:
+                              attachment.file && typeof URL !== "undefined"
+                                ? URL.createObjectURL(attachment.file)
+                                : "",
+                          }
+                        : attachment,
+                    ),
+                  ).map((attachment) => {
+                    if (attachment.type === "image" && !attachment.previewUrl) {
+                      const { previewUrl: _omitted, ...withoutPreview } = attachment;
+                      return withoutPreview;
+                    }
+                    return attachment;
+                  })
+                : [];
+            const nextKey = pendingSends.admit(environmentId, threadIdForSend, {
+              id: nextMessageId,
+              role: "user",
+              text: nextTurnInput.message.text,
+              ...(nextOptimisticAttachments.length > 0
+                ? { attachments: nextOptimisticAttachments }
+                : {}),
+              ...(nextTurnInput.message.context ? { context: nextTurnInput.message.context } : {}),
+              runId: null,
+              createdAt: nextCreatedAt,
+              updatedAt: nextCreatedAt,
+              streaming: false,
+              ...(turnDispatchMode === "queue" ? { inputIntent: "queued_turn" as const } : {}),
+            });
+            if (current.sidebarThread) {
+              pendingSends.attachThread(environmentId, threadIdForSend, current.sidebarThread);
             }
-          }
-          return retryResult;
+            pendingSends.dismiss(current.key);
+            const retryResult = await startThreadTurn({
+              environmentId,
+              input: nextTurnInput,
+            });
+            if (retryResult._tag === "Failure") {
+              const nextPending = pendingSends.get(environmentId, threadIdForSend, nextMessageId);
+              if (nextPending?.delivery === "failed" && !nextPending.restored) {
+                if (!nextPending.prepared && !nextPending.issued && !nextPending.resend) {
+                  pendingSends.resendWith(nextKey, createResendBeforePrepare(nextMessageId));
+                }
+                const copyAction = createCopyFailedMessageAction({
+                  environmentId,
+                  threadId: threadIdForSend,
+                  draftText: sendSnapshot.draftText,
+                  outgoingMessageContext,
+                  attachments: composerAttachmentsSnapshot,
+                  m,
+                });
+                if (copyAction) pendingSends.copyWith(nextKey, copyAction);
+              }
+            }
+            return retryResult;
+          };
         };
+        resendBeforePrepare = createResendBeforePrepare(messageIdForSend);
       }
       const launch = startThreadTurn({
         environmentId,
@@ -2642,6 +2686,8 @@ export function useComposerSend(input: ComposerSendInput) {
       if (
         settledPending?.delivery === "failed" &&
         !settledPending.restored &&
+        !settledPending.prepared &&
+        !settledPending.issued &&
         !settledPending.resend &&
         resendBeforePrepare
       ) {

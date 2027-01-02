@@ -174,8 +174,19 @@ function attachRejectedResend<A, D>(args: {
     if (save) {
       const saved = await settlePromise(async () => save(nextPrepared, createdAt));
       if (saved._tag === "Failure") {
+        store.prepared(nextKey, nextPrepared, async () => undefined);
         store.forgetSaved(nextKey);
         store.failBeforeDispatch(environmentId, nextThreadId, nextMessageId);
+        attachRejectedResend({
+          store,
+          environmentId,
+          threadId: nextThreadId,
+          messageId: nextMessageId,
+          key: nextKey,
+          prepared: nextPrepared,
+          dispatch,
+          save,
+        });
         return AsyncResult.failure<A, D>(saved.cause);
       }
       if (saved.value) store.savedAs(nextKey, saved.value);
@@ -258,7 +269,7 @@ export function bindRecoveredRejectedTurn<A, D>(args: {
 }) {
   const store = args.store ?? pendingSends;
   store.prepared(args.key, args.prepared, async () => undefined);
-  store.finish(args.key, "rejected");
+  store.restoreRejected(args.key);
   attachRejectedResend({ ...args, store });
 }
 

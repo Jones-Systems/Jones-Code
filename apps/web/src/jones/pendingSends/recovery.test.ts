@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import {
@@ -20,12 +21,15 @@ import {
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { clearSubmittedComposer } from "../../components/chat/composerSendRecovery";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
+import { useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
+import { fileContextReference } from "../../lib/composerContextRecords";
 import {
   canCopyPendingMessage,
   copyPendingMessage,
@@ -795,6 +799,7 @@ describe("a message saved until its server confirms it", () => {
 
     // After reload with no deliveryEvidence, a rejected launchThread must not attach resend.
     const reloaded = createPendingSendStore();
+    const savedLaunchKey = saveSend(target.environmentId, createdAt, launchPrepared)!;
     const reloadedKey = reloaded.admit(target.environmentId, launchThreadId, {
       id: launchMessageId,
       role: "user",
@@ -804,7 +809,7 @@ describe("a message saved until its server confirms it", () => {
       updatedAt: createdAt,
       streaming: false,
     });
-    reloaded.issuing(reloadedKey);
+    reloaded.savedAs(reloadedKey, savedLaunchKey, true);
     bindRecoveredRejectedTurn({
       environmentId: target.environmentId,
       threadId: launchThreadId,
@@ -814,7 +819,98 @@ describe("a message saved until its server confirms it", () => {
       dispatch: async () => AsyncResult.success({ sequence: 1 }),
       store: reloaded,
     });
+    expect(reloaded.getSnapshot()[0]).toMatchObject({
+      delivery: "failed",
+      issued: true,
+      working: false,
+      inFlight: false,
+      retry: undefined,
+    });
     expect(reloaded.getSnapshot()[0]?.resend).toBeUndefined();
+
+    // After reload, a rejected dispatchCommand still attaches resend and dispatches a fresh attempt.
+    const reloadedDispatchStore = createPendingSendStore();
+    const savedDispatchKey = saveSend(target.environmentId, createdAt, full)!;
+    const reloadedDispatchKey = reloadedDispatchStore.admit(target.environmentId, target.threadId, {
+      id: messageId,
+      role: "user",
+      text: input.message.text,
+      runId: null,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    });
+    reloadedDispatchStore.savedAs(reloadedDispatchKey, savedDispatchKey, true);
+    const recoveredDispatch = vi.fn<Parameters<typeof sendPendingTurn>[0]["dispatch"]>(async () =>
+      AsyncResult.success({ sequence: 3 }),
+    );
+    bindRecoveredRejectedTurn({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      messageId,
+      key: reloadedDispatchKey,
+      prepared: full,
+      dispatch: recoveredDispatch,
+      save: (nextPrepared, nextCreatedAt) =>
+        saveSend(target.environmentId, nextCreatedAt, nextPrepared),
+      store: reloadedDispatchStore,
+    });
+    const reloadedDispatchEntry = reloadedDispatchStore.getSnapshot()[0]!;
+    expect(reloadedDispatchEntry).toMatchObject({
+      delivery: "failed",
+      issued: true,
+      working: false,
+      inFlight: false,
+      retry: undefined,
+    });
+    expect(reloadedDispatchEntry.resend).toBeTypeOf("function");
+    await reloadedDispatchEntry.resend!();
+    expect(recoveredDispatch).toHaveBeenCalledTimes(1);
+    const resent = recoveredDispatch.mock.calls[0]![0];
+    expect(resent.method).toBe("orchestration.dispatchCommand");
+    expect(resent.payload.commandId).not.toBe(full.payload.commandId);
+    expect(reloadedDispatchStore.getSnapshot()[0]?.delivery).toBe("accepted");
+  });
+
+  it("preserves resend and server-backed Copy when save fails with QuotaExceededError during resend", async () => {
+    const store = createPendingSendStore();
+    const dispatch = vi
+      .fn<Parameters<typeof sendPendingTurn>[0]["dispatch"]>()
+      .mockResolvedValueOnce(failure("rejected"))
+      .mockResolvedValueOnce(AsyncResult.success({ sequence: 2 }));
+    await send(store, dispatch);
+    const failed = store.getSnapshot()[0]!;
+    expect(failed.resend).toBeTypeOf("function");
+
+    const quotaStorage = Object.assign(Object.create(storage), {
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    });
+    vi.stubGlobal("localStorage", quotaStorage);
+
+    const retryResult = await failed.resend!();
+    expect(retryResult).toMatchObject({ _tag: "Failure" });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot()).toHaveLength(1);
+    const afterQuotaFailure = store.getSnapshot()[0]!;
+    expect(afterQuotaFailure).toMatchObject({
+      delivery: "failed",
+      issued: false,
+      working: false,
+      inFlight: false,
+      retry: undefined,
+    });
+    expect(afterQuotaFailure.savedKey).toBeUndefined();
+    expect(afterQuotaFailure.prepared).toBeDefined();
+    expect(afterQuotaFailure.resend).toBeTypeOf("function");
+    expect(canCopyPendingMessage(afterQuotaFailure)).toBe(true);
+
+    // Once storage is available again, retrying succeeds.
+    vi.stubGlobal("localStorage", storage);
+    await afterQuotaFailure.resend!();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot()[0]?.delivery).toBe("accepted");
   });
 
   it("copies prepared server attachments in live windows and omits uncopyable pre-prepare attachments", async () => {
@@ -917,6 +1013,7 @@ describe("a message saved until its server confirms it", () => {
     ).toBeNull();
     expect(
       canCopyPendingMessage({
+        environmentId: target.environmentId,
         message: {
           id: messageId,
           role: "user",
@@ -940,5 +1037,251 @@ describe("a message saved until its server confirms it", () => {
         copy: undefined,
       }),
     ).toBe(false);
+
+    // ATTACHMENT_ONLY_BOOTSTRAP_PROMPT with uncopyable attachments is not copyable.
+    expect(
+      createCopyFailedMessageAction({
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        draftText: ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+        outgoingMessageContext: undefined,
+        attachments: [uncopyableFile],
+        m,
+      }),
+    ).toBeNull();
+    expect(
+      canCopyPendingMessage({
+        environmentId: target.environmentId,
+        message: {
+          id: messageId,
+          role: "user",
+          text: ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+          attachments: [
+            {
+              type: "file",
+              id: "unbacked-file-1",
+              name: "notes.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 12,
+              downloadable: false,
+            },
+          ],
+          runId: null,
+          createdAt,
+          updatedAt: createdAt,
+          streaming: false,
+        },
+        savedKey: undefined,
+        copy: undefined,
+      }),
+    ).toBe(false);
+
+    // Inline uncopyable attachment chip alone is not copyable; text + inline chip strips the chip.
+    const uncopyableChip = formatInlineContextReference(fileContextReference(uncopyableFile));
+    expect(
+      createCopyFailedMessageAction({
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        draftText: uncopyableChip,
+        outgoingMessageContext: undefined,
+        attachments: [uncopyableFile],
+        m,
+      }),
+    ).toBeNull();
+    expect(
+      canCopyPendingMessage({
+        environmentId: target.environmentId,
+        message: {
+          id: messageId,
+          role: "user",
+          text: uncopyableChip,
+          attachments: [
+            {
+              type: "file",
+              id: "unbacked-file-1",
+              name: "notes.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 12,
+              downloadable: false,
+            },
+          ],
+          runId: null,
+          createdAt,
+          updatedAt: createdAt,
+          streaming: false,
+        },
+        savedKey: undefined,
+        copy: undefined,
+      }),
+    ).toBe(false);
+
+    writeTextSpy.mockClear();
+    const inlineTextCopy = createCopyFailedMessageAction({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      draftText: `Review ${uncopyableChip} please`,
+      outgoingMessageContext: undefined,
+      attachments: [uncopyableFile],
+      m,
+    });
+    expect(inlineTextCopy).toBeTypeOf("function");
+    inlineTextCopy!();
+    await vi.waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith("Review please"));
+
+    writeTextSpy.mockClear();
+    const fallbackInlineEntry = {
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      message: {
+        id: messageId,
+        role: "user" as const,
+        text: `Review ${uncopyableChip} please`,
+        attachments: [
+          {
+            type: "file" as const,
+            id: "unbacked-file-1",
+            name: "notes.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 12,
+            downloadable: false,
+          },
+        ],
+        runId: null,
+        createdAt,
+        updatedAt: createdAt,
+        streaming: false,
+      },
+      savedKey: undefined,
+      copy: undefined,
+    };
+    expect(canCopyPendingMessage(fallbackInlineEntry)).toBe(true);
+    copyPendingMessage(fallbackInlineEntry, m);
+    await vi.waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith("Review please"));
+
+    // Cross-environment ready uploads must never be treated as copyable for another environment.
+    const previousUploads = useAttachmentUploadStore.getState();
+    const otherEnvironmentId = EnvironmentId.make("other-env");
+    try {
+      useAttachmentUploadStore.setState({
+        uploadsByImageId: {
+          "cross-env-file": {
+            status: "ready",
+            environmentId: otherEnvironmentId,
+            attachmentId: "server-other-env-id",
+          },
+          "same-env-file": {
+            status: "ready",
+            environmentId: target.environmentId,
+            attachmentId: "server-same-env-id",
+          },
+        },
+      });
+      const crossEnvDraftFile = {
+        type: "file" as const,
+        id: "cross-env-file",
+        name: "secret.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 12,
+        file: null,
+      };
+      const crossEnvChip = formatInlineContextReference(fileContextReference(crossEnvDraftFile));
+      expect(
+        createCopyFailedMessageAction({
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          draftText: crossEnvChip,
+          outgoingMessageContext: undefined,
+          attachments: [crossEnvDraftFile],
+          m,
+        }),
+      ).toBeNull();
+      expect(
+        createCopyFailedMessageAction({
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          draftText: "",
+          outgoingMessageContext: undefined,
+          attachments: [
+            {
+              ...crossEnvDraftFile,
+              id: "persisted-other-env-file",
+              uploadedAttachmentId: "server-other-persisted-id",
+              uploadEnvironmentId: otherEnvironmentId,
+            },
+          ],
+          m,
+        }),
+      ).toBeNull();
+      expect(
+        canCopyPendingMessage({
+          environmentId: target.environmentId,
+          message: {
+            id: messageId,
+            role: "user",
+            text: ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+            attachments: [
+              {
+                type: "file",
+                id: "cross-env-file",
+                name: "secret.pdf",
+                mimeType: "application/pdf",
+                sizeBytes: 12,
+                downloadable: false,
+              },
+            ],
+            runId: null,
+            createdAt,
+            updatedAt: createdAt,
+            streaming: false,
+          },
+          savedKey: undefined,
+          copy: undefined,
+        }),
+      ).toBe(false);
+
+      // Same-environment ready upload IS copyable and copies the server attachment id.
+      const sameEnvEntry = {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        message: {
+          id: messageId,
+          role: "user" as const,
+          text: ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+          attachments: [
+            {
+              type: "file" as const,
+              id: "same-env-file",
+              name: "ready.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 12,
+              downloadable: false,
+            },
+          ],
+          runId: null,
+          createdAt,
+          updatedAt: createdAt,
+          streaming: false,
+        },
+        savedKey: undefined,
+        copy: undefined,
+      };
+      expect(canCopyPendingMessage(sameEnvEntry)).toBe(true);
+      const writtenBefore = written.length;
+      copyPendingMessage(sameEnvEntry, m);
+      await vi.waitFor(() => expect(written).toHaveLength(writtenBefore + 1));
+      const sameEnvPlain = await written[writtenBefore]!["text/plain"]!.text();
+      expect(sameEnvPlain).not.toContain(ATTACHMENT_ONLY_BOOTSTRAP_PROMPT);
+      expect(sameEnvPlain).toContain("ready.pdf");
+      const sameEnvFragment = decodeComposerContextFragment(
+        await written[writtenBefore]![COMPOSER_CONTEXT_CLIPBOARD_MIME]!.text(),
+      );
+      expect(sameEnvFragment?.records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: "file", attachmentId: "server-same-env-id" }),
+        ]),
+      );
+    } finally {
+      useAttachmentUploadStore.setState(previousUploads);
+    }
   });
 });
