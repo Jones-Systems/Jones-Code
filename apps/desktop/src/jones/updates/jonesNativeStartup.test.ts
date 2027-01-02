@@ -25,6 +25,100 @@ import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 
 const nativePlatform = HostProcess.Platform.defaultValue();
 
+type AsyncSpawnResult = {
+  readonly status: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error;
+};
+
+function spawnAsync(
+  command: string,
+  args: ReadonlyArray<string>,
+  options: Omit<NodeChildProcess.ExecFileOptionsWithStringEncoding, "encoding"> & {
+    readonly input?: string;
+  } = {},
+): Promise<AsyncSpawnResult> {
+  const { input, ...execOptions } = options;
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.execFile(
+      command,
+      args,
+      { encoding: "utf8", ...execOptions },
+      (error, stdout, stderr) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        resolve({
+          status: error ? (typeof code === "number" ? code : null) : 0,
+          signal: child.signalCode,
+          stdout: String(stdout),
+          stderr: String(stderr),
+          ...(error && typeof code !== "number" ? { error } : {}),
+        });
+      },
+    );
+    if (input !== undefined) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(input);
+    }
+  });
+}
+
+let fixtureParentPromise: Promise<string> | undefined;
+function resolveFixtureParent(): Promise<string> {
+  fixtureParentPromise ??= (async () => {
+    const fallback = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+    // Avoid ext4 fsync serialization under concurrent Linux tests while keeping
+    // "tmp" out of appPath (the helper refuses an app below a folder named tmp).
+    if (nativePlatform === "linux") {
+      const uid = NodeOS.userInfo().uid;
+      const shmParent = NodePath.join("/dev/shm", `jones-updater-test-fixtures-${uid}`);
+      try {
+        await NodeFSP.mkdir(shmParent, { recursive: true, mode: 0o700 });
+        const stat = await NodeFSP.lstat(shmParent);
+        if (
+          !stat.isSymbolicLink() &&
+          stat.isDirectory() &&
+          stat.uid === uid &&
+          (stat.mode & 0o777) === 0o700
+        ) {
+          const probeDir = await NodeFSP.mkdtemp(NodePath.join(shmParent, "exec-probe-"));
+          try {
+            const probe = NodePath.join(probeDir, "probe");
+            const handle = await NodeFSP.open(probe, "wx", 0o700);
+            await handle.close();
+            await NodeFSP.access(probe, NodeFSP.constants.W_OK | NodeFSP.constants.X_OK);
+            return shmParent;
+          } finally {
+            await NodeFSP.rm(probeDir, { recursive: true, force: true });
+          }
+        }
+      } catch {
+        // Fall back to ~/.cache if /dev/shm is unavailable, read-only, noexec, or unowned.
+      }
+    }
+    await NodeFSP.mkdir(fallback, { recursive: true, mode: 0o700 });
+    return fallback;
+  })();
+  return fixtureParentPromise;
+}
+
+let updateRecordsPromise: Promise<ReadonlyArray<string>> | undefined;
+function readUpdateRecords(): Promise<ReadonlyArray<string>> {
+  updateRecordsPromise ??= (async () => {
+    const [definitions] = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()");
+    const result = await spawnAsync("/usr/bin/python3", ["-"], {
+      input: definitions + "\nprint('\\n'.join(UPDATE_RECORDS))",
+      timeout: 15_000,
+    });
+    if (result.status !== 0) {
+      throw new Error(`Failed to read UPDATE_RECORDS: ${result.stderr}`);
+    }
+    return result.stdout.trim().split("\n");
+  })();
+  return updateRecordsPromise;
+}
+
 const fixtureHome = NodePath.resolve("fixture-home");
 it.each([
   [undefined, NodePath.join(fixtureHome, ".t3")],
@@ -79,7 +173,7 @@ it("starts without touching the profile on platforms without a native writer fen
   expect(currentJonesDesktopOwner()).toBeUndefined();
 });
 
-it("the pinned Electron runtime supports the same SQLite reader/exclusive locking protocol as Python", async () => {
+it.concurrent("the pinned Electron runtime supports the same SQLite reader/exclusive locking protocol as Python", async () => {
   const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-electron-lease-"));
   const lease = NodePath.join(root, "lease.sqlite");
   try {
@@ -107,21 +201,21 @@ finally: connection.close()
       require('node:child_process').execFileSync('python3', ['-c', ${JSON.stringify(python)}, ${JSON.stringify(lease)}, 'held']);
       database.close();
     `;
-    const result = NodeChildProcess.spawnSync(electron, ["-e", script], {
+    const result = await spawnAsync(electron, ["-e", script], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-      encoding: "utf8",
       timeout: 15000,
       maxBuffer: 1024 * 1024,
     });
     expect(result.status, result.stderr).toBe(0);
-    NodeChildProcess.execFileSync("python3", ["-c", python, lease, "free"], { timeout: 5000 });
+    const free = await spawnAsync("python3", ["-c", python, lease, "free"], { timeout: 5000 });
+    expect(free.status, free.stderr).toBe(0);
   } finally {
     await NodeFSP.rm(root, { recursive: true, force: true });
     await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
   }
 });
 
-it("admits secondary forwarding before claiming the established primary owner", async () => {
+it.concurrent("admits secondary forwarding before claiming the established primary owner", async () => {
   const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-secondary-owner-"));
   try {
     const home = await NodeFSP.realpath(root);
@@ -189,11 +283,10 @@ it("admits secondary forwarding before claiming the established primary owner", 
       "if (contender.status === 0) throw new Error('Competing primary acquired ownership');",
       "owner.assertCurrent();",
     ].join("\n");
-    const result = NodeChildProcess.spawnSync(
-      process.execPath,
-      ["--input-type=module", "-e", script],
-      { encoding: "utf8", timeout: 25000, maxBuffer: 1024 * 1024 },
-    );
+    const result = await spawnAsync(process.execPath, ["--input-type=module", "-e", script], {
+      timeout: 25000,
+      maxBuffer: 1024 * 1024,
+    });
     expect(result.status, result.stderr).toBe(0);
   } finally {
     await NodeFSP.rm(root, { recursive: true, force: true });
@@ -317,8 +410,7 @@ it("exits even if both refusal output channels fail", () => {
 
 async function settlementFixture(body: (home: string) => Promise<void>) {
   // The helper refuses an app below a folder named tmp.
-  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
-  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const parent = await resolveFixtureParent();
   const root = await NodeFSP.mkdtemp(NodePath.join(parent, "startup-settle-"));
   let failure: unknown;
   try {
@@ -352,7 +444,7 @@ async function interruptedStartupFixture(
     directory: string;
     journal: string;
     transactionId: string;
-    run: (script: string, lockHeld?: boolean) => NodeChildProcess.SpawnSyncReturns<string>;
+    run: (script: string, lockHeld?: boolean) => Promise<AsyncSpawnResult>;
   }) => Promise<void>,
   bundleIdentifier = "test.jones.bootstrap",
 ) {
@@ -495,7 +587,7 @@ with open(sys.argv[1], 'x+') as lock:
     result = subprocess.run(sys.argv[2:], timeout=12)
 raise SystemExit(result.returncode)
 `;
-        return NodeChildProcess.spawnSync(
+        return spawnAsync(
           "/usr/bin/python3",
           [
             "-c",
@@ -504,12 +596,11 @@ raise SystemExit(result.returncode)
             process.execPath,
             ...args,
           ],
-          { env, encoding: "utf8", timeout: 15000, maxBuffer: 65536 },
+          { env, timeout: 15000, maxBuffer: 65536 },
         );
       }
-      return NodeChildProcess.spawnSync(process.execPath, args, {
+      return spawnAsync(process.execPath, args, {
         env,
-        encoding: "utf8",
         timeout: 15000,
         maxBuffer: 65536,
       });
@@ -521,11 +612,13 @@ raise SystemExit(result.returncode)
   });
 }
 
-it.skipIf(nativePlatform !== "darwin").each(["intent", "preparing", "quiescent", "intent-only"])(
+it
+  .skipIf(nativePlatform !== "darwin")
+  .concurrent.each(["intent", "preparing", "quiescent", "intent-only"])(
   "joins the real startup fence and default embedded helper for interrupted %s",
   async (phase) =>
     interruptedStartupFixture(phase, async ({ home, journal, run }) => {
-      const result = run(`
+      const result = await run(`
         m.holdJonesDesktopNativeWriterFence(input);
         assert.equal(typeof m.currentJonesDesktopOwner(), 'function');
         const journal = ${JSON.stringify(journal)};
@@ -560,7 +653,9 @@ it.skipIf(nativePlatform !== "darwin").each(["intent", "preparing", "quiescent",
     }),
 );
 
-it.skipIf(nativePlatform !== "darwin").each(["blocked", "pair-present", "activation-lock-held"])(
+it
+  .skipIf(nativePlatform !== "darwin")
+  .concurrent.each(["blocked", "pair-present", "activation-lock-held"])(
   "reports a real startup refusal for %s without opening application state",
   async (fault) =>
     interruptedStartupFixture(
@@ -571,7 +666,7 @@ it.skipIf(nativePlatform !== "darwin").each(["blocked", "pair-present", "activat
           await NodeFSP.writeFile(NodePath.join(directory, "previous-pair", "pair.json"), "{}");
         }
         const before = await NodeFSP.readFile(journal, "utf8");
-        const result = run(
+        const result = await run(
           `
           let failure;
           try { m.holdJonesDesktopNativeWriterFence(input); } catch (cause) { failure = cause; }
@@ -618,14 +713,14 @@ it.skipIf(nativePlatform !== "darwin").each(["blocked", "pair-present", "activat
     ),
 );
 
-it.skipIf(nativePlatform !== "darwin")(
+it.skipIf(nativePlatform !== "darwin").concurrent(
   "retains interrupted bootstrap state when production signature verification refuses",
   async () =>
     interruptedStartupFixture(
       "preparing",
       async ({ journal, run }) => {
         const before = await NodeFSP.readFile(journal, "utf8");
-        const result = run(`
+        const result = await run(`
           assert.throws(
             () => m.holdJonesDesktopNativeWriterFence(input),
             /Native startup settlement refused: transaction-unsettled/,
@@ -640,7 +735,7 @@ it.skipIf(nativePlatform !== "darwin")(
     ),
 );
 
-it.skipIf(nativePlatform !== "darwin")(
+it.skipIf(nativePlatform !== "darwin").concurrent(
   "allows interrupted startup to finish after slow production signing checks",
   async () =>
     interruptedStartupFixture(
@@ -669,7 +764,7 @@ try:
 finally:
     assert not commands
 `;
-        const result = run(`
+        const result = await run(`
           const { spawnSync } = process.getBuiltinModule('node:child_process');
           m.settleInterruptedJonesActivation(
             { home: ${JSON.stringify(home)}, transactionId: ${JSON.stringify(transactionId)}, env: input.env },
@@ -727,14 +822,14 @@ async function scraps(directory: string) {
   return names.filter((name) => /\.json\.[0-9a-f]{32}$|\.jones-recovery-probe-/.test(name));
 }
 
-it("clears writes that were cut short, but not while only looking and nothing else", async () =>
+it.concurrent("clears writes that were cut short, but not while only looking and nothing else", async () =>
   interruptedStartupFixture("intent", async ({ home, directory }) => {
     const helper = NodePath.join(home, "helper.py");
     await NodeFSP.writeFile(helper, jonesNativeHelperSource);
     const manifest = NodePath.join(home, "runtime", "jones-active-install.json");
-    const doctor = (...flags: readonly string[]) => {
+    const doctor = async (...flags: readonly string[]) => {
       const args = ["-c", asMac, helper, "--manifest", manifest, "--install-doctor", ...flags];
-      const result = NodeChildProcess.spawnSync("/usr/bin/python3", args, { encoding: "utf8" });
+      const result = await spawnAsync("/usr/bin/python3", args);
       expect(result.status, result.stderr).toBe(0);
     };
     await leaveScraps(directory);
@@ -752,10 +847,10 @@ it("clears writes that were cut short, but not while only looking and nothing el
     for (const name of ["preparation-retirement-receipt.json." + "c".repeat(32), notes])
       await NodeFSP.writeFile(NodePath.join(aside, name), '{"protocol":');
     const left = await scraps(directory);
-    doctor();
+    await doctor();
     expect(await scraps(directory)).toEqual(left);
     expect((await NodeFSP.lstat(manifest)).nlink).toBe(2);
-    doctor("--fix");
+    await doctor("--fix");
     expect(await scraps(directory)).toEqual([NodePath.join(NodePath.basename(directory), notes)]);
     expect(await NodeFSP.readdir(staging)).toEqual([notes]);
     expect(await NodeFSP.readdir(aside)).toEqual([notes]);
@@ -764,11 +859,11 @@ it("clears writes that were cut short, but not while only looking and nothing el
     await NodeFSP.mkdir(unknown);
     await NodeFSP.writeFile(NodePath.join(unknown, "source"), "");
     await NodeFSP.writeFile(NodePath.join(unknown, "mine"), "");
-    doctor("--fix");
+    await doctor("--fix");
     expect((await NodeFSP.readdir(unknown)).sort()).toEqual(["mine", "source"]);
   }));
 
-it.each(["finished", "only begun"])(
+it.concurrent.each(["finished", "only begun"])(
   "starts beside writes that were cut short when the update was %s",
   async (update) =>
     interruptedStartupFixture("intent", async ({ directory, journal, run }) => {
@@ -782,32 +877,28 @@ it.each(["finished", "only begun"])(
           await NodeFSP.rm(path);
       await leaveScraps(directory);
       // Every record the helper writes this way, by the helper's own list.
-      const [definitions] = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()");
-      const records = NodeChildProcess.execFileSync("/usr/bin/python3", ["-"], {
-        input: definitions + "\nprint('\\n'.join(UPDATE_RECORDS))",
-        encoding: "utf8",
-      });
-      for (const record of records.trim().split("\n"))
+      const records = await readUpdateRecords();
+      for (const record of records)
         await NodeFSP.writeFile(NodePath.join(directory, `${record}.${"c".repeat(32)}`), "");
-      const result = run(startApp);
+      const result = await run(startApp);
       expect(result.status, result.stderr).toBe(0);
     }),
 );
 
-it.each(["beside it", "in its folder"])(
+it.concurrent.each(["beside it", "in its folder"])(
   "does not start with a file %s that only looks like a write that was cut short",
   async (where) =>
     interruptedStartupFixture("intent", async ({ directory, journal, run }) => {
       for (const path of [journal, NodePath.join(directory, "intent.json")]) await NodeFSP.rm(path);
       const folder = where === "beside it" ? NodePath.dirname(directory) : directory;
       await NodeFSP.writeFile(NodePath.join(folder, "my-notes.json." + "a".repeat(32)), "mine");
-      const result = run(startApp);
+      const result = await run(startApp);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("Unknown native transaction requires reconciliation.");
     }),
 );
 
-it.each([
+it.concurrent.each([
   { phase: "intent-only", scrap: false },
   { phase: "intent", scrap: false },
   { phase: "preparing", scrap: false },
@@ -832,14 +923,14 @@ it.each([
       await NodeFSP.writeFile(path, JSON.stringify(intent));
       if (phase !== "intent-only")
         await NodeFSP.writeFile(journal, JSON.stringify({ intent, phase }));
-      const result = run(startApp);
+      const result = await run(startApp);
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(await NodeFSP.readFile(journal, "utf8")).phase).toBe("rolled-back");
       expect(await scraps(directory)).toEqual([]);
     }),
 );
 
-it.each([
+it.concurrent.each([
   "prepare-intent.json",
   "prepare-dispatched.json",
   "a write that was cut short",
@@ -911,7 +1002,7 @@ it.each([
     if (last === "another Jones Code is open") {
       try {
         owner.exec("BEGIN EXCLUSIVE");
-        const result = run(startApp);
+        const result = await run(startApp);
         expect(result.stderr).toContain("Unknown native transaction requires reconciliation.");
         expect(result.status).toBe(1);
         expect(await NodeFSP.readdir(directory)).toEqual(["prepare-intent.json"]);
@@ -922,7 +1013,7 @@ it.each([
     }
     owner.close();
     // Each time the helper runs, another Jones Code tries to become the one that is open.
-    const result = run(`
+    const result = await run(`
         const childProcesses = process.getBuiltinModule('node:child_process');
         const canOpenAnother = () => childProcesses.execFileSync(process.execPath, ['-e', \`
           const { DatabaseSync } = require('node:sqlite');
@@ -947,7 +1038,7 @@ it.each([
   }),
 );
 
-it("materializes the current embedded helper exclusively and bounds its exact invocation", async () =>
+it.concurrent("materializes the current embedded helper exclusively and bounds its exact invocation", async () =>
   settlementFixture(async (home) => {
     const transactionId = "c".repeat(64);
     const env = { FIXTURE: "yes" };
@@ -999,7 +1090,7 @@ it("materializes the current embedded helper exclusively and bounds its exact in
     expect(attempts).toBe(2);
   }));
 
-it("refuses busy, uncertain, malformed and unsuccessful helper evidence without another fence check", async () =>
+it.concurrent("refuses busy, uncertain, malformed and unsuccessful helper evidence without another fence check", async () =>
   settlementFixture(async (home) => {
     const transactionId = "c".repeat(64);
     const results = [

@@ -6,6 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -133,6 +134,44 @@ afterEach(async () => {
   for (const root of fixtures) await cleanupFixture(root);
 });
 
+let fixtureParentPromise: Promise<string> | undefined;
+function resolveFixtureParent(): Promise<string> {
+  fixtureParentPromise ??= (async () => {
+    const fallback = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+    // Avoid ext4 fsync serialization under Linux tests while keeping "tmp" out of appPath.
+    if (HostProcess.Platform.defaultValue() === "linux") {
+      const uid = NodeOS.userInfo().uid;
+      const shmParent = NodePath.join("/dev/shm", `jones-updater-test-fixtures-${uid}`);
+      try {
+        await NodeFSP.mkdir(shmParent, { recursive: true, mode: 0o700 });
+        const stat = await NodeFSP.lstat(shmParent);
+        if (
+          !stat.isSymbolicLink() &&
+          stat.isDirectory() &&
+          stat.uid === uid &&
+          (stat.mode & 0o777) === 0o700
+        ) {
+          const probeDir = await NodeFSP.mkdtemp(NodePath.join(shmParent, "exec-probe-"));
+          try {
+            const probe = NodePath.join(probeDir, "probe");
+            const handle = await NodeFSP.open(probe, "wx", 0o700);
+            await handle.close();
+            await NodeFSP.access(probe, NodeFSP.constants.W_OK | NodeFSP.constants.X_OK);
+            return shmParent;
+          } finally {
+            await NodeFSP.rm(probeDir, { recursive: true, force: true });
+          }
+        }
+      } catch {
+        // Fall back to ~/.cache if /dev/shm is unavailable, read-only, noexec, or unowned.
+      }
+    }
+    await NodeFSP.mkdir(fallback, { recursive: true, mode: 0o700 });
+    return fallback;
+  })();
+  return fixtureParentPromise;
+}
+
 async function fixture(
   bootstrap = true,
   terminal?: "committed" | "rolled-back",
@@ -140,8 +179,7 @@ async function fixture(
   buildMetadata: Record<string, unknown> = {},
   stagedHandle = handle,
 ) {
-  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
-  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const parent = await resolveFixtureParent();
   const home = await NodeFSP.mkdtemp(NodePath.join(parent, "desktop-controller-"));
   fixtures.add(home);
   const app = NodePath.join(home, "Previous.app"),

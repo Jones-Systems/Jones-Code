@@ -1,9 +1,200 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Synthetic Python definitions only; clonefile and process effects are stubbed.
 import * as NodeChildProcess from "node:child_process";
-import { describe, expect, it } from "vite-plus/test";
+import * as NodeReadline from "node:readline";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { afterAll, describe, expect, it } from "vite-plus/test";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 
-const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0]!;
+const parserMarker = "\nparser = argparse.ArgumentParser()";
+const [definitions, parserTail] = jonesNativeHelperSource.split(parserMarker);
+const cliTail = `${parserMarker}${parserTail!}`;
+
+type ExecOptions = {
+  readonly timeout: number;
+  readonly maxBuffer?: number;
+};
+
+function execFileAsync(
+  command: string,
+  args: ReadonlyArray<string>,
+  input: string,
+  options: ExecOptions,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = NodeChildProcess.execFile(
+      command,
+      args,
+      { encoding: "utf8", timeout: options.timeout, maxBuffer: options.maxBuffer ?? 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(
+            Object.assign(error, {
+              stdout: String(stdout),
+              stderr: String(stderr),
+            }),
+          );
+          return;
+        }
+        resolve(String(stdout));
+      },
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+}
+
+// Linux only. Precompile the shared helper definitions and CLI tail once per worker
+// and run every case in a fresh fork so monkey patches and locks die with the test.
+const pythonWorker = String.raw`
+import json, os, select, signal, sys, traceback
+
+header = json.loads(sys.stdin.readline())
+compiled_definitions = compile(header['definitions'], '<jones-native-helper>', 'exec')
+compiled_cli = compile(header['cli'], '<jones-native-helper-cli>', 'exec')
+base_scope = {'__name__': '__main__', '__file__': '<stdin>'}
+exec(compiled_definitions, base_scope)
+clean_cli_scope = dict(base_scope)
+
+def run_helper_cli(args):
+    out, err = os.pipe(), os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.dup2(out[1], 1)
+            os.dup2(err[1], 2)
+            with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
+            os.closerange(3, 1024)
+            signal.setitimer(signal.ITIMER_REAL, 5)
+            sys.platform = 'darwin'
+            sys.argv = ['-', *args]
+            base_scope.clear()
+            base_scope.update(clean_cli_scope)
+            base_scope['__name__'] = '__main__'
+            base_scope['__file__'] = '<stdin>'
+            exec(compiled_cli, base_scope)
+            code = 0
+        except SystemExit as exit_err:
+            code = exit_err.code if isinstance(exit_err.code, int) else (0 if exit_err.code is None else 1)
+        except BaseException:
+            traceback.print_exc()
+            code = 1
+        try: sys.stdout.flush()
+        except Exception: pass
+        try: sys.stderr.flush()
+        except Exception: pass
+        os._exit(code)
+    os.close(out[1])
+    os.close(err[1])
+    streams = {out[0]: bytearray(), err[0]: bytearray()}
+    pending = list(streams)
+    while pending:
+        for fd in select.select(pending, [], [])[0]:
+            block = os.read(fd, 65536)
+            if not block:
+                pending.remove(fd)
+                os.close(fd)
+            else:
+                streams[fd].extend(block)
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    stdout, stderr = (data.decode('utf8', 'replace') for data in streams.values())
+    if status != 0:
+        raise RuntimeError(f'Helper CLI exited with status {status}\n{stderr}\n{stdout}')
+    return stdout
+
+base_scope['_run_helper_cli'] = run_helper_cli
+
+def run(request):
+    out, err = os.pipe(), os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.dup2(out[1], 1)
+        os.dup2(err[1], 2)
+        with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
+        for fd in out + err: os.close(fd)
+        signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
+        sys.argv = ['-', *request['args']]
+        scope = base_scope
+        scope['__file__'] = '<stdin>'
+        exec(compile(request['body'], '<stdin>', 'exec'), scope)
+        sys.exit(0)
+    os.close(out[1])
+    os.close(err[1])
+    streams = {out[0]: bytearray(), err[0]: bytearray()}
+    pending = list(streams)
+    while pending:
+        for fd in select.select(pending, [], [])[0]:
+            block = os.read(fd, 65536)
+            if not block:
+                pending.remove(fd)
+                os.close(fd)
+            else:
+                streams[fd].extend(block)
+                if len(streams[fd]) > request['maxBuffer']:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    raise RuntimeError('Python scenario exceeded maxBuffer')
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+
+for line in sys.stdin:
+    print(json.dumps(run(json.loads(line))), flush=True)
+`;
+
+const shutdown: Array<() => Promise<void>> = [];
+afterAll(async () => {
+  await Promise.all(shutdown.map((close) => close()));
+});
+
+function startWorker() {
+  const child = NodeChildProcess.spawn("python3", ["-B", "-c", pythonWorker], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+  let failure: Error | undefined;
+  child.once("error", (error) => {
+    failure = error;
+  });
+  child.stdin.on("error", () => {});
+  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  child.stdin.write(JSON.stringify({ definitions: definitions!, cli: cliTail }) + "\n");
+  shutdown.push(async () => {
+    child.stdin.end();
+    const code = await closed;
+    if (failure) throw failure;
+    if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
+  });
+  return async (
+    body: string,
+    args: ReadonlyArray<string>,
+    { timeout, maxBuffer = 1024 * 1024 }: ExecOptions,
+  ) => {
+    child.stdin.write(JSON.stringify({ body, args, timeout, maxBuffer }) + "\n");
+    const line = await lines.next();
+    if (line.done) throw new Error("Python worker closed before returning a result");
+    const [status, stdout, stderr] = JSON.parse(line.value) as [number, string, string];
+    if (status !== 0)
+      throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
+    return stdout;
+  };
+}
+
+const idleWorkers: Array<ReturnType<typeof startWorker>> = [];
+
+async function runRecoveryPython(
+  body: string,
+  args: ReadonlyArray<string> = [],
+  options: ExecOptions = { timeout: 15_000 },
+): Promise<string> {
+  if (HostProcess.Platform.defaultValue() === "linux") {
+    const worker = idleWorkers.pop() ?? startWorker();
+    try {
+      return await worker(body, args, options);
+    } finally {
+      idleWorkers.push(worker);
+    }
+  }
+  return execFileAsync("python3", ["-B", "-", ...args], `${definitions!}\n${body}`, options);
+}
 const scenario = String.raw`
 import tempfile, ctypes, errno
 from types import SimpleNamespace
@@ -75,8 +266,8 @@ with tempfile.TemporaryDirectory(prefix='jones-recovery-policy-') as scratch:
 print('ok')
 `;
 
-describe("native recovery inspection", () => {
-  it("reads the fixed Laptop stage under the exact activation lock or proves it has not been created", () => {
+describe("native recovery inspection", { concurrent: true }, () => {
+  it("reads the fixed Laptop stage under the exact activation lock or proves it has not been created", async () => {
     const source = String.raw`
 import tempfile
 with tempfile.TemporaryDirectory(prefix='jones-laptop-startup-') as scratch:
@@ -98,8 +289,11 @@ with tempfile.TemporaryDirectory(prefix='jones-laptop-startup-') as scratch:
                         'installedSource': active['sourceSha'], 'active': active, 'app': {'handle': handle}})
     manifest_sha, selection_sha = digest(manifest_path), digest(selection)
     def inspect(manifest_digest=manifest_sha, selection_digest=selection_sha):
-        command = [sys.executable, '-', '--manifest', str(manifest_path), '--inspect-laptop-startup', handle,
-                   '--manifest-sha256', manifest_digest, '--selection', str(selection), '--selection-sha256', selection_digest]
+        args = ['--manifest', str(manifest_path), '--inspect-laptop-startup', handle,
+                '--manifest-sha256', manifest_digest, '--selection', str(selection), '--selection-sha256', selection_digest]
+        if '_run_helper_cli' in globals():
+            return json.loads(_run_helper_cli(args))
+        command = [sys.executable, '-', *args]
         output = subprocess.run(command, input="import sys; sys.platform = 'darwin'\n" + helper,
                                 text=True, capture_output=True, check=True, timeout=5)
         return json.loads(output.stdout)
@@ -170,11 +364,11 @@ with tempfile.TemporaryDirectory(prefix='jones-laptop-startup-') as scratch:
     assert inspect()['reason'] == 'activation-lock-unknown'
 print('ok')
 `;
-    const output = NodeChildProcess.execFileSync("python3", ["-"], {
-      input: `${definitions}\nhelper = ${JSON.stringify(jonesNativeHelperSource)}\n${source}`,
-      encoding: "utf8",
-      timeout: 15_000,
-    });
+    const body =
+      HostProcess.Platform.defaultValue() === "linux"
+        ? source
+        : `helper = ${JSON.stringify(jonesNativeHelperSource)}\n${source}`;
+    const output = await runRecoveryPython(body);
     expect(output.trim()).toBe("ok");
   });
 
@@ -185,16 +379,12 @@ print('ok')
     "unsupported",
     "unknown",
     "symlink",
-  ])("measures %s with owned ephemeral probes only", (mode) => {
-    const output = NodeChildProcess.execFileSync("python3", ["-", mode], {
-      input: `${definitions}\n${scenario}`,
-      encoding: "utf8",
-      timeout: 15_000,
-    });
+  ])("measures %s with owned ephemeral probes only", async (mode) => {
+    const output = await runRecoveryPython(scenario, [mode]);
     expect(output.trim()).toBe("ok");
   });
 
-  it("rejects an unrecognized activation policy before reading bindings, journaling or stopping", () => {
+  it("rejects an unrecognized activation policy before reading bindings, journaling or stopping", async () => {
     const source = String.raw`
 import tempfile
 with tempfile.TemporaryDirectory(prefix='jones-policy-refusal-') as scratch:
@@ -207,13 +397,7 @@ with tempfile.TemporaryDirectory(prefix='jones-policy-refusal-') as scratch:
         assert {p.name for p in path.parent.iterdir()} == {'intent.json'}
 print('ok')
 `;
-    expect(
-      NodeChildProcess.execFileSync("python3", ["-"], {
-        input: `${definitions}\n${source}`,
-        encoding: "utf8",
-        timeout: 15_000,
-      }).trim(),
-    ).toBe("ok");
+    expect((await runRecoveryPython(source)).trim()).toBe("ok");
   });
 
   it.each([
@@ -222,7 +406,7 @@ print('ok')
     "ordinary-cp-success",
     "ordinary-copy-fallback",
     "empty-state",
-  ])("keeps policy and observed method truthful: %s", (mode) => {
+  ])("keeps policy and observed method truthful: %s", async (mode) => {
     const source = String.raw`
 import tempfile, ctypes, errno
 from types import SimpleNamespace
@@ -269,17 +453,11 @@ with tempfile.TemporaryDirectory(prefix='jones-pair-policy-') as scratch:
             assert snapshot['recovery']['copyFallback'] == (sys.argv[1] == 'ordinary-copy-fallback')
 print('ok')
 `;
-    expect(
-      NodeChildProcess.execFileSync("python3", ["-", mode], {
-        input: `${definitions}\n${source}`,
-        encoding: "utf8",
-        timeout: 15_000,
-      }).trim(),
-    ).toBe("ok");
+    expect((await runRecoveryPython(source, [mode])).trim()).toBe("ok");
   });
 });
 
-it("rechecks actual strict capability before shutdown and holds when earlier proof no longer applies", () => {
+it.concurrent("rechecks actual strict capability before shutdown and holds when earlier proof no longer applies", async () => {
   const source = String.raw`
 import tempfile
 with tempfile.TemporaryDirectory(prefix='jones-activation-recheck-') as scratch:
@@ -335,11 +513,5 @@ with tempfile.TemporaryDirectory(prefix='jones-activation-recheck-') as scratch:
     assert not (tx / 'previous-pair').exists()
 print('ok')
 `;
-  expect(
-    NodeChildProcess.execFileSync("python3", ["-"], {
-      input: `${definitions}\n${source}`,
-      encoding: "utf8",
-      timeout: 15_000,
-    }).trim(),
-  ).toBe("ok");
+  expect((await runRecoveryPython(source)).trim()).toBe("ok");
 });
