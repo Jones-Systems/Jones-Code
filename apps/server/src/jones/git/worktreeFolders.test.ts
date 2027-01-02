@@ -2,8 +2,13 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { GitCommandError } from "@t3tools/contracts/git";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { assert, beforeAll, describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1591,5 +1596,1053 @@ process.exitCode = 1;
       );
       assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain", "-z"]), "locked");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+});
+
+describe.skipIf(!symlinksSupported)("managed worktree checkout cache recovery", () => {
+  const layerTest = ServerConfig.layerTest(process.cwd(), {
+    prefix: "t3-worktree-checkout-cache-test-",
+  }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+  // macOS clones for real; elsewhere `cp -a` stands in, keeping mtimes like a clone does.
+  const testCloner = Effect.gen(function* () {
+    const native = yield* CheckoutCloner.CheckoutCloner.pipe(Effect.provide(CheckoutCloner.layer));
+    return (
+      native ??
+      ((source: string, destination: string) =>
+        Effect.try({
+          try: () => void NodeChildProcess.execFileSync("cp", ["-a", source, destination]),
+          catch: (cause) => new CheckoutCloner.CheckoutCloneError({ source, destination, cause }),
+        }))
+    );
+  });
+
+  const sh = (cwd: string, args: ReadonlyArray<string>) =>
+    NodeChildProcess.execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    }).replace(/\r?\n$/u, "");
+
+  const setup = Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-checkout-cache-" });
+    const repo = NodePath.join(root, "repo");
+    NodeFS.mkdirSync(repo);
+    sh(repo, ["init", "-q", "-b", "main"]);
+    sh(repo, ["config", "user.name", "Test"]);
+    sh(repo, ["config", "user.email", "test@test.com"]);
+    sh(repo, ["config", "filter.probe.smudge", "cat"]);
+    sh(repo, ["config", "filter.probe.clean", "cat"]);
+    NodeFS.writeFileSync(
+      NodePath.join(repo, ".gitattributes"),
+      "*.bat text eol=crlf\n*.gen filter=probe\n",
+    );
+    NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# test\n");
+    NodeFS.writeFileSync(NodePath.join(repo, "run.bat"), "echo hi\r\n");
+    NodeFS.mkdirSync(NodePath.join(repo, "src"));
+    NodeFS.writeFileSync(NodePath.join(repo, "src", "tool.sh"), "#!/bin/sh\n", { mode: 0o755 });
+    NodeFS.symlinkSync("README.md", NodePath.join(repo, "readme-link"));
+    sh(repo, ["add", "."]);
+    sh(repo, ["commit", "-qm", "initial"]);
+
+    const spawnHooks = {
+      before: undefined as ((args: ReadonlyArray<string>) => void) | undefined,
+    };
+    const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (ChildProcess.isStandardCommand(command)) {
+        const args = command.args.map(String);
+        spawnHooks.before?.(args);
+      }
+      return delegate.spawn(command);
+    });
+    const cloner = yield* testCloner;
+    const cloneHooks = {
+      count: 0,
+      before: Effect.void as Effect.Effect<void, CheckoutCloner.CheckoutCloneError>,
+      override: undefined as
+        | ((
+            source: string,
+            destination: string,
+            callIndex: number,
+            fallback: typeof cloner,
+          ) => Effect.Effect<void, CheckoutCloner.CheckoutCloneError>)
+        | undefined,
+    };
+    const clone: typeof cloner = (source, destination) =>
+      Effect.suspend(() => {
+        const callIndex = ++cloneHooks.count;
+        if (cloneHooks.override !== undefined) {
+          return cloneHooks.override(source, destination, callIndex, cloner);
+        }
+        return cloneHooks.before.pipe(Effect.andThen(cloner(source, destination)));
+      });
+    const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provideService(CheckoutCloner.CheckoutCloner, clone),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        }),
+      );
+    const driver = yield* provide(makeGitVcsDriverCore());
+    const { worktreeCheckoutCacheDir } = yield* ServerConfig.ServerConfig;
+    const cache = (yield* provide(
+      makeWorktreeCheckoutCache({ cacheDir: worktreeCheckoutCacheDir, execute: driver.execute }),
+    ))!;
+    const create = (name: string, refName = "main", fastCheckout = true) =>
+      provide(
+        driver.createWorktree(
+          { cwd: repo, refName, newRefName: name, path: NodePath.join(root, name) },
+          { fastCheckout },
+        ),
+      ).pipe(Effect.map(({ worktree }) => worktree.path));
+    return {
+      root,
+      repo,
+      create,
+      cache,
+      provide,
+      spawnHooks,
+      cloneHooks,
+      cacheDir: worktreeCheckoutCacheDir,
+      build: (worktreePath: string) => provide(cache.build(worktreePath, 0, "0")),
+    };
+  });
+
+  // Every tracked file and its type, mode and contents, so two checkouts can be compared.
+  const snapshot = (worktreePath: string) =>
+    sh(worktreePath, ["ls-files", "-z"])
+      .split("\0")
+      .filter(Boolean)
+      .map((name) => {
+        const file = NodePath.join(worktreePath, name);
+        const stat = NodeFS.lstatSync(file);
+        return [
+          name,
+          stat.mode,
+          stat.isSymbolicLink() ? NodeFS.readlinkSync(file) : NodeFS.readFileSync(file, "utf8"),
+        ];
+      });
+
+  // Git's recorded stat data matches each file, so status will not re-read them.
+  const indexMatchesFiles = (worktreePath: string) => {
+    const debug = sh(worktreePath, ["ls-files", "--debug"]);
+    for (const block of debug.split(/\n(?=\S)/)) {
+      const name = block.split("\n")[0]!;
+      const ino = Number(block.match(/ino: (\d+)/)![1]);
+      const size = Number(block.match(/size: (\d+)/)![1]);
+      const stat = NodeFS.lstatSync(NodePath.join(worktreePath, name), { bigint: true });
+      if (ino !== Number(stat.ino & 0xffff_ffffn) || size !== Number(stat.size)) return false;
+    }
+    return true;
+  };
+
+  // Closing the fixture's scope finishes background deletions; the cache folder outlives it.
+  const expectNoLeftoverClones = (cacheDir: string) =>
+    assert.deepStrictEqual(
+      NodeFS.readdirSync(cacheDir, { recursive: true, encoding: "utf8" }).filter((file) =>
+        /(?:^|[\\/])\.(?:staging|trash-managed|managed-index)-/.test(file),
+      ),
+      [],
+    );
+
+  const cacheEntry = (fixture: { cacheDir: string }) => {
+    const [bucket] = NodeFS.readdirSync(fixture.cacheDir);
+    const [entry] = NodeFS.readdirSync(NodePath.join(fixture.cacheDir, bucket!));
+    return NodePath.join(fixture.cacheDir, bucket!, entry!, "files");
+  };
+
+  // Mirrors `managedWorktreeDestination.ts`'s `emptyCheckout` + `checkoutEmpty` + `preserve` contract.
+  const makeManagedHarness = (
+    repo: string,
+    worktreePath: string,
+    commit: string,
+    options?: { readonly onVerifyCreated?: (callCount: number) => void },
+  ) => {
+    let directoryInode: bigint | undefined;
+    let verifyCreatedCalls = 0;
+    let checkoutEmptyCalls = 0;
+    let preserved = false;
+    const readAdminDir = () => {
+      const pointer = NodeFS.readFileSync(NodePath.join(worktreePath, ".git"), "utf8").trim();
+      assert.isTrue(pointer.startsWith("gitdir: "));
+      return NodePath.resolve(worktreePath, pointer.slice("gitdir: ".length));
+    };
+    const failure = (detail: string) =>
+      new GitCommandError({
+        operation: "GitVcsDriver.createWorktree.managedTest",
+        command: "git worktree add",
+        cwd: repo,
+        detail,
+      });
+    const managed = {
+      beforeAdd: Effect.void,
+      verifyCreated: Effect.try({
+        try: () => {
+          verifyCreatedCalls++;
+          const stat = NodeFS.lstatSync(worktreePath, { bigint: true });
+          if (directoryInode === undefined) {
+            directoryInode = stat.ino;
+          } else if (stat.ino !== directoryInode) {
+            throw new Error("Replaced managed worktree directory");
+          }
+          options?.onVerifyCreated?.(verifyCreatedCalls);
+        },
+        catch: (cause) => failure(String(cause)),
+      }),
+      verifyAbsent: Effect.void,
+      checkoutEmpty: Effect.try({
+        try: () => {
+          checkoutEmptyCalls++;
+          if (preserved) {
+            throw new Error("No owned worktree lock");
+          }
+          const admin = readAdminDir();
+          const entries = NodeFS.readdirSync(worktreePath);
+          if (
+            entries.length !== 1 ||
+            entries[0] !== ".git" ||
+            NodeFS.existsSync(NodePath.join(admin, "index")) ||
+            NodeFS.existsSync(NodePath.join(admin, "index.lock"))
+          ) {
+            throw new Error("Cannot populate a nonempty checkout");
+          }
+          const env = {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_DIR: admin,
+            GIT_WORK_TREE: worktreePath,
+            GIT_INDEX_FILE: NodePath.join(admin, "index"),
+          };
+          NodeChildProcess.execFileSync("git", ["read-tree", commit], { cwd: worktreePath, env });
+          NodeChildProcess.execFileSync("git", ["checkout-index", "--all", "--index"], {
+            cwd: worktreePath,
+            env,
+          });
+          return { commit };
+        },
+        catch: (cause) => {
+          preserved = true;
+          return failure(String(cause));
+        },
+      }),
+      preserve: Effect.sync(() => {
+        preserved = true;
+      }),
+    };
+    return {
+      managed,
+      readAdminDir,
+      get directoryInode() {
+        return directoryInode;
+      },
+      get checkoutEmptyCalls() {
+        return checkoutEmptyCalls;
+      },
+      get preserved() {
+        return preserved;
+      },
+    };
+  };
+
+  it.effect("preserves the managed worktree folder inode on exact and moved fast checkouts", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup;
+      const stockExact = yield* fixture.create("stock-exact", "main", false);
+      yield* fixture.build(stockExact);
+      const exactCommit = sh(fixture.repo, ["rev-parse", "main"]);
+      sh(fixture.repo, ["branch", "managed-exact", "main"]);
+
+      const exactPath = NodePath.join(fixture.root, "managed-exact");
+      const exactHarness = makeManagedHarness(fixture.repo, exactPath, exactCommit);
+      const exactResult = yield* fixture.provide(
+        fixture.cache.create({
+          cwd: fixture.repo,
+          worktreePath: exactPath,
+          refName: "managed-exact",
+          checkoutWorkers: "0",
+          lockReason: "test-lock",
+          managed: exactHarness.managed,
+        }),
+      );
+      assert.deepStrictEqual(exactResult, { wroteFiles: false });
+      assert.equal(exactHarness.checkoutEmptyCalls, 0);
+      assert.isFalse(exactHarness.preserved);
+      assert.equal(NodeFS.lstatSync(exactPath, { bigint: true }).ino, exactHarness.directoryInode);
+      assert.deepStrictEqual(snapshot(exactPath), snapshot(stockExact));
+      assert.equal(sh(exactPath, ["status", "--porcelain"]), "");
+      assert.isTrue(indexMatchesFiles(exactPath));
+
+      // Now advance `main` and verify a moved managed checkout too.
+      NodeFS.writeFileSync(NodePath.join(fixture.repo, "README.md"), "# moved\n");
+      NodeFS.writeFileSync(NodePath.join(fixture.repo, "added.txt"), "added\n");
+      NodeFS.rmSync(NodePath.join(fixture.repo, "run.bat"));
+      sh(fixture.repo, ["add", "-A"]);
+      sh(fixture.repo, ["commit", "-qm", "moved"]);
+      const movedCommit = sh(fixture.repo, ["rev-parse", "main"]);
+      sh(fixture.repo, ["branch", "managed-moved", "main"]);
+
+      const movedPath = NodePath.join(fixture.root, "managed-moved");
+      const movedHarness = makeManagedHarness(fixture.repo, movedPath, movedCommit);
+      const movedResult = yield* fixture.provide(
+        fixture.cache.create({
+          cwd: fixture.repo,
+          worktreePath: movedPath,
+          refName: "managed-moved",
+          checkoutWorkers: "0",
+          lockReason: "test-lock",
+          managed: movedHarness.managed,
+        }),
+      );
+      assert.deepStrictEqual(movedResult, { wroteFiles: true });
+      assert.equal(movedHarness.checkoutEmptyCalls, 0);
+      assert.isFalse(movedHarness.preserved);
+      assert.equal(NodeFS.lstatSync(movedPath, { bigint: true }).ino, movedHarness.directoryInode);
+      const stockMoved = yield* fixture.create("stock-moved", "main", false);
+      assert.deepStrictEqual(snapshot(movedPath), snapshot(stockMoved));
+      assert.equal(sh(movedPath, ["status", "--porcelain"]), "");
+      assert.isTrue(indexMatchesFiles(movedPath));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "falls back cleanly to managed.checkoutEmpty when a managed fast copy fails partway during clone",
+    () =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          const stock = yield* fixture.create("stock", "main", false);
+          yield* fixture.build(stock);
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", "managed-partial", "main"]);
+
+          // Clone entry #1 cleanly into worktreePath, leave a partial entry #2 matching its type, then fail.
+          fixture.cloneHooks.override = (source, destination, callIndex, fallback) => {
+            if (callIndex === 2) {
+              return Effect.suspend(() => {
+                const sourceStat = NodeFS.lstatSync(source);
+                if (sourceStat.isDirectory()) {
+                  NodeFS.mkdirSync(destination);
+                  NodeFS.writeFileSync(NodePath.join(destination, "tool.sh"), "#!/bin/");
+                } else if (sourceStat.isSymbolicLink()) {
+                  NodeFS.symlinkSync(NodeFS.readlinkSync(source), destination);
+                } else {
+                  NodeFS.writeFileSync(destination, NodeFS.readFileSync(source).subarray(0, 4));
+                }
+                return Effect.fail(
+                  new CheckoutCloner.CheckoutCloneError({
+                    source,
+                    destination,
+                    cause: new Error("simulated second entry clone failure"),
+                  }),
+                );
+              });
+            }
+            return fallback(source, destination);
+          };
+
+          const worktreePath = NodePath.join(fixture.root, "managed-partial");
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+          const result = yield* fixture.provide(
+            fixture.cache.create({
+              cwd: fixture.repo,
+              worktreePath,
+              refName: "managed-partial",
+              checkoutWorkers: "0",
+              lockReason: "test-lock",
+              managed: harness.managed,
+            }),
+          );
+          assert.deepStrictEqual(result, { wroteFiles: true });
+          assert.equal(harness.checkoutEmptyCalls, 1);
+          assert.isFalse(harness.preserved);
+          assert.deepStrictEqual(snapshot(worktreePath), snapshot(stock));
+          assert.equal(sh(worktreePath, ["status", "--porcelain"]), "");
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      name: "a cached file changed before restate",
+      change: (fixture: { cacheDir: string; repo: string }) =>
+        NodeFS.writeFileSync(NodePath.join(cacheEntry(fixture), "README.md"), "tampered\n"),
+    },
+    {
+      name: "a tracked post-index-change hook exists",
+      change: (fixture: { cacheDir: string; repo: string }) => {
+        sh(fixture.repo, ["config", "core.hooksPath", ".githooks"]);
+        NodeFS.mkdirSync(NodePath.join(fixture.repo, ".githooks"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(fixture.repo, ".githooks", "post-index-change"),
+          "#!/bin/sh\nexit 0\n",
+          { mode: 0o755 },
+        );
+        sh(fixture.repo, ["add", "-A"]);
+        sh(fixture.repo, ["commit", "-qm", "tracked index hook"]);
+      },
+    },
+    {
+      name: "the move adds a file that uses a filter",
+      change: (fixture: { cacheDir: string; repo: string }) => {
+        NodeFS.writeFileSync(NodePath.join(fixture.repo, "asset.gen"), "generated\n");
+        sh(fixture.repo, ["add", "-A"]);
+        sh(fixture.repo, ["commit", "-qm", "filtered asset"]);
+      },
+    },
+  ])(
+    "falls back cleanly to managed.checkoutEmpty without dirtying the worktree when $name",
+    ({ change }) =>
+      Effect.gen(function* () {
+        const fixture = yield* setup;
+        yield* fixture.build(yield* fixture.create("base", "main", false));
+        change(fixture);
+        const commit = sh(fixture.repo, ["rev-parse", "main"]);
+        sh(fixture.repo, ["branch", "managed-fallback", "main"]);
+
+        const worktreePath = NodePath.join(fixture.root, "managed-fallback");
+        const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+        const result = yield* fixture.provide(
+          fixture.cache.create({
+            cwd: fixture.repo,
+            worktreePath,
+            refName: "managed-fallback",
+            checkoutWorkers: "0",
+            lockReason: "test-lock",
+            managed: harness.managed,
+          }),
+        );
+        assert.deepStrictEqual(result, { wroteFiles: true });
+        assert.equal(fixture.cloneHooks.count, 0);
+        assert.equal(harness.checkoutEmptyCalls, 1);
+        assert.isFalse(harness.preserved);
+        const stock = yield* fixture.create("stock", "main", false);
+        assert.deepStrictEqual(snapshot(worktreePath), snapshot(stock));
+        assert.equal(sh(worktreePath, ["status", "--porcelain"]), "");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "removes cloned entries and falls back to managed.checkoutEmpty if the cache mutates during clone",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setup;
+        const stock = yield* fixture.create("stock", "main", false);
+        yield* fixture.build(stock);
+        const commit = sh(fixture.repo, ["rev-parse", "main"]);
+        sh(fixture.repo, ["branch", "managed-cache-mutated", "main"]);
+
+        // Mutate the cached directory mid-clone after entry #1 has entered worktreePath so the
+        // post-clone directoriesUnchanged check rejects the clone and must clean up worktreePath.
+        fixture.cloneHooks.override = (source, destination, callIndex, fallback) =>
+          fallback(source, destination).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (callIndex === 2) {
+                  NodeFS.writeFileSync(
+                    NodePath.join(cacheEntry(fixture), "src", "mid-clone-extra.txt"),
+                    "mutated during clone\n",
+                  );
+                }
+              }),
+            ),
+          );
+
+        const worktreePath = NodePath.join(fixture.root, "managed-cache-mutated");
+        const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+        const result = yield* fixture.provide(
+          fixture.cache.create({
+            cwd: fixture.repo,
+            worktreePath,
+            refName: "managed-cache-mutated",
+            checkoutWorkers: "0",
+            lockReason: "test-lock",
+            managed: harness.managed,
+          }),
+        );
+
+        assert.deepStrictEqual(result, { wroteFiles: true });
+        assert.equal(harness.checkoutEmptyCalls, 1);
+        assert.isFalse(harness.preserved);
+        assert.deepStrictEqual(snapshot(worktreePath), snapshot(stock));
+        assert.equal(sh(worktreePath, ["status", "--porcelain"]), "");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "refuses to overwrite an existing index on the managed path and leaves no temporary index files",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setup;
+        yield* fixture.build(yield* fixture.create("stock", "main", false));
+        const commit = sh(fixture.repo, ["rev-parse", "main"]);
+        sh(fixture.repo, ["branch", "managed-index-race", "main"]);
+
+        const worktreePath = NodePath.join(fixture.root, "managed-index-race");
+        const sentinel = Buffer.from("concurrent-managed-index-sentinel");
+        let adminDir: string | undefined;
+        let injected = false;
+        const harness = makeManagedHarness(fixture.repo, worktreePath, commit, {
+          onVerifyCreated: (count) => {
+            if (count === 1) {
+              adminDir = harness.readAdminDir();
+            }
+          },
+        });
+        // Inject the concurrent index mid-clone after entry #1 enters worktreePath, exercising
+        // both writeIndex's non-overwriting publish and cleanup of cloned entries.
+        fixture.cloneHooks.override = (source, destination, _callIndex, fallback) =>
+          fallback(source, destination).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (
+                  !injected &&
+                  NodePath.dirname(destination) === worktreePath &&
+                  adminDir !== undefined
+                ) {
+                  injected = true;
+                  NodeFS.writeFileSync(NodePath.join(adminDir, "index"), sentinel);
+                }
+              }),
+            ),
+          );
+
+        const exit = yield* fixture
+          .provide(
+            fixture.cache.create({
+              cwd: fixture.repo,
+              worktreePath,
+              refName: "managed-index-race",
+              checkoutWorkers: "0",
+              lockReason: "test-lock",
+              managed: harness.managed,
+            }),
+          )
+          .pipe(Effect.exit);
+
+        assert.isTrue(exit._tag === "Failure");
+        assert.isTrue(harness.preserved);
+        assert.isDefined(adminDir);
+        assert.deepStrictEqual(NodeFS.readFileSync(NodePath.join(adminDir!, "index")), sentinel);
+        assert.deepStrictEqual(
+          NodeFS.readdirSync(adminDir!).filter((name) => name.includes(".t3-")),
+          [],
+        );
+        // Entries cloned before writeIndex failed were moved back out of worktreePath.
+        assert.deepStrictEqual(NodeFS.readdirSync(worktreePath), [".git"]);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "refuses to overwrite an existing index on the non-managed path and leaves no temporary index files",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* setup;
+        yield* fixture.build(yield* fixture.create("stock", "main", false));
+        sh(fixture.repo, ["branch", "unmanaged-index-race", "main"]);
+
+        const worktreePath = NodePath.join(fixture.root, "unmanaged-index-race");
+        const sentinel = Buffer.from("concurrent-unmanaged-index-sentinel");
+        let adminDir: string | undefined;
+        const observedBeforeRollback: Array<{
+          readonly indexBytes: Buffer;
+          readonly tempFiles: ReadonlyArray<string>;
+        }> = [];
+
+        fixture.cloneHooks.before = Effect.sync(() => {
+          const pointer = NodeFS.readFileSync(NodePath.join(worktreePath, ".git"), "utf8").trim();
+          adminDir = NodePath.resolve(worktreePath, pointer.slice("gitdir: ".length));
+          NodeFS.writeFileSync(NodePath.join(adminDir, "index"), sentinel);
+        });
+        fixture.spawnHooks.before = (args) => {
+          if (
+            adminDir !== undefined &&
+            args.includes("worktree") &&
+            args.includes("remove") &&
+            NodeFS.existsSync(adminDir)
+          ) {
+            observedBeforeRollback.push({
+              indexBytes: NodeFS.readFileSync(NodePath.join(adminDir, "index")),
+              tempFiles: NodeFS.readdirSync(adminDir).filter((name) => name.includes(".t3-")),
+            });
+          }
+        };
+
+        const result = yield* fixture.provide(
+          fixture.cache.create({
+            cwd: fixture.repo,
+            worktreePath,
+            refName: "unmanaged-index-race",
+            checkoutWorkers: "0",
+          }),
+        );
+
+        assert.isNull(result);
+        assert.equal(observedBeforeRollback.length, 1);
+        assert.deepStrictEqual(observedBeforeRollback[0]!.indexBytes, sentinel);
+        assert.deepStrictEqual(observedBeforeRollback[0]!.tempFiles, []);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["errno", "cause-code"] as const)(
+    "preserves a concurrent foreign file when clone fails with EEXIST (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          yield* fixture.build(yield* fixture.create("stock", "main", false));
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", `managed-eexist-${mode}`, "main"]);
+
+          let foreignPath: string | undefined;
+          fixture.cloneHooks.override = (source, destination, callIndex, fallback) => {
+            if (callIndex === 2) {
+              return Effect.suspend(() => {
+                foreignPath = destination;
+                NodeFS.writeFileSync(destination, "concurrent-foreign-file\n");
+                return Effect.fail(
+                  mode === "errno"
+                    ? new CheckoutCloner.CheckoutCloneError({
+                        source,
+                        destination,
+                        errno: NodeOS.constants.errno.EEXIST,
+                      })
+                    : new CheckoutCloner.CheckoutCloneError({
+                        source,
+                        destination,
+                        cause: Object.assign(new Error("EEXIST: file already exists"), {
+                          code: "EEXIST",
+                        }),
+                      }),
+                );
+              });
+            }
+            return fallback(source, destination);
+          };
+
+          const worktreePath = NodePath.join(fixture.root, `managed-eexist-${mode}`);
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+          const exit = yield* fixture
+            .provide(
+              fixture.cache.create({
+                cwd: fixture.repo,
+                worktreePath,
+                refName: `managed-eexist-${mode}`,
+                checkoutWorkers: "0",
+                lockReason: "test-lock",
+                managed: harness.managed,
+              }),
+            )
+            .pipe(Effect.exit);
+
+          assert.isTrue(Exit.isFailure(exit));
+          assert.isTrue(harness.preserved);
+          assert.isDefined(foreignPath);
+          assert.equal(NodeFS.readFileSync(foreignPath!, "utf8"), "concurrent-foreign-file\n");
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "preserves a partial cloned directory if it contains a foreign file on non-EEXIST failure",
+    () =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          yield* fixture.build(yield* fixture.create("stock", "main", false));
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", "managed-partial-dir-foreign", "main"]);
+
+          let foreignFile: string | undefined;
+          fixture.cloneHooks.override = (source, destination, _callIndex, fallback) => {
+            if (NodePath.basename(destination) === "src") {
+              return Effect.suspend(() => {
+                NodeFS.mkdirSync(destination);
+                foreignFile = NodePath.join(destination, "foreign-notes.txt");
+                NodeFS.writeFileSync(foreignFile, "foreign-inside-partial-dir\n");
+                return Effect.fail(
+                  new CheckoutCloner.CheckoutCloneError({
+                    source,
+                    destination,
+                    cause: new Error("simulated partial directory failure"),
+                  }),
+                );
+              });
+            }
+            return fallback(source, destination);
+          };
+
+          const worktreePath = NodePath.join(fixture.root, "managed-partial-dir-foreign");
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+          const exit = yield* fixture
+            .provide(
+              fixture.cache.create({
+                cwd: fixture.repo,
+                worktreePath,
+                refName: "managed-partial-dir-foreign",
+                checkoutWorkers: "0",
+                lockReason: "test-lock",
+                managed: harness.managed,
+              }),
+            )
+            .pipe(Effect.exit);
+
+          assert.isTrue(Exit.isFailure(exit));
+          assert.isTrue(harness.preserved);
+          assert.isDefined(foreignFile);
+          assert.equal(NodeFS.readFileSync(foreignFile!, "utf8"), "foreign-inside-partial-dir\n");
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["untracked-added", "edited-placed"] as const)(
+    "preserves user files when managed read-tree -m -u fails (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          yield* fixture.build(yield* fixture.create("stock-base", "main", false));
+
+          NodeFS.writeFileSync(NodePath.join(fixture.repo, "README.md"), "# updated\n");
+          NodeFS.mkdirSync(NodePath.join(fixture.repo, "added-dir"), { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(fixture.repo, "added-dir", "new-file.txt"),
+            "tracked new file\n",
+          );
+          sh(fixture.repo, ["add", "-A"]);
+          sh(fixture.repo, ["commit", "-qm", "advance main"]);
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", `managed-read-tree-${mode}`, "main"]);
+
+          const worktreePath = NodePath.join(fixture.root, `managed-read-tree-${mode}`);
+          const userFile =
+            mode === "untracked-added"
+              ? NodePath.join(worktreePath, "added-dir", "new-file.txt")
+              : NodePath.join(worktreePath, "README.md");
+          const expectedContent =
+            mode === "untracked-added" ? "user-untracked-work\n" : "user-local-edit\n";
+          let injected = false;
+          fixture.spawnHooks.before = (args) => {
+            if (!injected && args.includes("read-tree") && args.includes("-m")) {
+              injected = true;
+              NodeFS.mkdirSync(NodePath.dirname(userFile), { recursive: true });
+              NodeFS.writeFileSync(userFile, expectedContent);
+            }
+          };
+
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+          const exit = yield* fixture
+            .provide(
+              fixture.cache.create({
+                cwd: fixture.repo,
+                worktreePath,
+                refName: `managed-read-tree-${mode}`,
+                checkoutWorkers: "0",
+                lockReason: "test-lock",
+                managed: harness.managed,
+              }),
+            )
+            .pipe(Effect.exit);
+
+          assert.isTrue(injected);
+          assert.isTrue(Exit.isFailure(exit));
+          assert.isTrue(harness.preserved);
+          assert.equal(NodeFS.readFileSync(userFile, "utf8"), expectedContent);
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "preserves an in-place edited placed file without discarding a healthy cache entry",
+    () =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          yield* fixture.build(yield* fixture.create("stock", "main", false));
+          const cacheEntryDir = NodePath.dirname(cacheEntry(fixture));
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", "managed-in-place-edit", "main"]);
+
+          const worktreePath = NodePath.join(fixture.root, "managed-in-place-edit");
+          const editedPath = NodePath.join(worktreePath, "README.md");
+          const editedContent = "# edited in place preserving dev and ino\n";
+          let edited = false;
+          let sameInode = false;
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit, {
+            onVerifyCreated: (count) => {
+              // Call 3 runs after all clones and snapshots finish, right before post-clone restate.
+              if (count === 3 && !edited) {
+                edited = true;
+                const before = NodeFS.lstatSync(editedPath, { bigint: true });
+                NodeFS.writeFileSync(editedPath, editedContent);
+                const after = NodeFS.lstatSync(editedPath, { bigint: true });
+                sameInode = before.dev === after.dev && before.ino === after.ino;
+              }
+            },
+          });
+          const exit = yield* fixture
+            .provide(
+              fixture.cache.create({
+                cwd: fixture.repo,
+                worktreePath,
+                refName: "managed-in-place-edit",
+                checkoutWorkers: "0",
+                lockReason: "test-lock",
+                managed: harness.managed,
+              }),
+            )
+            .pipe(Effect.exit);
+
+          assert.isTrue(edited);
+          assert.isTrue(sameInode);
+          assert.isTrue(Exit.isFailure(exit));
+          assert.isTrue(harness.preserved);
+          assert.equal(NodeFS.readFileSync(editedPath, "utf8"), editedContent);
+          assert.isTrue(NodeFS.existsSync(cacheEntryDir));
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "preserves a new file added inside a placed subdirectory when a later failure occurs",
+    () =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          yield* fixture.build(yield* fixture.create("stock", "main", false));
+          const cacheEntryDir = NodePath.dirname(cacheEntry(fixture));
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", "managed-nested-user-file", "main"]);
+
+          const worktreePath = NodePath.join(fixture.root, "managed-nested-user-file");
+          const nestedUserFile = NodePath.join(worktreePath, "src", "user-notes.txt");
+          let adminDir: string | undefined;
+          let injected = false;
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit, {
+            onVerifyCreated: (count) => {
+              if (count === 1) {
+                adminDir = harness.readAdminDir();
+              }
+              // Call 3 runs after all clones and snapshots finish, before writeIndex.
+              if (count === 3 && !injected && adminDir !== undefined) {
+                injected = true;
+                NodeFS.writeFileSync(nestedUserFile, "precious nested user notes\n");
+                // Force writeIndex to fail so cleanupPlaced must verify placed `src/`.
+                NodeFS.writeFileSync(NodePath.join(adminDir, "index.lock"), "force-cleanup");
+              }
+            },
+          });
+
+          const exit = yield* fixture
+            .provide(
+              fixture.cache.create({
+                cwd: fixture.repo,
+                worktreePath,
+                refName: "managed-nested-user-file",
+                checkoutWorkers: "0",
+                lockReason: "test-lock",
+                managed: harness.managed,
+              }),
+            )
+            .pipe(Effect.exit);
+
+          assert.isTrue(injected);
+          assert.isTrue(Exit.isFailure(exit));
+          assert.isTrue(harness.preserved);
+          assert.equal(NodeFS.readFileSync(nestedUserFile, "utf8"), "precious nested user notes\n");
+          assert.isTrue(NodeFS.existsSync(cacheEntryDir));
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "refuses to publish an index when index.lock exists and cleans up temporary index files",
+    () =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          yield* fixture.build(yield* fixture.create("stock", "main", false));
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", "managed-index-lock-race", "main"]);
+
+          const worktreePath = NodePath.join(fixture.root, "managed-index-lock-race");
+          const lockSentinel = "concurrent-index-lock-sentinel";
+          let adminDir: string | undefined;
+          let injected = false;
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit, {
+            onVerifyCreated: (count) => {
+              if (count === 1) {
+                adminDir = harness.readAdminDir();
+              }
+            },
+          });
+          fixture.cloneHooks.override = (source, destination, _callIndex, fallback) =>
+            fallback(source, destination).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (
+                    !injected &&
+                    NodePath.dirname(destination) === worktreePath &&
+                    adminDir !== undefined
+                  ) {
+                    injected = true;
+                    NodeFS.writeFileSync(NodePath.join(adminDir, "index.lock"), lockSentinel);
+                  }
+                }),
+              ),
+            );
+
+          const exit = yield* fixture
+            .provide(
+              fixture.cache.create({
+                cwd: fixture.repo,
+                worktreePath,
+                refName: "managed-index-lock-race",
+                checkoutWorkers: "0",
+                lockReason: "test-lock",
+                managed: harness.managed,
+              }),
+            )
+            .pipe(Effect.exit);
+
+          assert.isTrue(injected);
+          assert.isTrue(Exit.isFailure(exit));
+          assert.isTrue(harness.preserved);
+          assert.isDefined(adminDir);
+          assert.isFalse(NodeFS.existsSync(NodePath.join(adminDir!, "index")));
+          assert.equal(
+            NodeFS.readFileSync(NodePath.join(adminDir!, "index.lock"), "utf8"),
+            lockSentinel,
+          );
+          assert.deepStrictEqual(
+            NodeFS.readdirSync(adminDir!).filter((name) => name.includes(".t3-")),
+            [],
+          );
+          assert.deepStrictEqual(NodeFS.readdirSync(worktreePath), [".git"]);
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "preserves an edited file inside a partial directory instead of deleting it on clone failure",
+    () =>
+      Effect.gen(function* () {
+        const cacheDir = yield* Effect.gen(function* () {
+          const fixture = yield* setup;
+          yield* fixture.build(yield* fixture.create("stock", "main", false));
+          const commit = sh(fixture.repo, ["rev-parse", "main"]);
+          sh(fixture.repo, ["branch", "managed-partial-edited-child", "main"]);
+
+          const worktreePath = NodePath.join(fixture.root, "managed-partial-edited-child");
+          const editedToolPath = NodePath.join(worktreePath, "src", "tool.sh");
+          const editedContent = "#!/bin/sh\necho user-edited-before-cleanup\n";
+          fixture.cloneHooks.override = (source, destination, _callIndex, fallback) => {
+            if (NodePath.basename(destination) === "src") {
+              return Effect.suspend(() => {
+                NodeFS.mkdirSync(destination);
+                NodeFS.writeFileSync(editedToolPath, editedContent);
+                return Effect.fail(
+                  new CheckoutCloner.CheckoutCloneError({
+                    source,
+                    destination,
+                    cause: new Error("simulated ENOSPC mid-directory clone"),
+                  }),
+                );
+              });
+            }
+            return fallback(source, destination);
+          };
+
+          const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+          const exit = yield* fixture
+            .provide(
+              fixture.cache.create({
+                cwd: fixture.repo,
+                worktreePath,
+                refName: "managed-partial-edited-child",
+                checkoutWorkers: "0",
+                lockReason: "test-lock",
+                managed: harness.managed,
+              }),
+            )
+            .pipe(Effect.exit);
+
+          assert.isTrue(Exit.isFailure(exit));
+          assert.isTrue(harness.preserved);
+          assert.equal(NodeFS.readFileSync(editedToolPath, "utf8"), editedContent);
+          return fixture.cacheDir;
+        }).pipe(Effect.scoped);
+        expectNoLeftoverClones(cacheDir);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("preserves a top-level foreign file when clone fails with a non-EEXIST error", () =>
+    Effect.gen(function* () {
+      const cacheDir = yield* Effect.gen(function* () {
+        const fixture = yield* setup;
+        yield* fixture.build(yield* fixture.create("stock", "main", false));
+        const commit = sh(fixture.repo, ["rev-parse", "main"]);
+        sh(fixture.repo, ["branch", "managed-foreign-non-eexist", "main"]);
+
+        const worktreePath = NodePath.join(fixture.root, "managed-foreign-non-eexist");
+        const foreignPath = NodePath.join(worktreePath, "README.md");
+        const foreignContent = "foreign-user-data-never-delete\n";
+        fixture.cloneHooks.override = (source, destination, _callIndex, fallback) => {
+          if (NodePath.basename(destination) === "README.md") {
+            return Effect.suspend(() => {
+              NodeFS.writeFileSync(foreignPath, foreignContent);
+              return Effect.fail(
+                new CheckoutCloner.CheckoutCloneError({
+                  source,
+                  destination,
+                  cause: new Error("simulated non-EEXIST clone failure"),
+                }),
+              );
+            });
+          }
+          return fallback(source, destination);
+        };
+
+        const harness = makeManagedHarness(fixture.repo, worktreePath, commit);
+        const exit = yield* fixture
+          .provide(
+            fixture.cache.create({
+              cwd: fixture.repo,
+              worktreePath,
+              refName: "managed-foreign-non-eexist",
+              checkoutWorkers: "0",
+              lockReason: "test-lock",
+              managed: harness.managed,
+            }),
+          )
+          .pipe(Effect.exit);
+
+        assert.isTrue(Exit.isFailure(exit));
+        assert.isTrue(harness.preserved);
+        assert.equal(NodeFS.readFileSync(foreignPath, "utf8"), foreignContent);
+        return fixture.cacheDir;
+      }).pipe(Effect.scoped);
+      expectNoLeftoverClones(cacheDir);
+    }).pipe(Effect.provide(layerTest)),
   );
 });
