@@ -12,9 +12,10 @@ import type { ReviewClient } from "@t3tools/client-runtime/jones/remoteAdmission
 import {
   installReviewClient,
   reviewCapabilitiesRetry,
+  reviewControllerFor,
   setReviewCapabilitiesProbeState,
 } from "./reviewRuntime";
-import { admissionSnapshot } from "./testFixtures";
+import { admissionSnapshot, deferred } from "./testFixtures";
 import { RemoteAdmissionSettings } from "./RemoteAdmissionSettings";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import "../../index.css";
@@ -715,9 +716,7 @@ it("clears draft state after a successful save so external policy updates are sh
   await act(async () => effort(screen.container).click());
   expect(saveButton(screen.container)).toBeDefined();
 
-  request.mockImplementation(async (_envId, input) =>
-    input.action === "policy" ? savedSnapshot : savedSnapshot,
-  );
+  request.mockResolvedValue(savedSnapshot);
   await act(async () => button(screen.container, "Save model").click());
   expect(saveButton(screen.container)).toBeUndefined();
 
@@ -728,4 +727,81 @@ it("clears draft state after a successful save so external policy updates are sh
       ?.textContent,
   ).toBe("gpt-6.2-luna");
   expect(saveButton(screen.container)).toBeUndefined();
+});
+
+it("preserves unsaved draft when policy save fails or is skipped during a concurrent refresh", async () => {
+  using fixture = setup("settings-keep-draft-on-failed-or-skipped-save");
+  request.mockImplementation(async (_envId, input) => {
+    if (input.action === "policy") throw new Error("transient write failure");
+    return fixture.snapshot;
+  });
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
+  await act(async () => effort(screen.container).click());
+  expect(saveButton(screen.container)).toBeDefined();
+
+  // Failed write keeps the draft and Save model button intact.
+  await act(async () => button(screen.container, "Save model").click());
+  expect(saveButton(screen.container)).toBeDefined();
+  expect(screen.container.textContent).toContain("Evaluator settings could not be saved.");
+
+  // Clear the prior error with a clean refresh, then start an in-flight snapshot read before saving.
+  request.mockResolvedValue(fixture.snapshot);
+  await fixture.poll();
+  const pendingRead = deferred<typeof fixture.snapshot>();
+  request.mockImplementation(async (_envId, input) => {
+    if (input.action === "snapshot") return pendingRead.promise;
+    return fixture.snapshot;
+  });
+  const saveBtn = button(screen.container, "Save model");
+  // Trigger a store refresh right before clicking Save without rerendering first so savePolicy hits its loading guard.
+  const { admissionStoreFor } = await import("./useAdmission");
+  const refreshPromise = admissionStoreFor(environmentId).refresh();
+  await act(async () => saveBtn.click());
+  await act(async () => {
+    pendingRead.resolve(fixture.snapshot);
+    await refreshPromise;
+  });
+  expect(saveButton(screen.container)).toBeDefined();
+});
+
+it("shows retryable unavailable status and triggers capability retry when an installed V2 controller fails reconnect probing", async () => {
+  using _fixture = setup("settings-installed-v2-reconnect-probe-fail");
+  const linked = environmentId;
+  const refused = async () => {
+    throw new Error("Owner-only read");
+  };
+  installReviewClient(linked, {
+    capabilities: async () => ({
+      canDecide: false,
+      features: new Set(["reviewV2"]),
+      screening: "on",
+    }),
+    page: refused,
+    lookup: refused,
+    lookupAccess: refused,
+    mutate: refused,
+    head: refused,
+    changes: refused,
+  });
+  const controller = reviewControllerFor(linked)!;
+  try {
+    await using screen = await render(<RemoteAdmissionSettings environmentIds={[linked]} />);
+    await vi.waitFor(() => expect(badge(screen.container)).toBe("On"));
+
+    // Simulate reconnect invalidation followed by a transient capabilities() probe failure.
+    await act(() => {
+      controller.invalidateConnection();
+      setReviewCapabilitiesProbeState(linked, "failed");
+    });
+    expect(badge(screen.container)).toBe("Unavailable");
+    expect(screen.container.textContent).toContain(
+      "Couldn't check screening on Synthetic receiver. Refresh to try again.",
+    );
+
+    const retriesBefore = reviewCapabilitiesRetry(linked);
+    await act(async () => button(screen.container, "Refresh").click());
+    expect(reviewCapabilitiesRetry(linked)).toBe(retriesBefore + 1);
+  } finally {
+    setReviewCapabilitiesProbeState(linked, null);
+  }
 });

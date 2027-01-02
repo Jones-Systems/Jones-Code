@@ -105,8 +105,11 @@ function Receiver({ environmentId, manages }: ReceiverProps) {
       controller={controller}
       phase={environment?.connection.phase}
       review={review}
+      probeState={probeState}
     />
-  ) : !controller && !manages && probeState !== null ? (
+  ) : !controller &&
+    !manages &&
+    (probeState !== null || environment?.connection.phase !== "connected") ? (
     <ScreeningStatusRow
       computer={environment?.label ?? environmentId}
       status={screeningStatus(environment?.connection.phase, null, null, probeState)}
@@ -282,10 +285,9 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
   const save = async (enabled: boolean) => {
     if (!snapshot || !policyKnown || busy || (enabled && !available)) return;
     const saved = selected;
-    let ran = false;
+    let savedOk = false;
     const write = async () => {
-      ran = true;
-      await store.savePolicy({
+      savedOk = await store.savePolicy({
         enabled,
         expectedRevision: snapshot.policy.revision,
         modelSelection: saved,
@@ -293,7 +295,7 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
     };
     if (controller) await controller.withPolicyBarrier(write);
     else await write();
-    if (ran && store.getSnapshot().error === null) {
+    if (savedOk) {
       setDraft((current) => (sameSelection(current, saved) ? null : current));
     }
   };

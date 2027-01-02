@@ -75,7 +75,10 @@ function ReceiverClient({ environment }: { environment: EnvironmentPresentation 
           unsupported();
           return;
         }
-        if (hasLegacyReviewBarrier(environmentId)) return;
+        if (hasLegacyReviewBarrier(environmentId)) {
+          if (!retainedReviewControllerFor(environmentId)) restoreReviewSupport(environmentId);
+          return;
+        }
         if (retainedReviewControllerFor(environmentId)) restoreReviewSupport(environmentId);
         else installReviewClient(environmentId, client);
         const controller = reviewControllerFor(environmentId);

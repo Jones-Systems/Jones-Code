@@ -8,6 +8,7 @@ import {
   reviewCapabilitiesProbeState,
   reviewControllersFor,
   reviewSupportKnownMissing,
+  subscribeReviewCapabilitiesProbe,
   useReviewRegistry,
 } from "./reviewRuntime";
 import { hasTerminalLoadFailure, type AdmissionState } from "./store";
@@ -42,10 +43,13 @@ export function useScreeningReceivers(environmentIds: readonly EnvironmentId[]) 
   );
   const source = {
     subscribe: (listener: () => void) => {
-      const stops = receivers.flatMap(({ controller, store }) => [
-        store.subscribe(listener),
-        ...(controller ? [controller.subscribe(listener)] : []),
-      ]);
+      const stops = [
+        subscribeReviewCapabilitiesProbe(listener),
+        ...receivers.flatMap(({ controller, store }) => [
+          store.subscribe(listener),
+          ...(controller ? [controller.subscribe(listener)] : []),
+        ]),
+      ];
       return () => {
         for (const stop of stops) stop();
       };
@@ -73,13 +77,18 @@ export function useScreeningReceivers(environmentIds: readonly EnvironmentId[]) 
     elsewhere: environmentIds.filter((_, index) => managed[index] !== "1"),
     refresh: () => {
       for (const { environmentId, controller, store, manages } of receivers) {
+        const probeState = reviewCapabilitiesProbeState(environmentId);
+        const retryReconnectProbe =
+          controller !== null &&
+          probeState === "failed" &&
+          !reviewSupportKnownMissing(environmentId);
         if (controller && !manages()) {
-          void controller.load();
+          if (retryReconnectProbe) retryReviewCapabilities(environmentId);
+          else void controller.load();
           continue;
         }
-        const probeState = reviewCapabilitiesProbeState(environmentId);
         const canRetryV2 = !controller && !reviewSupportKnownMissing(environmentId);
-        if (canRetryV2) retryReviewCapabilities(environmentId);
+        if (canRetryV2 || retryReconnectProbe) retryReviewCapabilities(environmentId);
         if (manages() || !canRetryV2 || probeState === null) {
           void store.refresh();
         }

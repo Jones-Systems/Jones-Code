@@ -41,7 +41,12 @@ import { RequestContextMenu } from "./RequestContextMenu";
 import { ClearOlderRequestsPopover } from "./ClearOlderRequestsPopover";
 import { formatRequestTime } from "./requestTime";
 import { useFrozenRows, useReview } from "./reviewHooks";
-import { reviewSupportKnownMissing, useReviewSupportKnownMissing } from "./reviewRuntime";
+import {
+  retryReviewCapabilities,
+  reviewSupportKnownMissing,
+  useReviewCapabilitiesProbeState,
+  useReviewSupportKnownMissing,
+} from "./reviewRuntime";
 import { requestLink, threadLink, type RequestsSearch } from "./navigation";
 import {
   AccessExpiry,
@@ -99,6 +104,7 @@ export function ReviewPage({
   const { page, capabilities, controller } = state;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const supportMissing = useReviewSupportKnownMissing(environmentId);
+  const probeState = useReviewCapabilitiesProbeState(environmentId);
   const requestedAccess = search?.access;
   const requested = requestedAccess ? undefined : search?.request;
   const digest = requested ? search?.binding : undefined;
@@ -470,8 +476,12 @@ export function ReviewPage({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || state.loading}
+              disabled={busy || state.loading || probeState === "pending"}
               onClick={() => {
+                if (probeState === "failed" && !supportMissing) {
+                  retryReviewCapabilities(environmentId);
+                  return;
+                }
                 void controller.load();
               }}
             >

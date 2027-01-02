@@ -12,18 +12,28 @@ const controllers = new Map<EnvironmentId, ReturnType<typeof createReviewControl
 const unsupportedReceivers = new Map<EnvironmentId, "held" | "legacy">();
 const capabilityProbes = new Map<EnvironmentId, Exclude<ReviewCapabilitiesProbeState, null>>();
 const capabilityRetries = new Map<EnvironmentId, number>();
-const listeners = new Set<() => void>();
-let revision = 0;
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
+const registryListeners = new Set<() => void>();
+const probeListeners = new Set<() => void>();
+let registryRevision = 0;
+const subscribeRegistry = (listener: () => void) => {
+  registryListeners.add(listener);
   return () => {
-    listeners.delete(listener);
+    registryListeners.delete(listener);
   };
 };
-const getRevision = () => revision;
-const publish = () => {
-  ++revision;
-  for (const listener of listeners) listener();
+export const subscribeReviewCapabilitiesProbe = (listener: () => void) => {
+  probeListeners.add(listener);
+  return () => {
+    probeListeners.delete(listener);
+  };
+};
+const getRegistryRevision = () => registryRevision;
+const publishRegistry = () => {
+  ++registryRevision;
+  for (const listener of registryListeners) listener();
+};
+const publishProbe = () => {
+  for (const listener of probeListeners) listener();
 };
 /** Installation is observable: legacy consumers switch only after capability discovery. */
 export function installReviewClient(receiver: EnvironmentId, client: ReviewClient) {
@@ -32,9 +42,10 @@ export function installReviewClient(receiver: EnvironmentId, client: ReviewClien
   const controller = createReviewController(client);
   controller.setAttentionPersistence(receiverAttention(receiver));
   controllers.set(receiver, controller);
-  capabilityProbes.delete(receiver);
+  const probeCleared = capabilityProbes.delete(receiver);
   unsupportedReceivers.delete(receiver);
-  publish();
+  publishRegistry();
+  if (probeCleared) publishProbe();
 }
 export const retainedReviewControllerFor = (receiver: EnvironmentId) =>
   controllers.get(receiver) ?? null;
@@ -44,7 +55,7 @@ export const reviewSupportKnownMissing = (receiver: EnvironmentId) =>
   unsupportedReceivers.has(receiver);
 export const useReviewSupportKnownMissing = (receiver: EnvironmentId) =>
   useSyncExternalStore(
-    subscribe,
+    subscribeRegistry,
     () => reviewSupportKnownMissing(receiver),
     () => false,
   );
@@ -55,7 +66,7 @@ export const useReviewCapabilitiesProbeState = (
   receiver: EnvironmentId,
 ): ReviewCapabilitiesProbeState =>
   useSyncExternalStore(
-    subscribe,
+    subscribeReviewCapabilitiesProbe,
     () => reviewCapabilitiesProbeState(receiver),
     () => null,
   );
@@ -64,31 +75,32 @@ export function setReviewCapabilitiesProbeState(
   state: ReviewCapabilitiesProbeState,
 ) {
   if (state === null) {
-    if (capabilityProbes.delete(receiver)) publish();
+    if (capabilityProbes.delete(receiver)) publishProbe();
     return;
   }
   if (capabilityProbes.get(receiver) !== state) {
     capabilityProbes.set(receiver, state);
-    publish();
+    publishProbe();
   }
 }
 export const reviewCapabilitiesRetry = (receiver: EnvironmentId) =>
   capabilityRetries.get(receiver) ?? 0;
 export const useReviewCapabilitiesRetry = (receiver: EnvironmentId) =>
   useSyncExternalStore(
-    subscribe,
+    subscribeReviewCapabilitiesProbe,
     () => reviewCapabilitiesRetry(receiver),
     () => 0,
   );
 export function retryReviewCapabilities(receiver: EnvironmentId) {
   capabilityRetries.set(receiver, (capabilityRetries.get(receiver) ?? 0) + 1);
-  publish();
+  publishProbe();
 }
 
 export function restoreReviewSupport(receiver: EnvironmentId) {
   const restored = unsupportedReceivers.delete(receiver);
-  const cleared = capabilityProbes.delete(receiver);
-  if (restored || cleared) publish();
+  const probeCleared = capabilityProbes.delete(receiver);
+  if (restored) publishRegistry();
+  if (probeCleared) publishProbe();
 }
 
 export function fallBackToLegacyReview(receiver: EnvironmentId): boolean {
@@ -97,7 +109,8 @@ export function fallBackToLegacyReview(receiver: EnvironmentId): boolean {
   if (!controller) {
     const marked = unsupportedReceivers.get(receiver) !== "legacy";
     if (marked) unsupportedReceivers.set(receiver, "legacy");
-    if (probeCleared || marked) publish();
+    if (marked) publishRegistry();
+    if (probeCleared) publishProbe();
     return false;
   }
   const { pending, uncertain, policyBarrier } = controller.getSnapshot();
@@ -105,18 +118,21 @@ export function fallBackToLegacyReview(receiver: EnvironmentId): boolean {
   if (pending.size || uncertain.size || policyBarrier) {
     const held = unsupportedReceivers.get(receiver) !== "held";
     if (held) unsupportedReceivers.set(receiver, "held");
-    if (probeCleared || held) publish();
+    if (held) publishRegistry();
+    if (probeCleared) publishProbe();
     return false;
   }
   controller.invalidateConnection();
   unsupportedReceivers.set(receiver, "legacy");
-  publish();
+  publishRegistry();
+  if (probeCleared) publishProbe();
   return true;
 }
-export const useReviewRegistry = () => useSyncExternalStore(subscribe, getRevision, getRevision);
+export const useReviewRegistry = () =>
+  useSyncExternalStore(subscribeRegistry, getRegistryRevision, getRegistryRevision);
 export const useReviewController = (receiver: EnvironmentId) =>
   useSyncExternalStore(
-    subscribe,
+    subscribeRegistry,
     () => reviewControllerFor(receiver),
     () => null,
   );

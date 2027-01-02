@@ -8,7 +8,9 @@ import { EnvironmentRequests, RequestsPage } from "./RequestsPage";
 import {
   fallBackToLegacyReview,
   installReviewClient,
+  retryReviewCapabilities,
   reviewCapabilitiesRetry,
+  setReviewCapabilitiesProbeState,
 } from "./reviewRuntime";
 import { renderRequestsRouter } from "./requestsRouterTestHarness";
 import { admissionFixture, admissionSnapshot, contextAdmissionFixture } from "./testFixtures";
@@ -357,6 +359,11 @@ it("keeps useAdmissionOverview stable across parent rerenders without reloading 
         <RemoteAdmissionCount />
       </div>,
     );
+    const otherId = EnvironmentId.make("requests-overview-other-probe");
+    await act(() => setReviewCapabilitiesProbeState(otherId, "pending"));
+    await act(() => setReviewCapabilitiesProbeState(otherId, "failed"));
+    await act(() => retryReviewCapabilities(otherId));
+    await act(() => setReviewCapabilitiesProbeState(otherId, null));
     expect(page.mock.calls.length).toBe(loadsAfterMount);
   } finally {
     overviewIds = [];
