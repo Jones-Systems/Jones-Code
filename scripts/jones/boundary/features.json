@@ -5743,6 +5743,22 @@
         "apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"
       ],
       "scope": "The server records provider starts that failed, refused launches, failed provider switches, and errors reported with t3 errors, in Jones-owned tables, and follows a merged fix until real use proves it. It reads saved events, command receipts and Codex failover steps from stored positions on a timer, keeps listed codes and redacted text only. Start fixer, in Settings or with t3 errors start, saves one attempt and then launches one ordinary thread through the client launch service; nothing starts without it. The command palette, the thread error banner and the app root each hold one small hook. ThreadLaunchService keeps a safe stage and code beside its preparation failure log, and binCli registers the errors command, so the server-compile-cache resolution anchor hash is refreshed."
+    },
+    {
+      "id": "picture-numbers",
+      "tests": [
+        "apps/mobile/src/jones/pictureNumbers/draftPictureNumbers.test.ts",
+        "apps/server/src/jones/pictureNumbers/restartSteerPictureNumbers.test.ts",
+        "apps/web/src/jones/composer/PictureNumberBadge.browser.test.tsx",
+        "apps/web/src/jones/composer/pictureNumbers.test.ts",
+        "packages/client-runtime/src/jones/pictureNumbers.test.ts",
+        "packages/contracts/src/jones/pictureNumbers.test.ts",
+        "packages/provider-copilot/src/jones/pictureNumbers.test.ts",
+        "packages/provider-cursor/src/jones/pictureNumbers.test.ts",
+        "packages/provider-muse/src/jones/pictureNumbers.test.ts",
+        "packages/shared/src/jones/pictureNumbers.test.ts"
+      ],
+      "scope": "Each picture attached to a message keeps one number until the message is sent or its draft is cleared, and removal leaves a gap. packages/contracts holds the optional wire fields and the pictureNumbers capability, packages/shared the numbering rule and the text agents read, packages/client-runtime the queued-edit floor. Web, mobile and nitro hold small hooks where drafts gain, lose, restore and send pictures, and one badge each. Upstream tests change only where their exact expectations now include the number. The translation hashes in the GT loader anchor are refreshed for one new label."
     }
   ]
 }

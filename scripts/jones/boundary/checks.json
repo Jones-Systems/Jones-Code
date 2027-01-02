@@ -8733,6 +8733,29 @@
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-picture-numbers",
+      "tests": [
+        "apps/mobile/src/jones/pictureNumbers/draftPictureNumbers.test.ts",
+        "apps/server/src/jones/pictureNumbers/restartSteerPictureNumbers.test.ts",
+        "apps/web/src/jones/composer/PictureNumberBadge.browser.test.tsx",
+        "apps/web/src/jones/composer/pictureNumbers.test.ts",
+        "packages/client-runtime/src/jones/pictureNumbers.test.ts",
+        "packages/contracts/src/jones/pictureNumbers.test.ts",
+        "packages/provider-copilot/src/jones/pictureNumbers.test.ts",
+        "packages/provider-cursor/src/jones/pictureNumbers.test.ts",
+        "packages/provider-muse/src/jones/pictureNumbers.test.ts",
+        "packages/shared/src/jones/pictureNumbers.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/contracts/src/jones/pictureNumbers.test.ts packages/shared/src/jones/pictureNumbers.test.ts packages/client-runtime/src/jones/pictureNumbers.test.ts",
+        "vp test run packages/provider-copilot/src/jones/pictureNumbers.test.ts packages/provider-cursor/src/jones/pictureNumbers.test.ts packages/provider-muse/src/jones/pictureNumbers.test.ts",
+        "cd apps/server && vp test run src/jones/pictureNumbers",
+        "cd apps/web && vp test run src/jones/composer/pictureNumbers.test.ts && vp test run --project browser src/jones/composer/PictureNumberBadge.browser.test.tsx",
+        "cd apps/mobile && vp test run src/jones/pictureNumbers",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }
