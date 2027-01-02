@@ -9,17 +9,23 @@ import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import type { TerminalAttachStreamEvent, TerminalWriteInput } from "@t3tools/contracts/terminal";
+import type {
+  TerminalAttachStreamEvent,
+  TerminalMetadataStreamEvent,
+  TerminalWriteInput,
+} from "@t3tools/contracts/terminal";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import { describe, expect, it, vi } from "vite-plus/test";
+// oxlint-disable-next-line t3code/require-disposable-render -- Reuses the mounted AppRoot shell across compatible tests and disposes it when the file finishes.
+import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "../../AppRoot";
+import { toastManager } from "../../components/ui/toast";
 import {
   applyDeviceSnapshot,
   dockFloatingPreviewInPanel,
@@ -35,7 +41,7 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../../rightPanelStore";
-import { getRouter } from "../../router";
+import { getRouter, type AppRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentShell } from "../../state/shell";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
@@ -45,15 +51,17 @@ import {
   answerRpc,
   ENVIRONMENT_ID,
   type FakeDriver,
+  type FakeThread,
   installFakeEnvironment,
   threadWithHistory,
 } from "../../../test/fakeEnvironment";
-import { act, render } from "../../../test/render";
+import { act, render, type Screen } from "../../../test/render";
 import {
   openFloatingDeviceInPanel,
   showFloatingDeviceInOpenedPanel,
 } from "../device/floatingDevicePanel";
 import {
+  DEFAULT_FOCUS_MODE_PREFERENCES,
   FOCUS_MODE_PREFERENCES_KEY,
   writeFocusModePreferences,
 } from "../focusMode/focusModePreferences";
@@ -66,6 +74,14 @@ import { threadSlot } from "./popoutSlots";
 import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
 
 // The app, routes, panes and placement hooks all run against the normal client runtime.
+vi.mock("../../components/Sidebar", () => ({ default: () => null }));
+vi.mock("../../jones/attentionNotifications/AttentionNotificationCoordinator", () => ({
+  AttentionNotificationCoordinator: () => null,
+}));
+vi.mock("../../jones/threadMonitor/MonitorController", () => ({ MonitorController: () => null }));
+vi.mock("../../jones/superwhisper/SuperwhisperCoordinator", () => ({
+  SuperwhisperCoordinator: () => null,
+}));
 vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
     original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
@@ -78,62 +94,292 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
 const alpha = threadWithHistory("Alpha", 1);
 const beta = threadWithHistory("Beta", 1);
 const gamma = threadWithHistory("Gamma", 1);
+const defaultThreads = [alpha, beta, gamma] as const;
+
+const devicePhone = {
+  hostId: "local",
+  id: "phone",
+  platform: "ios",
+  name: "Test iPhone",
+  version: "iOS 19",
+  booted: true,
+  physical: false,
+} as const;
+
+const makeDeviceState = (threadId: DeviceServiceState["sessions"][number]["threadId"] | null) =>
+  ({
+    hosts: [
+      {
+        id: "local",
+        kind: "local",
+        label: "This Mac",
+        platforms: [{ platform: "ios", available: true }],
+        hubInstalled: true,
+        agentDeviceInstalled: true,
+      },
+    ],
+    hostStatus: "ready",
+    hostStatuses: { local: { status: "ready" } },
+    devices: [devicePhone],
+    sessions: threadId
+      ? [
+          {
+            threadId,
+            hostId: "local",
+            deviceId: "phone",
+            platform: "ios",
+            openedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ]
+      : [],
+    onboardingCompleted: true,
+    agentAccessEnabled: true,
+    hubBasePath: "/api/device-hub",
+    revision: 1,
+  }) satisfies DeviceServiceState;
+
+let servedDeviceState: DeviceServiceState = makeDeviceState(null);
+const deviceQueues = new Set<Queue.Queue<DeviceServiceState>>();
+function publishDeviceState(state: DeviceServiceState) {
+  servedDeviceState = state;
+  for (const queue of deviceQueues) Queue.offerUnsafe(queue, state);
+}
+
+let currentTerminalMetadata: TerminalMetadataStreamEvent = {
+  type: "snapshot",
+  terminals: [],
+};
+const terminalMetadataQueues = new Set<Queue.Queue<TerminalMetadataStreamEvent>>();
+function publishTerminalMetadata(event: TerminalMetadataStreamEvent) {
+  currentTerminalMetadata = event;
+  for (const queue of terminalMetadataQueues) Queue.offerUnsafe(queue, event);
+}
+
+function poll<T>(actual: () => T | Promise<T>, options?: Parameters<typeof expect.poll>[1]) {
+  return expect.poll(actual, { interval: 5, ...options });
+}
+
+const initialViewport = { width: window.innerWidth, height: window.innerHeight };
+let noMotionStyle: HTMLStyleElement | null = null;
+
+function ensureNoMotionStyle() {
+  if (noMotionStyle) return;
+  noMotionStyle = document.createElement("style");
+  noMotionStyle.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }";
+  document.head.append(noMotionStyle);
+}
+
+async function setViewport(width: number, height: number) {
+  ensureNoMotionStyle();
+  if (window.innerWidth !== width || window.innerHeight !== height) {
+    await page.viewport(width, height);
+  }
+}
+
+interface MountedApp {
+  readonly router: AppRouter;
+  readonly screen: Screen;
+  readonly env: Disposable;
+  threads: readonly [FakeThread, ...ReadonlyArray<FakeThread>];
+  readonly extra: Disposable;
+}
+
+let mountedApp: MountedApp | null = null;
+
+function installSharedRpcs(): Disposable {
+  const stack = new DisposableStack();
+  stack.use(
+    answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const queue = yield* Effect.acquireRelease(
+            Queue.unbounded<TerminalMetadataStreamEvent>(),
+            (q) => Effect.sync(() => terminalMetadataQueues.delete(q)),
+          );
+          terminalMetadataQueues.add(queue);
+          return Stream.concat(Stream.make(currentTerminalMetadata), Stream.fromQueue(queue));
+        }),
+      ),
+    ),
+  );
+  stack.use(
+    answerRpc(WS_METHODS.subscribeDeviceState, () =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const queue = yield* Effect.acquireRelease(Queue.unbounded<DeviceServiceState>(), (q) =>
+            Effect.sync(() => deviceQueues.delete(q)),
+          );
+          deviceQueues.add(queue);
+          return Stream.concat(Stream.make(servedDeviceState), Stream.fromQueue(queue));
+        }),
+      ),
+    ),
+  );
+  stack.use(answerRpc(WS_METHODS.deviceList, () => Effect.succeed({ devices: [devicePhone] })));
+  return stack;
+}
+
+async function disposeMountedApp() {
+  const current = mountedApp;
+  if (!current) return;
+  mountedApp = null;
+  try {
+    resetWorkspaceState(true);
+    await current.screen[Symbol.asyncDispose]();
+  } finally {
+    current.extra[Symbol.dispose]();
+    current.env[Symbol.dispose]();
+  }
+}
+
+// oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared AppRoot shell, style tag, and viewport when the file finishes.
+afterAll(async () => {
+  await disposeMountedApp();
+  noMotionStyle?.remove();
+  noMotionStyle = null;
+  if (
+    window.innerWidth !== initialViewport.width ||
+    window.innerHeight !== initialViewport.height
+  ) {
+    await page.viewport(initialViewport.width, initialViewport.height);
+  }
+});
+
+function resetWorkspaceState(full = false) {
+  const drafts = useComposerDraftStore.getState().draftsByThreadKey;
+  const gammaKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, gamma.id));
+  const betaKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, beta.id));
+  if (full) {
+    usePopoutSlotStore.setState({ left: null, right: null });
+  } else if (drafts[gammaKey] || drafts[betaKey]) {
+    // Unmount only a pop-out slot whose Lexical editor received draft text so the next test starts clean.
+    usePopoutSlotStore.setState((state) => ({
+      left: drafts[betaKey] ? null : state.left,
+      right: drafts[gammaKey] ? null : state.right,
+    }));
+  }
+  usePopoutThreadDetailsStore.setState({ openThreadKeyBySlot: { left: null, right: null } });
+  useComposerDraftStore.setState({ draftsByThreadKey: {} });
+  useRightPanelStore.setState({ byThreadKey: {} });
+  useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
+  if (full) {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    for (const key of [
+      "chat_thread_sidebar_open",
+      THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+      FOCUS_SIDEBAR_WIDTH_STORAGE_KEY,
+      FOCUS_MODE_PREFERENCES_KEY,
+    ]) {
+      localStorage.removeItem(key);
+    }
+  }
+  toastManager.close();
+  if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+    document.activeElement.blur();
+  }
+}
 
 async function renderWorkspace(
   focus: boolean,
-  options?: { readonly layout?: FocusModeLayoutPreference },
-) {
-  writeFocusModePreferences({
-    manualFocusModeEnabled: focus,
-    ...(options?.layout === undefined ? {} : { focusModeLayout: options.layout }),
-  });
-  localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
-  usePopoutSlotStore.getState().openThreadInSlot("left", scopeThreadRef(ENVIRONMENT_ID, beta.id));
-  usePopoutSlotStore.getState().openThreadInSlot("right", scopeThreadRef(ENVIRONMENT_ID, gamma.id));
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${alpha.id}`] }),
-  );
-  await router.load();
-  const screen = await render(<AppRoot router={router} />, { router: false });
-  // The chats in the main pane and both pop-out slots come from thread shells that arrive over the
-  // fake connection. The first test of the file opens that connection cold, which can take longer
-  // than a poll's default second on a loaded CI runner. Each test starts once the threads are live.
-  const live = await waitForAtomValue({
-    registry: appAtomRegistry,
-    atom: environmentShell.statusAtom(ENVIRONMENT_ID),
-    predicate: (status) => status === "live",
-    timeoutMs: 10_000,
-  });
-  if (!live) {
-    await screen[Symbol.asyncDispose]();
-    throw new Error("The fake environment's thread shells never went live");
+  options?: {
+    readonly layout?: FocusModeLayoutPreference;
+    readonly threads?: readonly [FakeThread, ...ReadonlyArray<FakeThread>];
+    readonly fresh?: boolean;
+  },
+): Promise<AsyncDisposable> {
+  const threads = options?.threads ?? defaultThreads;
+  const fresh = options?.fresh === true;
+  if (fresh) {
+    await disposeMountedApp();
   }
-  return screen;
-}
 
-function workspaceFixture(): AsyncDisposable {
-  const { innerWidth, innerHeight } = window;
+  const applySetup = () => {
+    const leftThread = threads[1] ?? beta;
+    const rightThread = threads[2] ?? gamma;
+    writeFocusModePreferences({
+      ...DEFAULT_FOCUS_MODE_PREFERENCES,
+      manualFocusModeEnabled: focus,
+      ...(options?.layout === undefined ? {} : { focusModeLayout: options.layout }),
+    });
+    localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
+    usePopoutSlotStore
+      .getState()
+      .openThreadInSlot("left", scopeThreadRef(ENVIRONMENT_ID, leftThread.id));
+    usePopoutSlotStore
+      .getState()
+      .openThreadInSlot("right", scopeThreadRef(ENVIRONMENT_ID, rightThread.id));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+  };
+
+  let localScreen: Screen | null = null;
+  let localEnv: Disposable | null = null;
+  let localExtra: Disposable | null = null;
+  const targetPath = `/${ENVIRONMENT_ID}/${threads[0].id}`;
+
+  if (mountedApp) {
+    const current = mountedApp;
+    const threadsChanged = current.threads !== threads;
+    await act(() => {
+      if (threadsChanged) {
+        installFakeEnvironment(threads);
+        current.threads = threads;
+      }
+      applySetup();
+      return current.router.state.location.pathname !== targetPath
+        ? current.router.navigate({ to: targetPath, replace: true })
+        : undefined;
+    });
+  } else {
+    localEnv = installFakeEnvironment(threads);
+    localExtra = installSharedRpcs();
+    applySetup();
+    const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
+    await router.load();
+    localScreen = await render(<AppRoot router={router} />, { router: false, locale: false });
+    // The chats in the main pane and both pop-out slots come from thread shells that arrive over the
+    // fake connection. The first test of the file opens that connection cold, which can take longer
+    // than a poll's default second on a loaded CI runner. Each test starts once the threads are live.
+    const live = await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: environmentShell.statusAtom(ENVIRONMENT_ID),
+      predicate: (status) => status === "live",
+      timeoutMs: 10_000,
+    });
+    if (!live) {
+      await localScreen[Symbol.asyncDispose]();
+      localExtra[Symbol.dispose]();
+      localEnv[Symbol.dispose]();
+      throw new Error("The fake environment's thread shells never went live");
+    }
+    if (!fresh) {
+      mountedApp = {
+        router,
+        screen: localScreen,
+        env: localEnv,
+        threads,
+        extra: localExtra,
+      };
+      localScreen = null;
+      localEnv = null;
+      localExtra = null;
+    }
+  }
+
   return {
     async [Symbol.asyncDispose]() {
-      usePopoutSlotStore.setState({ left: null, right: null });
-      usePopoutThreadDetailsStore.setState({ openThreadKeyBySlot: { left: null, right: null } });
-      useComposerDraftStore.setState({ draftsByThreadKey: {} });
-      useRightPanelStore.setState({ byThreadKey: {} });
-      useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-      for (const key of [
-        "chat_thread_sidebar_open",
-        THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-        FOCUS_SIDEBAR_WIDTH_STORAGE_KEY,
-        FOCUS_MODE_PREFERENCES_KEY,
-      ]) {
-        localStorage.removeItem(key);
+      resetWorkspaceState(fresh);
+      if (localScreen || localEnv || localExtra) {
+        try {
+          await localScreen?.[Symbol.asyncDispose]();
+        } finally {
+          localExtra?.[Symbol.dispose]();
+          localEnv?.[Symbol.dispose]();
+        }
       }
-      await page.viewport(innerWidth, innerHeight);
     },
   };
 }
@@ -167,11 +413,9 @@ const detailsShortcut = () =>
   );
 
 it("uses the live thread's breadcrumb, rename and panel controls in either gutter", async () => {
-  await using _fixture = workspaceFixture();
-  await page.viewport(1920, 1080);
-  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await setViewport(1920, 1080);
   await using _screen = await renderWorkspace(true, { layout: "centered" });
-  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
+  await poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   for (const [side, thread] of [
     ["left", beta],
     ["right", gamma],
@@ -224,7 +468,7 @@ it("uses the live thread's breadcrumb, rename and panel controls in either gutte
   }
   const right = popoutButton("right", "Toggle right panel");
   await right.click();
-  await expect.poll(() => slot("right")?.querySelector("[data-right-panel-tabbar]")).toBeTruthy();
+  await poll(() => slot("right")?.querySelector("[data-right-panel-tabbar]")).toBeTruthy();
   expect(panelPlacement()).toBe("none");
   expect(slot("left")!.querySelector("[data-right-panel-tabbar]")).toBeNull();
   expect(chat()!.querySelector("h2")?.textContent).toBe(alpha.title);
@@ -234,18 +478,15 @@ it("uses the live thread's breadcrumb, rename and panel controls in either gutte
       ? "{Meta>}{Alt>}b{/Alt}{/Meta}"
       : "{Control>}{Alt>}b{/Alt}{/Control}",
   );
-  await expect.poll(() => slot("right")?.querySelector("[data-right-panel-tabbar]")).toBeNull();
+  await poll(() => slot("right")?.querySelector("[data-right-panel-tabbar]")).toBeNull();
   expect(panelPlacement()).toBe("none");
 
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   const title = popoutButton("right", `Focus thread in sidebar: ${gamma.title}`);
-  await expect
-    .poll(
-      () =>
-        title.element().getBoundingClientRect().bottom <=
-        right.element().getBoundingClientRect().top,
-    )
-    .toBe(true);
+  await poll(
+    () =>
+      title.element().getBoundingClientRect().bottom <= right.element().getBoundingClientRect().top,
+  ).toBe(true);
   expect(title.element().getBoundingClientRect().width).toBeGreaterThan(0);
   await title.dblClick();
   await expect
@@ -255,18 +496,16 @@ it("uses the live thread's breadcrumb, rename and panel controls in either gutte
 });
 
 it("keeps details open alongside the chat and stacks them clear of narrow chats", async () => {
-  await using _fixture = workspaceFixture();
-  await page.viewport(3840, 1080);
-  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await setViewport(3840, 1080);
   await using _screen = await renderWorkspace(true, { layout: "centered" });
-  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
+  await poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
   const canvas = () =>
     slot("right")!.querySelector<HTMLElement>("[data-chat-canvas]")!.getBoundingClientRect();
   const initial = canvas();
   const composer = gammaComposer()!;
   await toggleDetails("right").click();
-  await expect.poll(() => details("right")?.getBoundingClientRect().width ?? 0).toBeGreaterThan(0);
+  await poll(() => details("right")?.getBoundingClientRect().width ?? 0).toBeGreaterThan(0);
   const card = details("right")!.getBoundingClientRect();
   const header = slot("right")!
     .querySelector("[data-jones-popout-header]")!
@@ -278,98 +517,90 @@ it("keeps details open alongside the chat and stacks them clear of narrow chats"
   expect(composer.getBoundingClientRect().right).toBeLessThanOrEqual(card.left);
   await page.elementLocator(composer).click();
   await cdp().send("Input.insertText", { text: "Kept alongside details" });
-  await expect.poll(() => gammaComposer()?.textContent).toContain("Kept alongside details");
+  await poll(() => gammaComposer()?.textContent).toContain("Kept alongside details");
   await toggleDetails("left").click();
   expect(details("right")).not.toBeNull();
   expect(details("left")).not.toBeNull();
-  await page.viewport(1512, 982);
-  await expect
-    .poll(() => details("right")!.getBoundingClientRect().bottom <= canvas().top)
-    .toBe(true);
+  await setViewport(1512, 982);
+  await poll(() => details("right")!.getBoundingClientRect().bottom <= canvas().top).toBe(true);
   expect(gammaComposer()).toBe(composer);
   await toggleDetails("left").click();
   await expect.element(toggleDetails("left")).toHaveAttribute("aria-pressed", "false");
   await expect.element(toggleDetails("right")).toHaveAttribute("aria-pressed", "true");
 
   // In a short window the card must scroll inside its slot, clear of the timeline.
-  await page.viewport(1512, 600);
+  await setViewport(1512, 600);
   const frame = details("right")!.querySelector<HTMLElement>("[data-thread-details-card]")!;
   const viewport = frame.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
-  await expect.poll(() => viewport.scrollHeight > viewport.clientHeight).toBe(true);
+  await poll(() => viewport.scrollHeight > viewport.clientHeight).toBe(true);
   expect(frame.getBoundingClientRect().bottom).toBeLessThanOrEqual(canvas().top);
   viewport.scrollTop = viewport.scrollHeight;
-  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+  await poll(() => viewport.scrollTop).toBeGreaterThan(0);
   const changes = page.elementLocator(viewport).getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toBeVisible();
   expect(changes.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
     frame.getBoundingClientRect().bottom,
   );
-  await page.viewport(1512, 982);
+  await setViewport(1512, 982);
   await page.elementLocator(composer).click();
   await detailsShortcut();
-  await expect.poll(() => details("right")).toBeNull();
+  await poll(() => details("right")).toBeNull();
   await detailsShortcut();
-  await expect.poll(() => details("right")).not.toBeNull();
+  await poll(() => details("right")).not.toBeNull();
   details("right")!.querySelector("button")!.focus();
   await detailsShortcut();
-  await expect.poll(() => details("right")).toBeNull();
+  await poll(() => details("right")).toBeNull();
   expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
 });
 
 it("restores the gutter draft and Details after the main panel takes over", async () => {
-  await using _fixture = workspaceFixture();
-  await page.viewport(1512, 982);
-  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await setViewport(1512, 982);
   await using _screen = await renderWorkspace(true, { layout: "centered" });
-  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
-  await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
+  await poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
+  await poll(() => slot("left")?.textContent).toContain(beta.title);
   await page.elementLocator(gammaComposer()!).click();
   await cdp().send("Input.insertText", { text: "Gamma draft survives" });
-  await expect.poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
+  await poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
   await toggleDetails("right").click();
-  await expect.poll(() => details("right")).not.toBeNull();
+  await poll(() => details("right")).not.toBeNull();
   const closedChat = chat()!.getBoundingClientRect().toJSON();
 
   await panelToggle().click();
-  await expect.poll(panelPlacement).toBe("gutter");
-  await expect.poll(() => chat()?.getBoundingClientRect().toJSON()).toEqual(closedChat);
+  await poll(panelPlacement).toBe("gutter");
+  await poll(() => chat()?.getBoundingClientRect().toJSON()).toEqual(closedChat);
   expect(slot("right")).toBeNull();
   expect(slot("left")).not.toBeNull();
 
   await toggleMaximized();
-  await expect.poll(panelPlacement).toBe("maximized");
+  await poll(panelPlacement).toBe("maximized");
   const core = document.querySelector("[data-focus-core]")!;
   const sidebar = core.querySelector('[data-slot="sidebar-gap"]')!;
   expect(core.getBoundingClientRect()).toMatchObject({ left: 0, width: 1512 });
-  await expect
-    .poll(() => panel()?.getBoundingClientRect())
-    .toMatchObject({
-      left: sidebar.getBoundingClientRect().width,
-      right: 1512,
-    });
+  await poll(() => panel()?.getBoundingClientRect()).toMatchObject({
+    left: sidebar.getBoundingClientRect().width,
+    right: 1512,
+  });
   expect(slot("left")).toBeNull();
   expect(slot("right")).toBeNull();
 
   await toggleMaximized();
-  await expect.poll(panelPlacement).toBe("gutter");
-  await expect.poll(() => chat()?.getBoundingClientRect().toJSON()).toEqual(closedChat);
+  await poll(panelPlacement).toBe("gutter");
+  await poll(() => chat()?.getBoundingClientRect().toJSON()).toEqual(closedChat);
   expect(slot("left")).not.toBeNull();
   expect(slot("right")).toBeNull();
 
   await panelToggle().click();
-  await expect.poll(panelPlacement).toBe("none");
-  await expect.poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
-  await expect.poll(() => details("right")).not.toBeNull();
+  await poll(panelPlacement).toBe("none");
+  await poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
+  await poll(() => details("right")).not.toBeNull();
   await expect.element(toggleDetails("right")).toHaveAttribute("aria-pressed", "true");
   expect(chat()!.getBoundingClientRect().toJSON()).toEqual(closedChat);
 });
 
 it("returns the plain standard UI outside Focus Mode and restores saved gutters when re-entering Focus Mode", async () => {
-  await using _fixture = workspaceFixture();
-  await page.viewport(1512, 982);
-  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await setViewport(1512, 982);
   await using _screen = await renderWorkspace(false);
-  await expect.poll(() => document.querySelector("[data-right-panel-toggle]")).not.toBeNull();
+  await poll(() => document.querySelector("[data-right-panel-toggle]")).not.toBeNull();
 
   // Outside Focus Mode, occupied slots render no right-edge dock or pop-out pane and add no inset.
   expect(document.querySelector("[data-jones-popout-dock]")).toBeNull();
@@ -378,9 +609,9 @@ it("returns the plain standard UI outside Focus Mode and restores saved gutters 
 
   // Standard right panel layout applies directly without any windowed dock squeeze.
   await panelToggle().click();
-  await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("inline");
+  await poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("inline");
   await panelToggle().click();
-  await expect.poll(panel).toBeNull();
+  await poll(panel).toBeNull();
 
   // Both occupied slots remain persisted in the store and localStorage.
   const expectedLeft = threadSlot(scopeThreadRef(ENVIRONMENT_ID, beta.id));
@@ -394,14 +625,12 @@ it("returns the plain standard UI outside Focus Mode and restores saved gutters 
 
   // Re-entering Focus Mode restores both gutter panes.
   writeFocusModePreferences({ manualFocusModeEnabled: true, focusModeLayout: "centered" });
-  await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
-  await expect.poll(() => slot("right")?.textContent).toContain(gamma.title);
+  await poll(() => slot("left")?.textContent).toContain(beta.title);
+  await poll(() => slot("right")?.textContent).toContain(gamma.title);
 });
 
 it("answers a program's terminal query once while its thread moves between main and a gutter", async () => {
-  await using _fixture = workspaceFixture();
-  await page.viewport(1920, 1080);
-  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await setViewport(1920, 1080);
   const betaRef = scopeThreadRef(ENVIRONMENT_ID, beta.id);
   const terminal = {
     threadId: beta.id,
@@ -415,15 +644,13 @@ it("answers a program's terminal query once while its thread moves between main 
     label: "Terminal 1",
     updatedAt: "2026-01-01T00:00:00.000Z",
   };
-  using _metadata = answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
-    Stream.concat(
-      Stream.make({
-        type: "snapshot",
-        terminals: [{ ...terminal, hasRunningSubprocess: false }],
-      }),
-      Stream.never,
-    ),
-  );
+  publishTerminalMetadata({
+    type: "snapshot",
+    terminals: [{ ...terminal, hasRunningSubprocess: false }],
+  });
+  using _metadata = {
+    [Symbol.dispose]: () => publishTerminalMetadata({ type: "snapshot", terminals: [] }),
+  };
   const attached = new Set<Queue.Queue<TerminalAttachStreamEvent>>();
   using _attach = answerRpc(WS_METHODS.terminalAttach, () =>
     Stream.unwrap(
@@ -463,22 +690,20 @@ it("answers a program's terminal query once while its thread moves between main 
     root?.querySelector("[data-terminal-owner] canvas") ?? null;
 
   await popoutButton("left", "Open in main").click();
-  await expect.poll(() => drawerIn(chat()), { timeout: 10_000 }).toBeTruthy();
+  await poll(() => drawerIn(chat()), { timeout: 10_000 }).toBeTruthy();
   await popoutButton("right", "Open in main").click();
-  await expect.poll(() => drawerIn(slot("left")), { timeout: 10_000 }).toBeTruthy();
+  await poll(() => drawerIn(slot("left")), { timeout: 10_000 }).toBeTruthy();
 
   // Replies are written in order, so the second answer arrives after every answer to the first.
   print("\u001b[6n");
-  await expect.poll(() => replies.length).toBeGreaterThan(0);
+  await poll(() => replies.length).toBeGreaterThan(0);
   print("\u001b[5n");
-  await expect.poll(() => replies).toContain("\u001b[0n");
+  await poll(() => replies).toContain("\u001b[0n");
   expect(replies).toEqual(["\u001b[1;1R", "\u001b[0n"]);
 });
 
 it("leaves room for the active title alongside unavailable host status in Focus Mode", async () => {
-  await using _fixture = workspaceFixture();
-  await page.viewport(1512, 982);
-  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await setViewport(1512, 982);
   await using _screen = await renderWorkspace(true, { layout: "centered" });
   // The main chat's header; each pop-out's top bar is built the same way.
   const mainHeader = "[data-chat-header]:not([data-jones-popout-header])";
@@ -492,11 +717,11 @@ it("leaves room for the active title alongside unavailable host status in Focus 
     { width: 1512, height: 982 },
     { width: 1920, height: 1080 },
   ]) {
-    await page.viewport(viewport.width, viewport.height);
-    await expect.poll(() => status()?.textContent).toBe("Host status unavailable");
+    await setViewport(viewport.width, viewport.height);
+    await poll(() => status()?.textContent).toBe("Host status unavailable");
     await expect.element(page.elementLocator(status()!)).toBeVisible();
-    await expect.poll(() => title()?.textContent).toBe(alpha.title);
-    await expect.poll(() => title()!.clientWidth).toBeGreaterThanOrEqual(80);
+    await poll(() => title()?.textContent).toBe(alpha.title);
+    await poll(() => title()!.clientWidth).toBeGreaterThanOrEqual(80);
     const activeTitle = title()!;
     expect(activeTitle.scrollWidth).toBe(activeTitle.clientWidth);
 
@@ -508,12 +733,11 @@ it("leaves room for the active title alongside unavailable host status in Focus 
 });
 
 it("shows subagent hover details beside the hovered icon in left, main, and right Focus Mode panes", async () => {
-  await using _fixture = workspaceFixture();
-  await page.viewport(2200, 1080);
+  await setViewport(2200, 1080);
 
   const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
   const withSubagent = (name: string, remote = false) => {
-    const base = threadWithHistory(name, 1);
+    const base = threadWithHistory(`Sub${name}`, 1);
     const runId = RunId.make(`${name}-run-0`);
     const item = {
       id: TurnItemId.make(`${name}-sub-1`),
@@ -552,12 +776,12 @@ it("shows subagent hover details beside the hovered icon in left, main, and righ
   const leftThread = withSubagent("Beta", true);
   const rightThread = withSubagent("Gamma");
 
-  using _environment = installFakeEnvironment([mainThread, leftThread, rightThread]);
-  await using _screen = await renderWorkspace(true, { layout: "centered" });
+  await using _screen = await renderWorkspace(true, {
+    layout: "centered",
+    threads: [mainThread, leftThread, rightThread],
+  });
 
-  await expect
-    .poll(() => document.querySelectorAll('[data-v2-item-type="subagent"]').length)
-    .toBe(3);
+  await poll(() => document.querySelectorAll('[data-v2-item-type="subagent"]').length).toBe(3);
 
   for (const [selector, expectedTitle] of [
     ['[data-jones-popout-slot="left"]', "Beta delegated agent"],
@@ -864,95 +1088,79 @@ describe("floating device panel state", () => {
 });
 
 describe("floating device panel in the app", () => {
-  const phone = {
-    hostId: "local",
-    id: "phone",
-    platform: "ios",
-    name: "Test iPhone",
-    version: "iOS 19",
-    booted: true,
-    physical: false,
-  } as const;
-
-  const deviceState = (threadId: DeviceServiceState["sessions"][number]["threadId"] | null) =>
-    ({
-      hosts: [
-        {
-          id: "local",
-          kind: "local",
-          label: "This Mac",
-          platforms: [{ platform: "ios", available: true }],
-          hubInstalled: true,
-          agentDeviceInstalled: true,
-        },
-      ],
-      hostStatus: "ready",
-      hostStatuses: { local: { status: "ready" } },
-      devices: [phone],
-      sessions: threadId
-        ? [
-            {
-              threadId,
-              hostId: "local",
-              deviceId: "phone",
-              platform: "ios",
-              openedAt: "2026-01-01T00:00:00.000Z",
-            },
-          ]
-        : [],
-      onboardingCompleted: true,
-      agentAccessEnabled: true,
-      hubBasePath: "/api/device-hub",
-      revision: 1,
-    }) satisfies DeviceServiceState;
+  const deviceThread = threadWithHistory("device-float", 1);
+  const deviceThreads = [deviceThread] as const;
 
   /** The app on one thread, whose agent can open and close the simulator. */
-  async function openThread(name: string, autoShowFloatingPreview = true) {
-    const stack = new AsyncDisposableStack();
+  async function openThread(_name: string, autoShowFloatingPreview = true) {
     const reset = () => {
       resetDeviceSessionBaselinesForTests();
       usePreviewMiniPlayerStore.setState({ byThreadKey: {} });
       useRightPanelStore.setState({ byThreadKey: {} });
+      toastManager.close();
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+      ) {
+        document.activeElement.blur();
+      }
     };
     reset();
-    stack.defer(reset);
-    const previous = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(1400, 900);
-    stack.defer(() => page.viewport(previous.width, previous.height));
-    const thread = threadWithHistory(name, 1);
-    stack.use(installFakeEnvironment([thread]));
-    let served: DeviceServiceState = deviceState(null);
-    stack.use(
-      answerRpc(WS_METHODS.subscribeDeviceState, () =>
-        Stream.suspend(() => Stream.concat(Stream.make(served), Stream.never)),
-      ),
-    );
-    stack.use(answerRpc(WS_METHODS.deviceList, () => Effect.succeed({ devices: [phone] })));
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-      browserAutoShowFloatingPreview: autoShowFloatingPreview,
-    });
-    const router = getRouter(
-      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-    );
-    await router.load();
-    stack.use(await render(<AppRoot router={router} />, { router: false }));
-    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+    await setViewport(1400, 900);
+    publishDeviceState(makeDeviceState(null));
+    const applySettings = () => {
+      writeFocusModePreferences({
+        ...DEFAULT_FOCUS_MODE_PREFERENCES,
+        manualFocusModeEnabled: false,
+      });
+      usePopoutSlotStore.setState({ left: null, right: null });
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+        browserAutoShowFloatingPreview: autoShowFloatingPreview,
+      });
+    };
+    const targetPath = `/${ENVIRONMENT_ID}/${deviceThread.id}`;
+    if (mountedApp) {
+      const current = mountedApp;
+      const threadsChanged = current.threads !== deviceThreads;
+      await act(() => {
+        if (threadsChanged) {
+          installFakeEnvironment(deviceThreads);
+          current.threads = deviceThreads;
+        }
+        applySettings();
+        return current.router.state.location.pathname !== targetPath
+          ? current.router.navigate({ to: targetPath, replace: true })
+          : undefined;
+      });
+    } else {
+      const env = installFakeEnvironment(deviceThreads);
+      const extra = installSharedRpcs();
+      applySettings();
+      const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
+      await router.load();
+      const screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+      mountedApp = { router, screen, env, threads: deviceThreads, extra };
+    }
+    await expect.element(page.getByTestId("composer-editor"), { interval: 10 }).toBeVisible();
     const serve = (state: DeviceServiceState) =>
       act(() => {
-        served = state;
+        publishDeviceState(state);
         applyDeviceSnapshot(ENVIRONMENT_ID, state, {
           sheetLayout: false,
           autoShowFloatingPreview,
         });
       });
-    await serve(deviceState(null));
+    await serve(makeDeviceState(null));
     return {
-      threadKey: scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread.id)),
-      startDevice: () => serve(deviceState(thread.id)),
-      endDevice: () => serve(deviceState(null)),
-      [Symbol.asyncDispose]: () => stack.disposeAsync(),
+      threadKey: scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, deviceThread.id)),
+      startDevice: () => serve(makeDeviceState(deviceThread.id)),
+      endDevice: () => serve(makeDeviceState(null)),
+      async [Symbol.asyncDispose]() {
+        publishDeviceState(makeDeviceState(null));
+        reset();
+      },
     };
   }
 
