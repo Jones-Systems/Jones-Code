@@ -1,6 +1,7 @@
 import "./testing/reactOwnerStacks";
 import "../../index.css";
-import { describe, expect, it } from "vite-plus/test";
+// oxlint-disable-next-line t3code/require-disposable-render -- Reuses a mounted root shell across rehearsal journeys and disposes it when the file finishes.
+import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
@@ -34,6 +35,42 @@ declare module "vite-plus/test/browser" {
 
 const fleetCall = <A,>(operation: RehearsalOp) =>
   commands.installRehearsal(operation) as Promise<A>;
+
+let noMotionStyle: HTMLStyleElement | null = null;
+function ensureNoMotionStyle() {
+  if (noMotionStyle) return;
+  noMotionStyle = document.createElement("style");
+  noMotionStyle.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
+  document.head.append(noMotionStyle);
+}
+
+let sharedScreen: Screen | null = null;
+let sharedGeneration = 0;
+
+async function disposeSharedScreen() {
+  const current = sharedScreen;
+  sharedScreen = null;
+  if (!current) return;
+  await current[Symbol.asyncDispose]();
+}
+
+// oxlint-disable-next-line t3code/require-disposable-render -- Invalidates the reused root if a test fails mid-way so state cannot leak.
+afterEach(async (ctx) => {
+  if (ctx.task.result?.state === "fail") {
+    await disposeSharedScreen();
+  }
+});
+
+// oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared root and style tag when the file finishes.
+afterAll(async () => {
+  try {
+    await disposeSharedScreen();
+  } finally {
+    noMotionStyle?.remove();
+    noMotionStyle = null;
+  }
+});
 
 function desktopState(start: RehearsalStart, laptop: RehearsalLaptopView): DesktopUpdateState {
   const onTarget = laptop.runningSource === start.target.sourceSha;
@@ -214,20 +251,31 @@ async function rehearse(labels: ReadonlyArray<RehearsalLabel>, history?: "vps-di
     chooseRecovery: chooseRecoveryPolicy,
     now: Date.now,
   };
+  ensureNoMotionStyle();
   const controller = startInstallPlanController(services, store);
   store.open();
+  const key = ++sharedGeneration;
+  const content = (
+    <div
+      key={key}
+      className="flex h-[720px] w-96 flex-col bg-sidebar text-sidebar-foreground"
+      data-shell
+    >
+      <footer className="flex shrink-0 flex-col gap-2 p-2">
+        <InstallStatusPanel store={store} />
+      </footer>
+      <RecoveryReview />
+    </div>
+  );
   let screen: Screen;
   try {
-    screen = await render(
-      <div className="flex h-[720px] w-96 flex-col bg-sidebar text-sidebar-foreground" data-shell>
-        <footer className="flex shrink-0 flex-col gap-2 p-2">
-          <InstallStatusPanel store={store} />
-        </footer>
-        <RecoveryReview />
-      </div>,
-      { router: false },
-    );
-    await expect.poll(() => store.get().native).not.toBeNull();
+    if (!sharedScreen) {
+      sharedScreen = await render(content, { router: false });
+    } else {
+      await sharedScreen.rerender(content);
+    }
+    screen = sharedScreen;
+    await expect.poll(() => store.get().native, { interval: 5 }).not.toBeNull();
   } catch (cause) {
     // A window that never opened must not leave the fleet's follower servers running.
     controller.close();
@@ -261,13 +309,17 @@ async function rehearse(labels: ReadonlyArray<RehearsalLabel>, history?: "vps-di
             if (!condition()) controller.wake();
             return condition();
           },
-          { timeout, interval: 25, message: what },
+          { timeout, interval: 5, message: what },
         )
         .toBe(true);
     },
     async [Symbol.asyncDispose]() {
       controller.close();
-      await screen[Symbol.asyncDispose]();
+      if (sharedScreen === screen) {
+        await sharedScreen.rerender(null);
+      } else {
+        await screen[Symbol.asyncDispose]();
+      }
       await fleetCall({ op: "close" });
     },
   };
@@ -353,7 +405,7 @@ async function confirmInline(world: World) {
         world.screen.container.querySelector("[data-inline-confirm]") !== null
           ? "open"
           : (world.store.get().error ?? "waiting"),
-      { timeout: 10_000, interval: 25, message: "the confirmation opens" },
+      { timeout: 10_000, interval: 5, message: "the confirmation opens" },
     )
     .toBe("open");
   await click(world, "Confirm");

@@ -1,10 +1,10 @@
 import "./testing/reactOwnerStacks";
 import { applyThemePalette } from "../../themePalette";
-import { describe, expect, onTestFinished, vi } from "vite-plus/test";
+// oxlint-disable-next-line t3code/require-disposable-render -- Reuses a mounted GTProvider/root shell across compatible tests and disposes it when the file finishes.
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { it } from "vite-plus/test";
 import { useLocation } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesInstallPlan,
@@ -36,6 +36,57 @@ import {
   targetForDesktop,
 } from "./entrypoints";
 import { createScriptedInstallPlan, FIXTURE_HOSTS } from "../updates/fixtures/install-preview-plan";
+
+const poll: typeof expect.poll = (actual, options) =>
+  expect.poll(actual, { interval: 5, ...options });
+
+let noMotionStyle: HTMLStyleElement | null = null;
+function ensureNoMotionStyle() {
+  if (noMotionStyle) return;
+  noMotionStyle = document.createElement("style");
+  noMotionStyle.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
+  document.head.append(noMotionStyle);
+}
+
+const FixtureThreads = memo(function FixtureThreads() {
+  return (
+    <div className="min-h-24 flex-1 overflow-y-auto" data-threads tabIndex={0}>
+      {Array.from({ length: 30 }, (_, i) => (
+        <p key={i} className="p-2">
+          Fixture thread {i + 1}
+        </p>
+      ))}
+    </div>
+  );
+});
+
+let sharedScreen: Screen | null = null;
+let sharedPanelGeneration = 0;
+
+async function disposeSharedScreen() {
+  const current = sharedScreen;
+  sharedScreen = null;
+  if (!current) return;
+  await current[Symbol.asyncDispose]();
+}
+
+// oxlint-disable-next-line t3code/require-disposable-render -- Invalidates the reused root if a test fails mid-way so state cannot leak.
+afterEach(async (ctx) => {
+  if (ctx.task.result?.state === "fail") {
+    await disposeSharedScreen();
+  }
+});
+
+// oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared root and style tag when the file finishes.
+afterAll(async () => {
+  try {
+    await disposeSharedScreen();
+  } finally {
+    noMotionStyle?.remove();
+    noMotionStyle = null;
+  }
+});
 
 const source = "a".repeat(40);
 function initialDesktop(): DesktopUpdateState {
@@ -278,19 +329,15 @@ async function setup(
       },
       fixture.store,
     );
+  ensureNoMotionStyle();
   let controller = options.bindAfterMount ? undefined : startController();
   if (options.bindAfterMount) fixture.laptopChanged();
   fixture.store.open();
-  const screen = await render(
+  const generation = ++sharedPanelGeneration;
+  const content = (
     <div className="flex h-[640px] w-80 flex-col bg-sidebar text-sidebar-foreground" data-shell>
-      <div className="min-h-24 flex-1 overflow-y-auto" data-threads tabIndex={0}>
-        {Array.from({ length: 30 }, (_, i) => (
-          <p key={i} className="p-2">
-            Fixture thread {i + 1}
-          </p>
-        ))}
-      </div>
-      <footer className="flex shrink-0 flex-col gap-2 p-2">
+      <FixtureThreads />
+      <footer key={generation} className="flex shrink-0 flex-col gap-2 p-2">
         {options.ui === undefined ? (
           <InstallStatusPanel store={fixture.store} />
         ) : (
@@ -298,13 +345,24 @@ async function setup(
         )}
         <div data-devices>VPS · Test · Mini · Laptop</div>
       </footer>
-    </div>,
-    { router: options.route ?? false },
+    </div>
   );
+  const reusable = options.route === undefined;
+  let screen: Screen;
+  if (reusable) {
+    if (!sharedScreen) {
+      sharedScreen = await render(content, { router: false });
+    } else {
+      await sharedScreen.rerender(content);
+    }
+    screen = sharedScreen;
+  } else {
+    screen = await render(content, { router: options.route ?? false });
+  }
   controller ??= startController();
-  await expect.poll(() => fixture.store.get().native).not.toBeNull();
+  await poll(() => fixture.store.get().native).not.toBeNull();
   if (options.laptopOptions)
-    await expect.poll(() => fixture.store.get().native?.view.laptopAutoInstall).toBe(1);
+    await poll(() => fixture.store.get().native?.view.laptopAutoInstall).toBe(1);
   const publish = async (state: DesktopUpdateState) => {
     await act(() => {
       desktop = state;
@@ -352,7 +410,17 @@ async function setup(
     },
     async [Symbol.asyncDispose]() {
       controller.close();
-      await screen[Symbol.asyncDispose]();
+      if (reusable && sharedScreen === screen) {
+        await sharedScreen.rerender(<div />);
+      } else {
+        await screen[Symbol.asyncDispose]();
+      }
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+      ) {
+        document.activeElement.blur();
+      }
     },
   };
 }
@@ -365,7 +433,7 @@ const click = async (screen: Screen, name: string) => {
   await button(screen, name).click();
 };
 const confirmInline = async (screen: Screen, accept = true) => {
-  await expect.poll(() => screen.container.querySelector("[data-inline-confirm]")).not.toBeNull();
+  await poll(() => screen.container.querySelector("[data-inline-confirm]")).not.toBeNull();
   const text = screen.container.querySelector("[data-inline-confirm]")?.textContent ?? "";
   await click(screen, accept ? "Confirm" : "Cancel");
   return text;
@@ -385,10 +453,10 @@ const rowStatus = (screen: Screen, label: string) =>
 async function technicalDetails(screen: Screen, label: string) {
   await screen.getByRole("button", { name: label }).click();
   const selector = `[data-install-technical-details][aria-label="${label}"]`;
-  await expect.poll(() => document.querySelector(selector)).not.toBeNull();
+  await poll(() => document.querySelector(selector)).not.toBeNull();
   const text = document.querySelector(selector)!.textContent ?? "";
   await userEvent.keyboard("{Escape}");
-  await expect.poll(() => document.querySelector(selector)).toBeNull();
+  await poll(() => document.querySelector(selector)).toBeNull();
   return text;
 }
 
@@ -511,9 +579,9 @@ describe("Install status receipt fixture", () => {
     await using world = await setup({ recoveryHistory: true });
     const { screen, fixture, calls } = world;
     await click(screen, "Download on Laptop");
-    await expect
-      .poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status)
-      .toBe("running");
+    await poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status).toBe(
+      "running",
+    );
     const first = fixture.snapshot().current!;
     expect(first.laptop.gate).toBeUndefined();
     await act(() => {
@@ -526,7 +594,7 @@ describe("Install status receipt fixture", () => {
     const before = hostEffects().length;
     await click(screen, "Stop scheduling this plan");
     const stopPrompt = await confirmInline(screen);
-    await expect.poll(() => fixture.store.get().historyPlanId).toBe(first.planId);
+    await poll(() => fixture.store.get().historyPlanId).toBe(first.planId);
     expect(fixture.snapshot().current).toBeNull();
     expect(hostEffects()).toHaveLength(before);
     expect(stopPrompt).toContain("Already-issued work may finish");
@@ -559,13 +627,13 @@ describe("Install status receipt fixture", () => {
     });
     await click(screen, "Back to available update");
     await click(screen, "Download on Laptop");
-    await expect.poll(() => fixture.snapshot().current?.target.sourceSha).toBe("f".repeat(40));
+    await poll(() => fixture.snapshot().current?.target.sourceSha).toBe("f".repeat(40));
     const newer = fixture.snapshot().current!;
     expect(newer.planId).not.toBe(first.planId);
     expect(newer.devices).toHaveLength(0);
     await screen.getByText("Recovery history", { exact: true }).click();
     await click(screen, `Recovery for ${first.target.version}`);
-    await expect.poll(() => fixture.store.get().historyPlan?.planId).toBe(first.planId);
+    await poll(() => fixture.store.get().historyPlan?.planId).toBe(first.planId);
     expect(screen.container.textContent).toContain("Setup unconfirmed");
     const old = (await fixture.request({ type: "read-history", planId: first.planId }))
       .historyPlan!;
@@ -575,7 +643,7 @@ describe("Install status receipt fixture", () => {
     await click(screen, "Test update details");
     await act(() => fixture.setHostReachability("Test", false));
     await click(screen, "Check update outcome");
-    await expect.poll(() => screen.container.textContent).toContain("Could not refresh Test");
+    await poll(() => screen.container.textContent).toContain("Could not refresh Test");
     expect(
       fixture.store.get().historyPlan?.devices.find((d) => d.label === "Test")?.operations[0]
         ?.receipt?.phase,
@@ -595,9 +663,9 @@ describe("Install status receipt fixture", () => {
       });
     });
     await click(screen, "Check update outcome");
-    await expect
-      .poll(() => screen.container.textContent)
-      .toContain("Checked the launcher on Test and saved the exact receipt.");
+    await poll(() => screen.container.textContent).toContain(
+      "Checked the launcher on Test and saved the exact receipt.",
+    );
     expect(screen.container.textContent).toContain("Running this update's build");
     expect(await technicalDetails(screen, "Technical details for Test")).toContain(
       first.target.version,
@@ -611,9 +679,9 @@ describe("Install status receipt fixture", () => {
     await click(screen, "VPS update details");
     await act(() => fixture.confirmRetainedSetup(first.planId));
     await click(screen, "Check setup status");
-    await expect
-      .poll(() => screen.container.textContent)
-      .toContain("Saved the exact setup confirmation for VPS.");
+    await poll(() => screen.container.textContent).toContain(
+      "Saved the exact setup confirmation for VPS.",
+    );
     expect(calls.some(({ action }) => action === "fixture-host-planDirective")).toBe(false);
 
     await click(screen, "Back to all devices");
@@ -625,9 +693,9 @@ describe("Install status receipt fixture", () => {
     await click(screen, "Inspect cleanup");
     await click(screen, "Recover cleanup");
     await confirmInline(screen);
-    await expect
-      .poll(() => screen.container.textContent)
-      .toContain("The exact receipt is saved in this plan.");
+    await poll(() => screen.container.textContent).toContain(
+      "The exact receipt is saved in this plan.",
+    );
     expect(hostEffects()).toHaveLength(before + 1);
     expect(hostEffects().at(-1)?.input).toMatchObject({
       environmentId: mini.environmentId,
@@ -924,17 +992,15 @@ describe("Install status receipt fixture", () => {
           confirmed: true,
         },
       });
-      await expect
-        .poll(() => calls)
-        .toContainEqual({
-          action: "operationRead",
-          input: {
-            id: environmentId,
-            environmentId,
-            operationIds: [installId],
-            refreshInstallOutcome: installId,
-          },
-        });
+      await poll(() => calls).toContainEqual({
+        action: "operationRead",
+        input: {
+          id: environmentId,
+          environmentId,
+          operationIds: [installId],
+          refreshInstallOutcome: installId,
+        },
+      });
       expect(fixture.store.get().native?.current).toEqual(newer);
     } finally {
       unbind();
@@ -1061,7 +1127,7 @@ describe("Install status receipt fixture", () => {
     );
     await click(screen, "Stop scheduling this plan");
     await confirmInline(screen);
-    await expect.poll(() => fixture.snapshot().current).toBeNull();
+    await poll(() => fixture.snapshot().current).toBeNull();
     expect(screen.container.querySelector("[data-plan-badge]")?.textContent).toBe("Canceled");
     expect(screen.container.textContent).toContain("Stopped early");
     expect(screen.container.textContent).toContain("Scheduling for this plan is closed");
@@ -1077,11 +1143,9 @@ describe("Install status receipt fixture", () => {
     await using world = await setup({ refuseFirstDownload: true });
     const { screen, fixture, calls } = world;
     const receiptAt = (phase: JonesOperationReceipt["phase"]) =>
-      expect
-        .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase, {
-          timeout: RECEIPT_WAIT_MS,
-        })
-        .toBe(phase);
+      poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase, {
+        timeout: RECEIPT_WAIT_MS,
+      }).toBe(phase);
     await click(screen, "Edit");
     await screen.getByRole("checkbox", { name: "Include Mini" }).click();
     await click(screen, "Done");
@@ -1104,7 +1168,7 @@ describe("Install status receipt fixture", () => {
     const sent = () => calls.filter((call) => call.action === "fixture-host-operationStart");
     expect(sent()).toHaveLength(1);
     await click(screen, "Refresh now");
-    await expect.poll(world.hasReadReceipt, { timeout: RECEIPT_WAIT_MS }).toBe(true);
+    await poll(world.hasReadReceipt, { timeout: RECEIPT_WAIT_MS }).toBe(true);
     expect(calls.filter((call) => call.action === "fixture-host-operationRead")).toHaveLength(1);
     expect(sent()).toHaveLength(1);
     expect(fixture.snapshot().current!.devices[0]!.operations).toHaveLength(1);
@@ -1132,9 +1196,9 @@ describe("Install status receipt fixture", () => {
     expect(visibleDone(world.screen)).toHaveLength(0);
     await click(world.screen, "Install on Laptop");
     await confirmInline(world.screen);
-    await expect
-      .poll(() => world.calls.filter((c) => c.action === "fixture-laptop-install").length)
-      .toBe(1);
+    await poll(() => world.calls.filter((c) => c.action === "fixture-laptop-install").length).toBe(
+      1,
+    );
     expect(world.calls.filter((c) => c.action === "fixture-review")).toHaveLength(0);
     expect(world.calls.filter((c) => c.action === "fixture-laptop-download")).toHaveLength(0);
     expect(world.calls.filter((c) => c.action === "fixture-host-operationStart")).toHaveLength(0);
@@ -1226,7 +1290,7 @@ describe("Install status receipt fixture", () => {
     expect(visibleDone(screen)).toHaveLength(0);
     await click(screen, "I installed manually");
     const manualPrompt = await confirmInline(screen);
-    await expect.poll(() => fixture.store.get().open).toBe(false);
+    await poll(() => fixture.store.get().open).toBe(false);
     expect(calls.filter((call) => call.action === "fixture-host-status-read")).toHaveLength(3);
     expect(manualPrompt).toContain("Test: Couldn’t verify running build");
     expect(calls.filter((call) => call.action === "fixture-review")).toHaveLength(0);
@@ -1339,15 +1403,13 @@ describe("Install status receipt fixture", () => {
     await screen.getByRole("checkbox", { name: "Include Mini" }).click();
     await click(screen, "Done");
     controller.wake();
-    await expect
-      .poll(
-        () =>
-          fixture.snapshot().current?.devices.length === 2 &&
-          fixture
-            .snapshot()
-            .current?.devices.every((d) => d.operations.at(-1)?.receipt?.phase === "running"),
-      )
-      .toBe(true);
+    await poll(
+      () =>
+        fixture.snapshot().current?.devices.length === 2 &&
+        fixture
+          .snapshot()
+          .current?.devices.every((d) => d.operations.at(-1)?.receipt?.phase === "running"),
+    ).toBe(true);
     expect(visibleDone(screen)).toHaveLength(0);
     await act(() => fixture.settleHost("VPS", "staged"));
     await act(() => fixture.settleHost("Mini", "staged"));
@@ -1387,9 +1449,9 @@ describe("Install status receipt fixture", () => {
     await confirmInline(screen);
     await world.commitLaptop();
     controller.wake();
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase)
-      .toBe("running");
+    await poll(
+      () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase,
+    ).toBe("running");
     const displayed = fixture.snapshot().current!;
     const device = displayed.devices[0]!;
     const operationId = device.operations.at(-1)!.operationId;
@@ -1475,9 +1537,9 @@ describe("Install status receipt fixture", () => {
       await confirmInline(screen);
       await world.commitLaptop();
       controller.wake();
-      await expect
-        .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase)
-        .toBe("running");
+      await poll(
+        () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase,
+      ).toBe("running");
       await act(() => fixture.settleHost("Mini", "held", "cleanup-unconfirmed"));
       await click(screen, "Mini update details");
       const held = fixture.snapshot().current!.devices[0]!.operations.at(-1)!.receipt!;
@@ -1511,21 +1573,19 @@ describe("Install status receipt fixture", () => {
       await click(screen, "Recover cleanup");
       const cleanupPrompt = await confirmInline(screen);
       if (refuseCleanupReport) {
-        await expect
-          .poll(() => screen.container.textContent)
-          .toContain(
-            "The host released the cleanup hold. Check the update outcome to refresh this plan.",
-          );
+        await poll(() => screen.container.textContent).toContain(
+          "The host released the cleanup hold. Check the update outcome to refresh this plan.",
+        );
         expect(fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt).toEqual(held);
       } else {
-        await expect
-          .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt)
-          .toMatchObject({
-            operationId: held.operationId,
-            jobId: held.jobId,
-            phase: "interrupted",
-            code: "cleanup-recovered",
-          });
+        await poll(
+          () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt,
+        ).toMatchObject({
+          operationId: held.operationId,
+          jobId: held.jobId,
+          phase: "interrupted",
+          code: "cleanup-recovered",
+        });
       }
       const recoveryCalls = calls
         .slice(confirmStart)
@@ -1562,7 +1622,7 @@ describe("Install status receipt fixture", () => {
           calls.filter(({ action }) => action === "fixture-host-operationStart");
         expect(hostStarts()).toHaveLength(1);
         await click(screen, "Retry download");
-        await expect.poll(() => hostStarts().length).toBe(2);
+        await poll(() => hostStarts().length).toBe(2);
         const operations = fixture.snapshot().current!.devices[0]!.operations;
         expect(operations).toHaveLength(2);
         expect(operations[0]?.receipt).toEqual(released);
@@ -1586,12 +1646,12 @@ describe("Install status receipt fixture", () => {
     await world.commitLaptop();
     controller.wake();
     const operations = () => fixture.snapshot().current?.devices[0]?.operations;
-    await expect.poll(() => operations()?.at(-1)?.receipt?.phase).toBe("running");
+    await poll(() => operations()?.at(-1)?.receipt?.phase).toBe("running");
     await act(() => fixture.settleHost("VPS", "staged"));
     await click(screen, "VPS update details");
     await click(screen, "Install on VPS");
     await confirmInline(screen);
-    await expect.poll(() => operations()?.at(-1)?.receipt?.phase).toBe("refused");
+    await poll(() => operations()?.at(-1)?.receipt?.phase).toBe("refused");
     const refused = operations()!.at(-1)!;
     const staged = operations()![0]!.receipt!;
     expect(staged.staged).toBeDefined();
@@ -1611,7 +1671,7 @@ describe("Install status receipt fixture", () => {
     await click(screen, "Retry install");
     const retryPrompt = await confirmInline(screen);
     expect(retryPrompt).toContain("Install source");
-    await expect.poll(() => operations()?.at(-1)?.receipt?.phase).toBe("running");
+    await poll(() => operations()?.at(-1)?.receipt?.phase).toBe("running");
     const retry = operations()!.at(-1)!;
     expect(retry.operationId).not.toBe(refused.operationId);
     expect(retry.receipt?.action).toEqual(refused.receipt?.action);
@@ -1629,25 +1689,23 @@ describe("Install status receipt fixture", () => {
     ).toEqual(["fixture-host-operationStart"]);
     const beforeCheck = calls.length;
     await click(screen, "Refresh now");
-    await expect
-      .poll(
-        () =>
-          calls
-            .slice(beforeCheck)
-            .find(
-              ({ action, input }) =>
-                action === "fixture-host-operationRead" &&
-                JSON.stringify(input).includes("refreshInstallOutcome"),
-            )?.input,
-      )
-      .toEqual({
+    await poll(
+      () =>
+        calls
+          .slice(beforeCheck)
+          .find(
+            ({ action, input }) =>
+              action === "fixture-host-operationRead" &&
+              JSON.stringify(input).includes("refreshInstallOutcome"),
+          )?.input,
+    ).toEqual({
+      environmentId: retry.receipt!.environmentId,
+      input: {
         environmentId: retry.receipt!.environmentId,
-        input: {
-          environmentId: retry.receipt!.environmentId,
-          operationIds: [retry.operationId],
-          refreshInstallOutcome: retry.operationId,
-        },
-      });
+        operationIds: [retry.operationId],
+        refreshInstallOutcome: retry.operationId,
+      },
+    });
     expect(calls.filter(({ action }) => action === "fixture-host-operationStart")).toHaveLength(
       startCount + 1,
     );
@@ -1664,9 +1722,9 @@ describe("Install status receipt fixture", () => {
     await click(screen, "Install on Laptop");
     await confirmInline(screen);
     await world.commitLaptop();
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase)
-      .toBe("running");
+    await poll(
+      () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase,
+    ).toBe("running");
     await act(() => fixture.settleHost("VPS", "staged"));
     controller.close();
     const devices = () =>
@@ -1698,7 +1756,7 @@ describe("Install status receipt fixture", () => {
       expect(visibleDone(screen)).toHaveLength(1);
       const before = calls.length;
       await click(screen, "Done with update plan");
-      await expect.poll(() => fixture.snapshot().current).toBeNull();
+      await poll(() => fixture.snapshot().current).toBeNull();
       expect(
         calls
           .slice(before)
@@ -1892,9 +1950,9 @@ describe("Install status automatic refresh", () => {
     try {
       for (let attempt = 1; attempt <= 3; attempt++) {
         await act(() => timers.fire());
-        await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(attempt);
+        await poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(attempt);
       }
-      await expect.poll(() => rowStatus(screen, "Mini")).toBe("Can't verify");
+      await poll(() => rowStatus(screen, "Mini")).toBe("Can't verify");
       expect(rowText(screen, "Mini")).toBe(
         "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
       );
@@ -1908,7 +1966,7 @@ describe("Install status automatic refresh", () => {
       expect(await copyDiagnostic(screen, "labeled")).toContain('"code": "enrollment_read_failed"');
       fleetFailed = false;
       await act(() => timers.fire());
-      await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(0);
+      await poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(0);
       const output = await copyDiagnostic(screen, "labeled");
       expect(output).toContain('"lastBlocked": {');
       expect(output).toContain('"code": "enrollment_read_failed"');
@@ -1932,9 +1990,9 @@ describe("Install status automatic refresh", () => {
     await click(screen, "Install on Laptop");
     await confirmInline(screen);
     await world.commitLaptop();
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase)
-      .toBe("running");
+    await poll(
+      () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase,
+    ).toBe("running");
     const { services, effects } = recordingServices(fixture.services(world.bridge));
     const timers = manualTimers();
     const poller = startInstallStatusPoller(services, {
@@ -1949,8 +2007,8 @@ describe("Install status automatic refresh", () => {
       const before = reads();
       const started = calls.filter((c) => c.action === "fixture-host-operationStart").length;
       await act(() => timers.fire());
-      await expect.poll(reads).toBeGreaterThan(before);
-      await expect.poll(() => effects.includes("operation:operationRead")).toBe(true);
+      await poll(reads).toBeGreaterThan(before);
+      await poll(() => effects.includes("operation:operationRead")).toBe(true);
       const allowed = /^(observe:|operation:operationRead$|installPlan:(read|report)$)/;
       expect(effects.filter((effect) => !allowed.test(effect))).toEqual([]);
       expect(calls.filter((c) => c.action === "fixture-host-operationStart")).toHaveLength(started);
@@ -1985,14 +2043,14 @@ describe("Install status automatic refresh", () => {
     try {
       for (let attempt = 1; attempt <= 3; attempt++) {
         await act(() => timers.fire());
-        await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(attempt);
+        await poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(attempt);
       }
-      await expect.poll(() => rowStatus(screen, "Mini")).toBe("Can't reach");
+      await poll(() => rowStatus(screen, "Mini")).toBe("Can't reach");
       expect(rowText(screen, "Mini")).toMatch(/^Last heard /);
       failing = false;
       await act(() => timers.fire());
-      await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(0);
-      await expect.poll(() => screen.container.textContent).not.toContain("Can't reach");
+      await poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(0);
+      await poll(() => screen.container.textContent).not.toContain("Can't reach");
     } finally {
       poller.close();
     }
@@ -2009,9 +2067,9 @@ describe("Install status automatic refresh", () => {
     await click(screen, "Install on Laptop");
     await confirmInline(screen);
     await world.commitLaptop();
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase)
-      .toBe("running");
+    await poll(
+      () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase,
+    ).toBe("running");
     const mini = FIXTURE_HOSTS.find((h) => h.label === "Mini")!.environmentId;
     const base = fixture.services(world.bridge);
     const timers = manualTimers();
@@ -2039,13 +2097,11 @@ describe("Install status automatic refresh", () => {
     try {
       for (let attempt = 1; attempt <= 3; attempt++) {
         await act(() => timers.fire());
-        await expect.poll(() => timers.timeouts()).toBeGreaterThan(0);
-        await expect
-          .poll(async () => {
-            await act(() => timers.fireTimeouts());
-            return fixture.store.get().pollHealth[mini]?.failures;
-          })
-          .toBe(attempt);
+        await poll(() => timers.timeouts()).toBeGreaterThan(0);
+        await poll(async () => {
+          await act(() => timers.fireTimeouts());
+          return fixture.store.get().pollHealth[mini]?.failures;
+        }).toBe(attempt);
       }
       expect(fixture.store.get().pollHealth[mini]?.failures).toBe(3);
       expect(screen.container.textContent).not.toContain("Can't reach");
@@ -2082,9 +2138,9 @@ describe("Install status join checks", () => {
         await act(() => fixture.store.update({ devices: [initial] }));
         await click(screen, "Mini update details");
         await click(screen, "Refresh now");
-        await expect
-          .poll(() => fixture.store.get().error)
-          .toBe("Refreshed Mini's version, but couldn't read its update enrollment status.");
+        await poll(() => fixture.store.get().error).toBe(
+          "Refreshed Mini's version, but couldn't read its update enrollment status.",
+        );
         expect(observe).toHaveBeenNthCalledWith(1, initial.environmentId);
         expect(observe).toHaveBeenNthCalledWith(2, initial.environmentId, {
           observation: expect.objectContaining({
@@ -2103,7 +2159,7 @@ describe("Install status join checks", () => {
           fleetStatusState: "ready",
         });
         await click(screen, "Refresh now");
-        await expect.poll(() => fixture.store.get().error).toBe("Refreshed Mini.");
+        await poll(() => fixture.store.get().error).toBe("Refreshed Mini.");
         expect(fixture.store.get().devices[0]?.fleetStatusState).toBe("ready");
       } finally {
         unbind();
@@ -2121,7 +2177,7 @@ describe("Install status join checks", () => {
         devices: [{ ...device, canOperate: false, sessionAccess: "checking" }],
       }),
     );
-    await expect.poll(() => rowStatus(screen, "Mini")).toBe("Checking access");
+    await poll(() => rowStatus(screen, "Mini")).toBe("Checking access");
     expect(rowText(screen, "Mini")).toBe(
       "Checking your permission to update this device. This refreshes automatically.",
     );
@@ -2214,11 +2270,9 @@ describe("Install status step progress", () => {
     await click(screen, "Studio update details");
     expect(rowText(screen, "Studio")).toBe("Cleanup unconfirmed · Recovery pending");
     await click(screen, "Inspect cleanup");
-    await expect
-      .poll(() => screen.container.textContent)
-      .toContain(
-        "Inspection found that cleanup can proceed. Recover cleanup may eject an unmounted disk image before releasing the hold.",
-      );
+    await poll(() => screen.container.textContent).toContain(
+      "Inspection found that cleanup can proceed. Recover cleanup may eject an unmounted disk image before releasing the hold.",
+    );
     expect(calls.some(({ action }) => action === "fixture-host-operationStart")).toBe(false);
   });
 
@@ -2252,7 +2306,7 @@ describe("Install status step progress", () => {
     await using world = await setup();
     const { screen, fixture } = world;
     await act(() => fixture.showcaseStepProgress());
-    await expect.poll(() => rowText(screen, "VPS")).toMatch(/^Preparing 3 of 7 · 1:4[0-5]$/);
+    await poll(() => rowText(screen, "VPS")).toMatch(/^Preparing 3 of 7 · 1:4[0-5]$/);
     expect(rowText(screen, "Mini")).toBe("Install failed at step 3 of 7");
     expect(rowStatus(screen, "Test")).toBe("Downloading");
     expect(rowText(screen, "Test")).toMatch(/^(6:59|7:0[0-3])$/);
@@ -2310,7 +2364,7 @@ describe("Install status step progress", () => {
     const timer = () => steps[2]!.querySelector("[data-elapsed]")?.textContent;
     const first = timer();
     expect(first).toMatch(/^1:4[0-5]$/);
-    await expect.poll(timer, { timeout: 4_000 }).not.toBe(first);
+    await poll(timer, { timeout: 4_000 }).not.toBe(first);
     expect(detail.textContent).toMatch(/Last heard \d+s ago/);
     expect(detail.querySelector('input[aria-label="Operation ID"]')).toBeNull();
     expect(await technicalDetails(screen, "Technical details for VPS")).toContain("Operation ID");
@@ -2351,17 +2405,15 @@ describe("Install status stage timeline", () => {
 
     stageTab(detail, "install").focus();
     await userEvent.keyboard("{ArrowLeft}");
-    await expect
-      .poll(() => stageTab(detail, "download").getAttribute("aria-selected"))
-      .toBe("true");
+    await poll(() => stageTab(detail, "download").getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(stageTab(detail, "download"));
     expect(detail.querySelector('[role="tabpanel"]')?.textContent).toBe("Already staged");
     expect(detail.querySelectorAll("[data-step-status]")).toHaveLength(0);
     await userEvent.keyboard("{ArrowLeft}");
-    await expect.poll(() => stageTab(detail, "setup").getAttribute("aria-selected")).toBe("true");
+    await poll(() => stageTab(detail, "setup").getAttribute("aria-selected")).toBe("true");
     expect(detail.querySelector('[role="tabpanel"]')?.textContent).toBe("Not needed");
     await userEvent.keyboard("{End}");
-    await expect.poll(() => stageTab(detail, "install").getAttribute("aria-selected")).toBe("true");
+    await poll(() => stageTab(detail, "install").getAttribute("aria-selected")).toBe("true");
     expect(detail.querySelectorAll("[data-step-status]")).toHaveLength(7);
     await userEvent.click(stageTab(detail, "download"));
     expect(detail.querySelector('[role="tabpanel"]')?.textContent).toBe("Already staged");
@@ -2455,17 +2507,17 @@ function RoutedInstallStatus({ store }: { readonly store: InstallStatusStore }) 
 async function stopIntoRecoveryHistory(world: Awaited<ReturnType<typeof setup>>) {
   const { screen, fixture } = world;
   await click(screen, "Download on Laptop");
-  await expect
-    .poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status)
-    .toBe("running");
+  await poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status).toBe(
+    "running",
+  );
   const first = fixture.snapshot().current!;
   await act(() => {
     fixture.showcaseRecoveryHistory();
   });
   await click(screen, "Stop scheduling this plan");
   await confirmInline(screen);
-  await expect.poll(() => fixture.store.get().historyPlanId).toBe(first.planId);
-  await expect.poll(() => fixture.snapshot().recoveryHistory?.[0]?.planId).toBe(first.planId);
+  await poll(() => fixture.store.get().historyPlanId).toBe(first.planId);
+  await poll(() => fixture.snapshot().recoveryHistory?.[0]?.planId).toBe(first.planId);
   return first;
 }
 
@@ -2484,7 +2536,7 @@ describe("Install status full page", () => {
       const expand = screen.getByRole("button", { name: "Open Install status full view" });
       await expect.element(expand).toBeVisible();
       await expand.click();
-      await expect.poll(() => screen.router!.state.location.pathname).toBe(INSTALL_STATUS_PATH);
+      await poll(() => screen.router!.state.location.pathname).toBe(INSTALL_STATUS_PATH);
       // The compact panel steps aside, so only one Install status view is mounted.
       expect(screen.container.querySelectorAll("[data-install-expand]")).toHaveLength(0);
       const pageView = screen.container.querySelector("[data-install-status-page]")!;
@@ -2503,14 +2555,12 @@ describe("Install status full page", () => {
       // Last update and Recovery history each select their plan in the page view.
       const entryPlan = fixture.snapshot().recoveryHistory![0]!.planId;
       await screen.getByRole("button", { name: /^Recovery for / }).click();
-      await expect.poll(() => fixture.store.get().historyPlanId).toBe(entryPlan);
+      await poll(() => fixture.store.get().historyPlanId).toBe(entryPlan);
       await plans.getByRole("button", { name: /Last update/ }).click();
-      await expect.poll(() => fixture.store.get().showLast).toBe(true);
+      await poll(() => fixture.store.get().showLast).toBe(true);
 
       await screen.getByRole("button", { name: "Back to thread" }).click();
-      await expect
-        .poll(() => screen.router!.state.location.pathname)
-        .toBe("/environment-1/thread-1");
+      await poll(() => screen.router!.state.location.pathname).toBe("/environment-1/thread-1");
       await expect
         .element(screen.getByRole("button", { name: "Open Install status full view" }))
         .toBeVisible();
@@ -2529,7 +2579,7 @@ describe("Install status full page", () => {
     try {
       await act(() => fixture.showcaseStepProgress());
       await screen.getByRole("button", { name: "Open Install status full view" }).click();
-      await expect.poll(() => screen.router!.state.location.pathname).toBe(INSTALL_STATUS_PATH);
+      await poll(() => screen.router!.state.location.pathname).toBe(INSTALL_STATUS_PATH);
       await click(screen, "VPS update details");
       const pageView = screen.container.querySelector("[data-install-status-page]")!;
       expect(pageView.querySelectorAll('[role="tablist"]')).toHaveLength(0);
@@ -2558,7 +2608,7 @@ describe("Install status full page", () => {
     const first = await stopIntoRecoveryHistory(world);
     await act(() => fixture.store.open());
     const vps = FIXTURE_HOSTS[0]!;
-    await expect.poll(() => rowStatus(screen, "VPS")).toBe("Needs review");
+    await poll(() => rowStatus(screen, "VPS")).toBe("Needs review");
     expect(rowText(screen, "VPS")).toBe(
       "Review an older update in Recovery history before joining",
     );
@@ -2614,9 +2664,9 @@ describe("Install status technical details", () => {
     await using world = await setup();
     const { screen, fixture } = world;
     await click(screen, "Download on Laptop");
-    await expect
-      .poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status)
-      .toBe("running");
+    await poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status).toBe(
+      "running",
+    );
     const operationId = fixture.snapshot().current!.laptop.operations.at(-1)!.operationId;
     await click(screen, "Laptop update details");
     expect(screen.container.textContent).not.toContain(operationId);
@@ -2628,7 +2678,7 @@ describe("Install status technical details", () => {
       await userEvent.keyboard("{Enter}");
       const selector =
         '[data-install-technical-details][aria-label="Technical details for Laptop"]';
-      await expect.poll(() => document.querySelector(selector)).not.toBeNull();
+      await poll(() => document.querySelector(selector)).not.toBeNull();
       const details = document.querySelector(selector)!;
       expect(details.textContent).toContain(operationId);
       expect(details.textContent).toContain(source);
@@ -2638,17 +2688,17 @@ describe("Install status technical details", () => {
       )!;
       copy.focus();
       await userEvent.keyboard("{Enter}");
-      await expect.poll(() => writeText.mock.calls.at(-1)?.[0]).toBe(operationId);
-      await expect.poll(() => copy.dataset.copied).toBe("true");
+      await poll(() => writeText.mock.calls.at(-1)?.[0]).toBe(operationId);
+      await poll(() => copy.dataset.copied).toBe("true");
 
       const copyTarget = details.parentElement!.querySelector<HTMLButtonElement>(
         'button[aria-label="Copy Target source"]',
       )!;
       await userEvent.click(copyTarget);
-      await expect.poll(() => writeText.mock.calls.at(-1)?.[0]).toBe(source);
+      await poll(() => writeText.mock.calls.at(-1)?.[0]).toBe(source);
 
       await userEvent.keyboard("{Escape}");
-      await expect.poll(() => document.querySelector(selector)).toBeNull();
+      await poll(() => document.querySelector(selector)).toBeNull();
       // Escape closes only the popover; the panel and Laptop details stay open.
       await expect
         .element(screen.getByRole("button", { name: "Technical details for Laptop" }))
@@ -2726,7 +2776,7 @@ describe("Install status inline confirmation and auto-install", () => {
     await expect.element(limit).toHaveValue(900);
     await limit.fill("437");
     await download.click();
-    await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(437);
+    await poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(437);
     expect(
       calls.find(
         (c) => c.action === "fixture-installPlan" && (c.input as { type: string }).type === "start",
@@ -2753,7 +2803,7 @@ describe("Install status inline confirmation and auto-install", () => {
     await limit.fill("1800");
     await expect.element(install).toBeDisabled();
     await click(screen, "Save limit");
-    await expect.poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(1800);
+    await poll(() => fixture.snapshot().current?.laptop.migrationSeconds).toBe(1800);
     await expect.element(install).toBeEnabled();
     expect(fixture.snapshot().current?.laptop.autoInstall).not.toBe(true);
   });
@@ -2789,7 +2839,7 @@ describe("Install status inline confirmation and auto-install", () => {
         await expect.element(limit).toHaveValue(765);
       }
       await click(screen, "Download on Laptop");
-      await expect.poll(() => fixture.snapshot().current).not.toBeNull();
+      await poll(() => fixture.snapshot().current).not.toBeNull();
       const request = calls.find(
         (c) => c.action === "fixture-installPlan" && (c.input as { type: string }).type === "start",
       )?.input as { laptop: unknown };
@@ -2818,24 +2868,24 @@ describe("Install status inline confirmation and auto-install", () => {
     expect(limit.element().getAttribute("aria-describedby")).toBeNull();
 
     await info.hover();
-    await expect.poll(popup).toContain(explanation);
-    await expect.poll(popup).toContain("The limit never increases automatically.");
+    await poll(popup).toContain(explanation);
+    await poll(popup).toContain("The limit never increases automatically.");
     // Moving the pointer well away from the trigger and its popup closes a hover-opened popover.
     await screen.getByText("Fixture thread 1", { exact: true }).hover();
-    await expect.poll(popup).toBeNull();
+    await poll(popup).toBeNull();
 
     await info.click();
-    await expect.poll(popup).toContain(explanation);
+    await poll(popup).toContain(explanation);
     await userEvent.keyboard("{Escape}");
-    await expect.poll(popup).toBeNull();
+    await poll(popup).toBeNull();
     expect(laptopCard()).not.toBeNull();
     await expect.element(limit).toBeVisible();
 
     (info.element() as HTMLElement).focus();
     await userEvent.keyboard("{Enter}");
-    await expect.poll(popup).toContain(explanation);
+    await poll(popup).toContain(explanation);
     await userEvent.keyboard("{Escape}");
-    await expect.poll(popup).toBeNull();
+    await poll(popup).toBeNull();
     expect(laptopCard()).not.toBeNull();
 
     await limit.fill("0");
@@ -2895,20 +2945,20 @@ describe("Install status inline confirmation and auto-install", () => {
       await click(screen, layout === "page" ? "Edit devices" : "Edit");
       await screen.getByRole("checkbox", { name: "Include Mini", exact: true }).click();
       await click(screen, "Done");
-      await expect
-        .poll(() => fixture.store.get().previewSelection.map((entry) => entry.label))
-        .toEqual(["Mini"]);
+      await poll(() => fixture.store.get().previewSelection.map((entry) => entry.label)).toEqual([
+        "Mini",
+      ]);
       await expect.element(miniAuto).toBeVisible();
       expect(visibleLabel()).toBe("Auto-install");
       // The checkbox sits outside the row button, so toggling it stays on All.
       await miniAuto.click();
       await expect.element(miniAuto).toBeChecked();
-      await expect.poll(() => fixture.store.get().previewSelection[0]?.autoInstall).toBe(true);
+      await poll(() => fixture.store.get().previewSelection[0]?.autoInstall).toBe(true);
       expect(screen.container.querySelector("[data-device-detail]")).toBeNull();
 
       await click(screen, "Download on Laptop");
-      await expect.poll(() => fixture.snapshot().current).not.toBeNull();
-      await expect.poll(() => rowStatus(screen, "Mini")).toBe("Waiting on Laptop");
+      await poll(() => fixture.snapshot().current).not.toBeNull();
+      await poll(() => rowStatus(screen, "Mini")).toBe("Waiting on Laptop");
       const miniRow = () => screen.container.querySelector('[data-device-card="Mini"]');
       expect(miniRow()?.textContent).not.toContain("Starts after Laptop updates");
       expect(rowText(screen, "Mini")).toBeUndefined();
@@ -2916,9 +2966,9 @@ describe("Install status inline confirmation and auto-install", () => {
       expect(visibleLabel()).toBe("Auto-install");
 
       await click(screen, "Mini update details");
-      await expect
-        .poll(() => screen.container.querySelector('[data-device-card="Mini"][data-device-detail]'))
-        .not.toBeNull();
+      await poll(() =>
+        screen.container.querySelector('[data-device-card="Mini"][data-device-detail]'),
+      ).not.toBeNull();
       expect(rowStatus(screen, "Mini")).toBe("Waiting on Laptop");
       expect(rowText(screen, "Mini")).toBe("Starts after Laptop updates");
       await expect.element(miniAuto).toBeChecked();
@@ -2960,35 +3010,33 @@ describe("Install status inline confirmation and auto-install", () => {
     await all.click();
     await expect.element(laptop).toBeChecked();
     await expect.element(checkbox("Auto-install Mini")).toBeChecked();
-    await expect.poll(badges).toEqual(["Laptop", "VPS", "Mini"]);
+    await poll(badges).toEqual(["Laptop", "VPS", "Mini"]);
     await all.click();
     await expect.element(laptop).not.toBeChecked();
-    await expect.poll(badges).toEqual([]);
+    await poll(badges).toEqual([]);
     await checkbox("Auto-install VPS").click();
     await laptop.click();
     await expect.element(all).toHaveAttribute("data-indeterminate");
-    await expect.poll(badges).toEqual(["Laptop", "VPS"]);
+    await poll(badges).toEqual(["Laptop", "VPS"]);
     await click(screen, "Laptop");
     await expect.element(migration).toBeChecked();
     await click(screen, "All devices");
     await click(screen, "Download on Laptop");
-    await expect
-      .poll(
-        () =>
-          calls.find(
-            (call) =>
-              call.action === "fixture-installPlan" &&
-              (call.input as { type: string }).type === "start",
-          )?.input,
-      )
-      .toMatchObject({
-        target: { laptopArtifactId: 9001, version: "0.1.0-fixture.2" },
-        laptop: { action: "download", autoInstall: true, extendedMigration: true },
-        select: expect.arrayContaining([
-          expect.objectContaining({ label: "VPS", autoInstall: true }),
-          expect.objectContaining({ label: "Mini" }),
-        ]),
-      });
+    await poll(
+      () =>
+        calls.find(
+          (call) =>
+            call.action === "fixture-installPlan" &&
+            (call.input as { type: string }).type === "start",
+        )?.input,
+    ).toMatchObject({
+      target: { laptopArtifactId: 9001, version: "0.1.0-fixture.2" },
+      laptop: { action: "download", autoInstall: true, extendedMigration: true },
+      select: expect.arrayContaining([
+        expect.objectContaining({ label: "VPS", autoInstall: true }),
+        expect.objectContaining({ label: "Mini" }),
+      ]),
+    });
     expect(
       fixture.snapshot().current?.devices.find((device) => device.label === "Mini")?.autoInstall,
     ).not.toBe(true);
@@ -3005,22 +3053,22 @@ describe("Install status inline confirmation and auto-install", () => {
     await click(screen, "Edit devices");
     await screen.getByRole("checkbox", { name: "Include VPS", exact: true }).click();
     await click(screen, "Done");
-    await expect
-      .poll(() => fixture.store.get().previewSelection.map((entry) => entry.label))
-      .toEqual(["VPS"]);
+    await poll(() => fixture.store.get().previewSelection.map((entry) => entry.label)).toEqual([
+      "VPS",
+    ]);
     await click(screen, "VPS");
     await click(screen, "Edit devices");
     await expect.element(vpsAuto).not.toBeChecked();
     await vpsAuto.click();
     await expect.element(vpsAuto).toBeChecked();
-    await expect
-      .poll(() => screen.container.querySelector("[data-device-detail] [data-auto-install-badge]"))
-      .not.toBeNull();
+    await poll(() =>
+      screen.container.querySelector("[data-device-detail] [data-auto-install-badge]"),
+    ).not.toBeNull();
     // Editing holds the choice until Done saves it with the membership.
     expect(fixture.store.get().previewSelection[0]?.autoInstall).toBeUndefined();
     await click(screen, "Back to all devices");
     await click(screen, "Done");
-    await expect.poll(() => fixture.store.get().previewSelection[0]?.autoInstall).toBe(true);
+    await poll(() => fixture.store.get().previewSelection[0]?.autoInstall).toBe(true);
   });
 
   it.each(["Auto-install all when downloaded", "Auto-install Laptop"])(
@@ -3033,12 +3081,12 @@ describe("Install status inline confirmation and auto-install", () => {
       await click(screen, "Done");
       await screen.getByRole("checkbox", { name: "Auto-install all when downloaded" }).click();
       await click(screen, "Download on Laptop");
-      await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
+      await poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
       await world.stageLaptop();
       const checkbox = screen.getByRole("checkbox", { name: control, exact: true });
       await expect.element(checkbox).toBeChecked();
       await checkbox.click();
-      await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(false);
+      await poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(false);
       expect(fixture.snapshot().current?.devices[0]?.autoInstall === true).toBe(
         control === "Auto-install Laptop",
       );
@@ -3055,7 +3103,7 @@ describe("Install status inline confirmation and auto-install", () => {
       await screen.getByRole("checkbox", { name, exact: true }).click();
     await click(screen, "Done");
     await click(screen, "Download on Laptop");
-    await expect.poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
+    await poll(() => fixture.snapshot().current?.laptop.autoInstall).toBe(true);
     await world.stageLaptop();
     await act(async () => {
       await fixture.beginAutomaticLaptopInstall();
@@ -3066,21 +3114,17 @@ describe("Install status inline confirmation and auto-install", () => {
     const fresh = createInstallStatusStore();
     const restarted = startInstallPlanController(world.services, fresh);
     try {
-      await expect
-        .poll(() => fresh.get().native?.current?.laptop.operations.at(-1)?.step)
-        .toBe("install");
+      await poll(() => fresh.get().native?.current?.laptop.operations.at(-1)?.step).toBe("install");
       expect(fresh.get().native?.current?.laptop.gate).toBeUndefined();
       expect(calls.some((c) => c.action === "fixture-host-operationStart")).toBe(false);
       await world.commitLaptop();
-      await expect
-        .poll(
-          () =>
-            fixture
-              .snapshot()
-              .current?.devices.filter((d) => d.operations.at(-1)?.receipt?.phase === "running")
-              .length,
-        )
-        .toBe(2);
+      await poll(
+        () =>
+          fixture
+            .snapshot()
+            .current?.devices.filter((d) => d.operations.at(-1)?.receipt?.phase === "running")
+            .length,
+      ).toBe(2);
       await act(() => fixture.settleHost("Mini", "staged"));
       await act(() => fixture.settleHost("VPS", "staged"));
       const steps = (label: string) =>
@@ -3088,7 +3132,7 @@ describe("Install status inline confirmation and auto-install", () => {
           .snapshot()
           .current?.devices.find((d) => d.label === label)
           ?.operations.map((op) => op.step);
-      await expect.poll(() => steps("VPS")).toEqual(["download", "install"]);
+      await poll(() => steps("VPS")).toEqual(["download", "install"]);
       expect(steps("Mini")).toEqual(["download"]);
       expect(calls.filter((c) => c.action === "fixture-laptop-install")).toHaveLength(1);
       expect(calls.some((c) => c.action === "fixture-review")).toBe(false);
@@ -3134,22 +3178,20 @@ describe("Install status inline confirmation and auto-install", () => {
       expect(fixture.snapshot().current).toBeNull();
       await click(screen, "Install on Laptop");
       await confirmInline(screen);
-      await expect
-        .poll(
-          () =>
-            calls.find(
-              (call) =>
-                call.action === "fixture-installPlan" &&
-                (call.input as { type: string }).type === "start",
-            )?.input,
-        )
-        .toMatchObject({
-          target: { laptopArtifactId: 9002 },
-          laptop: {
-            action: "install",
-            ...(numeric ? { migrationSeconds: 1247 } : { extendedMigration: true }),
-          },
-        });
+      await poll(
+        () =>
+          calls.find(
+            (call) =>
+              call.action === "fixture-installPlan" &&
+              (call.input as { type: string }).type === "start",
+          )?.input,
+      ).toMatchObject({
+        target: { laptopArtifactId: 9002 },
+        laptop: {
+          action: "install",
+          ...(numeric ? { migrationSeconds: 1247 } : { extendedMigration: true }),
+        },
+      });
       expect(calls.some((call) => call.action === "fixture-laptop-download")).toBe(false);
     },
   );
@@ -3158,25 +3200,23 @@ describe("Install status inline confirmation and auto-install", () => {
     await using world = await setup({ laptopOptions: true });
     const { screen, fixture, calls } = world;
     await click(screen, "Download on Laptop");
-    await expect
-      .poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status)
-      .toBe("running");
+    await poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status).toBe(
+      "running",
+    );
     await click(screen, "Laptop");
     await screen.getByRole("checkbox", { name: "Auto-install Laptop" }).click();
-    await expect
-      .poll(
-        () =>
-          calls.find(
-            (call) =>
-              call.action === "fixture-installPlan" &&
-              (call.input as { type: string }).type === "edit",
-          )?.input,
-      )
-      .toMatchObject({
-        laptop: { autoInstall: true },
-        select: [],
-        deselect: [],
-      });
+    await poll(
+      () =>
+        calls.find(
+          (call) =>
+            call.action === "fixture-installPlan" &&
+            (call.input as { type: string }).type === "edit",
+        )?.input,
+    ).toMatchObject({
+      laptop: { autoInstall: true },
+      select: [],
+      deselect: [],
+    });
     await world.stageLaptop();
     const native = fixture.store.get().native!;
     const plan = native.current!;
@@ -3216,7 +3256,7 @@ describe("Install status inline confirmation and auto-install", () => {
     const { screen, fixture } = world;
     await click(screen, "Download on Laptop");
     await world.stageLaptop();
-    await expect.poll(() => rowStatus(screen, "Laptop")).toBe("Downloaded");
+    await poll(() => rowStatus(screen, "Laptop")).toBe("Downloaded");
 
     const desktop = world.desktop();
     const jones = desktop.jones!;
@@ -3285,9 +3325,9 @@ describe("Install status inline confirmation and auto-install", () => {
     await click(screen, "Install on Laptop");
     await confirmInline(screen);
     await world.commitLaptop();
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase)
-      .toBe("running");
+    await poll(
+      () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase,
+    ).toBe("running");
     await act(() => fixture.settleHost("VPS", "staged"));
     await click(screen, "VPS update details");
 
@@ -3306,9 +3346,9 @@ describe("Install status inline confirmation and auto-install", () => {
 
     // Escape cancels the inline confirmation without leaving the VPS detail card.
     await click(screen, "Install on VPS");
-    await expect.poll(() => screen.container.querySelector("[data-inline-confirm]")).not.toBeNull();
+    await poll(() => screen.container.querySelector("[data-inline-confirm]")).not.toBeNull();
     await userEvent.keyboard("{Escape}");
-    await expect.poll(() => screen.container.querySelector("[data-inline-confirm]")).toBeNull();
+    await poll(() => screen.container.querySelector("[data-inline-confirm]")).toBeNull();
     expect(
       screen.container.querySelector('[data-device-card="VPS"][data-device-detail]'),
     ).not.toBeNull();
@@ -3316,9 +3356,9 @@ describe("Install status inline confirmation and auto-install", () => {
     // Confirming inline dispatches the install without invoking the external confirm service.
     await click(screen, "Install on VPS");
     await confirmInline(screen, true);
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.step)
-      .toBe("install");
+    await poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.step).toBe(
+      "install",
+    );
     expect(calls.filter((c) => c.action === "fixture-review")).toHaveLength(0);
   });
 
@@ -3338,11 +3378,9 @@ describe("Install status inline confirmation and auto-install", () => {
       await world.commitLaptop();
       const device = (label: string) =>
         fixture.snapshot().current?.devices.find((d) => d.label === label);
-      await expect
-        .poll(() =>
-          ["VPS", "Mini"].map((label) => device(label)?.operations.at(-1)?.receipt?.phase),
-        )
-        .toEqual(["running", "running"]);
+      await poll(() =>
+        ["VPS", "Mini"].map((label) => device(label)?.operations.at(-1)?.receipt?.phase),
+      ).toEqual(["running", "running"]);
       await act(() => fixture.settleHost("VPS", "staged"));
       return Object.assign(world, { device });
     }
@@ -3352,12 +3390,10 @@ describe("Install status inline confirmation and auto-install", () => {
       const { screen, fixture, device } = world;
       await click(screen, "VPS update details");
       await click(screen, "Install on VPS");
-      await expect
-        .poll(() => screen.container.querySelector("[data-inline-confirm]"))
-        .not.toBeNull();
+      await poll(() => screen.container.querySelector("[data-inline-confirm]")).not.toBeNull();
       await act(() => fixture.settleHost("Mini", "staged"));
       await confirmInline(screen);
-      await expect.poll(() => device("VPS")?.operations.at(-1)?.step).toBe("install");
+      await poll(() => device("VPS")?.operations.at(-1)?.step).toBe("install");
       expect(fixture.store.get().error).toBeNull();
     });
 
@@ -3365,12 +3401,10 @@ describe("Install status inline confirmation and auto-install", () => {
       await using world = await setupRollout();
       const { screen, fixture } = world;
       await click(screen, "Stop scheduling this plan");
-      await expect
-        .poll(() => screen.container.querySelector("[data-inline-confirm]"))
-        .not.toBeNull();
+      await poll(() => screen.container.querySelector("[data-inline-confirm]")).not.toBeNull();
       await act(() => fixture.settleHost("Mini", "staged"));
       await confirmInline(screen);
-      await expect.poll(() => fixture.snapshot().last?.cancelled).toBe(true);
+      await poll(() => fixture.snapshot().last?.cancelled).toBe(true);
       expect(fixture.store.get().error).toBeNull();
     });
 
@@ -3381,7 +3415,7 @@ describe("Install status inline confirmation and auto-install", () => {
       await act(() => fixture.settleHost("Mini", "staged"));
       await screen.getByRole("checkbox", { name: "Auto-install VPS" }).click();
       await click(screen, "Done");
-      await expect.poll(() => device("VPS")?.autoInstall).toBe(true);
+      await poll(() => device("VPS")?.autoInstall).toBe(true);
       expect(fixture.store.get().error).toBeNull();
     });
 
@@ -3390,9 +3424,7 @@ describe("Install status inline confirmation and auto-install", () => {
       const { screen, fixture, calls } = world;
       await click(screen, "VPS update details");
       await click(screen, "Install on VPS");
-      await expect
-        .poll(() => screen.container.querySelector("[data-inline-confirm]"))
-        .not.toBeNull();
+      await poll(() => screen.container.querySelector("[data-inline-confirm]")).not.toBeNull();
       const { planId, revision, devices } = fixture.snapshot().current!;
       const { environmentId } = devices.find((d) => d.label === "VPS")!;
       await act(async () => {
@@ -3404,7 +3436,7 @@ describe("Install status inline confirmation and auto-install", () => {
         });
       });
       await confirmInline(screen);
-      await expect.poll(() => fixture.store.get().error).toContain("changed");
+      await poll(() => fixture.store.get().error).toContain("changed");
       expect(
         calls.filter(
           (c) =>
@@ -3427,23 +3459,19 @@ describe("Install status inline confirmation and auto-install", () => {
     await click(screen, "Install on Laptop");
     await confirmInline(screen);
     await world.commitLaptop();
-    await expect
-      .poll(() =>
-        fixture
-          .snapshot()
-          .current?.devices.every((d) => d.operations.at(-1)?.receipt?.phase === "running"),
-      )
-      .toBe(true);
+    await poll(() =>
+      fixture
+        .snapshot()
+        .current?.devices.every((d) => d.operations.at(-1)?.receipt?.phase === "running"),
+    ).toBe(true);
     await act(() => fixture.settleHost("VPS", "staged"));
     await act(() => fixture.settleHost("Mini", "staged"));
 
     // Checking the overview Auto-install checkbox immediately installs both downloaded devices.
     await screen.getByRole("checkbox", { name: "Auto-install all when downloaded" }).click();
-    await expect
-      .poll(() =>
-        fixture.snapshot().current?.devices.every((d) => d.operations.at(-1)?.step === "install"),
-      )
-      .toBe(true);
+    await poll(() =>
+      fixture.snapshot().current?.devices.every((d) => d.operations.at(-1)?.step === "install"),
+    ).toBe(true);
     expect(screen.container.querySelector("[data-inline-confirm]")).toBeNull();
     expect(calls.filter((c) => c.action === "fixture-review")).toHaveLength(0);
   });
@@ -3460,13 +3488,11 @@ describe("Install status inline confirmation and auto-install", () => {
     await click(screen, "Install on Laptop");
     await confirmInline(screen);
     await world.commitLaptop();
-    await expect
-      .poll(() =>
-        fixture
-          .snapshot()
-          .current?.devices.every((d) => d.operations.at(-1)?.receipt?.phase === "running"),
-      )
-      .toBe(true);
+    await poll(() =>
+      fixture
+        .snapshot()
+        .current?.devices.every((d) => d.operations.at(-1)?.receipt?.phase === "running"),
+    ).toBe(true);
     await act(() => fixture.settleHost("VPS", "staged"));
     await act(() => fixture.settleHost("Mini", "staged"));
 
@@ -3479,15 +3505,13 @@ describe("Install status inline confirmation and auto-install", () => {
     await click(screen, "Done");
 
     // VPS auto-installs immediately; Mini remains downloaded waiting for manual command.
-    await expect
-      .poll(
-        () =>
-          fixture
-            .snapshot()
-            .current?.devices.find((d) => d.label === "VPS")
-            ?.operations.at(-1)?.step,
-      )
-      .toBe("install");
+    await poll(
+      () =>
+        fixture
+          .snapshot()
+          .current?.devices.find((d) => d.label === "VPS")
+          ?.operations.at(-1)?.step,
+    ).toBe("install");
     expect(
       fixture
         .snapshot()
@@ -3498,15 +3522,13 @@ describe("Install status inline confirmation and auto-install", () => {
     // Toggling Auto-install directly inside Mini's detail card installs Mini too.
     await click(screen, "Mini update details");
     await screen.getByRole("checkbox", { name: "Auto-install Mini" }).click();
-    await expect
-      .poll(
-        () =>
-          fixture
-            .snapshot()
-            .current?.devices.find((d) => d.label === "Mini")
-            ?.operations.at(-1)?.step,
-      )
-      .toBe("install");
+    await poll(
+      () =>
+        fixture
+          .snapshot()
+          .current?.devices.find((d) => d.label === "Mini")
+          ?.operations.at(-1)?.step,
+    ).toBe("install");
   });
 
   it("carries auto-install selections configured in Preview through Laptop update and auto-installs once downloaded", async () => {
@@ -3523,14 +3545,14 @@ describe("Install status inline confirmation and auto-install", () => {
     await click(screen, "Install on Laptop");
     await confirmInline(screen);
     await world.commitLaptop();
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase)
-      .toBe("running");
+    await poll(
+      () => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase,
+    ).toBe("running");
 
     // Once the download finishes, VPS automatically installs without any extra click.
     await act(() => fixture.settleHost("VPS", "staged"));
-    await expect
-      .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.step)
-      .toBe("install");
+    await poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.step).toBe(
+      "install",
+    );
   });
 });
