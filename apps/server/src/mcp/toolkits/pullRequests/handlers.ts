@@ -1007,13 +1007,17 @@ const make = Effect.gen(function* () {
     readonly headSha: string | null;
     readonly cursor: string | undefined;
     readonly patch: string;
+    readonly files?: string | undefined;
     readonly omittedFileStats?: ReadonlyArray<PullRequestOmittedFileStat> | undefined;
     readonly truncated: boolean;
     readonly nextCursor: string | null;
   }) {
     const page = { truncated: input.truncated, nextCursor: input.nextCursor };
     const inline = { patch: input.patch, ...page };
-    const files = patchFiles(input.patch, input.omittedFileStats);
+    const files =
+      input.files !== undefined && input.files.length > 0
+        ? input.files
+        : patchFiles(input.patch, input.omittedFileStats);
     if (input.patch.length <= INLINE_PATCH_MAX_CHARS) return { ...inline, files };
     const name = patchFileName({
       repository: input.repository,
@@ -1568,6 +1572,8 @@ const make = Effect.gen(function* () {
               headSha: read.headSha,
               cursor: diffCursor,
               patch: read.diff.patch,
+              // Preserve the peer's formatted file summary when present so omittedFileStats survive forwarding.
+              ...(read.diff.files === undefined ? {} : { files: read.diff.files }),
               truncated: read.diff.truncated,
               nextCursor: read.diff.nextCursor,
             }),
