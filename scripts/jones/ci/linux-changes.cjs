@@ -92,12 +92,12 @@ const UNDECLARED_PATH_READS = [
   // Desktop native helper, retention and Electron archive tests load these
   // server sources and what they import.
   [
-    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/(launcherOperation|migrationPlan|stagedSelection)|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|runtimeBuildConsumers|runtimeStagingRetention|stageStorage)|jones\/persistence\/migrationHistory)\.ts$/,
+    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/(launcherOperation|migrationPlan|stagedSelection)|jones\/cloud\/(macBuild|signedMacMove|qualifiedRuntime|qualifiedStartup|runtimeBuildConsumers|runtimeStagingRetention|stageStorage)|jones\/persistence\/migrationHistory)\.ts$/,
     ["@t3tools/desktop"],
   ],
   // The server Vite config and server tests import these Jones scripts and fixtures.
   [
-    /^scripts\/jones\/(direct-producers|e2e\/codex-failover|performance|serverParallelism|updates)\//,
+    /^scripts\/jones\/(direct-producers|e2e\/codex-failover|performance|serverParallelism|signing|updates)\//,
     ["t3"],
   ],
   // A server test runs the mobile settlement undo against the real server service.

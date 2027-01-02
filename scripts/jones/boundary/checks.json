@@ -2600,13 +2600,9 @@
         "apps/server/src/jones/updates/configComposition.test.ts",
         "apps/server/src/jones/updates/launcherConnectComposition.test.ts",
         "apps/server/src/jones/updates/retainedPolicyConfig.test.ts",
-        "apps/server/src/jones/cloud/qualifiedRollback.test.ts",
-        "apps/server/src/jones/cloud/macBuild.test.ts",
-        "apps/server/src/jones/cloud/signedMacMove.test.ts",
-        "apps/server/src/jones/updates/macBuildSelection.test.ts"
+        "apps/server/src/jones/cloud/qualifiedRollback.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/cloud/macBuild.test.ts apps/server/src/jones/cloud/signedMacMove.test.ts apps/server/src/jones/updates/macBuildSelection.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/integration/jones-e2e/installRehearsal/fleetRehearsal.integration.test.ts apps/server/integration/jones-e2e/installRehearsal/trace.test.ts scripts/jones/updates/rehearse-install.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts apps/desktop/src/jones/updates/previewUpdateTarget.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/ServerSettingsPersistence.test.ts apps/server/src/serverSettings.test.ts",
@@ -3146,7 +3142,6 @@
         "apps/server/src/jones/hostService/HostService.test.ts",
         "apps/server/src/jones/hostService/runtimeProcessIdentity.test.ts",
         "apps/server/src/jones/hostService/cli.test.ts",
-        "apps/server/src/jones/hostService/signedBuild.test.ts",
         "packages/tailscale/src/tailscale.test.ts",
         "packages/tailscale/src/jones/serveOwnership.test.ts",
         "scripts/lib/dev-share.test.ts",
@@ -3162,7 +3157,6 @@
         "apps/server/src/jones/hostService/systemBootService.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/hostService/signedBuild.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp exec effect-tsgo vp lint apps/server/src/jones/hostService/HostService.ts apps/server/src/jones/hostService/HostService.test.ts apps/server/src/jones/hostService/runtimeProcessIdentity.ts",
         "vp test run apps/server/src/jones/cloud/launcherPointer.test.ts apps/server/src/jones/cloud/serviceLog.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
