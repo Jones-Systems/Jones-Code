@@ -293,7 +293,7 @@ const layerGitFixtureTemplates = Layer.effect(
     yield* fs.copy(repo, hookedRepoDir, { overwrite: true });
     yield* fs.writeFileString(
       NodePath.join(hookedRepoDir, ".git", "config"),
-      `[remote "origin"]\n\turl = ${REMOTE_URL_PLACEHOLDER}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n[core]\n\thooksPath = .husky\n`,
+      `[remote "origin"]\n\turl = "${REMOTE_URL_PLACEHOLDER}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n[core]\n\thooksPath = .husky\n`,
       { flag: "a" },
     );
     yield* writeGitRef(
@@ -314,7 +314,7 @@ const layerGitFixtureTemplates = Layer.effect(
     yield* fs.copy(bareRemoteWithMain, prBaseRemote, { overwrite: true });
     yield* fs.writeFileString(
       NodePath.join(prBaseRepo, ".git", "config"),
-      `[remote "origin"]\n\turl = ${escapeGitConfigValue(prBaseRemote)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n`,
+      `[remote "origin"]\n\turl = "${escapeGitConfigValue(prBaseRemote)}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n`,
       { flag: "a" },
     );
     yield* writeGitRef(NodePath.join(prBaseRepo, ".git"), "refs/remotes/origin/main", initialHead);
@@ -335,7 +335,7 @@ const layerGitFixtureTemplates = Layer.effect(
         const content = yield* fs.readFileString(configPath);
         yield* fs.writeFileString(
           configPath,
-          content.replace(escapeGitConfigValue(oldUrl), escapeGitConfigValue(newUrl)),
+          content.replaceAll(escapeGitConfigValue(oldUrl), () => escapeGitConfigValue(newUrl)),
         );
       });
     yield* rewriteOriginUrl(NodePath.join(prAuthorRepo, ".git"), prBaseRemote, prAuthorRemote);
@@ -389,7 +389,7 @@ function copyRepoRemoteTemplate(
     const config = yield* fs.readFileString(configPath);
     yield* fs.writeFileString(
       configPath,
-      config.replace(REMOTE_URL_PLACEHOLDER, escapeGitConfigValue(remoteDir)),
+      config.replaceAll(REMOTE_URL_PLACEHOLDER, () => escapeGitConfigValue(remoteDir)),
     );
     return remoteDir;
   });
@@ -404,7 +404,7 @@ function addRemoteConfig(
     const fs = yield* FileSystem.FileSystem;
     yield* fs.writeFileString(
       NodePath.join(cwd, ".git", "config"),
-      `[remote "${escapeGitConfigValue(remoteName)}"]\n\turl = ${escapeGitConfigValue(remoteUrl)}\n\tfetch = +refs/heads/*:refs/remotes/${escapeGitConfigValue(remoteName)}/*\n`,
+      `[remote "${escapeGitConfigValue(remoteName)}"]\n\turl = "${escapeGitConfigValue(remoteUrl)}"\n\tfetch = +refs/heads/*:refs/remotes/${escapeGitConfigValue(remoteName)}/*\n`,
       { flag: "a" },
     );
   });
@@ -468,7 +468,7 @@ function initRepoWithOrigin(
     }
     const gitDir = NodePath.join(cwd, ".git");
     const configLines = [
-      `[remote "origin"]\n\turl = ${escapeGitConfigValue(remoteDir)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+      `[remote "origin"]\n\turl = "${escapeGitConfigValue(remoteDir)}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
     ];
     if (pushMain) {
       yield* writeGitRef(gitDir, "refs/remotes/origin/main", templates.initialHead);
@@ -1131,7 +1131,10 @@ const layerGitManagerTest = layerGitFixtureTemplates.pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
-const layerPerTestEnv = Layer.mergeAll(TestConsole.layer, TestClock.layer());
+const layerPerTestEnv = Layer.mergeAll(
+  Layer.fresh(TestConsole.layer),
+  Layer.fresh(TestClock.layer()),
+);
 
 it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
   "GitManager",
@@ -5440,7 +5443,7 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
         }),
       );
 
-      it.effect("generates PR content from the created worktree's selected remote base", () =>
+      it.effect("generates PR content from the created worktree's selected remote base", (ctx) =>
         Effect.gen(function* () {
           const repoDir = yield* makeTempDir("t3code-git-manager-");
           yield* initRepoWithOrigin(repoDir);
@@ -5508,16 +5511,16 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
           expect(result.pr.status).toBe("created");
           expect(generatedInputs).toHaveLength(1);
           const generated = generatedInputs[0]!;
-          expect.soft(generated.commitSummary).toContain("Feature commit");
-          expect.soft(generated.commitSummary).not.toContain("Upstream release commit");
-          expect.soft(generated.commitSummary).not.toContain("Fork release commit");
-          expect.soft(generated.diffSummary).toContain("feature.txt");
-          expect.soft(generated.diffSummary).not.toContain("upstream.txt");
-          expect.soft(generated.diffSummary).not.toContain("fork.txt");
-          expect.soft(generated.diffPatch).toContain("+feature work");
-          expect.soft(generated.diffPatch).not.toContain("upstream-only work");
-          expect.soft(generated.diffPatch).not.toContain("fork-only work");
-          expect.soft(generated.changeRequestTemplate).toBe("Upstream template");
+          ctx.expect.soft(generated.commitSummary).toContain("Feature commit");
+          ctx.expect.soft(generated.commitSummary).not.toContain("Upstream release commit");
+          ctx.expect.soft(generated.commitSummary).not.toContain("Fork release commit");
+          ctx.expect.soft(generated.diffSummary).toContain("feature.txt");
+          ctx.expect.soft(generated.diffSummary).not.toContain("upstream.txt");
+          ctx.expect.soft(generated.diffSummary).not.toContain("fork.txt");
+          ctx.expect.soft(generated.diffPatch).toContain("+feature work");
+          ctx.expect.soft(generated.diffPatch).not.toContain("upstream-only work");
+          ctx.expect.soft(generated.diffPatch).not.toContain("fork-only work");
+          ctx.expect.soft(generated.changeRequestTemplate).toBe("Upstream template");
           expect(
             created(providerCalls).some(
               (call) =>
@@ -5527,7 +5530,7 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
         }),
       );
 
-      it.effect("generates PR content from branch changes when the remote base advances", () =>
+      it.effect("generates PR content from branch changes when the remote base advances", (ctx) =>
         Effect.gen(function* () {
           const repoDir = yield* makeTempDir("t3code-git-manager-");
           const remoteDir = yield* initRepoWithOrigin(repoDir, { pushMain: true });
@@ -5572,7 +5575,7 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
 
           const preview = yield* driver.getReviewDiffPreview({ cwd: worktreePath });
           const changes = preview.sources.find((source) => source.kind === "branch-range")!;
-          expect.soft(changes.files).toEqual([
+          ctx.expect.soft(changes.files).toEqual([
             {
               path: "feature.txt",
               previousPath: null,
@@ -5604,15 +5607,15 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
           expect(result.pr.status).toBe("created");
           expect(generatedInputs).toHaveLength(1);
           const generated = generatedInputs[0]!;
-          expect.soft(generated.baseBranch).toBe("main");
-          expect.soft(generated.commitSummary.trim()).toMatch(/^[a-f0-9]+ Feature commit$/);
-          expect.soft(generated.diffSummary).toContain("feature.txt");
-          expect.soft(generated.diffSummary).toContain("1 file changed, 1 insertion(+)");
-          expect.soft(generated.diffPatch).toContain("+feature");
-          expect.soft(generated.diffPatch).not.toContain("remote.txt");
-          expect.soft(generated.diffPatch).not.toContain("later-main.txt");
-          expect.soft(generated.diffPatch).not.toContain("pull_request_template.md");
-          expect.soft(generated.changeRequestTemplate).toBe("Updated main template");
+          ctx.expect.soft(generated.baseBranch).toBe("main");
+          ctx.expect.soft(generated.commitSummary.trim()).toMatch(/^[a-f0-9]+ Feature commit$/);
+          ctx.expect.soft(generated.diffSummary).toContain("feature.txt");
+          ctx.expect.soft(generated.diffSummary).toContain("1 file changed, 1 insertion(+)");
+          ctx.expect.soft(generated.diffPatch).toContain("+feature");
+          ctx.expect.soft(generated.diffPatch).not.toContain("remote.txt");
+          ctx.expect.soft(generated.diffPatch).not.toContain("later-main.txt");
+          ctx.expect.soft(generated.diffPatch).not.toContain("pull_request_template.md");
+          ctx.expect.soft(generated.changeRequestTemplate).toBe("Updated main template");
           expect(
             created(providerCalls).some(
               (call) => call.baseRefName === "main" && call.headSelector === "feature/remote-base",

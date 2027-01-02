@@ -487,7 +487,10 @@ const withGitFileProtocol = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 
-const layerPerTestEnv = Layer.mergeAll(TestConsole.layer, TestClock.layer());
+const layerPerTestEnv = Layer.mergeAll(
+  Layer.fresh(TestConsole.layer),
+  Layer.fresh(TestClock.layer()),
+);
 
 const REMOTE_URL_PLACEHOLDER = "__T3_VCS_TEST_REMOTE_URL__";
 
@@ -627,7 +630,7 @@ const initRepoWithOrigin = (
     yield* fileSystem.copy(bareSource, remoteDir, { overwrite: true });
     const gitDir = pathService.join(cwd, ".git");
     const configLines = [
-      `[remote "origin"]\n\turl = ${escapeGitConfigValue(remoteDir)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
+      `[remote "origin"]\n\turl = "${escapeGitConfigValue(remoteDir)}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`,
     ];
     if (pushInitial) {
       yield* writeGitRef(
@@ -679,12 +682,16 @@ const pileUpPacksFast = (
       );
     }
     importLines.push("done\n");
-    yield* gitWithStdin(cwd, ["fast-import", "--quiet"], importLines.join("\n"));
+    yield* gitWithStdin(
+      cwd,
+      ["-c", "transfer.unpackLimit=1", "fast-import", "--quiet"],
+      importLines.join("\n"),
+    );
     const tempPacks = (yield* fileSystem.readDirectory(packDir)).filter(
       (name) => !beforePacks.has(name),
     );
     const commits = (yield* git(cwd, ["rev-list", "--max-count=51", "HEAD"]))
-      .split("\n")
+      .split(/\r?\n/)
       .filter(Boolean);
     yield* Effect.forEach(
       commits,
@@ -714,7 +721,7 @@ const getRepack51Template = Effect.gen(function* () {
       yield* writeGitRef(gitDir, `refs/remotes/origin/${repo.initialBranch}`, repo.initialHead);
       yield* fileSystem.writeFileString(
         pathService.join(gitDir, "config"),
-        `[remote "origin"]\n\turl = ${escapeGitConfigValue(remote)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "${escapeGitConfigValue(repo.initialBranch)}"]\n\tremote = origin\n\tmerge = refs/heads/${repo.initialBranch}\n`,
+        `[remote "origin"]\n\turl = "${escapeGitConfigValue(remote)}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "${escapeGitConfigValue(repo.initialBranch)}"]\n\tremote = origin\n\tmerge = refs/heads/${repo.initialBranch}\n`,
         { flag: "a" },
       );
       yield* pileUpPacksFast(cwd, repo.initialBranch);
@@ -723,7 +730,7 @@ const getRepack51Template = Effect.gen(function* () {
       const config = yield* fileSystem.readFileString(configPath);
       yield* fileSystem.writeFileString(
         configPath,
-        config.replace(escapeGitConfigValue(remote), REMOTE_URL_PLACEHOLDER),
+        config.replaceAll(escapeGitConfigValue(remote), () => REMOTE_URL_PLACEHOLDER),
       );
       repack51Template = { cwd, remote, initialBranch: repo.initialBranch };
       return repack51Template;
@@ -749,7 +756,7 @@ const initRepack51Repo = (
     const config = yield* fileSystem.readFileString(configPath);
     yield* fileSystem.writeFileString(
       configPath,
-      config.replace(REMOTE_URL_PLACEHOLDER, escapeGitConfigValue(remote)),
+      config.replaceAll(REMOTE_URL_PLACEHOLDER, () => escapeGitConfigValue(remote)),
     );
     return { initialBranch: template.initialBranch };
   });
@@ -1825,7 +1832,7 @@ const getCloneBehindRemoteTemplate = Effect.gen(function* () {
       yield* writeGitRef(cwdGitDir, `refs/remotes/origin/${repo.initialBranch}`, repo.initialHead);
       yield* fileSystem.writeFileString(
         pathService.join(cwdGitDir, "config"),
-        `[remote "origin"]\n\turl = ${REMOTE_URL_PLACEHOLDER}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "${escapeGitConfigValue(repo.initialBranch)}"]\n\tremote = origin\n\tmerge = refs/heads/${repo.initialBranch}\n`,
+        `[remote "origin"]\n\turl = "${REMOTE_URL_PLACEHOLDER}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "${escapeGitConfigValue(repo.initialBranch)}"]\n\tremote = origin\n\tmerge = refs/heads/${repo.initialBranch}\n`,
         { flag: "a" },
       );
       yield* fileSystem.copy(repo.dir, updater, { overwrite: true });
@@ -1837,7 +1844,7 @@ const getCloneBehindRemoteTemplate = Effect.gen(function* () {
       );
       yield* fileSystem.writeFileString(
         pathService.join(updaterGitDir, "config"),
-        `[remote "origin"]\n\turl = ${escapeGitConfigValue(remote)}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "${escapeGitConfigValue(repo.initialBranch)}"]\n\tremote = origin\n\tmerge = refs/heads/${repo.initialBranch}\n`,
+        `[remote "origin"]\n\turl = "${escapeGitConfigValue(remote)}"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "${escapeGitConfigValue(repo.initialBranch)}"]\n\tremote = origin\n\tmerge = refs/heads/${repo.initialBranch}\n`,
         { flag: "a" },
       );
       yield* writeTextFile(updater, "remote.txt", "remote\n");
@@ -1849,7 +1856,7 @@ const getCloneBehindRemoteTemplate = Effect.gen(function* () {
       const updaterConfig = yield* fileSystem.readFileString(updaterConfigPath);
       yield* fileSystem.writeFileString(
         updaterConfigPath,
-        updaterConfig.replace(escapeGitConfigValue(remote), REMOTE_URL_PLACEHOLDER),
+        updaterConfig.replaceAll(escapeGitConfigValue(remote), () => REMOTE_URL_PLACEHOLDER),
       );
       cloneBehindRemoteTemplate = {
         cwd,
@@ -1879,7 +1886,7 @@ const cloneBehindRemote = Effect.gen(function* () {
     const content = yield* fileSystem.readFileString(configPath);
     yield* fileSystem.writeFileString(
       configPath,
-      content.replace(REMOTE_URL_PLACEHOLDER, escapedRemote),
+      content.replaceAll(REMOTE_URL_PLACEHOLDER, () => escapedRemote),
     );
   }
   return {
@@ -13429,24 +13436,24 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           // Read through an included file kept in the checkout, as a project can ship one.
           yield* fileSystem.writeFileString(
             pathService.join(repo.cwd, "hooks.gitconfig"),
-            `[hook "shipped"]\n\tevent = reference-transaction\n\tcommand = ${escapeGitConfigValue(command("shipped"))}\n`,
+            `[hook "shipped"]\n\tevent = reference-transaction\n\tcommand = "${escapeGitConfigValue(command("shipped"))}"\n`,
           );
           yield* fileSystem.writeFileString(
             pathService.join(repo.cwd, ".git", "config"),
             [
               `[hook "checks"]`,
-              `\tcommand = ${escapeGitConfigValue(command("checks"))}`,
+              `\tcommand = "${escapeGitConfigValue(command("checks"))}"`,
               `\tevent = pre-commit`,
               `\tevent = pre-push`,
               `[hook "format"]`,
-              `\tcommand = ${escapeGitConfigValue(command("format"))}`,
+              `\tcommand = "${escapeGitConfigValue(command("format"))}"`,
               `\tevent = pre-commit`,
               `[hook "unused"]`,
-              `\tcommand = ${escapeGitConfigValue(command("unused"))}`,
+              `\tcommand = "${escapeGitConfigValue(command("unused"))}"`,
               `\tevent = pre-push`,
               `\tenabled = false`,
               `[hook "cleared"]`,
-              `\tcommand = ${escapeGitConfigValue(command("cleared"))}`,
+              `\tcommand = "${escapeGitConfigValue(command("cleared"))}"`,
               `\tevent = pre-push`,
               `\tevent = `,
               `[include]`,
