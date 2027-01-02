@@ -57,6 +57,24 @@ async function readAppFolderParent(reader: AppFolderDirectoryReader | undefined)
   }
 }
 
+export const defaultRecordingsDirs = (homeDir: string) => [
+  NodePath.join(homeDir, "superwhisper", "recordings"),
+  NodePath.join(homeDir, "Documents", "superwhisper", "recordings"),
+];
+
+/** Whether macOS refuses to list one of these. A folder that is only missing is not refused. */
+export async function isMacosAccessMissing(directories: ReadonlyArray<string>): Promise<boolean> {
+  for (const directory of directories) {
+    try {
+      await (await NodeFSP.opendir(directory)).close();
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "EPERM" || code === "EACCES") return true;
+    }
+  }
+  return false;
+}
+
 async function isRecordingsDirectory(dir: string) {
   const stats = await readPathStats(dir);
   return stats.kind === "ready" && stats.stats.isDirectory();
@@ -146,10 +164,7 @@ export async function resolveSuperwhisperRoot({
   }
 
   const candidates: string[] = [];
-  for (const candidate of [
-    NodePath.join(homeDir, "superwhisper", "recordings"),
-    NodePath.join(homeDir, "Documents", "superwhisper", "recordings"),
-  ]) {
+  for (const candidate of defaultRecordingsDirs(homeDir)) {
     if (await isRecordingsDirectory(candidate)) candidates.push(candidate);
   }
 

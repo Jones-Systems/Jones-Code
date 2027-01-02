@@ -5,6 +5,7 @@ import {
   type SuperwhisperArmStatus,
   type SuperwhisperDeliveryPayload,
   type SuperwhisperEvent,
+  type SuperwhisperLoss,
   type SuperwhisperRootResolution,
 } from "@t3tools/contracts/jones/superwhisper";
 import * as Effect from "effect/Effect";
@@ -49,6 +50,19 @@ const delivery = {
   recordingEndedAtMs: 1_767_225_601_250,
 } satisfies SuperwhisperDeliveryPayload;
 
+const loss = {
+  captureId: arm.armId,
+  environmentId: null,
+  threadId: null,
+  draftId: "draft-1",
+  failureCode: "recording_stalled",
+  phase: "recording",
+  hadAudio: true,
+  ageMs: 5,
+  deliveryId: null,
+  appVersion: null,
+} satisfies SuperwhisperLoss;
+
 const root = {
   status: "ready",
   recordingsDir: "/tmp/recordings",
@@ -58,10 +72,11 @@ const root = {
 } satisfies SuperwhisperRootResolution;
 
 describe("Superwhisper desktop IPC", () => {
-  it.effect("registers and scopes all eight methods, validates input and encodes results", () =>
+  it.effect("registers and scopes every method, validates input and encodes results", () =>
     Effect.gen(function* () {
       const handlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
       const seen: unknown[] = [];
+      const losses: unknown[] = [];
       const mainFrame = {};
       const ipc = DesktopIpc.make(
         {
@@ -107,6 +122,9 @@ describe("Superwhisper desktop IPC", () => {
             return root;
           }),
         detectRecording: Effect.succeed({ available: true }),
+        listLosses: Effect.succeed([loss]),
+        forgetLosses: (input) => Effect.sync(() => void losses.push(input)),
+        settleInterrupted: (input) => Effect.sync(() => void losses.push(input)),
       });
 
       const appEvent = { sender: { id: 1 }, senderFrame: mainFrame };
@@ -154,6 +172,13 @@ describe("Superwhisper desktop IPC", () => {
           assert.deepEqual(yield* invoke(channels.setRootOverride, overrideInput), root);
           assert.deepEqual(yield* invoke(channels.detectRecording), { available: true });
           assert.deepEqual(seen, [armInput, ackInput, cancelInput, overrideInput]);
+
+          assert.deepEqual(yield* invoke(channels.listLosses), [loss]);
+          const forget = { captureIds: [arm.armId] };
+          const settled = { armId: arm.armId, failureCode: null };
+          yield* invoke(channels.forgetLosses, forget);
+          yield* invoke(channels.settleInterrupted, settled);
+          assert.deepEqual(losses, [forget, settled]);
 
           const armMethod = methods.find((method) => method.channel === channels.arm);
           if (armMethod === undefined) return yield* Effect.die("Arm method missing");
@@ -224,6 +249,9 @@ describe("Superwhisper desktop IPC", () => {
         await bridge.acknowledgeDelivery({ armId: arm.armId, deliveryId: delivery.deliveryId });
         await bridge.setRootOverride({ recordingsDir: null });
         await bridge.detectRecording?.();
+        await bridge.listLosses?.();
+        await bridge.forgetLosses?.({ captureIds: [arm.armId] });
+        await bridge.settleInterrupted?.({ armId: arm.armId, failureCode: "app_closed" });
         assert.deepEqual(invocations, [
           [channels.getStatus],
           [channels.arm, { target: arm.target }],
@@ -233,6 +261,9 @@ describe("Superwhisper desktop IPC", () => {
           [channels.acknowledgeDelivery, { armId: arm.armId, deliveryId: delivery.deliveryId }],
           [channels.setRootOverride, { recordingsDir: null }],
           [channels.detectRecording],
+          [channels.listLosses],
+          [channels.forgetLosses, { captureIds: [arm.armId] }],
+          [channels.settleInterrupted, { armId: arm.armId, failureCode: "app_closed" }],
         ]);
 
         const seen: SuperwhisperEvent[] = [];

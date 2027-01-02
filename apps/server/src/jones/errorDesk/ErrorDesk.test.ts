@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   CommandId,
   EnvironmentId,
@@ -14,8 +15,10 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ERROR_DESK_ROUTE,
+  ERROR_DESK_SUPERWHISPER_ROUTE,
   type ErrorDeskRequest,
   type ErrorDeskResponse,
+  type SuperwhisperLossReport,
 } from "@t3tools/contracts/jones/errorDesk";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -36,6 +39,8 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Command from "effect/cli/Command";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -44,6 +49,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as TestConsole from "effect/testing/TestConsole";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import { layerAuthenticatedAuth } from "../../auth/http.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -1706,6 +1712,161 @@ it.live("reads need read access, changes need operate access, and bad input is r
     assert.equal((yield* post(operator.token, link)).status, 409);
     const missing = { action: "dismiss", incidentId: "err-000000000000-1" };
     assert.equal((yield* post(operator.token, missing)).status, 404);
+  }).pipe(Effect.provide(layerEnvironmentAuth("error-desk-auth-")), Effect.scoped),
+);
+
+// Captures that a desktop lost
+
+type Loss = SuperwhisperLossReport["losses"][number];
+const lostCapture = (captureId: string, overrides: Partial<Loss> = {}): Loss => ({
+  captureId,
+  threadId: null,
+  failureCode: "recording_stalled",
+  phase: "recording",
+  hadAudio: true,
+  ageMs: 60_000,
+  deliveryId: null,
+  appVersion: "9.9.9",
+  ...overrides,
+});
+const reportLosses = (...losses: ReadonlyArray<Loss>) =>
+  withDesk((desk) => desk.recordSuperwhisperLosses({ losses }));
+
+it.live("counts a lost capture once however often its desktop sends it", () =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    const first = lostCapture("one", { threadId });
+    const before = yield* DateTime.now;
+    yield* reportLosses(first, first);
+    yield* reportLosses({ ...first, ageMs: 120_000 }, lostCapture("two"));
+    const [incident, ...rest] = yield* incidents;
+    assert.deepEqual(rest, []);
+    assert.deepInclude(incident!, {
+      source: "superwhisper",
+      subsystem: "capture",
+      stage: "recording",
+      code: "recording_stalled",
+      driverOrPlatform: "macos",
+      verdict: "fault",
+      occurrenceCount: 2,
+    });
+    const shown = yield* ask({ action: "show", incidentId: incident!.incidentId });
+    const occurrence = shown.occurrences!.find((candidate) => candidate.threadId === threadId)!;
+    assert.deepInclude(occurrence, {
+      installedVersion: "9.9.9",
+      installedSha: null,
+      deliveryCertainty: "confirmed_unsent",
+      summary: null,
+    });
+    // It happened a minute before the first report, not when the report came.
+    const occurredAt = Date.parse(occurrence.occurredAt);
+    const after = DateTime.toEpochMillis(yield* DateTime.now);
+    assert.isAtLeast(occurredAt, DateTime.toEpochMillis(before) - 60_000);
+    assert.isAtMost(occurredAt, after - 60_000);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("leaves out captures that lost nothing, whatever their desktop says", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const [archived, deleted, desk] = ["archived", "deleted", "desk"].map((name) =>
+      ThreadId.make(`thread:${name}`),
+    );
+    for (const id of [archived!, deleted!, desk!]) yield* seedThread({ id });
+    const at = "2027-01-01T00:00:00.000Z";
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at = ${at}
+      WHERE thread_id = ${archived!}`;
+    yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${at}
+      WHERE thread_id = ${deleted!}`;
+    const seed = yield* ask({ action: "report", requestId: "seed", summary: "A known fault" });
+    yield* sql`INSERT INTO jones_error_desk_threads
+      VALUES (${desk!}, ${seed.incident!.incidentId}, ${at})`;
+    yield* sql`INSERT INTO orchestration_v2_projection_messages
+      (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+      VALUES ('superwhisper:arrived', 'thread:any', 'user', 0, ${at}, ${at}, '{}')`;
+    yield* reportLosses(
+      lostCapture("no-audio", { hadAudio: false }),
+      lostCapture("cancelled", { failureCode: "cancelled_by_person" }),
+      lostCapture("taken", { failureCode: "recording_taken" }),
+      lostCapture("newer-no-audio", { failureCode: "from_the_future", hadAudio: false }),
+      lostCapture("archived", { threadId: archived! }),
+      lostCapture("deleted", { threadId: deleted! }),
+      lostCapture("gone", { threadId: "thread:unknown" }),
+      lostCapture("desk", { threadId: desk! }),
+      lostCapture("late", { failureCode: "delivery_unacknowledged", deliveryId: "arrived" }),
+    );
+    assert.lengthOf(yield* incidents, 1);
+
+    yield* reportLosses(
+      lostCapture("unsent", { failureCode: "delivery_unacknowledged", deliveryId: "missing" }),
+      lostCapture("access", { failureCode: "macos_access_missing", hadAudio: false }),
+      lostCapture("newer", { failureCode: "from_the_future", phase: "dreaming" }),
+      // Cancelling in Superwhisper itself also deletes the folder.
+      lostCapture("folder", { failureCode: "recording_folder_missing" }),
+    );
+    const recorded = (yield* incidents).filter(({ source }) => source === "superwhisper");
+    assert.sameDeepMembers(
+      recorded.map(({ code, stage, verdict }) => [code, stage, verdict]),
+      [
+        ["delivery_unacknowledged", "recording", "fault"],
+        ["macos_access_missing", "recording", "needs_owner"],
+        ["unlisted", "unlisted", "unknown"],
+        ["recording_folder_missing", "recording", "unknown"],
+      ],
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("accepts and drops lost captures while the desk is off", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* settings.updateSettings({ errorDesk: { mode: "off" } });
+    yield* reportLosses(lostCapture("one"));
+    assert.deepEqual(yield* incidents, []);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("takes lost captures only from a client that may operate threads, and only as codes", () =>
+  Effect.gen(function* () {
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const reader = yield* auth.issueSession({ scopes: [AuthOrchestrationReadScope] });
+    const operator = yield* auth.issueSession({ scopes: [AuthOrchestrationOperateScope] });
+    const { handler } = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(
+            HttpApi.make("environment").add(EnvironmentHttpApi.groups.errorDesk),
+          ).pipe(
+            Layer.provide(ErrorDeskHttp.superwhisperHttpApiLayer.pipe(Layer.provide(routeDesk))),
+            Layer.provide(layerAuthenticatedAuth),
+            Layer.provide(Layer.succeed(EnvironmentAuth.EnvironmentAuth, auth)),
+            Layer.provideMerge(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      ),
+      ({ dispose }) => Effect.promise(dispose),
+    );
+    const post = (token: string | null, loss: unknown) =>
+      Effect.promise(async () => {
+        const response = await handler(
+          new Request(`http://localhost${ERROR_DESK_SUPERWHISPER_ROUTE}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+            },
+            body: JSON.stringify({ losses: [loss] }),
+          }),
+        );
+        return response.status;
+      });
+    const loss = lostCapture("one");
+    assert.equal(yield* post(null, loss), 401);
+    assert.equal(yield* post(reader.token, loss), 403);
+    assert.equal(yield* post(operator.token, { ...loss, failureCode: "What I said aloud" }), 400);
+    assert.equal(yield* post(operator.token, loss), 200);
+    assert.equal(yield* post(operator.token, { ...loss, newerField: true }), 200);
   }).pipe(Effect.provide(layerEnvironmentAuth("error-desk-auth-")), Effect.scoped),
 );
 

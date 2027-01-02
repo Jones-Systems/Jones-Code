@@ -34,7 +34,7 @@ export const fixerMessage = (
   const reports = [
     ...new Set(occurrences.flatMap(({ summary }) => (summary === null ? [] : [summary]))),
   ].slice(0, MAX_SAMPLES);
-  return `M Jones pressed Start fixer for one error that Jones Code recorded. Make one attempt to fix it.
+  return `Start fixer was used for one error that Jones Code recorded. Make one attempt to fix it.
 
 The error
 - Incident: ${incident.incidentId}

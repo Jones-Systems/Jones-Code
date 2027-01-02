@@ -108,12 +108,39 @@ const TEXTS: ReadonlyArray<readonly [RegExp, ErrorText]> = [
   [/^transport_error$/u, { title: msg("The connection to the provider dropped.") }],
   [/^process_/u, { title: msg("The agent's process stopped unexpectedly.") }],
   [/^t3_workspace_missing$/u, { title: msg("The thread's folder was missing.") }],
+  [
+    /^recordings_folder_unavailable$/u,
+    {
+      title: msg("The Superwhisper recordings folder could not be used."),
+      advice: msg("Check that Superwhisper is installed and that its recordings folder exists."),
+    },
+  ],
+  [
+    /^macos_access_missing$/u,
+    {
+      title: msg("macOS did not let Jones Code read the Superwhisper recordings."),
+      advice: msg(
+        "In System Settings, open Privacy & Security, then Files & Folders, and allow Jones Code.",
+      ),
+    },
+  ],
+  [
+    /^recording_folder_missing$/u,
+    { title: msg("A Superwhisper recording was deleted, or cancelled in Superwhisper.") },
+  ],
+  [
+    /^delivery_unacknowledged$/u,
+    { title: msg("It is not known if a Superwhisper recording's words reached the thread.") },
+  ],
 ];
 
 const PREPARATION: ErrorText = { title: msg("A thread's folder could not be prepared.") };
 const THREAD_START: ErrorText = { title: msg("A message could not be started.") };
 const SWITCH: ErrorText = {
   title: msg("A thread could not change its provider, model or account."),
+};
+const SUPERWHISPER: ErrorText = {
+  title: msg("The words of a Superwhisper recording did not reach the thread."),
 };
 const OTHER: ErrorText = { title: msg("Something went wrong in Jones Code.") };
 const PERSON_ADVICE = msg("This needs a person. The details show what was recorded.");
@@ -128,7 +155,9 @@ export function describeIncident(incident: ErrorDeskIncident, m: MessageResolver
         ? THREAD_START
         : incident.source === "provider_switch"
           ? SWITCH
-          : OTHER);
+          : incident.source === "superwhisper"
+            ? SUPERWHISPER
+            : OTHER);
   const reported = incident.source === "manual" ? incident.latestSummary : undefined;
   return {
     title: reported ?? m(text.title),

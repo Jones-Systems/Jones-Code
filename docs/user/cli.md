@@ -79,6 +79,14 @@ To see the list in the app, open **Settings → Jones Code → Error Desk**, or
 choose **Open Error Desk** in the command palette. **Report this error**, in the
 palette and on a failed thread's notice, shows the exact text before it is saved.
 
+On a Mac it also records Superwhisper recordings whose words never reached a
+thread, and a recordings folder that is missing or that macOS keeps closed. It
+keeps the reason and the thread, never the words, title or folder. A lost
+recording shows about 3 hours later, because attaching it again can still bring
+its words. Recordings you cancel in Jones Code are left out. Cancelling in
+Superwhisper itself looks the same as a deleted recording, so that one is kept
+with the verdict `unknown`.
+
 ```sh
 t3 errors list
 t3 errors show <incident-id>

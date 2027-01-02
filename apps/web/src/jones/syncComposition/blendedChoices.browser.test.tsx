@@ -256,9 +256,18 @@ it("words every known fault plainly and keeps unknown ones readable", () => {
   expect(words({ code: "provider_sign_in_needed", verdict: "needs_owner" }).advice).toContain(
     "Sign in",
   );
-  expect(words({ code: "new_code", source: "superwhisper", stage: "paste" }).title).toBe(
+  expect(words({ code: "new_code", source: "new_source", stage: "paste" }).title).toBe(
     "Something went wrong in Jones Code.",
   );
+  expect(words({ code: "recording_stalled", source: "superwhisper" }).title).toContain(
+    "did not reach the thread",
+  );
+  expect(words({ code: "recording_folder_missing", source: "superwhisper" }).title).toContain(
+    "cancelled in Superwhisper",
+  );
+  expect(
+    words({ code: "macos_access_missing", source: "superwhisper", verdict: "needs_owner" }).advice,
+  ).toContain("System Settings");
   expect(words({ code: "new_code", verdict: "needs_owner" }).advice).toContain("needs a person");
   expect(words({ source: "manual", latestSummary: "The list froze" }).title).toBe("The list froze");
   expect(stateLabel("pr_open", m as never)).toBe("Pull request open");
