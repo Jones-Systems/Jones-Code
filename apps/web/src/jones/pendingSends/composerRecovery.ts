@@ -12,6 +12,7 @@ import {
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
 import {
+  isAttachmentOnlyBootstrapPrompt,
   stripAttachmentOnlyBootstrapPrompt,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
@@ -122,6 +123,10 @@ function preparedCopySource(prepared: PreparedThreadTurn) {
   };
 }
 
+function hasCopyableUserText(rawText: string, strippedText: string): boolean {
+  return !isAttachmentOnlyBootstrapPrompt(rawText) && strippedText.trim().length > 0;
+}
+
 function attachmentForEnvironment(
   attachment: ComposerImageAttachment | ComposerFileAttachment,
   environmentId: EnvironmentId,
@@ -129,7 +134,6 @@ function attachmentForEnvironment(
   if (
     attachment.type === "file" &&
     attachment.uploadedAttachmentId !== undefined &&
-    attachment.uploadEnvironmentId !== undefined &&
     attachment.uploadEnvironmentId !== environmentId
   ) {
     const {
@@ -175,7 +179,11 @@ function prepareFallbackPendingCopy(entry: Pick<PendingSend, "environmentId" | "
     uncopyableContextIds.size === 0
       ? withoutBootstrap
       : removeInlineContextReference(withoutBootstrap, uncopyableContextIds).prompt;
-  return { baseText, copyableAttachments };
+  return {
+    baseText,
+    hasUserText: hasCopyableUserText(source.text, baseText),
+    copyableAttachments,
+  };
 }
 
 /** Whether Copy on this pending row can reproduce at least some message text or attachment. */
@@ -185,7 +193,7 @@ export function canCopyPendingMessage(
   if (entry.prepared !== undefined || entry.savedKey !== undefined) {
     const source = entry.prepared ? preparedCopySource(entry.prepared) : entry.message;
     return (
-      stripAttachmentOnlyBootstrapPrompt(source.text).trim().length > 0 ||
+      hasCopyableUserText(source.text, stripAttachmentOnlyBootstrapPrompt(source.text)) ||
       (source.attachments?.some(
         (attachment) => isImageAttachment(attachment) || isFileAttachment(attachment),
       ) ??
@@ -193,8 +201,8 @@ export function canCopyPendingMessage(
     );
   }
   if (entry.copy !== undefined) return true;
-  const { baseText, copyableAttachments } = prepareFallbackPendingCopy(entry);
-  return baseText.trim().length > 0 || copyableAttachments.length > 0;
+  const { hasUserText, copyableAttachments } = prepareFallbackPendingCopy(entry);
+  return hasUserText || copyableAttachments.length > 0;
 }
 
 /** Copies a saved, prepared, or failed message with any server-backed or in-memory attachments. */
@@ -214,6 +222,7 @@ export function copyPendingMessage(
   const source = entry.prepared ? preparedCopySource(entry.prepared) : entry.message;
   const fallback = serverBacked ? null : prepareFallbackPendingCopy(entry);
   const baseText = fallback ? fallback.baseText : stripAttachmentOnlyBootstrapPrompt(source.text);
+  const hasUserText = fallback ? fallback.hasUserText : hasCopyableUserText(source.text, baseText);
   const inline = new Set(collectInlineContextIds(baseText));
   const records: ComposerContextRecord[] = serverBacked
     ? [...(source.context?.records ?? [])]
@@ -245,6 +254,7 @@ export function copyPendingMessage(
     if (!known) records.push(record);
     if (!inline.has(record.contextId)) chips.push(formatInlineContextReference(record));
   }
+  if (!hasUserText && chips.length === 0 && records.length === 0) return;
   const text =
     chips.length === 0
       ? baseText
@@ -280,7 +290,7 @@ interface FailedDraftCopyInput {
 function buildCopyableDraftPayload(input: FailedDraftCopyInput) {
   const { environmentId, threadId, draftText, outgoingMessageContext, attachments } = input;
   const withoutBootstrap = stripAttachmentOnlyBootstrapPrompt(draftText);
-  const hasText = withoutBootstrap.trim().length > 0;
+  const hasText = hasCopyableUserText(draftText, withoutBootstrap);
   let hasUnrestorableContext =
     outgoingMessageContext !== undefined &&
     (outgoingMessageContext.checkoutRecreation !== undefined ||
@@ -350,7 +360,7 @@ function buildCopyableDraftPayload(input: FailedDraftCopyInput) {
     uncopyableContextIds.size === 0
       ? withoutBootstrap
       : removeInlineContextReference(withoutBootstrap, uncopyableContextIds).prompt;
-  const hasCopyableText = copyableText.trim().length > 0;
+  const hasCopyableText = hasCopyableUserText(draftText, copyableText);
   const hasContent = hasText || attachments.length > 0;
   const hasCopyableContent = hasCopyableText || copiedAttachmentIds.size > 0;
   const canRestoreByCopy = hasContent && allAttachmentsCopyable && !hasUnrestorableContext;
@@ -358,7 +368,7 @@ function buildCopyableDraftPayload(input: FailedDraftCopyInput) {
   const failedText =
     standaloneReferences.length === 0
       ? copyableText
-      : hasCopyableText
+      : copyableText.trim().length > 0
         ? `${copyableText}\n${standaloneReferences.join(" ")}`
         : standaloneReferences.join(" ");
   const failedFragment =

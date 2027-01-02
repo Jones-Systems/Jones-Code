@@ -274,15 +274,24 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
       }));
     },
     restoreRejected(entryKey: string) {
-      update(entryKey, (entry) => ({
-        ...entry,
-        issued: true,
-        delivery: "failed",
-        working: false,
-        inFlight: false,
-        retry: undefined,
-        onRejected: undefined,
-      }));
+      update(entryKey, (entry) =>
+        entry.delivery === "accepted"
+          ? entry
+          : {
+              ...entry,
+              issued: true,
+              delivery: "failed",
+              working: false,
+              inFlight: false,
+              retry: undefined,
+            },
+      );
+      const entry = entries.find((entry) => entry.key === entryKey);
+      if (entry?.delivery === "failed" && entry.onRejected) {
+        const callback = entry.onRejected;
+        update(entryKey, (entry) => ({ ...entry, onRejected: undefined }));
+        callback(entry);
+      }
     },
     confirmThreadCreation(environmentId: EnvironmentId, threadId: ThreadId, messageId: MessageId) {
       const entry = get(environmentId, threadId, messageId);

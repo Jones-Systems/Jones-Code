@@ -810,6 +810,13 @@ describe("a message saved until its server confirms it", () => {
       streaming: false,
     });
     reloaded.savedAs(reloadedKey, savedLaunchKey, true);
+    const reloadedOnRejected = vi.fn();
+    reloaded.whenRejected(
+      target.environmentId,
+      launchThreadId,
+      launchMessageId,
+      reloadedOnRejected,
+    );
     bindRecoveredRejectedTurn({
       environmentId: target.environmentId,
       threadId: launchThreadId,
@@ -819,6 +826,7 @@ describe("a message saved until its server confirms it", () => {
       dispatch: async () => AsyncResult.success({ sequence: 1 }),
       store: reloaded,
     });
+    expect(reloadedOnRejected).toHaveBeenCalledTimes(1);
     expect(reloaded.getSnapshot()[0]).toMatchObject({
       delivery: "failed",
       issued: true,
@@ -1075,6 +1083,86 @@ describe("a message saved until its server confirms it", () => {
         copy: undefined,
       }),
     ).toBe(false);
+
+    // Ultrathink attachment-only bootstrap prompt with uncopyable attachments is not copyable on its own,
+    // while keeping Ultrathink + chip when a copyable attachment is present.
+    const ultrathinkBootstrap = `Ultrathink:\n${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`;
+    expect(
+      createCopyFailedMessageAction({
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        draftText: ultrathinkBootstrap,
+        outgoingMessageContext: undefined,
+        attachments: [uncopyableFile],
+        m,
+      }),
+    ).toBeNull();
+    expect(
+      canCopyPendingMessage({
+        environmentId: target.environmentId,
+        message: {
+          id: messageId,
+          role: "user",
+          text: ultrathinkBootstrap,
+          attachments: [
+            {
+              type: "file",
+              id: "unbacked-file-1",
+              name: "notes.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 12,
+              downloadable: false,
+            },
+          ],
+          runId: null,
+          createdAt,
+          updatedAt: createdAt,
+          streaming: false,
+        },
+        savedKey: undefined,
+        copy: undefined,
+      }),
+    ).toBe(false);
+    expect(
+      canCopyPendingMessage({
+        environmentId: target.environmentId,
+        message: {
+          id: messageId,
+          role: "user",
+          text: ultrathinkBootstrap,
+          runId: null,
+          createdAt,
+          updatedAt: createdAt,
+          streaming: false,
+        },
+        savedKey: "saved-key",
+        copy: undefined,
+      }),
+    ).toBe(false);
+    const ultrathinkImageFile = new File(["png"], "shot.png", { type: "image/png" });
+    const ultrathinkImage = {
+      type: "image" as const,
+      id: "ut-shot-1",
+      name: ultrathinkImageFile.name,
+      mimeType: ultrathinkImageFile.type,
+      sizeBytes: ultrathinkImageFile.size,
+      file: ultrathinkImageFile,
+      previewUrl: "",
+    };
+    const ultrathinkWithImage = createCopyFailedMessageAction({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      draftText: ultrathinkBootstrap,
+      outgoingMessageContext: undefined,
+      attachments: [ultrathinkImage],
+      m,
+    });
+    expect(ultrathinkWithImage).not.toBeNull();
+    writeSpy.mockClear();
+    written.length = 0;
+    ultrathinkWithImage!();
+    await vi.waitFor(() => expect(written).toHaveLength(1));
+    expect(await written[0]!["text/plain"]!.text()).toMatch(/^Ultrathink:\n.*shot\.png/);
 
     // Inline uncopyable attachment chip alone is not copyable; text + inline chip strips the chip.
     const uncopyableChip = formatInlineContextReference(fileContextReference(uncopyableFile));

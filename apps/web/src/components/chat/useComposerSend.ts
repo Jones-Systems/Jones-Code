@@ -2465,42 +2465,50 @@ export function useComposerSend(input: ComposerSendInput) {
             const nextMessageId = newMessageId();
             const nextCreatedAt = new Date().toISOString();
             const nextTurnInput = buildTurnInput(nextMessageId, nextCreatedAt);
-            const nextOptimisticAttachments =
-              nextTurnInput.message.attachments.length > 0
-                ? optimisticMessageAttachments(
-                    composerAttachmentsSnapshot.map((attachment) =>
-                      attachment.type === "image"
-                        ? {
-                            ...attachment,
-                            previewUrl:
-                              attachment.file && typeof URL !== "undefined"
-                                ? URL.createObjectURL(attachment.file)
-                                : "",
-                          }
-                        : attachment,
-                    ),
-                  ).map((attachment) => {
-                    if (attachment.type === "image" && !attachment.previewUrl) {
-                      const { previewUrl: _omitted, ...withoutPreview } = attachment;
-                      return withoutPreview;
-                    }
-                    return attachment;
-                  })
-                : [];
-            const nextKey = pendingSends.admit(environmentId, threadIdForSend, {
-              id: nextMessageId,
-              role: "user",
-              text: nextTurnInput.message.text,
-              ...(nextOptimisticAttachments.length > 0
-                ? { attachments: nextOptimisticAttachments }
-                : {}),
-              ...(nextTurnInput.message.context ? { context: nextTurnInput.message.context } : {}),
-              runId: null,
-              createdAt: nextCreatedAt,
-              updatedAt: nextCreatedAt,
-              streaming: false,
-              ...(turnDispatchMode === "queue" ? { inputIntent: "queued_turn" as const } : {}),
-            });
+            const createdBlobUrls: string[] = [];
+            let nextKey: string;
+            try {
+              const nextOptimisticAttachments =
+                nextTurnInput.message.attachments.length > 0
+                  ? optimisticMessageAttachments(
+                      composerAttachmentsSnapshot.map((attachment) => {
+                        if (attachment.type !== "image") return attachment;
+                        const previewUrl =
+                          attachment.file && typeof URL !== "undefined"
+                            ? URL.createObjectURL(attachment.file)
+                            : "";
+                        if (previewUrl) createdBlobUrls.push(previewUrl);
+                        return { ...attachment, previewUrl };
+                      }),
+                    ).map((attachment) => {
+                      if (attachment.type === "image" && !attachment.previewUrl) {
+                        const { previewUrl: _omitted, ...withoutPreview } = attachment;
+                        return withoutPreview;
+                      }
+                      return attachment;
+                    })
+                  : [];
+              nextKey = pendingSends.admit(environmentId, threadIdForSend, {
+                id: nextMessageId,
+                role: "user",
+                text: nextTurnInput.message.text,
+                ...(nextOptimisticAttachments.length > 0
+                  ? { attachments: nextOptimisticAttachments }
+                  : {}),
+                ...(nextTurnInput.message.context
+                  ? { context: nextTurnInput.message.context }
+                  : {}),
+                runId: null,
+                createdAt: nextCreatedAt,
+                updatedAt: nextCreatedAt,
+                streaming: false,
+                ...(turnDispatchMode === "queue" ? { inputIntent: "queued_turn" as const } : {}),
+              });
+            } catch (error) {
+              for (const url of createdBlobUrls) URL.revokeObjectURL(url);
+              started = false;
+              throw error;
+            }
             if (current.sidebarThread) {
               pendingSends.attachThread(environmentId, threadIdForSend, current.sidebarThread);
             }
@@ -2715,7 +2723,10 @@ export function useComposerSend(input: ComposerSendInput) {
         const error = squashAtomCommandFailure(failure);
         const errorMessage = thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
         setThreadError(threadIdForSend, errorMessage);
-        if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
+        if (
+          backgroundDraftOpened ||
+          (currentRouteThreadKeyRef.current !== routeThreadKey && !isOnSendRoute())
+        ) {
           notifyOffThreadRejection(
             draftId
               ? errorMessage
