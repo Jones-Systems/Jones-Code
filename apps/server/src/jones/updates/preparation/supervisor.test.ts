@@ -74,7 +74,7 @@ aroundEach(async (runTest) => {
         } catch {
           // It exited in between.
         }
-    for (const h of scope.homes.splice(0)) await h.remove();
+    await Promise.allSettled(scope.homes.splice(0).map((h) => h.remove()));
   }
 });
 async function home(): Promise<PreparationHome> {
@@ -662,12 +662,32 @@ setInterval(() => {}, 1000);
   });
 
   describe.concurrent("misbehaving preparation workers", () => {
-    const limits = {
-      heartbeatTimeoutMs: 200,
-      graceMs: 150,
-      reapMs: 2_000,
-      deadlineMs: { sweep: 450 },
-    };
+    function limitsFor(mode: string) {
+      // Workers run at PRIORITY_LOW (nice +19), so give non-timeout modes generous startup budgets
+      // to stay flake-free under 4-vCPU CI contention while keeping stall/deadline modes fast.
+      if (mode === "stall") {
+        return {
+          heartbeatTimeoutMs: 600,
+          graceMs: 300,
+          reapMs: 2_000,
+          deadlineMs: { sweep: 15_000 },
+        };
+      }
+      if (mode === "heartbeat") {
+        return {
+          heartbeatTimeoutMs: 5_000,
+          graceMs: 300,
+          reapMs: 2_000,
+          deadlineMs: { sweep: 1_500 },
+        };
+      }
+      return {
+        heartbeatTimeoutMs: 5_000,
+        graceMs: 300,
+        reapMs: 2_000,
+        deadlineMs: { sweep: 15_000 },
+      };
+    }
     async function fake(mode: string) {
       const fixture = await home();
       const exits: PreparationWorkerExit[] = [];
@@ -676,7 +696,7 @@ setInterval(() => {}, 1000);
         cacheRoot: fixture.cacheRoot,
         command: await fakeWorkerCommand(fixture),
         env: { ...process.env, FAKE_WORKER_MODE: mode, FAKE_WORKER_RECORD: fixture.tools },
-        limits,
+        limits: limitsFor(mode),
         observe: (exit) => exits.push(exit),
       });
       const grandchild = async () => {

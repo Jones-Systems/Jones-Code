@@ -41,7 +41,7 @@ aroundEach(async (runTest) => {
   try {
     await testHomes.run(localHomes, runTest);
   } finally {
-    for (const h of localHomes.splice(0)) await h.remove();
+    await Promise.allSettled(localHomes.splice(0).map((h) => h.remove()));
   }
 });
 async function home(): Promise<PreparationHome> {

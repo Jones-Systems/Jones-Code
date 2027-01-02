@@ -10,6 +10,7 @@ import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
+import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { beforeAll, it } from "@effect/vitest";
@@ -104,15 +105,28 @@ vi.mock("node:child_process", async (importOriginal) => {
 const LINUX_EXEC_FILE_HELPER_SCRIPT = `
 const cp = require("node:child_process");
 const inflight = new Map();
+function killAllAndExit() {
+  for (const { controller, child } of inflight.values()) {
+    try { controller.abort(); } catch {}
+    try { child.kill("SIGKILL"); } catch {}
+  }
+  inflight.clear();
+  process.exit(0);
+}
+process.on("disconnect", killAllAndExit);
+process.on("SIGTERM", killAllAndExit);
 process.on("message", (msg) => {
   if (!msg) return;
+  if (msg.type === "shutdown") {
+    killAllAndExit();
+    return;
+  }
   if (msg.type === "abort") {
-    const controller = inflight.get(msg.id);
-    if (controller) controller.abort();
+    const entry = inflight.get(msg.id);
+    if (entry) entry.controller.abort();
     return;
   }
   const controller = new AbortController();
-  inflight.set(msg.id, controller);
   const opts = {
     cwd: msg.cwd,
     env: msg.env,
@@ -148,6 +162,7 @@ process.on("message", (msg) => {
       // Parent disconnected during teardown.
     }
   });
+  inflight.set(msg.id, { controller, child });
   if (msg.stdin !== undefined) {
     child.stdin?.on("error", () => {});
     child.stdin?.end(Buffer.from(msg.stdin));
@@ -171,6 +186,7 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
   helper.unref();
   type PendingCall = {
     readonly encoding: BufferEncoding | "buffer" | null | undefined;
+    readonly rawOutput: boolean;
     readonly callback: (
       error: Error | null,
       stdout: string | Buffer,
@@ -182,13 +198,53 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
   let nextId = 1;
   let closed = false;
 
+  const emptyOut = (rawOutput: boolean): string | Buffer => (rawOutput ? Buffer.alloc(0) : "");
+  const syncRef = () => {
+    if (pending.size > 0 && !closed) helper.ref();
+    else helper.unref();
+  };
+
+  const onParentExit = () => {
+    if (helper.exitCode === null && helper.signalCode === null) {
+      try {
+        if (helper.connected) helper.disconnect();
+      } catch {
+        // Ignore disconnect error during exit.
+      }
+      try {
+        helper.kill("SIGTERM");
+      } catch {
+        // Helper already exited.
+      }
+    }
+  };
+  process.once("exit", onParentExit);
+
   const failAll = (reason: string) => {
     closed = true;
+    process.off("exit", onParentExit);
     const error = new Error(reason);
     for (const [id, entry] of pending) {
       pending.delete(id);
       entry.cleanup();
-      entry.callback(error, "", "");
+      entry.callback(error, emptyOut(entry.rawOutput), emptyOut(entry.rawOutput));
+    }
+    syncRef();
+  };
+
+  const safeSend = (payload: Record<string, unknown>) => {
+    if (closed || !helper.connected) return false;
+    try {
+      return helper.send(payload, (err) => {
+        if (err && !closed) {
+          failAll(`Linux execFile test helper IPC send failed: ${String(err)}`);
+        }
+      });
+    } catch (cause) {
+      if (!closed) {
+        failAll(`Linux execFile test helper IPC send threw: ${String(cause)}`);
+      }
+      return false;
     }
   };
 
@@ -204,13 +260,13 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
       if (entry === undefined) return;
       pending.delete(message.id);
       entry.cleanup();
+      syncRef();
       const stdoutBuf = Buffer.from(message.stdout);
       const stderrBuf = Buffer.from(message.stderr);
-      const rawOutput = entry.encoding === "buffer" || entry.encoding === null;
       const textEncoding: BufferEncoding =
-        !rawOutput && typeof entry.encoding === "string" ? entry.encoding : "utf8";
-      const stdout = rawOutput ? stdoutBuf : stdoutBuf.toString(textEncoding);
-      const stderr = rawOutput ? stderrBuf : stderrBuf.toString(textEncoding);
+        typeof entry.encoding === "string" && entry.encoding !== "buffer" ? entry.encoding : "utf8";
+      const stdout = entry.rawOutput ? stdoutBuf : stdoutBuf.toString(textEncoding);
+      const stderr = entry.rawOutput ? stderrBuf : stderrBuf.toString(textEncoding);
       if (message.error !== null) {
         const reconstructed = Object.assign(
           new Error(String(message.error.message ?? "execFile failed")),
@@ -226,9 +282,15 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
   helper.once("exit", (code, signal) => {
     failAll(`Linux execFile test helper exited unexpectedly (${String(code)}, ${String(signal)})`);
   });
-  helper.once("error", (cause) => {
+  helper.on("error", (cause) => {
     failAll(`Linux execFile test helper failed: ${String(cause)}`);
   });
+
+  const makeAbortError = () =>
+    Object.assign(new Error("The operation was aborted"), {
+      name: "AbortError",
+      code: "ABORT_ERR",
+    });
 
   const execFile = ((
     file: string,
@@ -261,35 +323,45 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
     }
 
     const done = callback ?? (() => {});
+    const encoding = options.encoding as BufferEncoding | "buffer" | null | undefined;
+    const rawOutput = encoding === "buffer" || encoding === null;
     const stdin = new NodeStream.PassThrough();
     const child = Object.assign(new NodeEvents.EventEmitter(), { stdin });
     const signal = options.signal;
     if (signal?.aborted) {
       queueMicrotask(() => {
-        done(
-          Object.assign(new Error("The operation was aborted"), {
-            name: "AbortError",
-            code: "ABORT_ERR",
-          }),
-          "",
-          "",
-        );
+        done(makeAbortError(), emptyOut(rawOutput), emptyOut(rawOutput));
       });
       return child;
     }
 
     const id = nextId++;
+    let dispatched = false;
+    const settleLocal = (error: Error) => {
+      const entry = pending.get(id);
+      if (entry === undefined) return;
+      pending.delete(id);
+      entry.cleanup();
+      syncRef();
+      entry.callback(error, emptyOut(entry.rawOutput), emptyOut(entry.rawOutput));
+    };
     const onAbort = () => {
+      if (!dispatched) {
+        settleLocal(makeAbortError());
+        return;
+      }
       if (!closed && helper.connected) {
-        helper.send({ type: "abort", id });
+        safeSend({ type: "abort", id });
       }
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     pending.set(id, {
-      encoding: options.encoding as BufferEncoding | "buffer" | null | undefined,
+      encoding,
+      rawOutput,
       callback: done,
       cleanup: () => signal?.removeEventListener("abort", onAbort),
     });
+    syncRef();
 
     const rawEnv = options.env ?? process.env;
     const cleanEnv: Record<string, string> = {};
@@ -298,22 +370,23 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
     }
     const cwd =
       options.cwd instanceof URL
-        ? options.cwd.pathname
+        ? NodeURL.fileURLToPath(options.cwd)
         : options.cwd !== undefined
           ? String(options.cwd)
           : process.cwd();
 
     const dispatch = (stdinBytes: Buffer | undefined) => {
-      if (closed || !helper.connected) {
-        const entry = pending.get(id);
-        if (entry !== undefined) {
-          pending.delete(id);
-          entry.cleanup();
-          entry.callback(new Error("Linux execFile test helper is not connected"), "", "");
-        }
+      if (!pending.has(id)) return;
+      if (signal?.aborted) {
+        settleLocal(makeAbortError());
         return;
       }
-      helper.send({
+      if (closed || !helper.connected) {
+        settleLocal(new Error("Linux execFile test helper is not connected"));
+        return;
+      }
+      dispatched = true;
+      safeSend({
         id,
         file,
         args: [...args],
@@ -344,6 +417,7 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
     stdin.once("finish", () => {
       if (stdinTouched) dispatch(Buffer.concat(chunks));
     });
+    // Callers that feed stdin write/end child.stdin synchronously right after execFile().
     queueMicrotask(() => {
       if (!stdinTouched) dispatch(undefined);
     });
@@ -354,8 +428,33 @@ function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
   return {
     execFile,
     close: () => {
+      if (closed) return;
       closed = true;
-      helper.kill("SIGKILL");
+      process.off("exit", onParentExit);
+      helper.unref();
+      if (helper.connected) {
+        try {
+          helper.send({ type: "shutdown" }, () => {
+            try {
+              if (helper.connected) helper.disconnect();
+            } catch {
+              // Already disconnected.
+            }
+          });
+        } catch {
+          try {
+            helper.disconnect();
+          } catch {
+            // Already disconnected.
+          }
+        }
+      } else if (helper.exitCode === null && helper.signalCode === null) {
+        try {
+          helper.kill("SIGTERM");
+        } catch {
+          // Already exited.
+        }
+      }
     },
   };
 }
