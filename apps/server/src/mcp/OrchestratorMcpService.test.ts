@@ -2767,9 +2767,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             capabilities.providers.map((provider) => [provider.providerInstanceId, provider]),
           );
           for (const provider of providers) {
+            const entry = byId.get(provider.instanceId);
             assert.deepEqual(
-              byId.get(provider.instanceId)?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              entry?.models.map((model) => model.id),
+              entry?.canRunChildTask ? provider.models.map((model) => model.slug) : [],
             );
           }
 
@@ -2787,11 +2788,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           }));
           const refreshed = yield* service.capabilities(scope);
           for (const provider of providers) {
+            const entry = refreshed.providers.find(
+              (candidate) => candidate.providerInstanceId === provider.instanceId,
+            );
             assert.deepEqual(
-              refreshed.providers
-                .find((entry) => entry.providerInstanceId === provider.instanceId)
-                ?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              entry?.models.map((model) => model.id),
+              entry?.canRunChildTask ? provider.models.map((model) => model.slug) : [],
             );
           }
 
@@ -2936,6 +2938,12 @@ describe("OrchestratorMcpService provider resolution", () => {
                     ),
                 }),
                 ServerSettings.layerTest({
+                  providerInstances: {
+                    [opencodeInstanceId]: {
+                      driver: ProviderDriverKind.make("opencode"),
+                      enabled: true,
+                    },
+                  },
                   favorites: [
                     { provider: codexInstanceId, model: "gpt-4" },
                     { provider: opencodeInstanceId, model: "oc/m10-previous" },
@@ -2994,18 +3002,27 @@ describe("OrchestratorMcpService provider resolution", () => {
       Effect.gen(function* () {
         assert.deepEqual(listing(yield* capabilitiesWith("GPT 5")), [
           { id: codexInstanceId, models: ["gpt-5"], omitted: 0 },
-          { id: opencodeInstanceId, models: [], omitted: 0 },
         ]);
-        const opencode = listing(yield* capabilitiesWith("oc/m"))[1];
-        assert.deepEqual(opencode, {
-          id: opencodeInstanceId,
-          models: ["oc/m12", "oc/m01", "oc/m03", "oc/m04", "oc/m05", "oc/m06", "oc/m07", "oc/m08"],
-          omitted: 3,
-        });
+        const opencode = listing(yield* capabilitiesWith("oc/m"));
+        assert.deepEqual(opencode, [
+          {
+            id: opencodeInstanceId,
+            models: [
+              "oc/m12",
+              "oc/m01",
+              "oc/m03",
+              "oc/m04",
+              "oc/m05",
+              "oc/m06",
+              "oc/m07",
+              "oc/m08",
+            ],
+            omitted: 3,
+          },
+        ]);
         // A word naming the provider matches all its models, so legacy ones stay out.
         assert.deepEqual(listing(yield* capabilitiesWith("Codex")), [
           { id: codexInstanceId, models: ["gpt-6", "gpt-4", "gpt-3", "my-alpha"], omitted: 1 },
-          { id: opencodeInstanceId, models: [], omitted: 0 },
         ]);
         assert.deepEqual(listing(yield* capabilitiesWith(" ")), listing(yield* capabilitiesWith()));
         for (const search of ["code", "codex code", "  CODE  "]) {
@@ -3015,16 +3032,158 @@ describe("OrchestratorMcpService provider resolution", () => {
             omitted: 0,
           });
         }
-        assert.deepEqual(
-          listing(yield* capabilitiesWith("open"))[1],
-          listing(yield* capabilitiesWith())[1],
-        );
-        assert.deepEqual(listing(yield* capabilitiesWith("codex gpt 5"))[0], {
-          id: codexInstanceId,
-          models: ["gpt-5"],
-          omitted: 0,
-        });
+        assert.deepEqual(listing(yield* capabilitiesWith("open")), [
+          listing(yield* capabilitiesWith())[1]!,
+        ]);
+        assert.deepEqual(listing(yield* capabilitiesWith("codex gpt 5")), [
+          {
+            id: codexInstanceId,
+            models: ["gpt-5"],
+            omitted: 0,
+          },
+        ]);
       }),
+    );
+
+    it.effect(
+      "omits models, omittedModels, and runtimeModes for disabled providers while retaining constraints",
+      () =>
+        Effect.gen(function* () {
+          const disabledId = ProviderInstanceId.make("antigravity-disabled");
+          const providers: ReadonlyArray<ServerProvider> = [
+            {
+              ...catalog[0]!,
+              supportedRuntimeModes: ["approval-required", "full-access"],
+            },
+            {
+              ...providerSnapshot({
+                instanceId: disabledId,
+                driver: ProviderDriverKind.make("antigravity"),
+                enabled: false,
+              }),
+              displayName: "Antigravity Disabled",
+              supportedRuntimeModes: ["approval-required", "full-access"],
+              models: Array.from({ length: 10 }, (_, i) =>
+                model(`gemini-hydrogen-${i + 1}`, { name: `Gemini Hydrogen ${i + 1}` }),
+              ),
+            },
+          ];
+          const result = yield* capabilitiesWith(undefined, providers);
+          const enabled = result.providers.find(
+            (provider) => provider.providerInstanceId === codexInstanceId,
+          );
+          assert.isDefined(enabled);
+          assert.deepEqual(enabled!.runtimeModes, ["approval-required", "full-access"]);
+          assert.isAbove(enabled!.models.length, 0);
+
+          const disabled = result.providers.find(
+            (provider) => provider.providerInstanceId === disabledId,
+          );
+          assert.isDefined(disabled);
+          assert.equal(disabled!.driverKind, "antigravity");
+          assert.equal(disabled!.displayName, "Antigravity Disabled");
+          assert.deepEqual(disabled!.models, []);
+          assert.isUndefined(disabled!.omittedModels);
+          assert.isUndefined(disabled!.runtimeModes);
+          assert.isFalse(disabled!.canRunChildTask);
+          assert.isFalse(disabled!.canRunCrossProviderChildTask);
+          assert.deepEqual(disabled!.constraints, [
+            "No V2 provider adapter is registered.",
+            "Provider instance is disabled.",
+          ]);
+        }),
+    );
+
+    it.effect(
+      "omits non-matching empty providers during search while keeping matching model and provider entries",
+      () =>
+        Effect.gen(function* () {
+          const disabledId = ProviderInstanceId.make("antigravity-disabled");
+          const providers: ReadonlyArray<ServerProvider> = [
+            ...catalog,
+            {
+              ...providerSnapshot({
+                instanceId: disabledId,
+                driver: ProviderDriverKind.make("antigravity"),
+                enabled: false,
+              }),
+              displayName: "Antigravity Disabled",
+              models: [model("gemini-hydrogen", { name: "Gemini Hydrogen" })],
+            },
+          ];
+          const byModel = yield* capabilitiesWith("gpt-6", providers);
+          assert.deepEqual(
+            byModel.providers.map((provider) => provider.providerInstanceId),
+            [codexInstanceId],
+          );
+          assert.deepEqual(
+            byModel.providers[0]?.models.map((entry) => entry.id),
+            ["gpt-6"],
+          );
+
+          // Searching by provider name still surfaces a disabled matching provider and its constraints.
+          const byDisabledProvider = yield* capabilitiesWith("antigravity", providers);
+          assert.deepEqual(
+            byDisabledProvider.providers.map((provider) => provider.providerInstanceId),
+            [disabledId],
+          );
+          assert.deepEqual(byDisabledProvider.providers[0]?.models, []);
+          assert.isUndefined(byDisabledProvider.providers[0]?.omittedModels);
+          assert.isFalse(byDisabledProvider.providers[0]?.canRunChildTask);
+          assert.isAbove(byDisabledProvider.providers[0]?.constraints.length ?? 0, 0);
+
+          // Multi-term `<provider> <model>` searches retain a constrained provider and its constraints.
+          for (const search of ["antigravity hydrogen", "antigravity neon"]) {
+            const multiTerm = yield* capabilitiesWith(search, providers);
+            assert.deepEqual(
+              multiTerm.providers.map((provider) => provider.providerInstanceId),
+              [disabledId],
+            );
+            assert.deepEqual(multiTerm.providers[0]?.models, []);
+            assert.isUndefined(multiTerm.providers[0]?.omittedModels);
+            assert.isFalse(multiTerm.providers[0]?.canRunChildTask);
+            assert.isAbove(multiTerm.providers[0]?.constraints.length ?? 0, 0);
+          }
+
+          // Enabled providers with no matching model on `<provider> <model>` searches are omitted.
+          const enabledNoMatch = yield* capabilitiesWith("codex astra", providers);
+          assert.deepEqual(enabledNoMatch.providers, []);
+
+          // Whole-word provider matching avoids substring false positives on disabled providers
+          // (e.g., "code" inside "opencode").
+          const withDisabledOpencode: ReadonlyArray<ServerProvider> = [
+            catalog[0]!,
+            { ...catalog[1]!, enabled: false, displayName: "OpenCode" },
+            providers[2]!,
+          ];
+          const disabledOpencode = yield* capabilitiesWith("opencode", withDisabledOpencode);
+          assert.deepEqual(
+            disabledOpencode.providers.map((provider) => provider.providerInstanceId),
+            [opencodeInstanceId],
+          );
+          assert.isFalse(disabledOpencode.providers[0]?.canRunChildTask);
+          assert.deepEqual(disabledOpencode.providers[0]?.models, []);
+          const codexCode = yield* capabilitiesWith("codex code", withDisabledOpencode);
+          assert.deepEqual(
+            codexCode.providers.map((provider) => provider.providerInstanceId),
+            [codexInstanceId],
+          );
+          assert.deepEqual(
+            codexCode.providers[0]?.models.map((entry) => entry.id),
+            ["gpt-5"],
+          );
+
+          // Searching for a model that only exists on a disabled provider omits all non-matching providers.
+          const onlyDisabledModel = yield* capabilitiesWith("hydrogen", providers);
+          assert.deepEqual(onlyDisabledModel.providers, []);
+
+          // Unfiltered call retains all providers including disabled ones.
+          const unfiltered = yield* capabilitiesWith(undefined, providers);
+          assert.deepEqual(
+            unfiltered.providers.map((provider) => provider.providerInstanceId),
+            [codexInstanceId, opencodeInstanceId, disabledId],
+          );
+        }),
     );
 
     it.effect("search matches accents written precomposed or with combining marks", () =>
@@ -3277,7 +3436,14 @@ describe("OrchestratorMcpService provider resolution", () => {
               } as never;
             }),
         }),
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest({
+          providerInstances: {
+            [opencodeInstanceId]: {
+              driver: ProviderDriverKind.make("opencode"),
+              enabled: true,
+            },
+          },
+        }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([opencode]),
           refreshInstance: () => Effect.succeed([opencode]),
@@ -6212,9 +6378,10 @@ describe("OrchestratorMcpService provider resolution", () => {
             capabilities.providers.map((provider) => [provider.providerInstanceId, provider]),
           );
           for (const provider of providers) {
+            const entry = byId.get(provider.instanceId);
             assert.deepEqual(
-              byId.get(provider.instanceId)?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              entry?.models.map((model) => model.id),
+              entry?.canRunChildTask ? provider.models.map((model) => model.slug) : [],
             );
           }
 
@@ -6232,11 +6399,12 @@ describe("OrchestratorMcpService provider resolution", () => {
           }));
           const refreshed = yield* service.capabilities(scope);
           for (const provider of providers) {
+            const entry = refreshed.providers.find(
+              (candidate) => candidate.providerInstanceId === provider.instanceId,
+            );
             assert.deepEqual(
-              refreshed.providers
-                .find((entry) => entry.providerInstanceId === provider.instanceId)
-                ?.models.map((model) => model.id),
-              provider.models.map((model) => model.slug),
+              entry?.models.map((model) => model.id),
+              entry?.canRunChildTask ? provider.models.map((model) => model.slug) : [],
             );
           }
 
