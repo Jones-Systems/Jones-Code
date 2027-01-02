@@ -4,15 +4,45 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeTimersPromises from "node:timers/promises";
 import { fixture, command, completeConsumers } from "./Conformance.testkit.ts";
 import { canonical, openAbsolute, openRelative } from "./Filesystem.ts";
-import { attest, binding, contentManifest, manifestBytes, verify } from "./OutputAttestation.ts";
+import {
+  attest,
+  binding,
+  type Binding,
+  contentManifest,
+  manifestBytes,
+  verify,
+} from "./OutputAttestation.ts";
 import { classifyIgnored, coveredClasses, REGENERABLE_ROOT_NAMES } from "./IgnoredClassifier.ts";
-import { participantGuard } from "./ParticipantGuard.ts";
+import {
+  participantGuard,
+  reservationQueueSizeForTesting,
+  reservationTransaction,
+} from "./ParticipantGuard.ts";
 import { beginProduction, finishProduction, outputObligations } from "./ProducerFinalizer.ts";
 import { qualify, finalCheck } from "./Qualification.ts";
 import { policyProbe } from "./LinuxInfrastructureEvidence.testkit.ts";
 import { consumerDecision, processProbe, serviceProbe } from "./ConsumerProbe.ts";
+
+function withSharedReader(run: (bound: Binding, reader: NodeSqlite.DatabaseSync) => Promise<void>) {
+  return fixture(async ({ input }) => {
+    const bound = input.expected;
+    await reservationTransaction(bound, async () => {});
+    const reader = new NodeSqlite.DatabaseSync(
+      NodePath.join(bound.git_common_dir, "workspace-lifecycle/reservations.sqlite3"),
+      { readOnly: true },
+    );
+    try {
+      // A shared lock allows BEGIN IMMEDIATE but blocks the writer's COMMIT.
+      reader.exec("BEGIN; SELECT * FROM reservations");
+      await run(bound, reader);
+    } finally {
+      reader.close();
+    }
+  });
+}
 
 export const behaviorCases: Record<string, () => Promise<void>> = {
   "fresh valid exclusion qualifies while changed valid basis invalidates proposal and final check":
@@ -249,6 +279,206 @@ export const behaviorCases: Record<string, () => Promise<void>> = {
           ).reasons.includes("obligation"),
         );
       }),
+  "reservation transactions let the holder's timer run while a sibling waits": async () =>
+    fixture(async ({ input }) => {
+      const bound = input.expected;
+      const entered = Promise.withResolvers<void>();
+      const first = reservationTransaction(bound, async (db) => {
+        db.exec("INSERT INTO reservations VALUES ('first', 'test', 'pending')");
+        const start = performance.now();
+        entered.resolve();
+        await NodeTimersPromises.setTimeout(40);
+        NodeAssert.ok(performance.now() - start < 750, "sibling blocked the event loop");
+        return "committed";
+      });
+      await Promise.race([entered.promise, first]);
+      const second = reservationTransaction(
+        { ...bound, admin_id: "sibling" },
+        async (db) => db.prepare("SELECT record FROM reservations").get()?.record,
+        1000,
+      );
+      NodeAssert.deepEqual(await Promise.allSettled([first, second]), [
+        { status: "fulfilled", value: "committed" },
+        { status: "fulfilled", value: "pending" },
+      ]);
+    }),
+  "reservation transactions reject a symlinked common directory before opening the store":
+    async () =>
+      fixture(async ({ base, input }) => {
+        const bound = input.expected;
+        const alias = NodePath.join(base, "alias");
+        await NodeFSP.symlink(bound.git_common_dir, alias);
+        await NodeAssert.rejects(
+          reservationTransaction({ ...bound, git_common_dir: alias }, async () =>
+            NodeAssert.fail("followed a symlink into the common store"),
+          ),
+          { code: /^(ELOOP|ENOTDIR)$/ },
+        );
+        await NodeAssert.rejects(
+          NodeFSP.lstat(NodePath.join(bound.git_common_dir, "workspace-lifecycle")),
+          { code: "ENOENT" },
+        );
+        NodeAssert.equal(reservationQueueSizeForTesting(), 0);
+      }),
+  "reservation transactions share a queue across directory spellings and recover after failure":
+    async () =>
+      fixture(async ({ input }) => {
+        const bound = input.expected;
+        const entered = Promise.withResolvers<void>();
+        const failure = Object.assign(new Error("action failed"), { errcode: 5 });
+        let attempts = 0;
+        const first = reservationTransaction(bound, async (db) => {
+          attempts++;
+          db.exec("INSERT INTO reservations VALUES ('first', 'test', 'rollback')");
+          entered.resolve();
+          await NodeTimersPromises.setTimeout(40);
+          throw failure;
+        });
+        await Promise.race([entered.promise, first]);
+        // No SQLite retries are available to hide a separate queue for the alias.
+        const second = reservationTransaction(
+          { ...bound, git_common_dir: `${bound.git_common_dir}/` },
+          async (db) => db.prepare("SELECT * FROM reservations").all(),
+          0,
+        );
+        NodeAssert.deepEqual(await Promise.allSettled([first, second]), [
+          { status: "rejected", reason: failure },
+          { status: "fulfilled", value: [] },
+        ]);
+        NodeAssert.equal(attempts, 1);
+      }),
+  "reservation transactions preserve the domain error when SQLite refuses rollback": async () =>
+    fixture(async ({ input }) => {
+      const failure = new Error("retiring");
+      let deniedRollback = false;
+      await NodeAssert.rejects(
+        reservationTransaction(input.expected, async (db) => {
+          db.exec("INSERT INTO reservations VALUES ('first', 'test', 'rollback')");
+          db.setAuthorizer((code, operation) => {
+            if (code === NodeSqlite.constants.SQLITE_TRANSACTION && operation === "ROLLBACK") {
+              deniedRollback = true;
+              return NodeSqlite.constants.SQLITE_DENY;
+            }
+            return NodeSqlite.constants.SQLITE_OK;
+          });
+          throw failure;
+        }),
+        (cause) => cause === failure,
+      );
+      NodeAssert.equal(deniedRollback, true);
+      await reservationTransaction(
+        input.expected,
+        async (db) => {
+          NodeAssert.deepEqual(db.prepare("SELECT * FROM reservations").all(), []);
+        },
+        0,
+      );
+    }),
+  "reservation transactions yield to an external lock and preserve busy errors on timeout":
+    async () =>
+      fixture(async ({ input }) => {
+        const bound = input.expected;
+        await reservationTransaction(bound, async () => {});
+        const path = NodePath.join(
+          bound.git_common_dir,
+          "workspace-lifecycle/reservations.sqlite3",
+        );
+        const external = new NodeSqlite.DatabaseSync(path);
+        try {
+          external.exec("BEGIN IMMEDIATE");
+          const start = performance.now();
+          const release = NodeTimersPromises.setTimeout(80).then(() => {
+            external.exec("COMMIT");
+            NodeAssert.ok(performance.now() - start < 750, "busy wait blocked the release timer");
+          });
+          const writer = reservationTransaction(bound, async () => "entered", 1000);
+          NodeAssert.deepEqual(await Promise.allSettled([release, writer]), [
+            { status: "fulfilled", value: undefined },
+            { status: "fulfilled", value: "entered" },
+          ]);
+
+          external.exec("BEGIN IMMEDIATE");
+          const waiting = performance.now();
+          await NodeAssert.rejects(
+            reservationTransaction(bound, async () => NodeAssert.fail("entered while locked"), 50),
+            { code: "ERR_SQLITE_ERROR", errcode: 5 },
+          );
+          NodeAssert.ok(performance.now() - waiting >= 50, "gave up before the deadline");
+          external.exec("ROLLBACK");
+          NodeAssert.equal(reservationQueueSizeForTesting(), 0);
+        } finally {
+          external.close();
+        }
+      }),
+  "reservation COMMIT yields to a transient reader without replaying the action": async () =>
+    withSharedReader(async (bound, reader) => {
+      const written = Promise.withResolvers<void>();
+      let actionCalls = 0;
+      let writtenAt = 0;
+      const writer = reservationTransaction(
+        bound,
+        async (db) => {
+          actionCalls++;
+          db.exec("INSERT INTO reservations VALUES ('first', 'test', 'committed')");
+          writtenAt = performance.now();
+          written.resolve();
+        },
+        1000,
+      );
+      await Promise.race([written.promise, writer]);
+      const release = NodeTimersPromises.setTimeout(40).then(() => {
+        reader.exec("COMMIT");
+        NodeAssert.ok(performance.now() - writtenAt < 750, "COMMIT blocked the release timer");
+      });
+      NodeAssert.deepEqual(await Promise.allSettled([writer, release]), [
+        { status: "fulfilled", value: undefined },
+        { status: "fulfilled", value: undefined },
+      ]);
+      NodeAssert.equal(actionCalls, 1);
+      NodeAssert.equal(
+        reader.prepare("SELECT record FROM reservations").get()?.record,
+        "committed",
+      );
+    }),
+  "reservation COMMIT times out and rolls back when a reader keeps its shared lock": async () =>
+    withSharedReader(async (bound, reader) => {
+      let actionCalls = 0;
+      let writtenAt = 0;
+      await NodeAssert.rejects(
+        reservationTransaction(
+          bound,
+          async (db) => {
+            actionCalls++;
+            db.exec("INSERT INTO reservations VALUES ('first', 'test', 'rollback')");
+            writtenAt = performance.now();
+          },
+          50,
+        ),
+        { code: "ERR_SQLITE_ERROR", errcode: 5 },
+      );
+      NodeAssert.equal(actionCalls, 1);
+      NodeAssert.ok(performance.now() - writtenAt >= 50, "COMMIT gave up before the deadline");
+      reader.exec("ROLLBACK");
+      NodeAssert.deepEqual(reader.prepare("SELECT * FROM reservations").all(), []);
+      NodeAssert.equal(reservationQueueSizeForTesting(), 0);
+    }),
+  "reservation transactions release idle queues independently on failure and success": async () =>
+    fixture(async ({ base, input }) => {
+      const bound = input.expected;
+      const other = { ...bound, git_common_dir: base };
+      await reservationTransaction(bound, async () => {
+        NodeAssert.equal(reservationQueueSizeForTesting(), 1);
+        await NodeAssert.rejects(
+          reservationTransaction(other, async () => {
+            NodeAssert.equal(reservationQueueSizeForTesting(), 2);
+            throw new Error("aborted");
+          }),
+          /aborted/,
+        );
+        NodeAssert.equal(reservationQueueSizeForTesting(), 1);
+      });
+      NodeAssert.equal(reservationQueueSizeForTesting(), 0);
+    }),
   "guard holds its transaction through writes and any target reservation refuses publication":
     async () =>
       fixture(async ({ worktree, input }) => {
