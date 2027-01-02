@@ -1,5 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
+import type {
+  EnvironmentConnectionPhase,
+  EnvironmentPresentation,
+} from "@t3tools/client-runtime/connection";
 import {
   applyServerConfigProjection,
   type ServerConfigProjection,
@@ -13,12 +17,15 @@ import type {
 import * as Option from "effect/Option";
 import type * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { SidebarMenu, SidebarProvider } from "~/components/ui/sidebar";
 import { act, render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   configs: new Map<string, Atom.Writable<ServerConfig | null>>(),
+  presentations: null as Atom.Writable<ReadonlyMap<EnvironmentId, EnvironmentPresentation>> | null,
 }));
 
 vi.mock(import("~/state/server"), async (original) => {
@@ -40,8 +47,26 @@ vi.mock(import("~/state/server"), async (original) => {
   };
 });
 
+vi.mock(import("~/state/presentation"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  state.presentations = Atom.make<ReadonlyMap<EnvironmentId, EnvironmentPresentation>>(
+    new Map(),
+  ).pipe(Atom.keepAlive);
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      presentationsAtom: state.presentations,
+    },
+  };
+});
+
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { SettingsFileHealthNotice } from "./SettingsFileHealthNotice";
+import {
+  SettingsFileHealthNotice,
+  SidebarPullRequestWatchWarning,
+} from "./SettingsFileHealthNotice";
 
 const broken = EnvironmentId.make("broken-laptop");
 const healthy = EnvironmentId.make("healthy-desktop");
@@ -182,5 +207,175 @@ describe("SettingsFileHealthNotice", () => {
     state.configs.clear();
     await using screen = await render(notices);
     expect(noticeCount(screen)).toBe(0);
+  });
+});
+
+const remote = EnvironmentId.make("remote-build-box");
+
+const primaryWatchUnavailable: ServerConfigIssue = {
+  kind: "pull-request-watch.unavailable",
+  message: "The pull request watcher on the primary host stopped polling GitHub.",
+};
+
+function makePresentation(
+  environmentId: EnvironmentId,
+  label: string,
+  {
+    phase = "connected",
+    issues,
+    serverLabel = label,
+    includeServerConfig = true,
+  }: {
+    readonly phase?: EnvironmentConnectionPhase;
+    readonly issues?: ReadonlyArray<ServerConfigIssue>;
+    readonly serverLabel?: string;
+    readonly includeServerConfig?: boolean;
+  } = {},
+): readonly [EnvironmentId, EnvironmentPresentation] {
+  return [
+    environmentId,
+    {
+      connection: { phase, error: null, traceId: null },
+      entry: { target: { label } },
+      serverConfig: includeServerConfig
+        ? ({
+            environment: { label: serverLabel },
+            settings: {},
+            keybindings: [],
+            issues: issues ?? [],
+          } as unknown as ServerConfig)
+        : null,
+    } as unknown as EnvironmentPresentation,
+  ];
+}
+
+async function setPresentations(
+  entries: ReadonlyArray<readonly [EnvironmentId, EnvironmentPresentation]>,
+) {
+  if (state.presentations === null) throw new Error("presentations atom not initialized");
+  await act(async () => appAtomRegistry.set(state.presentations!, new Map(entries)));
+}
+
+const sidebarWarning = (
+  <RegistryContext.Provider value={appAtomRegistry}>
+    <SidebarProvider>
+      <SidebarMenu>
+        <SidebarPullRequestWatchWarning />
+      </SidebarMenu>
+      <span>sidebar-ready</span>
+    </SidebarProvider>
+  </RegistryContext.Provider>
+);
+
+describe("SidebarPullRequestWatchWarning", () => {
+  it("shows the sidebar warning icon for connected primary and remote environments with watcher outages", async () => {
+    await setPresentations([
+      makePresentation(healthy, "Primary laptop", { issues: [] }),
+      makePresentation(remote, "Remote build box", { issues: [watchUnavailable] }),
+    ]);
+    await using screen = await render(sidebarWarning);
+
+    const warning = screen.getByTestId("sidebar-pull-request-watch-warning");
+    await expect.element(warning).toBeVisible();
+    expect(warning.element().getAttribute("aria-label")).toContain("Pull Requests");
+    expect(warning.element().getAttribute("aria-label")).toContain("Remote build box");
+
+    await warning.click();
+    await expect.element(page.getByText("Remote build box", { exact: true })).toBeVisible();
+    await expect.element(page.getByText(watchUnavailable.message)).toBeVisible();
+
+    await setPresentations([
+      makePresentation(healthy, "Primary laptop", { issues: [primaryWatchUnavailable] }),
+      makePresentation(remote, "Remote build box", { issues: [watchUnavailable] }),
+    ]);
+    expect(warning.element().getAttribute("aria-label")).toContain("Primary laptop");
+    expect(warning.element().getAttribute("aria-label")).toContain("Remote build box");
+    await expect.element(page.getByText("Primary laptop", { exact: true })).toBeVisible();
+    await expect.element(page.getByText(primaryWatchUnavailable.message)).toBeVisible();
+    await expect.element(page.getByText(watchUnavailable.message)).toBeVisible();
+  });
+
+  it("ignores disconnected environments with stale pull-request-watch.unavailable issues", async () => {
+    await setPresentations([
+      makePresentation(healthy, "Primary laptop", { issues: [] }),
+      makePresentation(broken, "Offline laptop", {
+        phase: "offline",
+        issues: [watchUnavailable],
+      }),
+      makePresentation(remote, "Reconnecting remote", {
+        phase: "reconnecting",
+        issues: [watchUnavailable],
+      }),
+    ]);
+    await using screen = await render(sidebarWarning);
+    await expect.element(screen.getByText("sidebar-ready")).toBeVisible();
+    await expect
+      .element(screen.getByTestId("sidebar-pull-request-watch-warning"))
+      .not.toBeInTheDocument();
+
+    // A previously connected affected environment clears once it disconnects.
+    await setPresentations([
+      makePresentation(remote, "Remote build box", {
+        phase: "connected",
+        issues: [watchUnavailable],
+      }),
+    ]);
+    await expect.element(screen.getByTestId("sidebar-pull-request-watch-warning")).toBeVisible();
+
+    await setPresentations([
+      makePresentation(remote, "Remote build box", {
+        phase: "offline",
+        issues: [watchUnavailable],
+      }),
+    ]);
+    await expect
+      .element(screen.getByTestId("sidebar-pull-request-watch-warning"))
+      .not.toBeInTheDocument();
+  });
+
+  it("clears automatically when pull-request-watch.unavailable disappears from serverConfig.issues", async () => {
+    let projection: Option.Option<ServerConfigProjection> = Option.some({
+      config: {
+        environment: { label: "Remote build box" },
+        settings: {},
+        keybindings: [],
+        issues: [],
+      } as unknown as ServerConfig,
+      latestEvent: {} as ServerConfigStreamEvent,
+      source: "live" as const,
+    });
+    const publishProjection = async () => {
+      const config = Option.getOrThrow(projection).config;
+      await setPresentations([
+        makePresentation(remote, "Remote build box", {
+          issues: config.issues,
+        }),
+      ]);
+    };
+
+    await publishProjection();
+    await using screen = await render(sidebarWarning);
+    const warning = screen.getByTestId("sidebar-pull-request-watch-warning");
+    await expect.element(warning).not.toBeInTheDocument();
+
+    projection = applyServerConfigProjection(projection, settingsPatched([watchUnavailable]));
+    await publishProjection();
+    await expect.element(warning).toBeVisible();
+
+    projection = applyServerConfigProjection(projection, settingsPatched([]));
+    await publishProjection();
+    await expect.element(warning).not.toBeInTheDocument();
+  });
+
+  it("does not appear for settings.malformed or keybindings.malformed-config alone", async () => {
+    await setPresentations([
+      makePresentation(broken, "Broken laptop", { issues: [malformed, keybindings] }),
+      makePresentation(healthy, "Healthy desktop", { includeServerConfig: false }),
+    ]);
+    await using screen = await render(sidebarWarning);
+    await expect.element(screen.getByText("sidebar-ready")).toBeVisible();
+    await expect
+      .element(screen.getByTestId("sidebar-pull-request-watch-warning"))
+      .not.toBeInTheDocument();
   });
 });
