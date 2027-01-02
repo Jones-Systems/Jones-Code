@@ -33,6 +33,21 @@ vi.mock(import("~/jones/attentionNotifications/AttentionNotificationCoordinator"
   AttentionNotificationCoordinator: () => <></>,
 }));
 
+vi.mock(import("~/components/Sidebar"), async (orig) => {
+  const mod = await orig();
+  const Orig = mod.default;
+  return {
+    ...mod,
+    default: (props: Parameters<typeof Orig>[0]) =>
+      (globalThis as Record<PropertyKey, unknown>)[Symbol.for("jones.test.questionAppSidebar")] ===
+      false ? (
+        <></>
+      ) : (
+        <Orig {...props} />
+      ),
+  };
+});
+
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");

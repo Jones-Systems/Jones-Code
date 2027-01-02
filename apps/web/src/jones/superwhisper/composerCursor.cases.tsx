@@ -32,9 +32,7 @@ describe("Superwhisper remembered chat cursor in the real composer", () => {
 
     await enter.inComposer();
     await enter.keys("Hello world.");
-    for (let step = 0; step < " world.".length; step += 1) {
-      await enter.keys("{ArrowLeft}");
-    }
+    await enter.keys("{ArrowLeft}".repeat(" world.".length));
 
     await enter.click(enter.button("Consume Superwhisper recording"));
     await vi.waitFor(() => expect(desktop.bridge.arm).toHaveBeenCalledTimes(1));
@@ -70,9 +68,7 @@ describe("Superwhisper remembered chat cursor in the real composer", () => {
 
     await enter.inComposer();
     await enter.keys("Start end.");
-    for (let step = 0; step < " end.".length; step += 1) {
-      await enter.keys("{ArrowLeft}");
-    }
+    await enter.keys("{ArrowLeft}".repeat(" end.".length));
 
     // Leaving and returning triggers programmatic focusAtEnd; the remembered position must win.
     await act(() => app.router.navigate({ to: path(second.id) }));
@@ -112,12 +108,8 @@ describe("Superwhisper remembered chat cursor in the real composer", () => {
     await enter.inComposer();
     await enter.keys("Fix old bug.");
     // Move before " bug." then select "old" backwards.
-    for (let step = 0; step < " bug.".length; step += 1) {
-      await enter.keys("{ArrowLeft}");
-    }
-    for (let step = 0; step < "old".length; step += 1) {
-      await enter.keys("{Shift>}{ArrowLeft}{/Shift}");
-    }
+    await enter.keys("{ArrowLeft}".repeat(" bug.".length));
+    await enter.keys("{Shift>}{ArrowLeft}{/Shift}".repeat("old".length));
 
     await enter.click(enter.button("Consume Superwhisper recording"));
     await vi.waitFor(() => expect(desktop.bridge.arm).toHaveBeenCalledTimes(1));
