@@ -218,14 +218,18 @@ Returns:
 
 Unavailable providers include model-visible constraints such as missing V2
 adapter support, disabled state, missing executable, or missing authentication.
+Constrained or unavailable providers (`canRunChildTask: false`) emit `models: []`
+and omit `omittedModels` and `runtimeModes`.
 
 The model list is short on purpose: catalogs such as OpenCode can hold hundreds
-of models, and every call lands in the agent's context. Each provider lists
-custom, favorite, and the caller's own models, plus all current (non-legacy)
+of models, and every call lands in the agent's context. Each available provider
+lists custom, favorite, and the caller's own models, plus all current (non-legacy)
 models for Codex, Claude, Muse, and Grok, or the first 8 current models in the
 user's model order for other providers. `omittedModels` counts the rest, and the
-`search` input finds them, legacy models included. `delegate_task` still accepts
-any catalog model.
+`search` input finds them, legacy models included; filtered `search` calls omit
+non-matching providers (while retaining a constrained provider when the search
+matches the provider so its `constraints` remain visible). `delegate_task` still
+accepts any catalog model.
 
 ### `delegate_task`
 
@@ -259,10 +263,13 @@ project's checkout and rejects worktree isolation. To launch an isolated thread 
 
 A provider runs a runtime mode it does not offer as `approval-required`, so a
 child would ask for approval on every command. `orchestrator_capabilities`
-lists `runtimeModes` only for a provider that offers some of the modes, and
-omits it for a provider that offers all of them. When the target lists
-`runtimeModes`, an explicit `runtimeMode` outside that list is refused, and an
-inherited mode steps down to the broadest mode the target offers.
+lists `runtimeModes` only for an available provider (`canRunChildTask: true`)
+that offers some of the modes, and omits it when the provider offers all of them
+or is constrained/unavailable (`canRunChildTask: false`, which also emits
+`models: []` and omits `omittedModels`; filtered `search` calls omit
+non-matching providers). When the target lists `runtimeModes`, an explicit
+`runtimeMode` outside that list is refused, and an inherited mode steps down to
+the broadest mode the target offers.
 
 Each independent delegated review round uses a new `delegate_task` call with the
 original brief, prior findings, responses, and unresolved objections. Track each

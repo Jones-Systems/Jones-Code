@@ -572,6 +572,19 @@ function visibleModels(provider: ServerProvider, preferences: ModelPreferences) 
     .toSorted((a, b) => rankOf(a) - rankOf(b));
 }
 
+function providerSearchTextAndWords(
+  provider: Pick<ServerProvider, "instanceId" | "driver" | "displayName">,
+) {
+  const providerText = foldSearchText(
+    `${provider.instanceId} ${provider.driver} ${provider.displayName ?? ""}`,
+  );
+  // Whole ids like "codex-work" and their parts both name the provider.
+  const providerWords = new Set(
+    [...providerText.split(/\s+/), ...providerText.split(/[^\p{L}\p{N}\p{M}]+/u)].filter(Boolean),
+  );
+  return { providerText, providerWords };
+}
+
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
  * Whole provider words select the provider; partial words filter models when any match.
@@ -583,13 +596,7 @@ function listCapabilityModels(input: {
   readonly searchTerms: ReadonlyArray<string>;
 }) {
   const visible = visibleModels(input.provider, input.preferences);
-  const { instanceId, driver, displayName } = input.provider;
-  const providerText = foldSearchText(`${instanceId} ${driver} ${displayName ?? ""}`);
-  // Whole ids like "codex-work" and their parts both name the provider.
-  const providerWords = new Set([
-    ...providerText.split(/\s+/),
-    ...providerText.split(/[^\p{L}\p{N}\p{M}]+/u),
-  ]);
+  const { providerText, providerWords } = providerSearchTextAndWords(input.provider);
   const modelText = (model: ServerProviderModel) =>
     foldSearchText(`${model.slug} ${model.name} ${model.subProvider ?? ""}`);
   // Part of a provider word ("agent" in "claudeAgent") names the provider unless a model matches it.
@@ -4250,10 +4257,11 @@ const make = Effect.gen(function* () {
               })
             : { listed: [], omitted: 0 };
           if (searchTerms.length > 0 && listed.length === 0) {
-            const providerText = foldSearchText(
-              `${provider.instanceId} ${provider.driver} ${provider.displayName ?? ""}`,
-            );
-            if (!searchTerms.every((term) => providerText.includes(term))) {
+            const { providerText, providerWords } = providerSearchTextAndWords(provider);
+            const matchesProvider =
+              searchTerms.every((term) => providerText.includes(term)) ||
+              (!canRunChildTask && searchTerms.some((term) => providerWords.has(term)));
+            if (!matchesProvider) {
               return [];
             }
           }

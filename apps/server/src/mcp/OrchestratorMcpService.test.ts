@@ -3128,8 +3128,50 @@ describe("OrchestratorMcpService provider resolution", () => {
             [disabledId],
           );
           assert.deepEqual(byDisabledProvider.providers[0]?.models, []);
+          assert.isUndefined(byDisabledProvider.providers[0]?.omittedModels);
           assert.isFalse(byDisabledProvider.providers[0]?.canRunChildTask);
           assert.isAbove(byDisabledProvider.providers[0]?.constraints.length ?? 0, 0);
+
+          // Multi-term `<provider> <model>` searches retain a constrained provider and its constraints.
+          for (const search of ["antigravity hydrogen", "antigravity neon"]) {
+            const multiTerm = yield* capabilitiesWith(search, providers);
+            assert.deepEqual(
+              multiTerm.providers.map((provider) => provider.providerInstanceId),
+              [disabledId],
+            );
+            assert.deepEqual(multiTerm.providers[0]?.models, []);
+            assert.isUndefined(multiTerm.providers[0]?.omittedModels);
+            assert.isFalse(multiTerm.providers[0]?.canRunChildTask);
+            assert.isAbove(multiTerm.providers[0]?.constraints.length ?? 0, 0);
+          }
+
+          // Enabled providers with no matching model on `<provider> <model>` searches are omitted.
+          const enabledNoMatch = yield* capabilitiesWith("codex astra", providers);
+          assert.deepEqual(enabledNoMatch.providers, []);
+
+          // Whole-word provider matching avoids substring false positives on disabled providers
+          // (e.g., "code" inside "opencode").
+          const withDisabledOpencode: ReadonlyArray<ServerProvider> = [
+            catalog[0]!,
+            { ...catalog[1]!, enabled: false, displayName: "OpenCode" },
+            providers[2]!,
+          ];
+          const disabledOpencode = yield* capabilitiesWith("opencode", withDisabledOpencode);
+          assert.deepEqual(
+            disabledOpencode.providers.map((provider) => provider.providerInstanceId),
+            [opencodeInstanceId],
+          );
+          assert.isFalse(disabledOpencode.providers[0]?.canRunChildTask);
+          assert.deepEqual(disabledOpencode.providers[0]?.models, []);
+          const codexCode = yield* capabilitiesWith("codex code", withDisabledOpencode);
+          assert.deepEqual(
+            codexCode.providers.map((provider) => provider.providerInstanceId),
+            [codexInstanceId],
+          );
+          assert.deepEqual(
+            codexCode.providers[0]?.models.map((entry) => entry.id),
+            ["gpt-5"],
+          );
 
           // Searching for a model that only exists on a disabled provider omits all non-matching providers.
           const onlyDisabledModel = yield* capabilitiesWith("hydrogen", providers);
