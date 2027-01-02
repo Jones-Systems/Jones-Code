@@ -1,4 +1,5 @@
 import type {
+  ErrorDeskIncident,
   ErrorDeskRequest,
   ErrorDeskResponse,
   ErrorDeskStatus,
@@ -21,16 +22,26 @@ import { forkParked } from "../../serverActivation.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 import { APP_IDENTITY } from "../runtimeIdentity/AppIdentity.ts";
+import * as SourceRelation from "../updates/sourceRelation.ts";
+import { makeFixTracker } from "./fixState.ts";
 import { reportCode } from "./fingerprint.ts";
 import { isDeskThread } from "./provenance.ts";
 import { redactSummary } from "./redaction.ts";
 import { makeStartCollector } from "./startCollector.ts";
 import { makeStore } from "./store.ts";
+import { makeSwitchCollector } from "./switchCollector.ts";
 
 const COLLECT_INTERVAL = Duration.minutes(1);
 
 export class ErrorDeskRefused extends Schema.TaggedError<ErrorDeskRefused>()("ErrorDeskRefused", {
-  code: Schema.Literals(["not_found", "recording_off", "desk_thread", "dismissed", "empty_report"]),
+  code: Schema.Literals([
+    "not_found",
+    "recording_off",
+    "desk_thread",
+    "dismissed",
+    "regressed",
+    "empty_report",
+  ]),
 }) {
   override get message(): string {
     switch (this.code) {
@@ -42,6 +53,8 @@ export class ErrorDeskRefused extends Schema.TaggedError<ErrorDeskRefused>()("Er
         return "The Error Desk started this thread, so it cannot report to the desk.";
       case "dismissed":
         return "That incident was dismissed. If the error returns, it opens a new incident.";
+      case "regressed":
+        return "That error returned after its fix and has a newer incident. Use the newer one.";
       case "empty_report":
         return "Nothing was left of the report after private details were removed.";
     }
@@ -74,16 +87,31 @@ const make = Effect.gen(function* () {
     installedSha: APP_IDENTITY.source?.sha ?? null,
   };
   const store = makeStore(sql);
-  const collector = makeStartCollector(sql, store, installed);
+  const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+  const fixes = makeFixTracker(sql, store, {
+    installed,
+    serverStartedAt: yield* nowIso,
+    relation: (yield* SourceRelation.JonesSourceRelation).relation,
+  });
+  const collector = makeStartCollector(sql, fixes, installed);
+  const switches = makeSwitchCollector(sql, fixes, installed);
   const health = yield* Ref.make<Pick<ErrorDeskStatus, "lastCheckedAt" | "lastFailure">>({
     lastCheckedAt: null,
     lastFailure: null,
   });
   const mode = settings.getSettings.pipe(Effect.map((current) => current.errorDesk.mode));
-  const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
   const collect = Effect.gen(function* () {
-    yield* (yield* mode) === "record" ? collector.collect() : collector.stop();
+    if ((yield* mode) === "record") {
+      yield* fixes.noteBuild();
+      yield* collector.collect();
+      yield* switches.collect();
+      yield* fixes.advance();
+    } else {
+      yield* collector.stop();
+      yield* switches.stop;
+      yield* fixes.pause();
+    }
     const at = yield* nowIso;
     yield* Ref.update(health, (current) => ({ ...current, lastCheckedAt: at }));
   }).pipe(
@@ -146,32 +174,46 @@ const make = Effect.gen(function* () {
     return incident === undefined ? {} : { incident };
   });
 
-  const change = Effect.fn("ErrorDesk.change")(function* (
-    incidentId: string,
-    input: Parameters<typeof store.setState>[1],
+  const describe = (incident: ErrorDeskIncident) =>
+    Effect.map(fixes.describe([incident]), ([described]) => described!);
+
+  /** Answers with a changed incident, or refuses when it was closed before the change. */
+  const changed = Effect.fn("ErrorDesk.changed")(function* (
+    incident: ErrorDeskIncident | undefined,
+    closes: boolean,
   ) {
-    const incident = yield* store.setState(incidentId, input);
     if (incident === undefined) return yield* new ErrorDeskRefused({ code: "not_found" });
-    if (incident.state !== input.state) return yield* new ErrorDeskRefused({ code: "dismissed" });
-    return { incident };
+    const { state } = incident;
+    if (!closes && (state === "dismissed" || state === "regressed"))
+      return yield* new ErrorDeskRefused({ code: state });
+    return { incident: yield* describe(incident) };
   });
 
   const handle: ErrorDesk["Service"]["handle"] = Effect.fn("ErrorDesk.handle")(
     function* (request): Effect.fn.Return<ErrorDeskResponse, ErrorDeskRefused | Failure> {
       switch (request.action) {
         case "list":
-          return { incidents: yield* store.list(request) };
+          return { incidents: yield* fixes.describe(yield* store.list(request)) };
         case "show": {
           const incident = yield* store.find(request.incidentId);
           if (incident === undefined) return yield* new ErrorDeskRefused({ code: "not_found" });
-          return { incident, occurrences: yield* store.occurrences(request.incidentId) };
+          return {
+            incident: yield* describe(incident),
+            occurrences: yield* store.occurrences(request.incidentId),
+          };
         }
         case "report":
           return yield* report(request);
         case "link-pr":
-          return yield* change(request.incidentId, { state: "pr_open", prUrl: request.prUrl });
+          return yield* changed(
+            yield* fixes.link(request.incidentId, request.prUrl, request.mergedSha),
+            false,
+          );
         case "dismiss":
-          return yield* change(request.incidentId, { state: "dismissed" });
+          return yield* changed(
+            yield* store.setState(request.incidentId, { state: "dismissed" }),
+            true,
+          );
         case "status": {
           const totals = yield* store.totals();
           return {
@@ -191,7 +233,7 @@ const make = Effect.gen(function* () {
   return ErrorDesk.of({ handle, collect });
 });
 
-export const layer = Layer.effect(ErrorDesk, make);
+export const layer = Layer.effect(ErrorDesk, make).pipe(Layer.provide(SourceRelation.layer));
 
 /** Reads new errors once the server is active and every minute after. */
 export const collectorLayer = Layer.effectDiscard(

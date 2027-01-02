@@ -13,13 +13,16 @@ import { type FaultClass, faultFingerprint, faultRepo } from "./fingerprint.ts";
 const REPEAT_WINDOW = Duration.hours(24);
 const SHOWN_OCCURRENCES = 20;
 
-export interface RecordedOccurrence extends FaultClass {
-  readonly verdict: ErrorDeskVerdict;
-  /** Names the one real failure, so reading it again adds nothing. */
-  readonly operationId: string;
+export interface Installed {
   readonly environmentId: string;
   readonly installedVersion: string;
   readonly installedSha: string | null;
+}
+
+export interface RecordedOccurrence extends FaultClass, Installed {
+  readonly verdict: ErrorDeskVerdict;
+  /** Names the one real failure, so reading it again adds nothing. */
+  readonly operationId: string;
   readonly deliveryCertainty: ErrorDeskDeliveryCertainty | null;
   readonly threadId: string | null;
   readonly runId: string | null;
@@ -160,10 +163,11 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const prUrl = change.state === "pr_open" ? change.prUrl : null;
-    // A dismissed incident stays closed: its fault may already have a newer episode.
+    // A closed incident stays closed: its fault may already have a newer episode.
     yield* sql`UPDATE jones_error_desk_incidents
       SET state = ${change.state}, state_changed_at = ${now}, pr_url = coalesce(${prUrl}, pr_url)
-      WHERE incident_id = ${incidentId} AND state <> 'dismissed'`;
+      WHERE incident_id = ${incidentId}
+        AND (state NOT IN ('dismissed', 'regressed') OR ${change.state} = 'dismissed')`;
     return yield* find(incidentId);
   });
 
@@ -177,7 +181,7 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
       readonly limit: number;
     }) {
       const rows = yield* sql<IncidentRow>`SELECT * FROM jones_error_desk_incidents
-        WHERE ${input.includeDismissed ? 1 : 0} = 1 OR state <> 'dismissed'
+        WHERE ${input.includeDismissed ? 1 : 0} = 1 OR state NOT IN ('dismissed', 'regressed')
         ORDER BY last_seen_at DESC, incident_id LIMIT ${input.limit}`;
       return rows.map(toIncident);
     }),
@@ -204,7 +208,8 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     }),
     totals: Effect.fn("ErrorDeskStore.totals")(function* () {
       const [row] = yield* sql<{ readonly open: number; readonly occurrences: number }>`SELECT
-        (SELECT count(*) FROM jones_error_desk_incidents WHERE state <> 'dismissed') AS open,
+        (SELECT count(*) FROM jones_error_desk_incidents
+          WHERE state NOT IN ('dismissed', 'regressed', 'verified_installed')) AS open,
         (SELECT count(*) FROM jones_error_desk_occurrences) AS occurrences`;
       return row!;
     }),
