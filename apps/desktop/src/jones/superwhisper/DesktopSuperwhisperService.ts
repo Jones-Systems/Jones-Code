@@ -2278,11 +2278,11 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         const finishedAfterMs = (folder.finishedAtMs ?? 0) - armedAtMs;
         // Finished while this arm was being set up, so it was still running when it was pressed.
         const finishedDuringSetup = finishedAfterMs > 0 && finishedAfterMs <= armStartTimeoutMs;
-        const justFinished =
-          finishedAfterMs <= 0 &&
-          finishedAfterMs >= -JUST_FINISHED_MS &&
-          !consumedLedger.isConsumed(dir, id, folderKey(stats));
-        return finishedDuringSetup || justFinished
+        const justFinished = finishedAfterMs <= 0 && finishedAfterMs >= -JUST_FINISHED_MS;
+        // Either way the press and the end of its transcription crossed, which gives no capture a
+        // recording that another one already had.
+        return (finishedDuringSetup || justFinished) &&
+          !consumedLedger.isConsumed(dir, id, folderKey(stats))
           ? { ...folder, phase: "unfinished" as const }
           : folder;
       });
