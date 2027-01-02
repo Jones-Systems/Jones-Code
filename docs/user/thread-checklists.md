@@ -48,7 +48,7 @@ An agent can show a checklist in the conversation as a live card. The card shows
 
 Agents running inside Jones Code manage a thread's checklists with `t3_thread_checklist_read` and `t3_thread_checklist_update` (`set`, `add_items`, `update_items`, `remove_items`, `reorder`, `set_title`, `create_checklist`, `clear`). Calls without a `checklistId` act on the primary checklist; `create_checklist` starts another one. `showInChat: true` shows the checklist as a live card in the chat. On `set`, `preserveExistingState` defaults to `true`, so user checkoffs survive when item IDs or normalized text match and `status`/`checked` are omitted.
 
-Use `status: "needs_you"` when the owner needs to act. Put the summary in `note` and a longer breakdown in `details` (up to 4,000 characters). Omit `details` to keep it on a patch or a state-preserving `set`. Send `null` to clear it.
+Use `status: "needs_you"` when the owner needs to act. Put the summary in `note` and a longer breakdown in `details` (up to 4,000 characters). Omit `details` to keep it on a patch or a state-preserving `set`. Send `null` to clear it. `t3_thread_checklist_update` results list every item without its details and name the items that have details in `detailsOmittedItemIds`; use `t3_thread_checklist_read` to see them.
 
 Set `parentId` on a draft or an `update_items` patch to nest an item under a top-level task in the same checklist. Give the parent an explicit `id` when creating both together. Omit `parentId` to preserve nesting on a patch or state-preserving `set`. Use `null` to return an item to the top level. The `remove_items` result includes all removed IDs in `removedItemIds`, including subtasks.
 
@@ -68,4 +68,4 @@ The `t3 checklist` command talks to the running server using ordinary authentica
 - `t3 checklist set [--file PATH|-] [--title T] [--replace]`
 - `t3 checklist clear --yes` deletes the checklist
 
-Item references (`<item>`) match exact item IDs first, then 1-based numbers in `t3 checklist show` order. Scripts should pass explicit item IDs rather than display numbers. Use `--json` for machine-readable output.
+Item references (`<item>`) match exact item IDs first, then 1-based numbers in `t3 checklist show` order. Scripts should pass explicit item IDs rather than display numbers. Use `--json` for machine-readable output. Like `t3_thread_checklist_update`, commands that change a checklist print it without item details; `t3 checklist show --json` includes them.

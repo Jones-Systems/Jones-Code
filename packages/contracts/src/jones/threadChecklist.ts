@@ -257,6 +257,11 @@ export const ThreadChecklistToolResult = Schema.Struct({
   /** Every checklist on the thread, primary first. */
   checklists: Schema.optionalKey(Schema.Array(ThreadChecklistIndexEntry)),
   threadChecklistCard: Schema.optionalKey(ThreadChecklistChatCard),
+  /**
+   * Update replies leave out item `details` and `restorePlacement`; this lists the items whose
+   * details were left out. A read returns them. Absent from reads and from older servers.
+   */
+  detailsOmittedItemIds: Schema.optionalKey(Schema.Array(ThreadChecklistItemId)),
 });
 export type ThreadChecklistToolResult = typeof ThreadChecklistToolResult.Type;
 

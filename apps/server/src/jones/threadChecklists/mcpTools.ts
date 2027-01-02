@@ -212,16 +212,31 @@ const describeChecklistIds = (checklists: ReadonlyArray<ThreadChecklist>) =>
         .map((checklist) => `${checklist.checklistId} ("${checklist.title}")`)
         .join(", ")}.`;
 
+/**
+ * An update reply keeps every item so callers see IDs, order and statuses, but leaves out
+ * details (up to 4,000 characters each) and restore placement. A read returns both.
+ */
+const withoutItemDetails = (checklist: ThreadChecklist) => {
+  const detailsOmittedItemIds: Array<ThreadChecklistItemId> = [];
+  const items = checklist.items.map(({ details, restorePlacement: _restorePlacement, ...item }) => {
+    if (details !== undefined && details !== null) detailsOmittedItemIds.push(item.id);
+    return item;
+  });
+  return { checklist: { ...checklist, items }, detailsOmittedItemIds };
+};
+
 const buildToolResult = Effect.fn("ThreadChecklistTools.buildToolResult")(function* (
   service: Context.Service.Shape<typeof ThreadChecklistService>,
   threadId: ThreadId,
   checklist: ThreadChecklist | null,
-  options: { readonly showInChat?: boolean | undefined },
+  options: { readonly showInChat?: boolean | undefined; readonly omitDetails?: boolean },
 ) {
   const checklists = yield* service.list(threadId).pipe(Effect.orElseSucceed(() => []));
+  const slim =
+    options.omitDetails === true && checklist !== null ? withoutItemDetails(checklist) : undefined;
   return {
     threadId,
-    checklist,
+    checklist: slim?.checklist ?? checklist,
     summary: summarizeThreadChecklist(checklist),
     checklists: checklists.map((entry, index) => ({
       checklistId: entry.checklistId,
@@ -232,6 +247,9 @@ const buildToolResult = Effect.fn("ThreadChecklistTools.buildToolResult")(functi
     })),
     ...(options.showInChat === true && checklist !== null
       ? { threadChecklistCard: { threadId, checklistId: checklist.checklistId } }
+      : {}),
+    ...(slim !== undefined && slim.detailsOmittedItemIds.length > 0
+      ? { detailsOmittedItemIds: slim.detailsOmittedItemIds }
       : {}),
   };
 });
@@ -304,7 +322,9 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
           new ThreadChecklistError({ code: "checklist_not_found" }),
         ).pipe(Effect.flatMap(Effect.fail));
       }
-      return yield* buildToolResult(service, threadId, checklist, input);
+      return yield* buildToolResult(service, threadId, checklist, {
+        showInChat: input.showInChat,
+      });
     }),
   ),
   t3_thread_checklist_update: McpToolAccess.writesThreads(
@@ -322,7 +342,10 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
             ),
           );
         const result = (checklist: ThreadChecklist | null) =>
-          buildToolResult(service, threadId, checklist, input);
+          buildToolResult(service, threadId, checklist, {
+            showInChat: input.showInChat,
+            omitDetails: true,
+          });
 
         switch (input.action) {
           case "set": {
