@@ -106,7 +106,7 @@ function progress() {
   };
 }
 
-// Keep the group barrier: overlapping the 4/3/2-worker lanes would exceed
+// Keep the group barrier: overlapping the 4/3/3-worker lanes would exceed
 // the hosted runner's four-vCPU budget and contend with stateful tests.
 export default {
   ...serverConfig,

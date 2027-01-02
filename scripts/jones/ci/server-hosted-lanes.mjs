@@ -31,7 +31,8 @@ const requiresIsolation = new Set(["src/voiceReview/config.test.ts"]);
 
 // Hosted 3-worker isolated lane (isolate: true). Qualifies only when path, AST,
 // package allowlist, testkit/fixture and 1-hop checks pass; contention-sensitive,
-// heavy process/git/browser/network/timing-budget and unknown files fail closed to 2w.
+// heavy process/git/browser/network/timing-budget and unknown files fail closed to
+// the separate stateful lane so they never overlap with isolated or pure tests.
 const contentionPath =
   /(?:\.(?:integration|dst|memory)\.test\.|\.story\.ts$|(?:^|\/)(?:git|vcs|worktree|handoff|terminal|preview|workflows|process|serverCompute|hostService|daemon)\/|(?:GitManager|GitVcs|Worktree|HandoffGit|Bootstrap|SpawnWorker|serviceLauncher|storageCleanup|processRunner|TaskFolders|budget|benchmark|latency|performance|timing|watchdog|playwright|chromium|browser|pty|Probe))/i;
 const contentionLocalImport =
@@ -199,6 +200,9 @@ export function serverLanes(files, root, env) {
   return [
     { name: "pure", workers: 4, files: pure },
     { name: "isolated", workers: 3, files: isolated },
-    { name: "stateful", workers: hosted ? 2 : 1, files: stateful },
+    // Stateful runs alone after pure/isolated finish (groupOrder barrier). Using 3 workers
+    // on 4-vCPU hosted ubuntu-24.04 runners increases concurrency +50% while reserving 1 vCPU
+    // for Vitest's coordinator and git/node/browser child processes.
+    { name: "stateful", workers: hosted ? 3 : 1, files: stateful },
   ].filter((lane) => lane.files.length);
 }
