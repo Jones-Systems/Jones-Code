@@ -1,5 +1,5 @@
 import * as ToolFailures from "../../mcp/ToolFailures.ts";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NonBlankString, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type LINKED_SEND_RECEIPT_VERSION,
   OrchestratorMcpFailure,
@@ -131,6 +131,14 @@ const decodeInitialization = Schema.decodeUnknownEffect(Initialization);
 const decodeFailure = Schema.decodeUnknownOption(Failure);
 const invalidLinkedOrigin = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Literal("invalid_linked_message_origin") })),
+);
+const TaggedFailureMessage = Schema.Struct({
+  _tag: NonBlankString,
+  message: NonBlankString,
+});
+const decodeTaggedFailureMessage = Schema.decodeUnknownOption(TaggedFailureMessage);
+const decodeTextTaggedFailureMessage = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TaggedFailureMessage),
 );
 const decodeTextFailure = Schema.decodeUnknownOption(Schema.fromJsonString(Failure));
 /**
@@ -813,12 +821,18 @@ export const make = Effect.gen(function* () {
           const refused = hasStructured
             ? decodeFailure(result.structuredContent)
             : decodeTextFailure(text);
+          const taggedMessage = hasStructured
+            ? decodeTaggedFailureMessage(result.structuredContent)
+            : decodeTextTaggedFailureMessage(text);
           return yield* peerRefusal(
             refused._tag === "Some"
               ? refused.value
               : {
                   code: "orchestration_error",
-                  message: text || "The linked environment refused the call.",
+                  message:
+                    taggedMessage._tag === "Some"
+                      ? taggedMessage.value.message
+                      : text || "The linked environment refused the call.",
                 },
           );
         }

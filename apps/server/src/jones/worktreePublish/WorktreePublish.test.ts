@@ -3,10 +3,12 @@
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { beforeAll, it } from "@effect/vitest";
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -17,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -53,7 +56,7 @@ import * as WorktreePublishRegistration from "./registration.ts";
 const testFixture = new NodeAsyncHooks.AsyncLocalStorage<{
   commonDirDigestUnavailable: boolean;
   beforePush?: () => void;
-  cleanups: Array<() => void>;
+  cleanups: Array<() => unknown>;
 }>();
 
 vi.mock("./publishGit.ts", async (importOriginal) => {
@@ -75,29 +78,113 @@ vi.mock("./publishGit.ts", async (importOriginal) => {
   };
 });
 
+const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
+
+const GIT_ENV_BASE = {
+  LC_ALL: "C",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_TERMINAL_PROMPT: "0",
+} as const;
+
 function runGit(cwd: string, args: readonly string[]): string {
   return NodeChildProcess.execFileSync("git", args, {
     cwd,
     env: {
       ...process.env,
-      LC_ALL: "C",
-      GIT_OPTIONAL_LOCKS: "0",
-      GIT_TERMINAL_PROMPT: "0",
+      ...GIT_ENV_BASE,
     },
     encoding: "utf8",
   }).trim();
 }
 
+class TestGitError extends Schema.TaggedError<TestGitError>()("TestGitError", {
+  message: Schema.String,
+}) {}
+
+const runGitAsync = (cwd: string, args: readonly string[]): Effect.Effect<string, TestGitError> =>
+  Effect.tryPromise({
+    try: async () => {
+      const { stdout } = await execFileAsync("git", args, {
+        cwd,
+        env: {
+          ...process.env,
+          ...GIT_ENV_BASE,
+        },
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      return stdout.trim();
+    },
+    catch: (cause) =>
+      new TestGitError({ message: cause instanceof Error ? cause.message : String(cause) }),
+  });
+
+const TEMPLATE_BRANCH = "template-work";
+const escapeGitConfig = (value: string) => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+const remoteOriginUrlPattern =
+  /(\[remote "origin"\](?:\r?\n(?!\[)[^\r\n]*)*?\r?\n[ \t]*url[ \t]*=[ \t]*)[^\r\n]*/;
+const remoteOriginPushUrlPattern =
+  /(\[remote "origin"\](?:\r?\n(?!\[)[^\r\n]*)*?\r?\n[ \t]*pushurl[ \t]*=[ \t]*)[^\r\n]*/;
+const remoteOriginSectionHeaderPattern = /(\[remote "origin"\][ \t]*\r?\n)/;
+
+function rewriteOriginUrl(configPath: string, remoteUrl: string): void {
+  const config = NodeFS.readFileSync(configPath, "utf8");
+  if (!remoteOriginUrlPattern.test(config)) {
+    throw new Error(`Expected [remote "origin"] url in ${configPath}`);
+  }
+  NodeFS.writeFileSync(
+    configPath,
+    config.replace(
+      remoteOriginUrlPattern,
+      (_match, prefix: string) => `${prefix}"${escapeGitConfig(remoteUrl)}"`,
+    ),
+  );
+}
+
+function setOriginPushUrl(configPath: string, pushUrl: string): void {
+  const config = NodeFS.readFileSync(configPath, "utf8");
+  const escaped = `"${escapeGitConfig(pushUrl)}"`;
+  if (remoteOriginPushUrlPattern.test(config)) {
+    NodeFS.writeFileSync(
+      configPath,
+      config.replace(remoteOriginPushUrlPattern, (_match, prefix: string) => `${prefix}${escaped}`),
+    );
+    return;
+  }
+  if (!remoteOriginSectionHeaderPattern.test(config)) {
+    throw new Error(`Expected [remote "origin"] section in ${configPath}`);
+  }
+  NodeFS.writeFileSync(
+    configPath,
+    config.replace(
+      remoteOriginSectionHeaderPattern,
+      (_match, header: string) => `${header}\tpushurl = ${escaped}\n`,
+    ),
+  );
+}
+
 aroundEach(async (runTest) => {
-  const scope = { commonDirDigestUnavailable: false, cleanups: [] as Array<() => void> };
+  const scope = {
+    commonDirDigestUnavailable: false,
+    cleanups: [] as Array<() => unknown>,
+  };
   try {
     await testFixture.run(scope, runTest);
   } finally {
-    for (const cleanup of scope.cleanups.reverse()) cleanup();
+    for (const cleanup of scope.cleanups.reverse()) await cleanup();
   }
 });
 
-let template: { root: string; taskHead: string; database: string };
+let template: {
+  root: string;
+  mainHead: string;
+  taskHead: string;
+  emptyBare: string;
+  remote: string;
+  repo: string;
+  worktree: string;
+  peerClone: string;
+};
 beforeAll(() =>
   Effect.gen(function* () {
     const root = yield* Effect.acquireRelease(
@@ -106,9 +193,12 @@ beforeAll(() =>
       ),
       (directory) => Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
     );
+    const emptyBare = NodePath.join(root, "empty-bare.git");
     const remote = NodePath.join(root, "remote.git");
     const repo = NodePath.join(root, "repo");
-    const worktree = NodePath.join(root, "seed");
+    const worktree = NodePath.join(root, "wt-task");
+    const peerClone = NodePath.join(root, "peer-clone");
+    runGit(root, ["init", "--bare", emptyBare]);
     runGit(root, ["init", "--bare", remote]);
     runGit(root, ["init", "-b", "main", repo]);
     runGit(repo, ["config", "user.name", "Test Owner"]);
@@ -119,48 +209,60 @@ beforeAll(() =>
     NodeFS.writeFileSync(NodePath.join(repo, "app.ts"), "export const v = 1;\n");
     runGit(repo, ["add", ".gitignore", "app.ts"]);
     runGit(repo, ["commit", "-m", "initial commit"]);
+    const mainHead = runGit(repo, ["rev-parse", "HEAD"]);
     runGit(repo, ["push", "-u", "origin", "main"]);
 
-    // Keep the unpublished commit object without leaving a branch or worktree registration.
-    runGit(repo, ["worktree", "add", "--detach", worktree, "main"]);
+    // Pre-bake the linked task worktree with the unpublished commit so each test copies
+    // the linked checkout and rewrites only its pointer files in pure Node FS.
+    runGit(repo, ["worktree", "add", "-b", TEMPLATE_BRANCH, worktree, "main"]);
     NodeFS.writeFileSync(NodePath.join(worktree, "app.ts"), "export const v = 2;\n");
     runGit(worktree, ["add", "app.ts"]);
     runGit(worktree, ["commit", "-m", "feat: bump v to 2"]);
     const taskHead = runGit(worktree, ["rev-parse", "HEAD"]);
-    runGit(repo, ["worktree", "remove", worktree]);
-    const database = NodePath.join(root, "state-template.sqlite");
-    // Use the real schema and seed rows, then copy a standalone database without
-    // an open connection or WAL. Each case still opens the production SQLite layer.
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`VACUUM INTO ${database}`;
-    }).pipe(
-      Effect.provide(
-        Sqlite.layerFromPath(NodePath.join(root, "migration-source.sqlite")).pipe(
-          Layer.provide(NodeServices.layer),
-        ),
-      ),
-    );
-    template = { root, taskHead, database };
+    // Drop template-only reflogs so the temporary template branch name never leaks.
+    NodeFS.rmSync(NodePath.join(repo, ".git", "logs"), { recursive: true, force: true });
+    NodeFS.rmSync(NodePath.join(repo, ".git", "worktrees", "wt-task", "logs"), {
+      recursive: true,
+      force: true,
+    });
+
+    // Pre-bake a peer clone configured as Mini Agent for pushPeerCommit.
+    runGit(root, ["clone", "-q", remote, peerClone]);
+    runGit(peerClone, ["config", "user.name", "Mini Agent"]);
+    runGit(peerClone, ["config", "user.email", "mini@example.com"]);
+
+    // Warm the process-level in-memory SQLite migration template once before concurrent fan-out.
+    yield* Effect.void.pipe(Effect.provide(Sqlite.layerMemory));
+
+    template = { root, mainHead, taskHead, emptyBare, remote, repo, worktree, peerClone };
   }),
 );
 
 function setupRepoFixture(branchName = "feat/demo-work") {
   const scope = testFixture.getStore()!;
   const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-wt-publish-test-"));
-  scope.cleanups.push(() => NodeFS.rmSync(tmpDir, { recursive: true, force: true }));
+  scope.cleanups.push(() => NodeFSP.rm(tmpDir, { recursive: true, force: true }));
 
   const remoteDir = NodePath.join(tmpDir, "remote.git");
   const repoDir = NodePath.join(tmpDir, "repo");
   const worktreeDir = NodePath.join(tmpDir, "wt-task");
   const stateDir = NodePath.join(tmpDir, "state");
   NodeFS.mkdirSync(stateDir, { recursive: true });
-  const dbPath = NodePath.join(stateDir, "statev2.sqlite");
-  NodeFS.copyFileSync(template.database, dbPath);
-  NodeFS.cpSync(NodePath.join(template.root, "remote.git"), remoteDir, { recursive: true });
-  NodeFS.cpSync(NodePath.join(template.root, "repo"), repoDir, { recursive: true });
-  runGit(repoDir, ["remote", "set-url", "origin", remoteDir]);
-  runGit(repoDir, ["worktree", "add", "-b", branchName, worktreeDir, template.taskHead]);
+  NodeFS.cpSync(template.remote, remoteDir, { recursive: true });
+  NodeFS.cpSync(template.repo, repoDir, { recursive: true });
+  NodeFS.cpSync(template.worktree, worktreeDir, { recursive: true });
+  rewriteOriginUrl(NodePath.join(repoDir, ".git", "config"), remoteDir);
+  const worktreeAdminDir = NodePath.join(repoDir, ".git", "worktrees", "wt-task");
+  NodeFS.writeFileSync(NodePath.join(worktreeDir, ".git"), `gitdir: ${worktreeAdminDir}\n`);
+  NodeFS.writeFileSync(
+    NodePath.join(worktreeAdminDir, "gitdir"),
+    `${NodePath.join(worktreeDir, ".git")}\n`,
+  );
+  NodeFS.writeFileSync(NodePath.join(worktreeAdminDir, "HEAD"), `ref: refs/heads/${branchName}\n`);
+  NodeFS.rmSync(NodePath.join(repoDir, ".git", "refs", "heads", TEMPLATE_BRANCH), { force: true });
+  const branchRefPath = NodePath.join(repoDir, ".git", "refs", "heads", ...branchName.split("/"));
+  NodeFS.mkdirSync(NodePath.dirname(branchRefPath), { recursive: true });
+  NodeFS.writeFileSync(branchRefPath, `${template.taskHead}\n`);
 
   const projectId = ProjectId.make("proj-worktree-publish-1");
   const threadId = ThreadId.make("thread-worktree-publish-1");
@@ -173,12 +275,12 @@ function setupRepoFixture(branchName = "feat/demo-work") {
   const configLayer = ServerConfig.ServerConfig.layerTest(repoDir, stateDir).pipe(
     Layer.provide(NodeServices.layer),
   );
-  const sqliteLayer = Sqlite.layerFromPath(dbPath).pipe(Layer.provide(NodeServices.layer));
+  const sqliteLayer = Sqlite.layerMemory;
   const serviceLayer = WorktreePublish.layer.pipe(
-    Layer.provide(sqliteLayer),
-    Layer.provide(configLayer),
+    Layer.provideMerge(sqliteLayer),
+    Layer.provideMerge(configLayer),
   );
-  const layer = Layer.mergeAll(sqliteLayer, configLayer, serviceLayer);
+  const layer = serviceLayer;
 
   const seed = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -236,33 +338,47 @@ function setupRepoFixture(branchName = "feat/demo-work") {
 type RepoFixture = ReturnType<typeof setupRepoFixture>;
 
 /** HEAD plus every ref in the shared repository, so any fetch or merge shows up. */
-function readGitRefState(cwd: string) {
-  return {
-    head: runGit(cwd, ["rev-parse", "HEAD"]),
-    refs: runGit(cwd, ["for-each-ref", "--format=%(refname) %(objectname)"]),
-  };
-}
+const readGitRefState = Effect.fn("test.readGitRefState")(function* (cwd: string) {
+  const [head, refs] = yield* Effect.all(
+    [
+      runGitAsync(cwd, ["rev-parse", "HEAD"]),
+      runGitAsync(cwd, ["for-each-ref", "--format=%(refname) %(objectname)"]),
+    ],
+    { concurrency: "unbounded" },
+  );
+  return { head, refs };
+});
 
-function remoteBranchSha(remoteDir: string, branch: string): string | null {
-  try {
-    return runGit(remoteDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
-  } catch {
-    return null;
-  }
-}
+const remoteBranchSha = Effect.fn("test.remoteBranchSha")(function* (
+  remoteDir: string,
+  branch: string,
+) {
+  return yield* runGitAsync(remoteDir, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${branch}`,
+  ]).pipe(Effect.orElseSucceed(() => null));
+});
 
 /** Commit on a separate clone of the remote and push it, as the takeover holder would. */
-function pushPeerCommit(fx: RepoFixture, branch: string, value: number): string {
+const pushPeerCommit = Effect.fn("test.pushPeerCommit")(function* (
+  fx: RepoFixture,
+  branch: string,
+  value: number,
+) {
   const peerClone = NodePath.join(fx.tmpDir, `peer-clone-${value}`);
-  runGit(fx.tmpDir, ["clone", "--branch", branch, fx.remoteDir, peerClone]);
-  runGit(peerClone, ["config", "user.name", "Mini Agent"]);
-  runGit(peerClone, ["config", "user.email", "mini@example.com"]);
-  NodeFS.writeFileSync(NodePath.join(peerClone, "app.ts"), `export const v = ${value};\n`);
-  runGit(peerClone, ["add", "app.ts"]);
-  runGit(peerClone, ["commit", "-m", `feat: peer commit ${value}`]);
-  runGit(peerClone, ["push", "origin", branch]);
-  return runGit(peerClone, ["rev-parse", "HEAD"]);
-}
+  yield* Effect.promise(() => NodeFSP.cp(template.peerClone, peerClone, { recursive: true }));
+  rewriteOriginUrl(NodePath.join(peerClone, ".git", "config"), fx.remoteDir);
+  yield* runGitAsync(peerClone, ["fetch", "-q", "origin", branch]);
+  yield* runGitAsync(peerClone, ["checkout", "-q", "-B", branch, "FETCH_HEAD"]);
+  yield* Effect.promise(() =>
+    NodeFSP.writeFile(NodePath.join(peerClone, "app.ts"), `export const v = ${value};\n`),
+  );
+  yield* runGitAsync(peerClone, ["commit", "-q", "-am", `feat: peer commit ${value}`]);
+  yield* runGitAsync(peerClone, ["push", "-q", "origin", branch]);
+  return yield* runGitAsync(peerClone, ["rev-parse", "HEAD"]);
+});
 
 const readFenceRow = Effect.fn("test.readFenceRow")(function* (fenceId: string) {
   const sql = yield* SqlClient.SqlClient;
@@ -304,7 +420,7 @@ const handOverAndRelease = Effect.fn("test.handOverAndRelease")(function* (
   branch: string,
 ) {
   const svc = yield* WorktreePublish.WorktreePublish;
-  const handoffSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+  const handoffSha = yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"]);
   const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-takeover-release");
   const handedOver = yield* svc.decideOwnerRequest(requestId, {
     decision: "hand_over",
@@ -314,7 +430,7 @@ const handOverAndRelease = Effect.fn("test.handOverAndRelease")(function* (
   const fenceId = handedOver.item.result!.fenceId!;
   expect(handedOver.item.result?.fenceGeneration).toBe(1);
 
-  const releaseSha = pushPeerCommit(fx, branch, 3);
+  const releaseSha = yield* pushPeerCommit(fx, branch, 3);
   const released = yield* svc.releasePeerTakeover(fx.peer, requestId, {
     releaseSha,
     expectedGeneration: 1,
@@ -329,7 +445,7 @@ describe.concurrent("WorktreePublishService", () => {
     "keeps peer view opaque before approval, supports idempotency, and pushes clean unpushed commits on owner approval",
     () => {
       const fx = setupRepoFixture();
-      const expectedHead = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const expectedHead = template.taskHead;
       return Effect.gen(function* () {
         yield* fx.seed;
         const svc = yield* WorktreePublish.WorktreePublish;
@@ -385,7 +501,10 @@ describe.concurrent("WorktreePublishService", () => {
         expect(decided.item.result?.sha).toBe(expectedHead);
         expect(decided.item.result?.ownership).toBe("origin");
 
-        const remoteTip = runGit(fx.remoteDir, ["rev-parse", "refs/heads/feat/demo-work"]);
+        const remoteTip = yield* runGitAsync(fx.remoteDir, [
+          "rev-parse",
+          "refs/heads/feat/demo-work",
+        ]);
         expect(remoteTip).toBe(expectedHead);
 
         const peerAfter = yield* svc.getPeerStatus(fx.peer, submitted.requestId);
@@ -399,26 +518,25 @@ describe.concurrent("WorktreePublishService", () => {
     "captures staged + unstaged tracked changes and opt-in safe untracked files onto a transfer ref without mutating origin worktree or index, while excluding .env and secrets",
     () => {
       const fx = setupRepoFixture("feat/wip-snapshot");
-      const headBefore = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
-
-      NodeFS.writeFileSync(
-        NodePath.join(fx.worktreeDir, "app.ts"),
-        "export const v = 'staged-A';\n",
-      );
-      runGit(fx.worktreeDir, ["add", "app.ts"]);
-      NodeFS.writeFileSync(
-        NodePath.join(fx.worktreeDir, "app.ts"),
-        "export const v = 'working-B';\n",
-      );
-      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "notes.md"), "safe design notes\n");
-      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, ".env"), "DATABASE_URL=secret\n");
-      NodeFS.writeFileSync(
-        NodePath.join(fx.worktreeDir, "leaked.txt"),
-        "token = ghp_abcdefghijklmnopqrstuvwxyz123456\n",
-      );
-      const indexBefore = runGit(fx.worktreeDir, ["ls-files", "--stage"]);
+      const headBefore = template.taskHead;
 
       return Effect.gen(function* () {
+        NodeFS.writeFileSync(
+          NodePath.join(fx.worktreeDir, "app.ts"),
+          "export const v = 'staged-A';\n",
+        );
+        yield* runGitAsync(fx.worktreeDir, ["add", "app.ts"]);
+        NodeFS.writeFileSync(
+          NodePath.join(fx.worktreeDir, "app.ts"),
+          "export const v = 'working-B';\n",
+        );
+        NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "notes.md"), "safe design notes\n");
+        NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, ".env"), "DATABASE_URL=secret\n");
+        NodeFS.writeFileSync(
+          NodePath.join(fx.worktreeDir, "leaked.txt"),
+          "token = ghp_abcdefghijklmnopqrstuvwxyz123456\n",
+        );
+        const indexBefore = yield* runGitAsync(fx.worktreeDir, ["ls-files", "--stage"]);
         yield* fx.seed;
         const svc = yield* WorktreePublish.WorktreePublish;
 
@@ -466,27 +584,31 @@ describe.concurrent("WorktreePublishService", () => {
         expect(res.workingCommit).toBe(res.sha);
         expect(res.includedUntrackedCount).toBe(1);
 
-        expect(runGit(fx.worktreeDir, ["ls-files", "--stage"])).toBe(indexBefore);
+        expect(yield* runGitAsync(fx.worktreeDir, ["ls-files", "--stage"])).toBe(indexBefore);
         expect(NodeFS.readFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "utf8")).toBe(
           "export const v = 'working-B';\n",
         );
-        expect(() => runGit(fx.worktreeDir, ["cat-file", "-t", res.workingCommit!])).toThrow();
+        expect(
+          (yield* Effect.result(
+            runGitAsync(fx.worktreeDir, ["cat-file", "-t", res.workingCommit!]),
+          ))._tag,
+        ).toBe("Failure");
 
-        expect(runGit(fx.remoteDir, ["show", `${res.stagedCommit}:app.ts`])).toBe(
+        expect(yield* runGitAsync(fx.remoteDir, ["show", `${res.stagedCommit}:app.ts`])).toBe(
           "export const v = 'staged-A';",
         );
-        expect(runGit(fx.remoteDir, ["show", `${res.workingCommit}:app.ts`])).toBe(
+        expect(yield* runGitAsync(fx.remoteDir, ["show", `${res.workingCommit}:app.ts`])).toBe(
           "export const v = 'working-B';",
         );
-        expect(runGit(fx.remoteDir, ["show", `${res.workingCommit}:notes.md`])).toBe(
+        expect(yield* runGitAsync(fx.remoteDir, ["show", `${res.workingCommit}:notes.md`])).toBe(
           "safe design notes",
         );
-        const remoteFiles = runGit(fx.remoteDir, [
+        const remoteFiles = (yield* runGitAsync(fx.remoteDir, [
           "ls-tree",
           "-r",
           "--name-only",
           res.workingCommit!,
-        ])
+        ]))
           .split("\n")
           .filter(Boolean);
         expect(remoteFiles).not.toContain(".env");
@@ -499,7 +621,7 @@ describe.concurrent("WorktreePublishService", () => {
     "enforces quiescence and takeover fence lifecycle including push guard, holder release, and owner reclaim fast-forward",
     () => {
       const fx = setupRepoFixture("feat/takeover-branch");
-      const handoffSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const handoffSha = template.taskHead;
 
       return Effect.gen(function* () {
         yield* fx.seed;
@@ -555,14 +677,27 @@ describe.concurrent("WorktreePublishService", () => {
         expect(guardWhileHeld._tag).toBe("Failure");
 
         const peerClone = NodePath.join(fx.tmpDir, "peer-clone");
-        runGit(fx.tmpDir, ["clone", "--branch", "feat/takeover-branch", fx.remoteDir, peerClone]);
-        runGit(peerClone, ["config", "user.name", "Mini Agent"]);
-        runGit(peerClone, ["config", "user.email", "mini@example.com"]);
-        NodeFS.writeFileSync(NodePath.join(peerClone, "app.ts"), "export const v = 3;\n");
-        runGit(peerClone, ["add", "app.ts"]);
-        runGit(peerClone, ["commit", "-m", "feat: peer commit on handed-over branch"]);
-        runGit(peerClone, ["push", "origin", "feat/takeover-branch"]);
-        const releaseSha = runGit(peerClone, ["rev-parse", "HEAD"]);
+        yield* Effect.promise(() => NodeFSP.cp(template.peerClone, peerClone, { recursive: true }));
+        rewriteOriginUrl(NodePath.join(peerClone, ".git", "config"), fx.remoteDir);
+        yield* runGitAsync(peerClone, ["fetch", "-q", "origin", "feat/takeover-branch"]);
+        yield* runGitAsync(peerClone, [
+          "checkout",
+          "-q",
+          "-B",
+          "feat/takeover-branch",
+          "FETCH_HEAD",
+        ]);
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(NodePath.join(peerClone, "app.ts"), "export const v = 3;\n"),
+        );
+        yield* runGitAsync(peerClone, [
+          "commit",
+          "-q",
+          "-am",
+          "feat: peer commit on handed-over branch",
+        ]);
+        yield* runGitAsync(peerClone, ["push", "-q", "origin", "feat/takeover-branch"]);
+        const releaseSha = yield* runGitAsync(peerClone, ["rev-parse", "HEAD"]);
         expect(releaseSha).not.toBe(handoffSha);
 
         const released = yield* svc.releasePeerTakeover(fx.peer, submitted.requestId, {
@@ -579,7 +714,7 @@ describe.concurrent("WorktreePublishService", () => {
         expect(reclaimed.fence.state).toBe("reclaimed");
         expect(reclaimed.fastForwarded).toBe(true);
         expect(reclaimed.localDiverged).toBe(false);
-        expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
+        expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
 
         const guardAfterReclaim = yield* Effect.result(
           assertBranchNotFenced(Option.some(sql), fx.worktreeDir, "feat/takeover-branch"),
@@ -631,8 +766,8 @@ describe.concurrent("WorktreePublishService", () => {
           NodePath.join(fx.worktreeDir, "config.ts"),
           "export const key = 'AKIAIOSFODNN7EXAMPLE';\n",
         );
-        runGit(fx.worktreeDir, ["add", "config.ts"]);
-        runGit(fx.worktreeDir, ["commit", "-m", "oops secret"]);
+        yield* runGitAsync(fx.worktreeDir, ["add", "config.ts"]);
+        yield* runGitAsync(fx.worktreeDir, ["commit", "-m", "oops secret"]);
 
         const escalated = yield* svc.submitPeerRequest(fx.peer, {
           threadId: fx.threadId,
@@ -665,7 +800,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
         const { requestId, fenceId, handoffSha, releaseSha, generation } =
           yield* handOverAndRelease(fx, branch);
 
-        const gitBefore = readGitRefState(fx.worktreeDir);
+        const gitBefore = yield* readGitRefState(fx.worktreeDir);
         expect(gitBefore.head).toBe(handoffSha);
         const fenceBefore = yield* readFenceRow(fenceId);
         expect(fenceBefore?.state).toBe("release_requested");
@@ -678,7 +813,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
         if (stale._tag === "Failure") {
           expect(stale.failure.code).toBe("conflict");
         }
-        expect(readGitRefState(fx.worktreeDir)).toEqual(gitBefore);
+        expect(yield* readGitRefState(fx.worktreeDir)).toEqual(gitBefore);
         expect(yield* readFenceRow(fenceId)).toEqual(fenceBefore);
 
         // The current generation still reclaims and fast-forwards to the recorded release commit.
@@ -689,7 +824,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
         expect(reclaimed.fence.state).toBe("reclaimed");
         expect(reclaimed.fence.generation).toBe(generation + 1);
         expect(reclaimed.fastForwarded).toBe(true);
-        expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
+        expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
 
         // A holder release that arrives after the reservation cannot reopen the fence.
         const lateRelease = yield* Effect.result(
@@ -742,7 +877,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
-      runGit(fx.worktreeDir, ["branch", "other"]);
+      yield* runGitAsync(fx.worktreeDir, ["branch", "other"]);
       NodeFS.mkdirSync(reclaiming);
 
       const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
@@ -754,13 +889,13 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
       expect(reclaimed.fastForwarded).toBe(false);
       expect(reclaimed.localDiverged).toBe(action === "commits");
       expect(reclaimed.warning).toContain(warning);
-      expect(runGit(fx.worktreeDir, ["rev-parse", "other"])).toBe(handoffSha);
-      expect(runGit(fx.worktreeDir, ["rev-parse", action === "commits" ? "HEAD^" : branch])).toBe(
-        handoffSha,
-      );
-      expect(runGit(fx.worktreeDir, ["show", "HEAD:app.ts"])).not.toContain("v = 3");
+      expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "other"])).toBe(handoffSha);
+      expect(
+        yield* runGitAsync(fx.worktreeDir, ["rev-parse", action === "commits" ? "HEAD^" : branch]),
+      ).toBe(handoffSha);
+      expect(yield* runGitAsync(fx.worktreeDir, ["show", "HEAD:app.ts"])).not.toContain("v = 3");
       expect(NodeFS.readFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "utf8")).toBe(
-        `${runGit(fx.worktreeDir, ["show", `${handoffSha}:app.ts`])}\n${action === "edits a file" ? "mine\n" : ""}`,
+        `${yield* runGitAsync(fx.worktreeDir, ["show", `${handoffSha}:app.ts`])}\n${action === "edits a file" ? "mine\n" : ""}`,
       );
     }).pipe(Effect.provide(fx.layer));
   });
@@ -772,7 +907,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { fenceId, handoffSha, releaseSha, generation } = yield* handOverAndRelease(fx, branch);
-      runGit(fx.worktreeDir, ["branch", "other"]);
+      yield* runGitAsync(fx.worktreeDir, ["branch", "other"]);
       // Git runs this hook once it is ready to move the branch. Newer versions also run it for a
       // fetch that moves nothing.
       const refused = NodePath.join(fx.tmpDir, "switch-refused");
@@ -789,10 +924,12 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
 
       expect(reclaimed).toMatchObject({ fastForwarded: true, warning: null });
       expect(NodeFS.existsSync(refused)).toBe(true);
-      expect(runGit(fx.worktreeDir, ["symbolic-ref", "HEAD"])).toBe(`refs/heads/${branch}`);
-      expect(runGit(fx.worktreeDir, ["rev-parse", branch])).toBe(releaseSha);
-      expect(runGit(fx.worktreeDir, ["rev-parse", "other"])).toBe(handoffSha);
-      expect(runGit(fx.worktreeDir, ["status", "--porcelain"])).toBe("");
+      expect(yield* runGitAsync(fx.worktreeDir, ["symbolic-ref", "HEAD"])).toBe(
+        `refs/heads/${branch}`,
+      );
+      expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", branch])).toBe(releaseSha);
+      expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "other"])).toBe(handoffSha);
+      expect(yield* runGitAsync(fx.worktreeDir, ["status", "--porcelain"])).toBe("");
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -803,8 +940,8 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, fenceId, handoffSha, generation } = yield* handOverAndRelease(fx, branch);
-      const tree = runGit(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
-      const releaseSha = runGit(fx.worktreeDir, [
+      const tree = yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
+      const releaseSha = yield* runGitAsync(fx.worktreeDir, [
         "commit-tree",
         tree,
         "-p",
@@ -812,7 +949,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
         "-m",
         "never pushed",
       ]);
-      runGit(fx.worktreeDir, ["branch", "other", releaseSha]);
+      yield* runGitAsync(fx.worktreeDir, ["branch", "other", releaseSha]);
       yield* svc.releasePeerTakeover(fx.peer, requestId, {
         releaseSha,
         expectedGeneration: generation,
@@ -825,7 +962,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
 
       expect(reclaimed.fastForwarded).toBe(false);
       expect(reclaimed.warning).toContain("is not on the pushed branch");
-      expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+      expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -842,9 +979,9 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
       if (recorded) {
         // Only the fork has the released commit.
         const fork = NodePath.join(fx.tmpDir, "fork.git");
-        runGit(fx.tmpDir, ["clone", "-q", "--bare", fx.remoteDir, fork]);
-        runGit(fx.remoteDir, ["update-ref", `refs/heads/${branch}`, handoffSha]);
-        runGit(fx.repoDir, ["remote", "set-url", "--push", "origin", fork]);
+        yield* Effect.promise(() => NodeFSP.cp(fx.remoteDir, fork, { recursive: true }));
+        yield* runGitAsync(fx.remoteDir, ["update-ref", `refs/heads/${branch}`, handoffSha]);
+        setOriginPushUrl(NodePath.join(fx.repoDir, ".git", "config"), fork);
       } else {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`
@@ -866,7 +1003,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
           recorded ? "now pushes to another address" : "did not record which address",
         ),
       });
-      expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+      expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -876,19 +1013,20 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
     return Effect.gen(function* () {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
-      const handoffSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const handoffSha = template.taskHead;
       const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-takeover-rewritten");
       const handedOver = yield* svc.decideOwnerRequest(requestId, {
         decision: "hand_over",
         expectedBindingDigest: preflight.bindingDigest,
       });
       const peerClone = NodePath.join(fx.tmpDir, "peer-rewrite");
-      runGit(fx.tmpDir, ["clone", "-q", "--branch", branch, fx.remoteDir, peerClone]);
-      runGit(peerClone, ["config", "user.name", "Mini Agent"]);
-      runGit(peerClone, ["config", "user.email", "mini@example.com"]);
-      runGit(peerClone, ["commit", "-q", "--amend", "-m", "rewritten"]);
-      runGit(peerClone, ["push", "-q", "--force", "origin", branch]);
-      const releaseSha = runGit(peerClone, ["rev-parse", "HEAD"]);
+      yield* Effect.promise(() => NodeFSP.cp(template.peerClone, peerClone, { recursive: true }));
+      rewriteOriginUrl(NodePath.join(peerClone, ".git", "config"), fx.remoteDir);
+      yield* runGitAsync(peerClone, ["fetch", "-q", "origin", branch]);
+      yield* runGitAsync(peerClone, ["checkout", "-q", "-B", branch, "FETCH_HEAD"]);
+      yield* runGitAsync(peerClone, ["commit", "-q", "--amend", "-m", "rewritten"]);
+      yield* runGitAsync(peerClone, ["push", "-q", "--force", "origin", branch]);
+      const releaseSha = yield* runGitAsync(peerClone, ["rev-parse", "HEAD"]);
       yield* svc.releasePeerTakeover(fx.peer, requestId, { releaseSha, expectedGeneration: 1 });
 
       const reclaimed = yield* svc.reclaimOwnerTakeover(handedOver.item.result!.fenceId!, {
@@ -898,7 +1036,7 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
 
       expect(reclaimed.fastForwarded).toBe(false);
       expect(reclaimed.warning).toContain("does not build on the handoff");
-      expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+      expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -913,8 +1051,8 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
         const svc = yield* WorktreePublish.WorktreePublish;
         const { requestId, fenceId, handoffSha, releaseSha, generation } =
           yield* handOverAndRelease(fx, branch);
-        const nextReleaseSha = pushPeerCommit(fx, branch, 4);
-        const gitBefore = readGitRefState(fx.worktreeDir);
+        const nextReleaseSha = yield* pushPeerCommit(fx, branch, 4);
+        const gitBefore = yield* readGitRefState(fx.worktreeDir);
 
         const [release, reclaim] = yield* Effect.all(
           [
@@ -941,13 +1079,13 @@ describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
           // The fast-forward target is the release recorded at the reserved generation.
           expect(fenceAfter?.state).toBe("reclaimed");
           expect(fenceAfter?.release_sha).toBe(releaseSha);
-          expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
+          expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
         } else {
           expect(reclaim.failure.code).toBe("conflict");
           expect(fenceAfter?.state).toBe("release_requested");
           expect(fenceAfter?.release_sha).toBe(nextReleaseSha);
-          expect(readGitRefState(fx.worktreeDir)).toEqual(gitBefore);
-          expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+          expect(yield* readGitRefState(fx.worktreeDir)).toEqual(gitBefore);
+          expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
         }
       }).pipe(Effect.provide(fx.layer));
     },
@@ -969,8 +1107,8 @@ describe.concurrent("WorktreePublishService takeover restart recovery", () => {
 
         // State left by a crash between recording executing intent and writing the fence,
         // with the remote already at the pinned HEAD.
-        runGit(fx.worktreeDir, ["push", "origin", branch]);
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
+        yield* runGitAsync(fx.worktreeDir, ["push", "origin", branch]);
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
         yield* sql`
           UPDATE jones_worktree_publish_requests
           SET status = 'executing', decision = 'hand_over', decided_by = 'owner',
@@ -1035,7 +1173,7 @@ describe.concurrent("WorktreePublishService takeover restart recovery", () => {
         const fence = claim.status === "claimed" ? claim.fence : null;
         expect(fence?.state).toBe("preparing");
         expect((yield* store.findById(requestId))?.item.status).toBe("executing");
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
 
         yield* svc.reconcileInterrupted();
 
@@ -1081,7 +1219,7 @@ describe.concurrent("WorktreePublishService takeover restart recovery", () => {
         expect(after.decision).toBeNull();
         expect(after.result).toBeNull();
         expect(yield* countFenceRows()).toBe(0);
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -1114,7 +1252,7 @@ describe.concurrent("WorktreePublishService takeover restart recovery", () => {
         if (decided._tag === "Failure") {
           expect(decided.failure.code).toBe("unavailable");
         }
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
         const fence = (yield* store.findFenceByRequestId(requestId))!;
         expect(fence.state).toBe("preparing");
         expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
@@ -1147,12 +1285,16 @@ describe.concurrent("WorktreePublishService takeover restart recovery", () => {
 });
 
 /** Commits on the origin checkout so that a branch push has new work to send. */
-function commitOnCheckout(fx: RepoFixture, value: number): string {
-  NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), `export const v = ${value};\n`);
-  runGit(fx.worktreeDir, ["add", "app.ts"]);
-  runGit(fx.worktreeDir, ["commit", "-m", `feat: local commit ${value}`]);
-  return runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
-}
+const commitOnCheckout = Effect.fn("test.commitOnCheckout")(function* (
+  fx: RepoFixture,
+  value: number,
+) {
+  yield* Effect.promise(() =>
+    NodeFSP.writeFile(NodePath.join(fx.worktreeDir, "app.ts"), `export const v = ${value};\n`),
+  );
+  yield* runGitAsync(fx.worktreeDir, ["commit", "-q", "-am", `feat: local commit ${value}`]);
+  return yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"]);
+});
 
 function installRemoteHook(fx: RepoFixture, name: string, script: string): () => void {
   const hookPath = NodePath.join(fx.remoteDir, "hooks", name);
@@ -1185,8 +1327,8 @@ function takeRemoteOffline(fx: RepoFixture): () => void {
 /** Gives origin a push address of its own: an empty bare repository, such as a new fork. */
 function pushToFork(fx: RepoFixture, name = "fork.git"): string {
   const fork = NodePath.join(fx.tmpDir, name);
-  runGit(fx.tmpDir, ["init", "--bare", fork]);
-  runGit(fx.repoDir, ["remote", "set-url", "--push", "origin", fork]);
+  NodeFS.cpSync(template.emptyBare, fork, { recursive: true });
+  setOriginPushUrl(NodePath.join(fx.repoDir, ".git", "config"), fork);
   return fork;
 }
 
@@ -1198,28 +1340,39 @@ function connectThroughScript(fx: RepoFixture, script: string) {
     `#!/bin/sh\nfor command; do :; done\n${script}\nexec sh -c "$command"\n`,
     { mode: 0o755 },
   );
-  runGit(fx.repoDir, ["config", "core.sshCommand", ssh]);
-  runGit(fx.repoDir, ["config", "ssh.variant", "simple"]);
-  runGit(fx.repoDir, ["remote", "set-url", "origin", `ssh://git@fixture.invalid${fx.remoteDir}`]);
+  const configPath = NodePath.join(fx.repoDir, ".git", "config");
+  rewriteOriginUrl(configPath, `ssh://git@fixture.invalid${fx.remoteDir}`);
+  NodeFS.appendFileSync(
+    configPath,
+    `[core]\n\tsshCommand = "${escapeGitConfig(ssh)}"\n[ssh]\n\tvariant = simple\n`,
+  );
 }
 
 /** Commits one file on the origin checkout, as its thread would. */
-function commitFile(fx: RepoFixture, path: string, content: string, message = `add ${path}`) {
-  NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, path), content);
-  runGit(fx.worktreeDir, ["add", "--force", path]);
-  runGit(fx.worktreeDir, ["commit", "-m", message]);
-  return runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
-}
+const commitFile = Effect.fn("test.commitFile")(function* (
+  fx: RepoFixture,
+  path: string,
+  content: string,
+  message = `add ${path}`,
+) {
+  yield* Effect.promise(() => NodeFSP.writeFile(NodePath.join(fx.worktreeDir, path), content));
+  yield* runGitAsync(fx.worktreeDir, ["add", "--force", path]);
+  yield* runGitAsync(fx.worktreeDir, ["commit", "-q", "-m", message]);
+  return yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"]);
+});
 
 /** Starts the branch from two commits that only a release branch of the remote holds, plus one. */
-function startFromRelease(fx: RepoFixture, branch: string) {
-  runGit(fx.worktreeDir, ["switch", "-c", "release", "main"]);
-  commitFile(fx, "release.md", "one\n");
-  commitFile(fx, "release.md", "two\n");
-  runGit(fx.worktreeDir, ["push", "origin", "release"]);
-  runGit(fx.worktreeDir, ["switch", "-C", branch]);
-  commitOnCheckout(fx, 5);
-}
+const startFromRelease = Effect.fn("test.startFromRelease")(function* (
+  fx: RepoFixture,
+  branch: string,
+) {
+  yield* runGitAsync(fx.worktreeDir, ["switch", "-q", "-c", "release", "main"]);
+  yield* commitFile(fx, "release.md", "one\n");
+  yield* commitFile(fx, "release.md", "two\n");
+  yield* runGitAsync(fx.worktreeDir, ["push", "-q", "origin", "release"]);
+  yield* runGitAsync(fx.worktreeDir, ["switch", "-q", "-C", branch]);
+  yield* commitOnCheckout(fx, 5);
+});
 
 /** Submits a snapshot request and returns the preview its owner would see. */
 const reviewSnapshot = Effect.fn("test.reviewSnapshot")(function* (
@@ -1257,7 +1410,11 @@ const publishEditedFile = Effect.fn("test.publishEditedFile")(function* (
 });
 
 const listTransferBranches = (fx: RepoFixture) =>
-  runGit(fx.remoteDir, ["for-each-ref", "--format=%(objectname)", "refs/heads/jones-transfer"]);
+  runGitAsync(fx.remoteDir, [
+    "for-each-ref",
+    "--format=%(objectname)",
+    "refs/heads/jones-transfer",
+  ]);
 
 /** Makes every takeover-fence lookup fail with a SQL error. */
 const breakFenceLookups = Effect.fn("test.breakFenceLookups")(function* () {
@@ -1288,9 +1445,9 @@ const holdBranchUnderFence = Effect.fn("test.holdBranchUnderFence")(function* (
     expectedBindingDigest: preflight.bindingDigest,
   });
   expect(handedOver.item.result?.ownership).toBe("transferred");
-  const handoffSha = remoteBranchSha(fx.remoteDir, branch);
+  const handoffSha = yield* remoteBranchSha(fx.remoteDir, branch);
   expect(handoffSha).toBe(preflight.headSha);
-  const localSha = commitOnCheckout(fx, 7);
+  const localSha = yield* commitOnCheckout(fx, 7);
   expect(localSha).not.toBe(handoffSha);
   return { fenceId: handedOver.item.result!.fenceId!, handoffSha };
 });
@@ -1439,9 +1596,9 @@ describe.concurrent("takeover fence push guard", () => {
   it.effect("checks the checked-out branch when the caller names none, even next to a tag", () => {
     const branch = "feat/guard-unnamed";
     const fx = setupRepoFixture(branch);
-    runGit(fx.worktreeDir, ["tag", branch]);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["tag", branch]);
       yield* fx.seed;
       const sql = yield* SqlClient.SqlClient;
       yield* holdBranchUnderFence(fx, branch);
@@ -1470,7 +1627,7 @@ describe.concurrent("WorktreePublishService branch publication fencing", () => {
         const attempt = yield* attemptBranchPublish(fx, mode, `req-fenced-${mode}`);
 
         expectRefused(attempt, mode, "conflict");
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(handoffSha);
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(handoffSha);
         expect(yield* countActiveFenceRows()).toBe(1);
         expect((yield* readFenceRow(fenceId))?.state).toBe("held");
       }).pipe(Effect.provide(fx.layer));
@@ -1495,7 +1652,7 @@ describe.concurrent("WorktreePublishService branch publication fencing", () => {
         );
 
         expectRefused(attempt, mode, "unavailable");
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
         expect(yield* countFenceRows()).toBe(0);
       }).pipe(Effect.provide(fx.layer));
     },
@@ -1510,7 +1667,7 @@ describe.concurrent("WorktreePublishService branch publication fencing", () => {
       const attempt = yield* attemptBranchPublish(fx, mode, `req-sql-${mode}`, breakFenceLookups());
 
       expectRefused(attempt, mode, "unavailable");
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
       expect(yield* countFenceRows()).toBe(0);
     }).pipe(Effect.provide(fx.layer));
   });
@@ -1561,11 +1718,11 @@ describe.concurrent("WorktreePublishService push destination", () => {
     () => {
       const branch = "feat/fork-secret";
       const fx = setupRepoFixture(branch);
-      commitFile(fx, ".env", "TOKEN=synthetic\n");
-      runGit(fx.worktreeDir, ["push", "-u", "origin", branch]);
-      const fork = pushToFork(fx);
 
       return Effect.gen(function* () {
+        yield* commitFile(fx, ".env", "TOKEN=synthetic\n");
+        yield* runGitAsync(fx.worktreeDir, ["push", "-u", "origin", branch]);
+        const fork = pushToFork(fx);
         yield* fx.seed;
         const svc = yield* WorktreePublish.WorktreePublish;
         const { requestId, preflight } = yield* reviewSnapshot(fx, "req-fork-secret");
@@ -1586,7 +1743,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
             failure: { code: "precondition_failed" },
           });
         }
-        expect(runGit(fork, ["for-each-ref"])).toBe("");
+        expect(yield* runGitAsync(fork, ["for-each-ref"])).toBe("");
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -1594,12 +1751,12 @@ describe.concurrent("WorktreePublishService push destination", () => {
   it.effect("scans commits known only from a repository origin no longer names", () => {
     const branch = "feat/moved-remote";
     const fx = setupRepoFixture(branch);
-    commitFile(fx, ".env", "TOKEN=synthetic\n");
-    runGit(fx.worktreeDir, ["push", "-u", "origin", branch]);
-    // The remote-tracking references of the old repository stay behind.
-    runGit(fx.repoDir, ["remote", "set-url", "origin", pushToFork(fx)]);
 
     return Effect.gen(function* () {
+      yield* commitFile(fx, ".env", "TOKEN=synthetic\n");
+      yield* runGitAsync(fx.worktreeDir, ["push", "-u", "origin", branch]);
+      // The remote-tracking references of the old repository stay behind.
+      yield* runGitAsync(fx.repoDir, ["remote", "set-url", "origin", pushToFork(fx)]);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-moved-remote");
       expect(preflight.secretWarnings).toContainEqual(
@@ -1611,19 +1768,24 @@ describe.concurrent("WorktreePublishService push destination", () => {
   it.effect("finds a secret in a commit message, in a merge, and past 500 changed files", () => {
     const branch = "feat/hidden-secrets";
     const fx = setupRepoFixture(branch);
-    const message = commitFile(fx, "notes.md", "one\n", "use AKIAIOSFODNN7EXAMPLE for now");
-    runGit(fx.worktreeDir, ["switch", "-c", "side", "main"]);
-    commitFile(fx, "side.md", "side\n");
-    runGit(fx.worktreeDir, ["switch", branch]);
-    runGit(fx.worktreeDir, ["merge", "--no-commit", "--no-ff", "side"]);
-    const merge = commitFile(fx, ".env", "TOKEN=synthetic\n", "merge side");
-    for (let index = 0; index < 501; index++) {
-      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, `a${index}.txt`), "x\n");
-    }
-    runGit(fx.worktreeDir, ["add", "."]);
-    const many = commitFile(fx, "z.pem", "synthetic\n", "many files");
 
     return Effect.gen(function* () {
+      const message = yield* commitFile(
+        fx,
+        "notes.md",
+        "one\n",
+        "use AKIAIOSFODNN7EXAMPLE for now",
+      );
+      yield* runGitAsync(fx.worktreeDir, ["switch", "-c", "side", "main"]);
+      yield* commitFile(fx, "side.md", "side\n");
+      yield* runGitAsync(fx.worktreeDir, ["switch", branch]);
+      yield* runGitAsync(fx.worktreeDir, ["merge", "--no-commit", "--no-ff", "side"]);
+      const merge = yield* commitFile(fx, ".env", "TOKEN=synthetic\n", "merge side");
+      for (let index = 0; index < 501; index++) {
+        NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, `a${index}.txt`), "x\n");
+      }
+      yield* runGitAsync(fx.worktreeDir, ["add", "."]);
+      const many = yield* commitFile(fx, "z.pem", "synthetic\n", "many files");
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-hidden-secrets");
       expect(preflight.secretWarnings.map((warning) => [warning.path, warning.commitSha])).toEqual(
@@ -1640,26 +1802,26 @@ describe.concurrent("WorktreePublishService push destination", () => {
     const branch = "feat/disguised-secrets";
     const fx = setupRepoFixture(branch);
     const key = "AKIAIOSFODNN7EXAMPLE";
-    // In the patch this line reads `+++ …`, like a file header.
-    const plusSigns = commitFile(fx, "plus.md", `++ ${key}\n`);
-    commitFile(fx, ".gitattributes", "*.lock -diff\n*.cfg diff=quiet\n");
-    runGit(fx.repoDir, ["config", "diff.quiet.textconv", "true"]);
-    const marked = commitFile(fx, "deps.lock", `${key}\n`);
-    const converted = commitFile(fx, "app.cfg", `${key}\n`);
-    const picture = commitFile(fx, "picture.lock", `\0${key}\n`);
-    for (const side of ["side-1", "side-2"]) {
-      runGit(fx.worktreeDir, ["switch", "-c", side, "main"]);
-      commitFile(fx, `${side}.md`, "side\n");
-    }
-    runGit(fx.worktreeDir, ["switch", branch]);
-    runGit(fx.worktreeDir, ["merge", "--no-edit", "side-1", "side-2"]);
-    NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "merged.md"), `${key}\n`);
-    runGit(fx.worktreeDir, ["add", "merged.md"]);
-    runGit(fx.worktreeDir, ["commit", "--amend", "--no-edit"]);
-    const merge = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
-    expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD^3"])).toHaveLength(40);
 
     return Effect.gen(function* () {
+      // In the patch this line reads `+++ …`, like a file header.
+      const plusSigns = yield* commitFile(fx, "plus.md", `++ ${key}\n`);
+      yield* commitFile(fx, ".gitattributes", "*.lock -diff\n*.cfg diff=quiet\n");
+      yield* runGitAsync(fx.repoDir, ["config", "diff.quiet.textconv", "true"]);
+      const marked = yield* commitFile(fx, "deps.lock", `${key}\n`);
+      const converted = yield* commitFile(fx, "app.cfg", `${key}\n`);
+      const picture = yield* commitFile(fx, "picture.lock", `\0${key}\n`);
+      for (const side of ["side-1", "side-2"]) {
+        yield* runGitAsync(fx.worktreeDir, ["switch", "-c", side, "main"]);
+        yield* commitFile(fx, `${side}.md`, "side\n");
+      }
+      yield* runGitAsync(fx.worktreeDir, ["switch", branch]);
+      yield* runGitAsync(fx.worktreeDir, ["merge", "--no-edit", "side-1", "side-2"]);
+      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "merged.md"), `${key}\n`);
+      yield* runGitAsync(fx.worktreeDir, ["add", "merged.md"]);
+      yield* runGitAsync(fx.worktreeDir, ["commit", "--amend", "--no-edit"]);
+      const merge = yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD^3"])).toHaveLength(40);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-disguised-secrets");
       const found = preflight.secretWarnings.map((warning) => [warning.path, warning.commitSha]);
@@ -1694,16 +1856,16 @@ describe.concurrent("WorktreePublishService push destination", () => {
       );
       const { port } = server.address() as NodeNet.AddressInfo;
       const address = `http://${login}@127.0.0.1:${port}/repo.git`;
-      runGit(fx.repoDir, ["config", "credential.helper", ""]);
+      yield* runGitAsync(fx.repoDir, ["config", "credential.helper", ""]);
 
       // Git names the user it asks a password for.
-      runGit(fx.repoDir, ["remote", "set-url", "origin", address]);
+      yield* runGitAsync(fx.repoDir, ["remote", "set-url", "origin", address]);
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-login");
       expect(preflight.blockers).toEqual([expect.stringContaining("could not read Password")]);
       expect(JSON.stringify(preflight)).not.toContain(login);
 
       // Git accepts an address where a remote's name belongs.
-      runGit(fx.repoDir, ["config", `branch.${branch}.remote`, address]);
+      yield* runGitAsync(fx.repoDir, ["config", `branch.${branch}.remote`, address]);
       const refreshed = yield* svc.getOwnerRequest(requestId, { refresh: true });
       expect(refreshed.preflight?.blockers).toEqual([expect.stringContaining("named remote")]);
       expect(JSON.stringify(refreshed)).not.toContain(login);
@@ -1729,11 +1891,11 @@ describe.concurrent("WorktreePublishService push destination", () => {
 
   it.effect("finds a secret in a repository's first commit, whatever its settings hide", () => {
     const fx = setupRepoFixture("feat/first-commit");
-    runGit(fx.worktreeDir, ["switch", "--orphan", "feat/fresh-start"]);
-    const first = commitFile(fx, "notes.md", "AKIAIOSFODNN7EXAMPLE\n");
-    runGit(fx.repoDir, ["config", "log.showRoot", "false"]);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["switch", "--orphan", "feat/fresh-start"]);
+      const first = yield* commitFile(fx, "notes.md", "AKIAIOSFODNN7EXAMPLE\n");
+      yield* runGitAsync(fx.repoDir, ["config", "log.showRoot", "false"]);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-first-commit");
       expect(preflight.secretWarnings).toMatchObject([
@@ -1745,15 +1907,15 @@ describe.concurrent("WorktreePublishService push destination", () => {
   it.effect("warns only about a secret that a commit adds", () => {
     const fx = setupRepoFixture("feat/known-example");
     const example = "AKIAIOSFODNN7EXAMPLE";
-    runGit(fx.worktreeDir, ["switch", "-C", "feat/known-example", "main"]);
-    commitFile(fx, "edited.md", `${example}\n`);
-    commitFile(fx, "moved.md", `${example}\n${"text\n".repeat(20)}`);
-    runGit(fx.worktreeDir, ["push", "origin", "HEAD:main"]);
-    runGit(fx.worktreeDir, ["mv", "moved.md", "new-name.md"]);
-    commitFile(fx, "edited.md", `${example}\nmore\n`);
-    const added = commitFile(fx, "edited.md", `${example}\nAKIAI44QH8DHBEXAMPLE\n`);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["switch", "-C", "feat/known-example", "main"]);
+      yield* commitFile(fx, "edited.md", `${example}\n`);
+      yield* commitFile(fx, "moved.md", `${example}\n${"text\n".repeat(20)}`);
+      yield* runGitAsync(fx.worktreeDir, ["push", "origin", "HEAD:main"]);
+      yield* runGitAsync(fx.worktreeDir, ["mv", "moved.md", "new-name.md"]);
+      yield* commitFile(fx, "edited.md", `${example}\nmore\n`);
+      const added = yield* commitFile(fx, "edited.md", `${example}\nAKIAI44QH8DHBEXAMPLE\n`);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-known-example");
       expect(preflight.unpushedCount).toBe(2);
@@ -1766,9 +1928,9 @@ describe.concurrent("WorktreePublishService push destination", () => {
     const late = `${"x\n".repeat(300_000)}AKIAIOSFODNN7EXAMPLE\n`;
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), late);
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "data.bin"), "\0AKIAIOSFODNN7EXAMPLE\n");
-    runGit(fx.worktreeDir, ["add", "data.bin"]);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["add", "data.bin"]);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-late-secret", "commits_and_wip");
       expect(preflight.omittedFiles).toMatchObject([
@@ -1780,19 +1942,19 @@ describe.concurrent("WorktreePublishService push destination", () => {
 
   it.effect("blocks history it cannot check, and says so", () => {
     const fx = setupRepoFixture("feat/unreadable-history");
-    commitFile(fx, ".gitattributes", "*.lock -diff\n");
-    commitFile(fx, "deps.lock", `${"x\n".repeat(6 * 1024 * 1024)}AKIAIOSFODNN7EXAMPLE\n`);
 
     return Effect.gen(function* () {
+      yield* commitFile(fx, ".gitattributes", "*.lock -diff\n");
+      yield* commitFile(fx, "deps.lock", `${"x\n".repeat(6 * 1024 * 1024)}AKIAIOSFODNN7EXAMPLE\n`);
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-unreadable");
       expect(preflight.blockers).toEqual([expect.stringMatching(/deps\.lock.*not be checked/)]);
 
-      commitFile(fx, "deps.lock", "small\n");
-      const stored = runGit(fx.worktreeDir, ["rev-parse", "HEAD:deps.lock"]);
-      runGit(fx.worktreeDir, ["reset", "--soft", "HEAD~2"]);
-      runGit(fx.worktreeDir, ["commit", "-m", "small file"]);
+      yield* commitFile(fx, "deps.lock", "small\n");
+      const stored = yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD:deps.lock"]);
+      yield* runGitAsync(fx.worktreeDir, ["reset", "--soft", "HEAD~2"]);
+      yield* runGitAsync(fx.worktreeDir, ["commit", "-m", "small file"]);
       NodeFS.rmSync(
         NodePath.join(fx.repoDir, ".git", "objects", stored.slice(0, 2), stored.slice(2)),
       );
@@ -1806,46 +1968,46 @@ describe.concurrent("WorktreePublishService push destination", () => {
   it.effect("previews a branch started from a release that others have since built upon", () => {
     const branch = "feat/behind-release";
     const fx = setupRepoFixture(branch);
-    runGit(fx.worktreeDir, ["switch", "-c", "release", "main"]);
-    commitFile(fx, "release.md", "one\n");
-    commitFile(fx, "release.md", "two\n");
-    runGit(fx.worktreeDir, ["push", "origin", "release"]);
-    runGit(fx.worktreeDir, ["switch", "-C", branch]);
-    commitOnCheckout(fx, 5);
-    // This checkout has not fetched the release's new commit.
-    pushPeerCommit(fx, "release", 9);
-    const before = readGitRefState(fx.worktreeDir);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["switch", "-c", "release", "main"]);
+      yield* commitFile(fx, "release.md", "one\n");
+      yield* commitFile(fx, "release.md", "two\n");
+      yield* runGitAsync(fx.worktreeDir, ["push", "origin", "release"]);
+      yield* runGitAsync(fx.worktreeDir, ["switch", "-C", branch]);
+      yield* commitOnCheckout(fx, 5);
+      // This checkout has not fetched the release's new commit.
+      yield* pushPeerCommit(fx, "release", 9);
+      const before = yield* readGitRefState(fx.worktreeDir);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-behind-release");
       expect(preflight).toMatchObject({ unpushedCount: 1, isFastForward: true, blockers: [] });
-      expect(readGitRefState(fx.worktreeDir)).toEqual(before);
+      expect(yield* readGitRefState(fx.worktreeDir)).toEqual(before);
     }).pipe(Effect.provide(fx.layer));
   });
 
   it.effect("previews a branch whose base the destination has since built upon", () => {
     const fx = setupRepoFixture("feat/behind-main");
-    // Someone else moved main on, and this checkout has not fetched it.
-    pushPeerCommit(fx, "main", 9);
-    const before = readGitRefState(fx.worktreeDir);
 
     return Effect.gen(function* () {
+      // Someone else moved main on, and this checkout has not fetched it.
+      yield* pushPeerCommit(fx, "main", 9);
+      const before = yield* readGitRefState(fx.worktreeDir);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-behind-main");
       expect(preflight).toMatchObject({ unpushedCount: 1, isFastForward: true, blockers: [] });
-      expect(readGitRefState(fx.worktreeDir)).toEqual(before);
+      expect(yield* readGitRefState(fx.worktreeDir)).toEqual(before);
     }).pipe(Effect.provide(fx.layer));
   });
 
   it.effect("shows a branch someone else moved ahead as one that cannot be fast-forwarded", () => {
     const branch = "feat/moved-ahead";
     const fx = setupRepoFixture(branch);
-    runGit(fx.worktreeDir, ["push", "origin", branch]);
-    const theirs = pushPeerCommit(fx, branch, 9);
-    commitOnCheckout(fx, 5);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["push", "origin", branch]);
+      const theirs = yield* pushPeerCommit(fx, branch, 9);
+      yield* commitOnCheckout(fx, 5);
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-moved-ahead");
       expect(preflight).toMatchObject({
@@ -1877,11 +2039,11 @@ describe.concurrent("WorktreePublishService push destination", () => {
       // An empty fork cannot say which branch is its default.
       const unknown = yield* submit("req-default-unknown");
       expect(unknown.status).toBe("pending");
-      expect(runGit(fork, ["for-each-ref"])).toBe("");
+      expect(yield* runGitAsync(fork, ["for-each-ref"])).toBe("");
       yield* svc.decideOwnerRequest(unknown.requestId, { decision: "deny" });
 
-      runGit(fx.worktreeDir, ["push", fork, "main:refs/heads/task"]);
-      runGit(fork, ["symbolic-ref", "HEAD", "refs/heads/task"]);
+      yield* runGitAsync(fx.worktreeDir, ["push", fork, "main:refs/heads/task"]);
+      yield* runGitAsync(fork, ["symbolic-ref", "HEAD", "refs/heads/task"]);
       const onDefault = yield* submit("req-default-branch");
       expect(onDefault.status).toBe("pending");
       expect((yield* svc.getOwnerRequest(onDefault.requestId)).preflight).toMatchObject({
@@ -1895,7 +2057,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
     const branch = "feat/moved-destination";
     const fx = setupRepoFixture(branch);
     const first = pushToFork(fx, "Moved.git");
-    const headSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+    const headSha = template.taskHead;
     // The first repository stops answering during the push, so the outcome is unknown.
     const gone = `${first}.offline`;
     const hook = NodePath.join(first, "hooks", "pre-receive");
@@ -1922,16 +2084,16 @@ describe.concurrent("WorktreePublishService push destination", () => {
 
       // Only the push address changes, to a repository that already has the commit.
       const second = pushToFork(fx, "moved.git");
-      runGit(fx.worktreeDir, ["push", second, `${headSha}:refs/heads/${branch}`]);
+      yield* runGitAsync(fx.worktreeDir, ["push", second, `${headSha}:refs/heads/${branch}`]);
       expect((yield* Effect.result(svc.reconcileInterrupted()))._tag).toBe("Failure");
       expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
       expect((yield* store.findFenceByRequestId(requestId))?.state).toBe("preparing");
 
       // Back at the first repository, recovery reads that nothing arrived there.
-      runGit(fx.repoDir, ["remote", "set-url", "--push", "origin", first]);
+      setOriginPushUrl(NodePath.join(fx.repoDir, ".git", "config"), first);
       yield* svc.reconcileInterrupted();
       expect((yield* svc.getOwnerRequest(requestId)).status).toBe("failed");
-      expect(remoteBranchSha(first, branch)).toBeNull();
+      expect(yield* remoteBranchSha(first, branch)).toBeNull();
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -1942,18 +2104,22 @@ describe.concurrent("WorktreePublishService push destination", () => {
       const fx = setupRepoFixture(branch);
       const fork = pushToFork(fx);
       const prefix = NodePath.join(fx.tmpDir, "fork");
-      runGit(fx.repoDir, ["config", "--unset", "remote.origin.pushurl"]);
-      runGit(fx.repoDir, ["config", "remote.origin.url", fork]);
-      runGit(fx.repoDir, ["config", `url.${prefix}.pushInsteadOf`, prefix]);
-      runGit(fx.repoDir, ["config", `url.${NodePath.join(fx.tmpDir, "remote")}.insteadOf`, prefix]);
-      const headSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const headSha = template.taskHead;
 
       return Effect.gen(function* () {
+        yield* runGitAsync(fx.repoDir, ["config", "--unset", "remote.origin.pushurl"]);
+        yield* runGitAsync(fx.repoDir, ["config", "remote.origin.url", fork]);
+        yield* runGitAsync(fx.repoDir, ["config", `url.${prefix}.pushInsteadOf`, prefix]);
+        yield* runGitAsync(fx.repoDir, [
+          "config",
+          `url.${NodePath.join(fx.tmpDir, "remote")}.insteadOf`,
+          prefix,
+        ]);
         yield* fx.seed;
         const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-rewritten");
         expect(attempt).toMatchObject({ failure: null, status: "published" });
-        expect(remoteBranchSha(fork, branch)).toBe(headSha);
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* remoteBranchSha(fork, branch)).toBe(headSha);
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -1983,8 +2149,8 @@ describe.concurrent("WorktreePublishService push destination", () => {
       yield* fx.seed;
       const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-late-redirect");
       expect(attempt).toMatchObject({ failure: null, status: "published" });
-      expect(remoteBranchSha(fork, branch)).toBe(runGit(fx.worktreeDir, ["rev-parse", "HEAD"]));
-      expect(runGit(elsewhere, ["for-each-ref"])).toBe("");
+      expect(yield* remoteBranchSha(fork, branch)).toBe(template.taskHead);
+      expect(yield* runGitAsync(elsewhere, ["for-each-ref"])).toBe("");
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2013,13 +2179,13 @@ describe.concurrent("WorktreePublishService push destination", () => {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId } = yield* reviewSnapshot(fx, "req-unnamed-review");
-      const reviewed = remoteBranchSha(fx.remoteDir, branch);
-      commitOnCheckout(fx, 5);
+      const reviewed = yield* remoteBranchSha(fx.remoteDir, branch);
+      yield* commitOnCheckout(fx, 5);
       const other = pushToFork(fx);
       const decided = yield* svc.decideOwnerRequest(requestId, { decision: "push_branch" });
       expect(decided).toMatchObject({ stale: true, item: { status: "pending" } });
-      expect(runGit(other, ["for-each-ref"])).toBe("");
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBe(reviewed);
+      expect(yield* runGitAsync(other, ["for-each-ref"])).toBe("");
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(reviewed);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2027,23 +2193,23 @@ describe.concurrent("WorktreePublishService push destination", () => {
     const branch = "feat/spaced-address";
     const fx = setupRepoFixture(branch);
     const spaced = pushToFork(fx, "spaced.git ");
-    runGit(fx.tmpDir, ["init", "--bare", spaced.trimEnd()]);
+    NodeFS.cpSync(template.emptyBare, spaced.trimEnd(), { recursive: true });
 
     return Effect.gen(function* () {
       yield* fx.seed;
       const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-spaced");
       expect(attempt).toMatchObject({ failure: null, status: "published" });
-      expect(remoteBranchSha(spaced, branch)).toBe(runGit(fx.worktreeDir, ["rev-parse", "HEAD"]));
-      expect(runGit(spaced.trimEnd(), ["for-each-ref"])).toBe("");
+      expect(yield* remoteBranchSha(spaced, branch)).toBe(template.taskHead);
+      expect(yield* runGitAsync(spaced.trimEnd(), ["for-each-ref"])).toBe("");
     }).pipe(Effect.provide(fx.layer));
   });
 
   it.effect("publishes a branch under its own name when a tag has the same name", () => {
     const branch = "feat/same-name";
     const fx = setupRepoFixture(branch);
-    runGit(fx.worktreeDir, ["tag", branch]);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["tag", branch]);
       yield* fx.seed;
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-same-name");
       expect(preflight.branch).toBe(branch);
@@ -2053,7 +2219,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
         expectedBindingDigest: preflight.bindingDigest,
       });
       expect(published.item.result?.ref).toBe(`refs/heads/${branch}`);
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2097,7 +2263,9 @@ describe.concurrent("WorktreePublishService push destination", () => {
         item: { status: "pending", decision: null, decidedBy: null, staleCount: 1 },
       });
       expect(decided.item.preflight!.bindingDigest).not.toBe(preflight.bindingDigest);
-      expect(runGit(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe("");
+      expect(yield* runGitAsync(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe(
+        "",
+      );
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2119,7 +2287,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
         expectedBindingDigest: preflight.bindingDigest,
       });
       expect(asked).toMatchObject({ stale: true, item: { status: "pending" } });
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
       expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
 
       const handedOver = yield* svc.decideOwnerRequest(requestId, {
@@ -2136,20 +2304,20 @@ describe.concurrent("WorktreePublishService push destination", () => {
   it.effect("asks again when more commits would be sent than the review showed", () => {
     const branch = "feat/more-commits";
     const fx = setupRepoFixture(branch);
-    startFromRelease(fx, branch);
 
     return Effect.gen(function* () {
+      yield* startFromRelease(fx, branch);
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-more-commits");
       expect(preflight.unpushedCount).toBe(1);
-      runGit(fx.remoteDir, ["update-ref", "-d", "refs/heads/release"]);
+      yield* runGitAsync(fx.remoteDir, ["update-ref", "-d", "refs/heads/release"]);
       const asked = yield* svc.decideOwnerRequest(requestId, {
         decision: "push_branch",
         expectedBindingDigest: preflight.bindingDigest,
       });
       expect(asked).toMatchObject({ stale: true, item: { preflight: { unpushedCount: 3 } } });
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2158,17 +2326,17 @@ describe.concurrent("WorktreePublishService push destination", () => {
     () => {
       const branch = "feat/late-commits";
       const fx = setupRepoFixture(branch);
-      startFromRelease(fx, branch);
-      testFixture.getStore()!.beforePush = () => {
-        runGit(fx.remoteDir, ["update-ref", "-d", "refs/heads/release"]);
-        runGit(fx.remoteDir, ["prune", "--expire=now"]);
-      };
 
       return Effect.gen(function* () {
+        yield* startFromRelease(fx, branch);
+        testFixture.getStore()!.beforePush = () => {
+          runGit(fx.remoteDir, ["update-ref", "-d", "refs/heads/release"]);
+          runGit(fx.remoteDir, ["prune", "--expire=now"]);
+        };
         yield* fx.seed;
         const svc = yield* WorktreePublish.WorktreePublish;
         for (const decision of ["push_branch", "push_wip_snapshot"] as const) {
-          runGit(fx.worktreeDir, ["push", fx.remoteDir, "release"]);
+          yield* runGitAsync(fx.worktreeDir, ["push", fx.remoteDir, "release"]);
           const { requestId, preflight } = yield* reviewSnapshot(fx, `req-${decision}`);
           expect(preflight).toMatchObject({ unpushedCount: 1, blockers: [] });
           const asked = yield* svc.decideOwnerRequest(requestId, {
@@ -2179,7 +2347,7 @@ describe.concurrent("WorktreePublishService push destination", () => {
             stale: true,
             item: { status: "pending", preflight: { unpushedCount: 3 } },
           });
-          expect(runGit(fx.remoteDir, ["for-each-ref", "--format=%(refname)"])).toBe(
+          expect(yield* runGitAsync(fx.remoteDir, ["for-each-ref", "--format=%(refname)"])).toBe(
             "refs/heads/main",
           );
           yield* svc.decideOwnerRequest(requestId, { decision: "deny" });
@@ -2219,38 +2387,38 @@ describe.concurrent("WorktreePublishService push destination", () => {
   ])("sends an approved branch once when $during", ({ during, script, mayHoldMore }) => {
     const branch = "feat/sent-once";
     const fx = setupRepoFixture(branch);
-    if (during !== "main moves on") startFromRelease(fx, branch);
-    const nextTree = runGit(fx.remoteDir, ["rev-parse", "main^{tree}"]);
-    const next = runGit(fx.remoteDir, [
-      "-c",
-      "user.name=Peer",
-      "-c",
-      "user.email=peer@example.com",
-      "commit-tree",
-      nextTree,
-      "-p",
-      "main",
-      "-m",
-      "next",
-    ]);
-    runGit(fx.remoteDir, ["update-ref", "refs/peer/next", next]);
-    runGit(fx.remoteDir, ["config", "receive.advertiseAtomic", "false"]);
-    changeRemoteDuringPush(fx, script);
-    const received = NodePath.join(fx.tmpDir, "received");
-    installRemoteHook(fx, "post-receive", `echo once >> '${received}'`);
-    // The owner's own hook allows one push for each approval.
-    const hook = NodePath.join(fx.repoDir, ".git", "hooks", "pre-push");
-    NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
-    NodeFS.writeFileSync(hook, `#!/bin/sh\nmkdir '${fx.tmpDir}/approved'\n`, { mode: 0o755 });
 
     return Effect.gen(function* () {
+      if (during !== "main moves on") yield* startFromRelease(fx, branch);
+      const nextTree = yield* runGitAsync(fx.remoteDir, ["rev-parse", "main^{tree}"]);
+      const next = yield* runGitAsync(fx.remoteDir, [
+        "-c",
+        "user.name=Peer",
+        "-c",
+        "user.email=peer@example.com",
+        "commit-tree",
+        nextTree,
+        "-p",
+        "main",
+        "-m",
+        "next",
+      ]);
+      yield* runGitAsync(fx.remoteDir, ["update-ref", "refs/peer/next", next]);
+      yield* runGitAsync(fx.remoteDir, ["config", "receive.advertiseAtomic", "false"]);
+      changeRemoteDuringPush(fx, script);
+      const received = NodePath.join(fx.tmpDir, "received");
+      installRemoteHook(fx, "post-receive", `echo once >> '${received}'`);
+      // The owner's own hook allows one push for each approval.
+      const hook = NodePath.join(fx.repoDir, ".git", "hooks", "pre-push");
+      NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+      NodeFS.writeFileSync(hook, `#!/bin/sh\nmkdir '${fx.tmpDir}/approved'\n`, { mode: 0o755 });
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-sent-once");
       expect(attempt).toMatchObject({ failure: null, status: "published" });
       const { result } = yield* svc.getPeerStatus(fx.peer, attempt.requestId);
       expect(result!.mayHoldUnreviewedCommits).toBe(mayHoldMore);
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBe(result!.sha);
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(result!.sha);
       expect(NodeFS.readFileSync(received, "utf8")).toBe("once\n");
     }).pipe(Effect.provide(fx.layer));
   });
@@ -2276,11 +2444,10 @@ describe.concurrent("WorktreePublishService push destination", () => {
         const leaf = NodePath.join(fx.tmpDir, "shared", "leaf");
         NodeFS.mkdirSync(leaf);
         NodeFS.symlinkSync(leaf, NodePath.join(fx.worktreeDir, "owner's base"));
-        runGit(fx.repoDir, ["config", "core.hooksPath", hooks]);
         NodeFS.appendFileSync(NodePath.join(fx.repoDir, ".git/info/exclude"), "/owner's base\n");
       }
       const seen = NodePath.join(fx.tmpDir, "hook-saw");
-      const url = runGit(fx.repoDir, ["remote", "get-url", "--push", "origin"]).trim();
+      const url = fx.remoteDir;
       NodeFS.writeFileSync(
         NodePath.join(folder, "pre-push"),
         `#!/bin/sh
@@ -2292,22 +2459,38 @@ echo "words from the hook"
       );
 
       return Effect.gen(function* () {
+        if (own) yield* runGitAsync(fx.repoDir, ["config", "core.hooksPath", hooks]);
         yield* fx.seed;
         const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-hook-name");
         expect(attempt.status).toBe(refuses ? "failed" : "published");
-        expect(remoteBranchSha(fx.remoteDir, branch) !== null).toBe(!refuses);
+        expect((yield* remoteBranchSha(fx.remoteDir, branch)) !== null).toBe(!refuses);
         const forJones = NodeFS.readFileSync(seen, "utf8");
         expect(forJones).toContain(`\n2\norigin\n${url}\n`);
         expect(attempt.failure?.message ?? "words from the hook").toContain("words from the hook");
 
         // Exactly what the hook gets from an ordinary push of the same commit by name.
-        if (!refuses) runGit(fx.remoteDir, ["update-ref", "-d", `refs/heads/${branch}`]);
-        const sha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+        if (!refuses)
+          yield* runGitAsync(fx.remoteDir, ["update-ref", "-d", `refs/heads/${branch}`]);
+        const sha = template.taskHead;
         NodeFS.rmSync(seen);
-        NodeChildProcess.spawnSync(
-          "git",
-          ["--no-pager", "-C", fx.worktreeDir, "push", "origin", `${sha}:refs/heads/${branch}`],
-          { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              const child = NodeChildProcess.spawn(
+                "git",
+                [
+                  "--no-pager",
+                  "-C",
+                  fx.worktreeDir,
+                  "push",
+                  "origin",
+                  `${sha}:refs/heads/${branch}`,
+                ],
+                { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" } },
+              );
+              child.once("error", reject);
+              child.once("close", () => resolve());
+            }),
         );
         expect(forJones).toBe(NodeFS.readFileSync(seen, "utf8"));
       }).pipe(Effect.provide(fx.layer));
@@ -2317,15 +2500,15 @@ echo "words from the hook"
   it.effect("fails and unlocks a handover when the remote does not support a push setting", () => {
     const branch = "feat/push-option";
     const fx = setupRepoFixture(branch);
-    runGit(fx.repoDir, ["config", "push.pushOption", "ci.skip"]);
-    runGit(fx.remoteDir, ["config", "receive.advertisePushOptions", "false"]);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.repoDir, ["config", "push.pushOption", "ci.skip"]);
+      yield* runGitAsync(fx.remoteDir, ["config", "receive.advertisePushOptions", "false"]);
       yield* fx.seed;
       const attempt = yield* attemptBranchPublish(fx, "hand_over", "req-push-option");
       expect(attempt.failure?.message).toContain("does not support push options");
       expect(attempt.status).toBe("failed");
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
       expect(yield* countActiveFenceRows()).toBe(0);
     }).pipe(Effect.provide(fx.layer));
   });
@@ -2356,7 +2539,9 @@ echo "words from the hook"
       expect(refused.message).toContain("did not allow the push, so nothing was sent.");
       expect(refused.message).not.toContain(fx.remoteDir);
       expect((yield* svc.getPeerStatus(fx.peer, requestId)).status).toBe("failed");
-      expect(runGit(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe("");
+      expect(yield* runGitAsync(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe(
+        "",
+      );
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2365,10 +2550,10 @@ echo "words from the hook"
     (kind) => {
       const branch = "feat/unsaved-warning";
       const fx = setupRepoFixture(branch);
-      startFromRelease(fx, branch);
-      changeRemoteDuringPush(fx, releaseGoesAway);
 
       return Effect.gen(function* () {
+        yield* startFromRelease(fx, branch);
+        changeRemoteDuringPush(fx, releaseGoesAway);
         yield* fx.seed;
         const sql = yield* SqlClient.SqlClient;
         const svc = yield* WorktreePublish.WorktreePublish;
@@ -2413,7 +2598,7 @@ echo "words from the hook"
   it.effect("asks again when someone creates the branch while a handover connects", () => {
     const branch = "feat/late-lease";
     const fx = setupRepoFixture(branch);
-    const mainSha = runGit(fx.remoteDir, ["rev-parse", "main"]);
+    const mainSha = template.mainHead;
     connectThroughScript(
       fx,
       `case "$command" in git-receive-pack*)
@@ -2427,7 +2612,7 @@ esac`,
       const attempt = yield* attemptBranchPublish(fx, "hand_over", "req-late-lease");
       expect(attempt).toMatchObject({ failure: null, status: "pending" });
       expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
-      expect(remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
+      expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2437,9 +2622,9 @@ esac`,
     for (let index = 0; index < 13; index++) {
       NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, `f${index}.txt`), "x\n");
     }
-    runGit(fx.worktreeDir, ["add", "."]);
 
     return Effect.gen(function* () {
+      yield* runGitAsync(fx.worktreeDir, ["add", "."]);
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const refused = Effect.fn(function* (
@@ -2464,12 +2649,14 @@ esac`,
       const { requestId } = files;
       yield* refused(requestId, "push_wip_snapshot", files.preflight.bindingDigest);
       for (let index = 0; index < 8; index++) {
-        runGit(fx.worktreeDir, ["commit", "--allow-empty", "-m", `change ${index}`]);
+        yield* runGitAsync(fx.worktreeDir, ["commit", "--allow-empty", "-m", `change ${index}`]);
       }
       const commits = (yield* svc.getOwnerRequest(requestId, { refresh: true })).preflight!;
       expect(commits.unpushedCount).toBe(9);
       yield* refused(requestId, "push_branch", commits.bindingDigest);
-      expect(runGit(fx.remoteDir, ["for-each-ref", "--format=%(refname)"])).toBe("refs/heads/main");
+      expect(yield* runGitAsync(fx.remoteDir, ["for-each-ref", "--format=%(refname)"])).toBe(
+        "refs/heads/main",
+      );
 
       const published = yield* svc.decideOwnerRequest(requestId, {
         decision: "push_branch",
@@ -2491,12 +2678,22 @@ data 1
 x${index === 0 ? `\nfrom ${template.taskHead}` : ""}
 `,
     );
-    NodeChildProcess.execFileSync("git", ["fast-import", "--quiet"], {
-      cwd: fx.worktreeDir,
-      input: commits.join(""),
-    });
 
     return Effect.gen(function* () {
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const child = NodeChildProcess.spawn("git", ["fast-import", "--quiet"], {
+              cwd: fx.worktreeDir,
+              env: { ...process.env, ...GIT_ENV_BASE },
+            });
+            child.once("error", reject);
+            child.once("close", (code) =>
+              code === 0 ? resolve() : reject(new Error(`fast-import exited ${code}`)),
+            );
+            child.stdin.end(commits.join(""));
+          }),
+      );
       yield* fx.seed;
       const { preflight } = yield* reviewSnapshot(fx, "req-long-history");
       expect(preflight.unpushedCount).toBe(280);
@@ -2506,19 +2703,34 @@ x${index === 0 ? `\nfrom ${template.taskHead}` : ""}
 
   it.effect("lists every commit, and refuses a snapshot whose files it cannot list", () => {
     const fx = setupRepoFixture("feat/long-lists");
-    const tree = runGit(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
-    let head = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
     const titles = Array.from({ length: 24 }, (_, index) => `change ${index + 1}`);
-    for (const title of titles) {
-      head = runGit(fx.worktreeDir, ["commit-tree", tree, "-p", head, "-m", title]);
-    }
-    runGit(fx.worktreeDir, ["reset", "--soft", head]);
-    for (let index = 0; index < 501; index++) {
-      NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, `f${index}.txt`), "x\n");
-    }
-    runGit(fx.worktreeDir, ["add", "."]);
 
     return Effect.gen(function* () {
+      const commits = titles.map(
+        (title, index) => `commit refs/heads/feat/long-lists
+committer Test Owner <owner@example.com> ${index} +0000
+data ${Buffer.byteLength(title)}
+${title}${index === 0 ? `\nfrom ${template.taskHead}` : ""}
+`,
+      );
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const child = NodeChildProcess.spawn("git", ["fast-import", "--quiet"], {
+              cwd: fx.worktreeDir,
+              env: { ...process.env, ...GIT_ENV_BASE },
+            });
+            child.once("error", reject);
+            child.once("close", (code) =>
+              code === 0 ? resolve() : reject(new Error(`fast-import exited ${code}`)),
+            );
+            child.stdin.end(commits.join(""));
+          }),
+      );
+      for (let index = 0; index < 501; index++) {
+        NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, `f${index}.txt`), "x\n");
+      }
+      yield* runGitAsync(fx.worktreeDir, ["add", "."]);
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-long", "commits_and_wip");
@@ -2539,7 +2751,9 @@ x${index === 0 ? `\nfrom ${template.taskHead}` : ""}
         _tag: "Failure",
         failure: { code: "precondition_failed", reason: expect.stringContaining("can list") },
       });
-      expect(runGit(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe("");
+      expect(yield* runGitAsync(fx.remoteDir, ["for-each-ref", "refs/heads/jones-transfer"])).toBe(
+        "",
+      );
       expect((yield* svc.getOwnerRequest(requestId)).status).toBe("pending");
     }).pipe(Effect.provide(fx.layer));
   });
@@ -2547,20 +2761,20 @@ x${index === 0 ? `\nfrom ${template.taskHead}` : ""}
   it.effect("sends exactly the changes that the review shows", () => {
     const fx = setupRepoFixture("feat/exact-snapshot");
     const inWorktree = (path: string) => NodePath.join(fx.worktreeDir, path);
-    NodeFS.mkdirSync(inWorktree("box"));
-    commitFile(fx, "box/one.txt", "one\n");
-    commitFile(fx, "gone.txt", "gone\n");
-    // Staged: a file takes a directory's place, a safe link, and a link that leaves the checkout.
-    runGit(fx.worktreeDir, ["rm", "-r", "--quiet", "box"]);
-    NodeFS.writeFileSync(inWorktree("box"), "now a file\n");
-    NodeFS.symlinkSync("app.ts", inWorktree("link"));
-    NodeFS.symlinkSync("/etc/hostname", inWorktree("outside"));
-    runGit(fx.worktreeDir, ["add", "box", "link", "outside"]);
-    // Not staged: a deletion and a file that can now be run.
-    NodeFS.rmSync(inWorktree("gone.txt"));
-    NodeFS.chmodSync(inWorktree("app.ts"), 0o755);
 
     return Effect.gen(function* () {
+      NodeFS.mkdirSync(inWorktree("box"));
+      yield* commitFile(fx, "box/one.txt", "one\n");
+      yield* commitFile(fx, "gone.txt", "gone\n");
+      // Staged: a file takes a directory's place, a safe link, and a link that leaves the checkout.
+      yield* runGitAsync(fx.worktreeDir, ["rm", "-r", "--quiet", "box"]);
+      NodeFS.writeFileSync(inWorktree("box"), "now a file\n");
+      NodeFS.symlinkSync("app.ts", inWorktree("link"));
+      NodeFS.symlinkSync("/etc/hostname", inWorktree("outside"));
+      yield* runGitAsync(fx.worktreeDir, ["add", "box", "link", "outside"]);
+      // Not staged: a deletion and a file that can now be run.
+      NodeFS.rmSync(inWorktree("gone.txt"));
+      NodeFS.chmodSync(inWorktree("app.ts"), 0o755);
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-exact", "commits_and_wip");
@@ -2580,10 +2794,10 @@ x${index === 0 ? `\nfrom ${template.taskHead}` : ""}
       });
       const { baseCommit, stagedCommit, sha, omissionCounts } = published.item.result!;
       const sent = (from: string, to: string) =>
-        runGit(fx.remoteDir, ["diff-tree", "-r", "--no-renames", "--name-status", from, to]);
-      expect(sent(baseCommit, stagedCommit!)).toBe("A\tbox\nD\tbox/one.txt\nA\tlink");
-      expect(sent(stagedCommit!, sha)).toBe("M\tapp.ts\nD\tgone.txt");
-      expect(runGit(fx.remoteDir, ["ls-tree", sha, "app.ts"])).toMatch(/^100755 /);
+        runGitAsync(fx.remoteDir, ["diff-tree", "-r", "--no-renames", "--name-status", from, to]);
+      expect(yield* sent(baseCommit, stagedCommit!)).toBe("A\tbox\nD\tbox/one.txt\nA\tlink");
+      expect(yield* sent(stagedCommit!, sha)).toBe("M\tapp.ts\nD\tgone.txt");
+      expect(yield* runGitAsync(fx.remoteDir, ["ls-tree", sha, "app.ts"])).toMatch(/^100755 /);
       expect(omissionCounts).toEqual([{ reason: "unsafe_path", count: 1 }]);
     }).pipe(Effect.provide(fx.layer));
   });
@@ -2592,7 +2806,7 @@ x${index === 0 ? `\nfrom ${template.taskHead}` : ""}
     const branch = "feat/late-transfer";
     const fx = setupRepoFixture(branch);
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
-    const mainSha = runGit(fx.remoteDir, ["rev-parse", "main"]);
+    const mainSha = template.mainHead;
     const late = NodePath.join(fx.tmpDir, "late-branch");
     // It appears, as the default branch, between the last read and the connection of the push.
     connectThroughScript(
@@ -2620,7 +2834,7 @@ esac`,
         }),
       );
       expect(decided._tag).toBe("Failure");
-      expect(runGit(fx.remoteDir, ["rev-parse", transferRef])).toBe(mainSha);
+      expect(yield* runGitAsync(fx.remoteDir, ["rev-parse", transferRef])).toBe(mainSha);
       expect((yield* svc.getOwnerRequest(requestId)).status).toBe("failed");
     }).pipe(Effect.provide(fx.layer));
   });
@@ -2641,14 +2855,14 @@ esac`,
       });
       expect(moved).toMatchObject({ stale: true, item: { status: "pending" } });
 
-      runGit(fx.worktreeDir, ["push", other, "main:refs/heads/main"]);
-      runGit(other, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+      yield* runGitAsync(fx.worktreeDir, ["push", other, "main:refs/heads/main"]);
+      yield* runGitAsync(other, ["symbolic-ref", "HEAD", "refs/heads/main"]);
       const redefined = yield* svc.decideOwnerRequest(requestId, {
         decision: "push_branch",
         expectedBindingDigest: moved.item.preflight!.bindingDigest,
       });
       expect(redefined).toMatchObject({ stale: true, item: { status: "pending" } });
-      expect(remoteBranchSha(other, branch)).toBeNull();
+      expect(yield* remoteBranchSha(other, branch)).toBeNull();
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2657,16 +2871,16 @@ esac`,
     (head) => {
       const branch = "feat/late-default";
       const fx = setupRepoFixture(branch);
-      const mainSha = runGit(fx.worktreeDir, ["rev-parse", "main"]);
-      runGit(fx.worktreeDir, ["push", "origin", `main:refs/heads/${branch}`]);
+      const mainSha = template.mainHead;
       testFixture.getStore()!.beforePush = () =>
         void runGit(fx.remoteDir, ["symbolic-ref", "HEAD", `refs/heads/${head}`]);
 
       return Effect.gen(function* () {
+        yield* runGitAsync(fx.worktreeDir, ["push", "origin", `main:refs/heads/${branch}`]);
         yield* fx.seed;
         const attempt = yield* attemptBranchPublish(fx, "auto_clean_push", "req-late-default");
         expect(attempt.status).toBe("pending");
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -2696,7 +2910,11 @@ esac`,
         fence: null,
       });
       const second = pushToFork(fx, "two/team/repo.git");
-      runGit(fx.worktreeDir, ["push", second, `${preflight.headSha}:refs/heads/${branch}`]);
+      yield* runGitAsync(fx.worktreeDir, [
+        "push",
+        second,
+        `${preflight.headSha}:refs/heads/${branch}`,
+      ]);
 
       yield* svc.reconcileInterrupted();
       expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
@@ -2762,7 +2980,7 @@ esac`,
       });
       expect(published.item.status).toBe("published");
       const result = published.item.result!;
-      expect(remoteBranchSha(fx.remoteDir, result.ref.slice("refs/heads/".length))).toBe(
+      expect(yield* remoteBranchSha(fx.remoteDir, result.ref.slice("refs/heads/".length))).toBe(
         result.sha,
       );
     }).pipe(Effect.provide(fx.layer));
@@ -2802,8 +3020,8 @@ esac`,
       expect(recovered.status).toBe("published");
       const { ref, sha, stagedCommit, mode } = recovered.result!;
       expect(mode).toBe("wip_snapshot");
-      expect(remoteBranchSha(fx.remoteDir, ref.slice("refs/heads/".length))).toBe(sha);
-      expect(runGit(fx.remoteDir, ["rev-parse", `${sha}^`])).toBe(stagedCommit);
+      expect(yield* remoteBranchSha(fx.remoteDir, ref.slice("refs/heads/".length))).toBe(sha);
+      expect(yield* runGitAsync(fx.remoteDir, ["rev-parse", `${sha}^`])).toBe(stagedCommit);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -2881,7 +3099,7 @@ esac`,
         BEGIN SELECT RAISE(ABORT, 'injected stop'); END
       `;
       const { requestId } = yield* publishEditedFile(fx, "req-snapshot-upgrade");
-      expect(listTransferBranches(fx)).not.toBe("");
+      expect(yield* listTransferBranches(fx)).not.toBe("");
       // The older server recorded where it pushed, but not what.
       yield* sql`
         UPDATE jones_worktree_publish_requests
@@ -2915,7 +3133,7 @@ esac`,
       `;
       const { requestId, decided } = yield* publishEditedFile(fx, "req-snapshot-settled");
       expect(decided).toMatchObject({ _tag: "Failure", failure: { code: "git_failed" } });
-      expect(listTransferBranches(fx)).toBe("");
+      expect(yield* listTransferBranches(fx)).toBe("");
       expect(yield* svc.getOwnerRequest(requestId)).toMatchObject({
         status: "failed",
         failureCode: "interrupted_during_publish",
@@ -2944,7 +3162,7 @@ esac`,
       const { requestId } = yield* publishEditedFile(fx, "req-snapshot-overtaken");
       const settled = yield* svc.getOwnerRequest(requestId);
       expect(settled).toMatchObject({ status: "published", failureCode: null });
-      expect(listTransferBranches(fx)).toBe(settled.result!.sha);
+      expect(yield* listTransferBranches(fx)).toBe(settled.result!.sha);
     }).pipe(Effect.provide(fx.layer));
   });
 
@@ -3008,9 +3226,9 @@ printf %s "$scratch" > '${leftover}'
   it.effect("leaves no local reference to a snapshot that only the remote holds", () => {
     const fx = setupRepoFixture("feat/snapshot-reference");
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), "export const v = 'wip';\n");
-    const before = readGitRefState(fx.worktreeDir);
 
     return Effect.gen(function* () {
+      const before = yield* readGitRefState(fx.worktreeDir);
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, preflight } = yield* reviewSnapshot(fx, "req-first", "commits_and_wip");
@@ -3019,8 +3237,8 @@ printf %s "$scratch" > '${leftover}'
         expectedBindingDigest: preflight.bindingDigest,
       });
       expect(published.item.status).toBe("published");
-      expect(readGitRefState(fx.worktreeDir)).toEqual(before);
-      runGit(fx.worktreeDir, ["fsck", "--no-reflogs"]);
+      expect(yield* readGitRefState(fx.worktreeDir)).toEqual(before);
+      yield* runGitAsync(fx.worktreeDir, ["fsck", "--no-reflogs"]);
       const next = yield* reviewSnapshot(fx, "req-second", "commits_and_wip");
       expect(next.preflight).toMatchObject({ unpushedCount: 1, blockers: [] });
     }).pipe(Effect.provide(fx.layer));
@@ -3037,15 +3255,15 @@ printf %s "$scratch" > '${leftover}'
         yield* fx.seed;
         const first = yield* attemptBranchPublish(fx, "owner_push_branch", "req-tracking-1");
         expect(first.status).toBe("published");
-        const publishedSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
-        expect(runGit(fx.worktreeDir, ["rev-parse", tracked])).toBe(publishedSha);
+        const publishedSha = template.taskHead;
+        expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", tracked])).toBe(publishedSha);
 
         const fork = pushToFork(fx);
-        const forkSha = commitOnCheckout(fx, 5);
+        const forkSha = yield* commitOnCheckout(fx, 5);
         const second = yield* attemptBranchPublish(fx, "owner_push_branch", "req-tracking-2");
         expect(second.status).toBe("published");
-        expect(remoteBranchSha(fork, branch)).toBe(forkSha);
-        expect(runGit(fx.worktreeDir, ["rev-parse", tracked])).toBe(publishedSha);
+        expect(yield* remoteBranchSha(fork, branch)).toBe(forkSha);
+        expect(yield* runGitAsync(fx.worktreeDir, ["rev-parse", tracked])).toBe(publishedSha);
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -3055,23 +3273,30 @@ printf %s "$scratch" > '${leftover}'
     (changedBack) => {
       const branch = "feat/old-mapping";
       const fx = setupRepoFixture(branch);
-      runGit(fx.repoDir, ["branch", "other", "main"]);
-      runGit(fx.repoDir, ["switch", "other"]);
-      runGit(fx.repoDir, ["commit", "--allow-empty", "-m", "only here"]);
-      runGit(fx.repoDir, ["switch", "main"]);
-      const otherSha = runGit(fx.repoDir, ["rev-parse", "other"]);
-      const mapTo = (target: string) =>
-        runGit(fx.repoDir, ["config", "remote.origin.fetch", `+refs/heads/${target}`]);
-      mapTo(`${branch}:refs/heads/other`);
-      if (changedBack) {
-        testFixture.getStore()!.beforePush = () => void mapTo("*:refs/remotes/origin/*");
-      }
 
       return Effect.gen(function* () {
+        yield* runGitAsync(fx.repoDir, ["branch", "other", "main"]);
+        yield* runGitAsync(fx.repoDir, ["switch", "other"]);
+        yield* runGitAsync(fx.repoDir, ["commit", "--allow-empty", "-m", "only here"]);
+        yield* runGitAsync(fx.repoDir, ["switch", "main"]);
+        const otherSha = yield* runGitAsync(fx.repoDir, ["rev-parse", "other"]);
+        yield* runGitAsync(fx.repoDir, [
+          "config",
+          "remote.origin.fetch",
+          `+refs/heads/${branch}:refs/heads/other`,
+        ]);
+        if (changedBack) {
+          testFixture.getStore()!.beforePush = () =>
+            void runGit(fx.repoDir, [
+              "config",
+              "remote.origin.fetch",
+              "+refs/heads/*:refs/remotes/origin/*",
+            ]);
+        }
         yield* fx.seed;
         const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-old-mapping");
         expect(attempt).toMatchObject({ failure: null, status: "published" });
-        expect(runGit(fx.repoDir, ["rev-parse", "other"])).toBe(otherSha);
+        expect(yield* runGitAsync(fx.repoDir, ["rev-parse", "other"])).toBe(otherSha);
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -3089,7 +3314,7 @@ describe.concurrent("WorktreePublishService lost push answers", () => {
     (mode) => {
       const branch = "feat/dropped-connection";
       const fx = setupRepoFixture(branch);
-      const headSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const headSha = template.taskHead;
       const reconnect = dropConnection(fx);
 
       return Effect.gen(function* () {
@@ -3101,7 +3326,11 @@ describe.concurrent("WorktreePublishService lost push answers", () => {
         expect(locked).toBe(mode === "hand_over");
 
         reconnect();
-        runGit(fx.worktreeDir, ["push", fx.remoteDir, `${headSha}:refs/heads/${branch}`]);
+        yield* runGitAsync(fx.worktreeDir, [
+          "push",
+          fx.remoteDir,
+          `${headSha}:refs/heads/${branch}`,
+        ]);
         yield* TestClock.adjust("5 minutes");
         // Confirming the lock first ends one wait early.
         const settled = yield* svc
@@ -3141,9 +3370,16 @@ describe.concurrent("WorktreePublishService lost push answers", () => {
       const svc = yield* WorktreePublish.WorktreePublish;
       const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-moved-on");
       const headSha = preflight.headSha!;
-      const tree = runGit(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
-      const peerSha = runGit(fx.worktreeDir, ["commit-tree", tree, "-p", headSha, "-m", "peer"]);
-      runGit(fx.worktreeDir, ["push", "origin", `${peerSha}:refs/peer/work`]);
+      const tree = yield* runGitAsync(fx.worktreeDir, ["rev-parse", "HEAD^{tree}"]);
+      const peerSha = yield* runGitAsync(fx.worktreeDir, [
+        "commit-tree",
+        tree,
+        "-p",
+        headSha,
+        "-m",
+        "peer",
+      ]);
+      yield* runGitAsync(fx.worktreeDir, ["push", "origin", `${peerSha}:refs/peer/work`]);
       // The remote stores the branch, the peer builds on it, and the answer never arrives.
       installRemoteHook(
         fx,
@@ -3196,7 +3432,7 @@ describe.concurrent("WorktreePublishService lost push answers", () => {
           approvedUntrackedPaths: [],
           preflight,
           destinationFingerprint: pushUrlFingerprint(
-            runGit(fx.repoDir, ["remote", "get-url", "--push", "origin"]),
+            yield* runGitAsync(fx.repoDir, ["remote", "get-url", "--push", "origin"]),
           ),
           fence: {
             commonDirDigest: "two-servers",
@@ -3213,7 +3449,7 @@ describe.concurrent("WorktreePublishService lost push answers", () => {
         if (claim.status !== "claimed") throw new Error("The request was not claimed.");
         const { fenceId } = claim.fence!;
         // The server pushed and held the branch for the peer, and stopped before it could say so.
-        runGit(fx.worktreeDir, ["push", fx.remoteDir, branch]);
+        yield* runGitAsync(fx.worktreeDir, ["push", fx.remoteDir, branch]);
         yield* sql`
           UPDATE jones_worktree_takeover_fences
           SET state = 'held', handoff_sha = ${preflight.headSha} WHERE fence_id = ${fenceId}
@@ -3266,7 +3502,7 @@ describe.concurrent("WorktreePublishService lost push answers", () => {
       yield* Effect.gen(function* () {
         const restarted = yield* WorktreePublish.WorktreePublish;
         yield* TestClock.adjust("4 minutes");
-        runGit(fx.worktreeDir, ["push", "origin", branch]);
+        yield* runGitAsync(fx.worktreeDir, ["push", "origin", branch]);
         yield* TestClock.adjust("1 minute");
         const settled = yield* restarted.getPeerStatus(fx.peer, requestId, 25_000);
         expect(settled).toMatchObject({ status: "published", result: { sha: preflight.headSha } });
@@ -3323,7 +3559,7 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
         expect(after.status).toBe("failed");
         expect(after.failureCode).toBe("git_command_failed");
         expect((yield* store.findFenceByRequestId(requestId))?.state).toBe("aborted");
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -3360,7 +3596,7 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
         expect(stranded.failureCode).toBeNull();
         const fence = (yield* store.findFenceByRequestId(requestId))!;
         expect(fence.state).toBe("preparing");
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
         if (decided._tag === "Failure") {
           expect(decided.failure.code).toBe("unavailable");
         }
@@ -3422,19 +3658,19 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
   it.effect("settles a push whose outcome was unknown, whatever else fails meanwhile", () => {
     const branch = "feat/unknown-outcome";
     const fx = setupRepoFixture(branch);
-    const mainSha = runGit(fx.remoteDir, ["rev-parse", "refs/heads/main"]);
+    const mainSha = template.mainHead;
 
     return Effect.gen(function* () {
       yield* fx.seed;
       const svc = yield* WorktreePublish.WorktreePublish;
-      const localSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+      const localSha = template.taskHead;
       const removeHook = moveRemoteBranchAfterPush(fx, branch, mainSha);
       const attempt = yield* attemptBranchPublish(fx, "owner_push_branch", "req-unknown-outcome");
       expect(attempt.failure?.code).toBe("git_failed");
       expect(attempt.status).toBe("executing");
 
       removeHook();
-      runGit(fx.worktreeDir, ["push", "origin", `${localSha}:refs/heads/${branch}`]);
+      yield* runGitAsync(fx.worktreeDir, ["push", "origin", `${localSha}:refs/heads/${branch}`]);
       const other = yield* reviewSnapshot(fx, "req-unrelated");
       const failOther = Effect.gen(function* () {
         const decided = yield* Effect.result(
@@ -3490,7 +3726,7 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
     () => {
       const branch = "feat/verification-fails";
       const fx = setupRepoFixture(branch);
-      const mainSha = runGit(fx.remoteDir, ["rev-parse", "refs/heads/main"]);
+      const mainSha = template.mainHead;
 
       return Effect.gen(function* () {
         yield* fx.seed;
@@ -3517,7 +3753,7 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
         expect(uncertain.result).toBeNull();
         const fence = (yield* store.findFenceByRequestId(requestId))!;
         expect(fence.state).toBe("preparing");
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
         expect(
           yield* Effect.result(assertBranchNotFenced(Option.some(sql), fx.worktreeDir, branch)),
         ).toMatchObject({ _tag: "Failure" });
@@ -3535,7 +3771,11 @@ describe.concurrent("WorktreePublishService failed push cleanup", () => {
         restoreRemote();
 
         // The remote settles at the pinned commit; recovery then completes the transfer.
-        runGit(fx.worktreeDir, ["push", "origin", `${preflight.headSha}:refs/heads/${branch}`]);
+        yield* runGitAsync(fx.worktreeDir, [
+          "push",
+          "origin",
+          `${preflight.headSha}:refs/heads/${branch}`,
+        ]);
         yield* svc.reconcileInterrupted();
 
         const recovered = yield* svc.getOwnerRequest(requestId);
@@ -3581,8 +3821,8 @@ describe("WorktreePublishService remote chosen outside the repository", () => {
         yield* fx.seed;
         const attempt = yield* attemptBranchPublish(fx, "auto_clean_push", "req-chosen-elsewhere");
         expect(attempt.status).toBe("published");
-        expect(remoteBranchSha(fork, branch)).toBe(runGit(fx.worktreeDir, ["rev-parse", "HEAD"]));
-        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* remoteBranchSha(fork, branch)).toBe(template.taskHead);
+        expect(yield* remoteBranchSha(fx.remoteDir, branch)).toBeNull();
       }).pipe(Effect.provide(fx.layer));
     },
   );
@@ -3647,7 +3887,7 @@ exec '${git}' "$@"
           Effect.sync(changeEnvironment),
         );
         expect(status).toBe(sent ? "published" : "failed");
-        expect(remoteBranchSha(fx.remoteDir, branch) !== null).toBe(sent);
+        expect((yield* remoteBranchSha(fx.remoteDir, branch)) !== null).toBe(sent);
       }).pipe(Effect.provide(fx.layer));
     },
   );

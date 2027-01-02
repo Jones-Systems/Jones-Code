@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
@@ -20,6 +20,7 @@ import {
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -2154,5 +2155,167 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       const { messages } = yield* orchestrator.getThreadRecords(threadId, ["messages"]);
       assert.deepEqual(messages, []);
     }),
+  );
+});
+
+describe("PullRequestWatchReactor follow isolation", () => {
+  const seedTwoWatchedPullRequests = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    for (const number of [1, 2]) {
+      const threadId = ThreadId.make(`follow-pr-${number}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}-create`),
+        threadId,
+        projectId: ProjectId.make(`${threadId}-project`),
+        title: `Follow PR #${number}`,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}-watch`),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number,
+        watching: true,
+        link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" },
+      });
+    }
+  });
+
+  it.effect.each(["interrupt", "defect"] as const)(
+    "starts live feeds for remaining pull requests when one changes call fails with %s",
+    (mode) =>
+      Effect.gen(function* () {
+        yield* seedTwoWatchedPullRequests;
+        const detailReads = yield* Queue.unbounded<number>();
+        const liveEvents = yield* Queue.unbounded<void>();
+        const firstEntered = yield* Deferred.make<number>();
+        const feedStarted = yield* Deferred.make<number>();
+        let status = "pending";
+        let changeCalls = 0;
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              layerWatchSource({
+                detail: (input) =>
+                  Queue.offer(detailReads, input.number).pipe(
+                    Effect.as({
+                      ...watchedPullRequestDetail({
+                        projectId: input.projectId,
+                        number: input.number,
+                        at: "2026-10-02T12:00:00.000Z",
+                      }),
+                      checks: [{ name: "lint", status: "pending", description: null, url: null }],
+                    }),
+                  ),
+                watchFingerprint: () =>
+                  Effect.succeed({ status, remarks: "", checksTruncated: false }),
+                changes: (input) =>
+                  Effect.gen(function* () {
+                    changeCalls += 1;
+                    if (changeCalls === 1) {
+                      yield* Deferred.succeed(firstEntered, input.number);
+                      return yield* mode === "interrupt"
+                        ? Effect.failCause(Cause.interrupt())
+                        : Effect.die(new Error("changes failed"));
+                    }
+                    yield* Deferred.succeed(feedStarted, input.number);
+                    return Stream.fromQueue(liveEvents);
+                  }),
+              }),
+            ),
+          ),
+        );
+        yield* reactor.start();
+        const failedNumber = yield* Deferred.await(firstEntered);
+        yield* TestClock.adjust("1 second");
+        assert.isTrue(yield* Deferred.isDone(feedStarted));
+        const liveNumber = yield* Deferred.await(feedStarted);
+        assert.notStrictEqual(liveNumber, failedNumber);
+
+        yield* Queue.clear(detailReads);
+        status = "updated";
+        yield* Queue.offer(liveEvents, undefined);
+        assert.strictEqual(yield* Queue.take(detailReads), liveNumber);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "times out a hanging changes call via bounded and starts live feeds for remaining pull requests",
+    () =>
+      Effect.gen(function* () {
+        const releaseHung = yield* Deferred.make<void>();
+        yield* Effect.gen(function* () {
+          yield* seedTwoWatchedPullRequests;
+          const detailReads = yield* Queue.unbounded<number>();
+          const liveEvents = yield* Queue.unbounded<void>();
+          const hungEntered = yield* Deferred.make<number>();
+          const feedStarted = yield* Deferred.make<number>();
+          let status = "pending";
+          let changeCalls = 0;
+          const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                layerWatchSource({
+                  detail: (input) =>
+                    Queue.offer(detailReads, input.number).pipe(
+                      Effect.as({
+                        ...watchedPullRequestDetail({
+                          projectId: input.projectId,
+                          number: input.number,
+                          at: "2026-10-02T12:00:00.000Z",
+                        }),
+                        checks: [{ name: "lint", status: "pending", description: null, url: null }],
+                      }),
+                    ),
+                  watchFingerprint: () =>
+                    Effect.succeed({ status, remarks: "", checksTruncated: false }),
+                  changes: (input) =>
+                    Effect.gen(function* () {
+                      changeCalls += 1;
+                      if (changeCalls === 1) {
+                        yield* Deferred.succeed(hungEntered, input.number);
+                        yield* Effect.uninterruptible(Deferred.await(releaseHung));
+                        return Stream.never;
+                      }
+                      yield* Deferred.succeed(feedStarted, input.number);
+                      return Stream.fromQueue(liveEvents);
+                    }),
+                }),
+              ),
+            ),
+          );
+          yield* reactor.start();
+          const hungNumber = yield* Deferred.await(hungEntered);
+          yield* TestClock.adjust("59 seconds");
+          assert.isFalse(yield* Deferred.isDone(feedStarted));
+
+          yield* TestClock.adjust("1 second");
+          assert.isTrue(yield* Deferred.isDone(feedStarted));
+          const liveNumber = yield* Deferred.await(feedStarted);
+          assert.notStrictEqual(liveNumber, hungNumber);
+
+          yield* Queue.clear(detailReads);
+          status = "updated";
+          yield* Queue.offer(liveEvents, undefined);
+          assert.strictEqual(yield* Queue.take(detailReads), liveNumber);
+        }).pipe(
+          Effect.ensuring(Deferred.succeed(releaseHung, undefined)),
+          Effect.scoped,
+          Effect.provide(layerTest),
+        );
+      }),
   );
 });

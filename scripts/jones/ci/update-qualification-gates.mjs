@@ -42,6 +42,10 @@ export const SHARED_JONES_INFRASTRUCTURE = new Map([
     "apps/web/src/jones/remoteAgentLineage/model.ts",
     "Remote agent lineage labels; install status reuses their device naming.",
   ],
+  [
+    "apps/server/src/jones/liveness/keepRunning.ts",
+    "Shared server loop supervision helper; fleet updates quiet-signal tracking reuses it to survive inherited interrupts.",
+  ],
 ]);
 
 function workflowText() {

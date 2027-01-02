@@ -151,6 +151,49 @@ it.effect("settings set rejects ambiguous arguments and malformed patches before
   ),
 );
 
+it.effect("settings set prints the refusal reason from a declared AgentSettingsError", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-settings-cli-error-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 1,
+      }),
+    });
+    const call: McpToolSession["call"] = () =>
+      Effect.succeed({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              _tag: "AgentSettingsError",
+              code: "invalid_value",
+              key: "sidebarButtons",
+              message: "Setting sidebarButtons has an invalid value.",
+            }),
+          },
+        ],
+      });
+    const error = yield* Effect.flip(
+      runCommand(["set", "sidebarButtons", "invalid", "--base-dir", baseDir]).pipe(
+        Effect.provideService(ThreadToolSessionConnector, () => Effect.succeed({ call })),
+      ),
+    );
+    expect(error.message).toBe("Setting sidebarButtons has an invalid value.");
+    expect(yield* TestConsole.errorLines).toContain("Setting sidebarButtons has an invalid value.");
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(HostProcess.Environment, {}),
+    Effect.provide(
+      Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, TestConsole.layer),
+    ),
+  ),
+);
+
 describe("t3 app profile", () => {
   const runCli = (args: ReadonlyArray<string>, env: Record<string, string> = {}) =>
     runCliWith(["app", "profile", ...args], { version: "0.0.0" }).pipe(

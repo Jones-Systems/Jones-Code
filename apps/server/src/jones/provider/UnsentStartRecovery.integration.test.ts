@@ -1,5 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
-import { assert, it } from "@effect/vitest";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
+import { vi } from "vite-plus/test";
 import {
   CheckpointScopeId,
   CommandId,
@@ -187,6 +189,69 @@ const fixtureGit = Effect.fnUntraced(function* (cwd: string, ...args: string[]) 
   const code = yield* spawner.exitCode(ChildProcess.make("git", args, { cwd }));
   assert.equal(Number(code), 0, `git ${args.join(" ")}`);
 });
+
+let preparedBaseTemplate: string;
+let preparedWorktreeTemplate: string;
+
+// Build the synthetic prepared-release repo and worktree templates once for the suite,
+// and replace ProviderReplayHarness's unused fallback checkpointWorkspace with an
+// isolated non-git scratch directory when no explicit files are requested.
+beforeAll(() =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseRoot = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "prepared-release-base-template-" }),
+    );
+    yield* fixtureGit(baseRoot, "init", "-b", "main");
+    yield* fixtureGit(
+      baseRoot,
+      "-c",
+      "user.name=Recovery test",
+      "-c",
+      "user.email=recovery-test@example.invalid",
+      "-c",
+      "maintenance.auto=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Initial checkout",
+    );
+    const worktreeRoot = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "prepared-release-worktree-template-" }),
+    );
+    yield* fs
+      .copy(path.join(baseRoot, ".git"), path.join(worktreeRoot, ".git"))
+      .pipe(Effect.uninterruptible);
+    yield* fixtureGit(
+      worktreeRoot,
+      "worktree",
+      "add",
+      "-b",
+      "prepared-branch",
+      path.join(worktreeRoot, "prepared"),
+      "main",
+    );
+    preparedBaseTemplate = baseRoot;
+    preparedWorktreeTemplate = worktreeRoot;
+
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+
+    const originalCheckpointWorkspace = ReplayWorkspace.checkpointWorkspace;
+    const makeScratchWorkspace = Effect.fn("UnsentStartRecovery.scratchWorkspace")(function* (
+      name: string,
+    ) {
+      const fileSystem = yield* FileSystem.FileSystem;
+      return yield* fileSystem.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+    }, Effect.provide(NodeServices.layer));
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : originalCheckpointWorkspace(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 const replacePreparedDirectory = Effect.fnUntraced(function* (cwd: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -543,22 +608,27 @@ const launchPreparedInput = Effect.fnUntraced(function* (
   const capabilities =
     source === "scheduled" ? CodexProviderCapabilities : ClaudeProviderCapabilities;
   const cwd = source === "scheduled" ? projectRoot : path.join(projectRoot, "prepared");
-  yield* fixtureGit(projectRoot, "init", "-b", "main");
-  yield* fixtureGit(
-    projectRoot,
-    "-c",
-    "user.name=Recovery test",
-    "-c",
-    "user.email=recovery-test@example.invalid",
-    "-c",
-    "maintenance.auto=false",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "Initial checkout",
-  );
-  if (source !== "scheduled" && !options.newWorktree)
-    yield* fixtureGit(projectRoot, "worktree", "add", "-b", "prepared-branch", cwd, "main");
+  if (source !== "scheduled" && !options.newWorktree) {
+    yield* Effect.all(
+      [
+        fs.copy(path.join(preparedWorktreeTemplate, ".git"), path.join(projectRoot, ".git")),
+        fs.copy(path.join(preparedWorktreeTemplate, "prepared"), cwd),
+      ],
+      { concurrency: 2 },
+    ).pipe(Effect.uninterruptible);
+    yield* fs.writeFileString(
+      path.join(cwd, ".git"),
+      `gitdir: ${path.join(projectRoot, ".git", "worktrees", "prepared")}\n`,
+    );
+    yield* fs.writeFileString(
+      path.join(projectRoot, ".git", "worktrees", "prepared", "gitdir"),
+      `${path.join(cwd, ".git")}\n`,
+    );
+  } else {
+    yield* fs
+      .copy(path.join(preparedBaseTemplate, ".git"), path.join(projectRoot, ".git"))
+      .pipe(Effect.uninterruptible);
+  }
   const sends: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
   const opens: string[] = [];
   const beforeNative: string[] = [];
@@ -867,545 +937,562 @@ const reconcilePrepared = (elapsed: number, trigger: "startup" | "shutdown" = "s
     yield* recovery.reconcile(trigger);
   }).pipe(Effect.provide(preparedRecovery, { local: true }));
 
-it.effect.each([
-  { name: "scheduled root", source: "scheduled", options: {} },
-  { name: "MCP with attachment", source: "mcp", options: {} },
-  { name: "MCP delegation to an existing worktree", source: "delegated", options: {} },
-  {
-    name: "MCP delegation sharing its parent's checkout",
-    source: "delegated",
-    options: { immediate: true },
-  },
-  {
-    name: "MCP delegation sharing its parent's checkout after a retained Stop",
-    source: "delegated",
-    options: { immediate: true, stop: "before birth" },
-  },
-  {
-    name: "MCP delegation to a new worktree after a retained parent Stop",
-    source: "delegated",
-    options: { stop: "before birth", newWorktree: true },
-  },
-  {
-    name: "MCP delegation to a new worktree after an eventless parent Stop",
-    source: "delegated",
-    options: { stop: "eventless before birth", newWorktree: true },
-  },
-] as const)(
-  "dispatches the original $name input once after two reconciliations",
-  ({ source, options }) =>
-    Effect.gen(function* () {
-      const prepared = yield* launchPreparedInput(source, options);
-      const { run, originalId, input, actor, sends } = prepared;
-      yield* Effect.gen(function* () {
-        yield* reconcilePrepared(1);
-        yield* reconcilePrepared(2);
-        const outbox = yield* EffectOutbox.EffectOutboxV2;
-        const rows = yield* outbox.listByThreadId(run.threadId);
-        assert.lengthOf(rows, 3);
-        assert.deepInclude(
-          rows.find((row) => row.id === originalId),
-          {
-            status: "cancelled",
-            attemptCount: 0,
-          },
-        );
-        assert.lengthOf(
-          rows.filter((row) => row.status === "cancelled" && row.attemptCount === 0),
-          2,
-        );
-        const pending = rows.find((row) => row.status === "pending");
-        assert.isDefined(pending);
-        assert.isEmpty(sends);
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        if ("stop" in options) {
-          assert.isTrue(yield* worker.runUrgentOnce());
+// Prepared-input tests run real PreparedStartCheckout git observations (~300-450 git spawns each).
+// Running them sequentially keeps worker RSS low so Linux fork() per git spawn stays fast.
+describe("prepared start recovery", () => {
+  it.effect.each([
+    { name: "scheduled root", source: "scheduled", options: {} },
+    { name: "MCP with attachment", source: "mcp", options: {} },
+    { name: "MCP delegation to an existing worktree", source: "delegated", options: {} },
+    {
+      name: "MCP delegation sharing its parent's checkout",
+      source: "delegated",
+      options: { immediate: true },
+    },
+    {
+      name: "MCP delegation sharing its parent's checkout after a retained Stop",
+      source: "delegated",
+      options: { immediate: true, stop: "before birth" },
+    },
+    {
+      name: "MCP delegation to a new worktree after a retained parent Stop",
+      source: "delegated",
+      options: { stop: "before birth", newWorktree: true },
+    },
+    {
+      name: "MCP delegation to a new worktree after an eventless parent Stop",
+      source: "delegated",
+      options: { stop: "eventless before birth", newWorktree: true },
+    },
+  ] as const)(
+    "dispatches the original $name input once after two reconciliations",
+    ({ source, options }) =>
+      Effect.gen(function* () {
+        const prepared = yield* launchPreparedInput(source, options);
+        const { run, originalId, input, actor, sends } = prepared;
+        yield* Effect.gen(function* () {
+          yield* reconcilePrepared(1);
+          yield* reconcilePrepared(2);
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const rows = yield* outbox.listByThreadId(run.threadId);
+          assert.lengthOf(rows, 3);
           assert.deepInclude(
-            Option.getOrThrow(yield* outbox.get(`effect:${parentStopId}:delegated-tasks.stop`)),
-            { status: "succeeded", attemptCount: 1 },
+            rows.find((row) => row.id === originalId),
+            {
+              status: "cancelled",
+              attemptCount: 0,
+            },
           );
+          assert.lengthOf(
+            rows.filter((row) => row.status === "cancelled" && row.attemptCount === 0),
+            2,
+          );
+          const pending = rows.find((row) => row.status === "pending");
+          assert.isDefined(pending);
           assert.isEmpty(sends);
-        }
-        // A Stop before provider start queues a capture of each stopped run's files. The worker
-        // runs those before the recovered start, which runs once.
-        const sqlPending = yield* SqlClient.SqlClient;
-        const [pendingCaptures] = yield* sqlPending<{ captures: number }>`
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          if ("stop" in options) {
+            assert.isTrue(yield* worker.runUrgentOnce());
+            assert.deepInclude(
+              Option.getOrThrow(yield* outbox.get(`effect:${parentStopId}:delegated-tasks.stop`)),
+              { status: "succeeded", attemptCount: 1 },
+            );
+            assert.isEmpty(sends);
+          }
+          // A Stop before provider start queues a capture of each stopped run's files. The worker
+          // runs those before the recovered start, which runs once.
+          const sqlPending = yield* SqlClient.SqlClient;
+          const [pendingCaptures] = yield* sqlPending<{ captures: number }>`
           SELECT COUNT(*) AS captures FROM orchestration_v2_effect_outbox
           WHERE effect_type = 'checkpoint.capture' AND status = 'pending'`;
-        const captures = pendingCaptures?.captures ?? 0;
-        if (!("stop" in options)) assert.equal(captures, 0);
-        for (let capture = 0; capture < captures; capture++) assert.isTrue(yield* worker.runOnce());
-        assert.isTrue(yield* worker.runOnce());
-        assert.isFalse(yield* worker.runOnce());
-        assert.deepInclude(Option.getOrUndefined(yield* outbox.get(pending!.id)), {
-          status: "succeeded",
-          attemptCount: 1,
-        });
-        assert.lengthOf(sends, 1);
-        const [sent] = sends;
-        assert.deepInclude(sent, {
-          threadId: run.threadId,
-          runId: run.id,
-          attemptId: run.activeAttemptId!,
-          modelSelection: prepared.modelSelection,
-        });
-        assert.equal(sent?.runtimePolicy.cwd, prepared.cwd);
-        const { context, ...nativeMessage } = input;
-        const provenance = {
-          scheduled:
-            '[T3 Code: scheduled task "schedule:prepared" sent this prompt, not the user typing in this chat.]',
-          mcp: "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]",
-          delegated:
-            '[T3 Code: the agent in T3 thread "prepared-release-parent" sent this message, not the user.]',
-        } as const;
-        assert.deepEqual(sent?.message, {
-          ...nativeMessage,
-          ...actor,
-          text: `${provenance[source]}\n\n${input.text}`,
-          ...(source === "delegated"
-            ? { senderThreadId: ThreadId.make("prepared-release-parent") }
-            : {}),
-        });
-        const projection = yield* ProjectionStore.ProjectionStoreV2;
-        const records = yield* projection.getThreadRecords(run.threadId, [
-          "runs",
-          "attempts",
-          "messages",
-        ]);
-        assert.deepEqual(
-          records.runs.map((row) => row.id),
-          [run.id],
-        );
-        assert.deepEqual(
-          records.attempts.map((row) => row.id),
-          [run.activeAttemptId],
-        );
-        assert.deepEqual(
-          records.messages.map((row) => row.id),
-          [input.messageId],
-        );
-        assert.equal(records.messages[0]?.text, input.text);
-        assert.deepEqual(records.messages[0]?.attachments, input.attachments);
-        assert.deepEqual(records.messages[0]?.context, context);
-      }).pipe(Effect.provide(prepared.context));
-    }).pipe(Effect.provide(NodeServices.layer)),
-);
+          const captures = pendingCaptures?.captures ?? 0;
+          if (!("stop" in options)) assert.equal(captures, 0);
+          for (let capture = 0; capture < captures; capture++)
+            assert.isTrue(yield* worker.runOnce());
+          assert.isTrue(yield* worker.runOnce());
+          assert.isFalse(yield* worker.runOnce());
+          assert.deepInclude(Option.getOrUndefined(yield* outbox.get(pending!.id)), {
+            status: "succeeded",
+            attemptCount: 1,
+          });
+          assert.lengthOf(sends, 1);
+          const [sent] = sends;
+          assert.deepInclude(sent, {
+            threadId: run.threadId,
+            runId: run.id,
+            attemptId: run.activeAttemptId!,
+            modelSelection: prepared.modelSelection,
+          });
+          assert.equal(sent?.runtimePolicy.cwd, prepared.cwd);
+          const { context, ...nativeMessage } = input;
+          const provenance = {
+            scheduled:
+              '[T3 Code: scheduled task "schedule:prepared" sent this prompt, not the user typing in this chat.]',
+            mcp: "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]",
+            delegated:
+              '[T3 Code: the agent in T3 thread "prepared-release-parent" sent this message, not the user.]',
+          } as const;
+          assert.deepEqual(sent?.message, {
+            ...nativeMessage,
+            ...actor,
+            text: `${provenance[source]}\n\n${input.text}`,
+            ...(source === "delegated"
+              ? { senderThreadId: ThreadId.make("prepared-release-parent") }
+              : {}),
+          });
+          const projection = yield* ProjectionStore.ProjectionStoreV2;
+          const records = yield* projection.getThreadRecords(run.threadId, [
+            "runs",
+            "attempts",
+            "messages",
+          ]);
+          assert.deepEqual(
+            records.runs.map((row) => row.id),
+            [run.id],
+          );
+          assert.deepEqual(
+            records.attempts.map((row) => row.id),
+            [run.activeAttemptId],
+          );
+          assert.deepEqual(
+            records.messages.map((row) => row.id),
+            [input.messageId],
+          );
+          assert.equal(records.messages[0]?.text, input.text);
+          assert.deepEqual(records.messages[0]?.attachments, input.attachments);
+          assert.deepEqual(records.messages[0]?.context, context);
+        }).pipe(Effect.provide(prepared.context));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
-it.effect.each([
-  "missing birth receipt",
-  "missing release receipt",
-  "unresolved preparation",
-  "changed captured selection",
-  "changed workspace",
-  "replacement checkout at the same path",
-  "missing checkout witness",
-  "mismatched checkout witness",
-  "auto workspace without durable checkout identity",
-  "wrong delegated parent receipt",
-  "different delegated task child",
-  "pruned delegated birth evidence",
-  "later checkpoint scope",
-  "claimed original",
-  "native creation guard",
-  "Stop",
-] as const)("does not resend a prepared input with %s", (scenario) =>
-  Effect.gen(function* () {
-    const prepared = yield* scenario === "auto workspace without durable checkout identity"
-      ? launchPreparedInput("scheduled", { auto: true })
-      : launchPreparedInput(
-          scenario === "wrong delegated parent receipt" ||
-            scenario === "different delegated task child" ||
-            scenario === "pruned delegated birth evidence"
-            ? "delegated"
-            : "mcp",
-        );
-    const { run, sends, originalId, release, releaseId, birthCommandId } = prepared;
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      yield* TestClock.setTime(initialTime + 1);
-      switch (scenario) {
-        case "missing birth receipt":
-        case "missing release receipt":
-          yield* sql`DELETE FROM orchestration_command_receipts
+  it.effect.each([
+    "missing birth receipt",
+    "missing release receipt",
+    "unresolved preparation",
+    "changed captured selection",
+    "changed workspace",
+    "replacement checkout at the same path",
+    "missing checkout witness",
+    "mismatched checkout witness",
+    "auto workspace without durable checkout identity",
+    "wrong delegated parent receipt",
+    "different delegated task child",
+    "pruned delegated birth evidence",
+    "later checkpoint scope",
+    "claimed original",
+    "native creation guard",
+    "Stop",
+  ] as const)("does not resend a prepared input with %s", (scenario) =>
+    Effect.gen(function* () {
+      const prepared = yield* scenario === "auto workspace without durable checkout identity"
+        ? launchPreparedInput("scheduled", { auto: true })
+        : launchPreparedInput(
+            scenario === "wrong delegated parent receipt" ||
+              scenario === "different delegated task child" ||
+              scenario === "pruned delegated birth evidence"
+              ? "delegated"
+              : "mcp",
+          );
+      const { run, sends, originalId, release, releaseId, birthCommandId } = prepared;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        yield* TestClock.setTime(initialTime + 1);
+        switch (scenario) {
+          case "missing birth receipt":
+          case "missing release receipt":
+            yield* sql`DELETE FROM orchestration_command_receipts
             WHERE command_id = ${scenario === "missing birth receipt" ? birthCommandId : releaseId}`;
-          break;
-        case "unresolved preparation":
-          yield* sql`UPDATE orchestration_events SET payload_json = json_set(payload_json, '$.status', 'running')
+            break;
+          case "unresolved preparation":
+            yield* sql`UPDATE orchestration_events SET payload_json = json_set(payload_json, '$.status', 'running')
             WHERE command_id = ${releaseId} AND event_type = 'turn-item.updated'`;
-          break;
-        case "changed captured selection":
-          yield* sql`UPDATE orchestration_events SET payload_json = json_set(payload_json,
+            break;
+          case "changed captured selection":
+            yield* sql`UPDATE orchestration_events SET payload_json = json_set(payload_json,
               '$.modelSelection.model', 'older-model')
             WHERE command_id = ${birthCommandId} AND event_type = 'run.created'`;
-          break;
-        case "changed workspace": {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          yield* orchestrator.dispatch({
-            type: "thread.metadata.update",
-            commandId: CommandId.make("prepared-release-changed-branch"),
-            threadId: run.threadId,
-            branch: "other-branch",
-          });
-          break;
-        }
-        case "replacement checkout at the same path":
-          yield* replacePreparedDirectory(prepared.cwd);
-          break;
-        case "missing checkout witness":
-          yield* sql`DELETE FROM jones_prepared_start_checkouts WHERE run_id = ${run.id}`;
-          break;
-        case "mismatched checkout witness":
-          yield* sql`UPDATE jones_prepared_start_checkouts
+            break;
+          case "changed workspace": {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* orchestrator.dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make("prepared-release-changed-branch"),
+              threadId: run.threadId,
+              branch: "other-branch",
+            });
+            break;
+          }
+          case "replacement checkout at the same path":
+            yield* replacePreparedDirectory(prepared.cwd);
+            break;
+          case "missing checkout witness":
+            yield* sql`DELETE FROM jones_prepared_start_checkouts WHERE run_id = ${run.id}`;
+            break;
+          case "mismatched checkout witness":
+            yield* sql`UPDATE jones_prepared_start_checkouts
             SET release_event_id = 'event:another-release' WHERE run_id = ${run.id}`;
-          break;
-        case "auto workspace without durable checkout identity":
-          assert.isEmpty(
-            yield* sql`SELECT 1 FROM jones_prepared_start_checkouts WHERE run_id = ${run.id}`,
-          );
-          break;
-        case "wrong delegated parent receipt":
-          yield* sql`UPDATE orchestration_command_receipts SET aggregate_id = ${run.threadId}
+            break;
+          case "auto workspace without durable checkout identity":
+            assert.isEmpty(
+              yield* sql`SELECT 1 FROM jones_prepared_start_checkouts WHERE run_id = ${run.id}`,
+            );
+            break;
+          case "wrong delegated parent receipt":
+            yield* sql`UPDATE orchestration_command_receipts SET aggregate_id = ${run.threadId}
             WHERE command_id = ${birthCommandId}`;
-          break;
-        case "different delegated task child":
-          yield* sql`UPDATE orchestration_v2_projection_subagents SET child_thread_id = 'some-other-child'
+            break;
+          case "different delegated task child":
+            yield* sql`UPDATE orchestration_v2_projection_subagents SET child_thread_id = 'some-other-child'
             WHERE thread_id = ${parentId} AND child_thread_id = ${run.threadId}`;
-          break;
-        case "pruned delegated birth evidence":
-          yield* sql`DELETE FROM orchestration_events
+            break;
+          case "pruned delegated birth evidence":
+            yield* sql`DELETE FROM orchestration_events
             WHERE command_id = ${birthCommandId} AND event_type = 'run-attempt.created'`;
-          break;
-        case "later checkpoint scope": {
-          const sink = yield* EventSink.EventSinkV2;
-          const scope = release?.storedEvents.find(
-            ({ event }) => event.type === "checkpoint-scope.created",
-          )?.event;
-          if (scope?.type !== "checkpoint-scope.created")
-            return yield* Effect.die("Expected released root scope");
-          yield* sink.writeWithEffects({
-            events: [
-              {
-                ...scope,
-                id: EventId.make("event:later-checkpoint-scope"),
-                occurredAt: yield* DateTime.now,
-                payload: { ...scope.payload, id: CheckpointScopeId.make("scope:later-checkpoint") },
-              },
-            ],
-            effects: [],
-          });
-          break;
-        }
-        case "claimed original": {
-          const claimed = yield* outbox.claimNext({ workerId: "prepared-interrupted-after-claim" });
-          assert.equal(Option.getOrUndefined(claimed)?.id, originalId);
-          break;
-        }
-        case "native creation guard":
-          yield* sql`UPDATE orchestration_v2_effect_outbox
+            break;
+          case "later checkpoint scope": {
+            const sink = yield* EventSink.EventSinkV2;
+            const scope = release?.storedEvents.find(
+              ({ event }) => event.type === "checkpoint-scope.created",
+            )?.event;
+            if (scope?.type !== "checkpoint-scope.created")
+              return yield* Effect.die("Expected released root scope");
+            yield* sink.writeWithEffects({
+              events: [
+                {
+                  ...scope,
+                  id: EventId.make("event:later-checkpoint-scope"),
+                  occurredAt: yield* DateTime.now,
+                  payload: {
+                    ...scope.payload,
+                    id: CheckpointScopeId.make("scope:later-checkpoint"),
+                  },
+                },
+              ],
+              effects: [],
+            });
+            break;
+          }
+          case "claimed original": {
+            const claimed = yield* outbox.claimNext({
+              workerId: "prepared-interrupted-after-claim",
+            });
+            assert.equal(Option.getOrUndefined(claimed)?.id, originalId);
+            break;
+          }
+          case "native creation guard":
+            yield* sql`UPDATE orchestration_v2_effect_outbox
             SET payload_json = json_object('request', json(payload_json),
               'nativeCreationExecutionReference', json_object(
                 'version', 2, 'claimId', 'native-claim', 'stageCommandId', ${releaseId},
                 'stage', 'native_command', 'effectId', effect_id
               ))
             WHERE effect_id = ${originalId}`;
-          break;
-        case "Stop": {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          yield* orchestrator.dispatch({
-            type: "run.interrupt",
-            commandId: CommandId.make("prepared-release-interrupt"),
-            threadId: run.threadId,
-            runId: run.id,
-          });
-          break;
+            break;
+          case "Stop": {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* orchestrator.dispatch({
+              type: "run.interrupt",
+              commandId: CommandId.make("prepared-release-interrupt"),
+              threadId: run.threadId,
+              runId: run.id,
+            });
+            break;
+          }
         }
-      }
-      yield* reconcilePrepared(2);
-      const rows = (yield* outbox.listByThreadId(run.threadId)).filter(
-        ({ request }) => request.type === "provider-turn.start",
-      );
-      assert.lengthOf(rows, 1);
-      assert.deepInclude(rows[0], { id: originalId, status: "cancelled" });
-      const projection = yield* ProjectionStore.ProjectionStoreV2;
-      assert.equal(
-        (yield* projection.getRun(run.threadId, run.id))?.status,
-        scenario === "Stop" ? "interrupted" : "cancelled",
-      );
-      assert.isEmpty(sends);
-    }).pipe(Effect.provide(prepared.context));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+        yield* reconcilePrepared(2);
+        const rows = (yield* outbox.listByThreadId(run.threadId)).filter(
+          ({ request }) => request.type === "provider-turn.start",
+        );
+        assert.lengthOf(rows, 1);
+        assert.deepInclude(rows[0], { id: originalId, status: "cancelled" });
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        assert.equal(
+          (yield* projection.getRun(run.threadId, run.id))?.status,
+          scenario === "Stop" ? "interrupted" : "cancelled",
+        );
+        assert.isEmpty(sends);
+      }).pipe(Effect.provide(prepared.context));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
-it.effect.each([
-  { name: "shared", options: { immediate: true } },
-  { name: "prepared", options: { newWorktree: true } },
-] as const)("keeps the later $name child after retrying the same MCP Stop", ({ options }) =>
-  Effect.gen(function* () {
-    const child = yield* launchPreparedInput("delegated", { ...options, stop: "MCP retry" });
-    assert.isEmpty(child.sends);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  it.effect.each([
+    { name: "shared", options: { immediate: true } },
+    { name: "prepared", options: { newWorktree: true } },
+  ] as const)("keeps the later $name child after retrying the same MCP Stop", ({ options }) =>
+    Effect.gen(function* () {
+      const child = yield* launchPreparedInput("delegated", { ...options, stop: "MCP retry" });
+      assert.isEmpty(child.sends);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
-it.effect("keeps a later child outside delayed Stop after pruning its birth batch", () =>
-  Effect.gen(function* () {
-    const child = yield* launchPreparedInput("delegated", {
-      stop: "before birth",
-      immediate: true,
-    });
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const [birth] = yield* sql<{ sequence: number }>`
+  it.effect("keeps a later child outside delayed Stop after pruning its birth batch", () =>
+    Effect.gen(function* () {
+      const child = yield* launchPreparedInput("delegated", {
+        stop: "before birth",
+        immediate: true,
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const [birth] = yield* sql<{ sequence: number }>`
         SELECT sequence FROM orchestration_events
         WHERE command_id = ${child.birthCommandId} AND event_type = 'thread.created'
       `;
-      assert.isDefined(birth);
-      // Maintenance keeps thread.created even when its surrounding history is pruned.
-      yield* sql`DELETE FROM orchestration_events
+        assert.isDefined(birth);
+        // Maintenance keeps thread.created even when its surrounding history is pruned.
+        yield* sql`DELETE FROM orchestration_events
         WHERE sequence <= ${birth!.sequence} AND event_type <> 'thread.created'`;
-      yield* sql`INSERT INTO orchestration_v2_projection_metadata
+        yield* sql`INSERT INTO orchestration_v2_projection_metadata
         (projection_name, schema_version, last_sequence, updated_at)
         VALUES (${EVENT_LOG_PRUNED_THROUGH_PROJECTION}, 1, ${birth!.sequence}, datetime('now'))
         ON CONFLICT (projection_name) DO UPDATE SET last_sequence = excluded.last_sequence`;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      assert.isTrue(yield* worker.runUrgentOnce());
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      assert.deepInclude(
-        Option.getOrThrow(yield* outbox.get(`effect:${parentStopId}:delegated-tasks.stop`)),
-        { status: "succeeded", attemptCount: 1 },
-      );
-      assert.deepInclude(Option.getOrThrow(yield* outbox.get(child.originalId)), {
-        status: "pending",
-        attemptCount: 0,
-      });
-      const projection = yield* ProjectionStore.ProjectionStoreV2;
-      assert.equal(
-        (yield* projection.getRun(child.run.threadId, child.run.id))?.status,
-        "starting",
-      );
-      assert.isEmpty(child.sends);
-    }).pipe(Effect.provide(child.context));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect.each([
-  {
-    name: "at startup when Stop fell between birth and release",
-    at: "startup",
-    immediate: undefined,
-  },
-  { name: "at claim when Stop fell between birth and release", at: "claim", immediate: undefined },
-  { name: "at claim when Stop followed an immediate birth", at: "claim", immediate: true },
-  { name: "at claim when the earlier Stop event was pruned", at: "pruned", immediate: undefined },
-] as const)("blocks a delegated input $name", ({ at, immediate }) =>
-  Effect.gen(function* () {
-    const prepared = yield* launchPreparedInput("delegated", {
-      stop: at === "pruned" ? "before birth" : "after birth",
-      ...(immediate === undefined ? {} : { immediate }),
-    });
-    yield* Effect.gen(function* () {
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const rows = outbox
-        .listByThreadId(prepared.run.threadId)
-        .pipe(
-          Effect.map((rows) =>
-            rows.filter(({ request }) => request.type === "provider-turn.start"),
-          ),
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        assert.isTrue(yield* worker.runUrgentOnce());
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        assert.deepInclude(
+          Option.getOrThrow(yield* outbox.get(`effect:${parentStopId}:delegated-tasks.stop`)),
+          { status: "succeeded", attemptCount: 1 },
         );
-      if (at === "startup") {
-        yield* reconcilePrepared(1);
-        assert.lengthOf(yield* rows, 1);
-      } else {
-        // Exercise claim admission independently of the startup Stop check.
-        if (at === "pruned") {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`DELETE FROM orchestration_events WHERE sequence = (
-              SELECT result_sequence FROM orchestration_command_receipts WHERE command_id = ${parentStopId}
-            )`;
-        }
-        yield* outbox.reconcileAfterProcessLoss;
-        const candidate = recoveryResendEffect(
-          prepared.run,
-          CommandId.make("stale-reconciliation"),
-        );
-        const sink = yield* EventSink.EventSinkV2;
-        yield* sink.writeWithEffects({ events: [], effects: [candidate] });
-        const parked = yield* outbox.claimNext({
-          workerId: "parked-parent-stop",
-          lane: "control",
-        });
-        assert.equal(Option.getOrThrow(parked).id, `effect:${parentStopId}:delegated-tasks.stop`);
-        const runStale = Effect.flatMap(EffectWorker.OrchestrationEffectWorkerV2, (worker) =>
-          worker.runOnce(),
-        ).pipe(
-          Effect.provide(
-            EffectWorker.layerWithOptions({ workerId: "prepared-stale-reconciliation" }).pipe(
-              Layer.provide(
-                RecoveryStartDenial.layer.pipe(
-                  Layer.provide(Layer.merge(layerIdAllocatorWithRandom, Receipts.layer)),
-                ),
-              ),
-            ),
-          ),
-        );
-        // A Stop before provider start queues a capture of the stopped child run's files. The
-        // worker runs it ahead of the stale candidate, which must not run. The parent's own
-        // capture waits behind its parked Stop.
-        const sqlCaptures = yield* SqlClient.SqlClient;
-        const [childCaptures] = yield* sqlCaptures<{ captures: number }>`
-          SELECT COUNT(*) AS captures FROM orchestration_v2_effect_outbox
-          WHERE effect_type = 'checkpoint.capture' AND status = 'pending'
-            AND thread_id <> ${parentId}`;
-        const captures = childCaptures?.captures ?? 0;
-        for (let capture = 0; capture < captures; capture++) assert.isTrue(yield* runStale);
-        const ran = yield* runStale;
-        assert.isFalse(ran);
-        assert.deepInclude(Option.getOrThrow(yield* outbox.get(candidate.id)), {
-          status: "failed",
-          attemptCount: 0,
-          leaseOwner: null,
-        });
-        const projections = yield* ProjectionStore.ProjectionStoreV2;
-        assert.equal(
-          (yield* projections.getRun(prepared.run.threadId, prepared.run.id))?.status,
-          "starting",
-        );
-      }
-      assert.deepInclude(
-        (yield* rows).find((row) => row.id === prepared.originalId),
-        {
-          status: "cancelled",
-          attemptCount: 0,
-        },
-      );
-      assert.isEmpty(prepared.opens);
-      assert.isEmpty(prepared.sends);
-    }).pipe(Effect.provide(prepared.context));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect.each([
-  "wrong parent receipt",
-  "missing task birth",
-  "changed inherited checkout",
-  "an unbound parent",
-] as const)("holds an immediate delegation with %s", (scenario) =>
-  Effect.gen(function* () {
-    const child = yield* launchPreparedInput("delegated", {
-      immediate: true,
-      ...(scenario === "an unbound parent" ? { unboundParent: true } : {}),
-    });
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      if (scenario === "wrong parent receipt") {
-        yield* sql`UPDATE orchestration_command_receipts SET aggregate_id = ${child.run.threadId}
-            WHERE command_id = ${child.birthCommandId}`;
-      } else if (scenario === "missing task birth") {
-        yield* sql`DELETE FROM orchestration_events
-            WHERE command_id = ${child.birthCommandId} AND event_type = 'subagent.updated'`;
-      } else if (scenario === "changed inherited checkout") {
-        const orchestrator = yield* Orchestrator.OrchestratorV2;
-        yield* orchestrator.dispatch({
-          type: "thread.metadata.update",
-          commandId: CommandId.make("immediate-start-changed-branch"),
-          threadId: child.run.threadId,
-          branch: "other-branch",
-        });
-      }
-      yield* reconcilePrepared(1);
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const starts = (yield* outbox.listByThreadId(child.run.threadId)).filter(
-        ({ request }) => request.type === "provider-turn.start",
-      );
-      assert.lengthOf(starts, 1);
-      assert.deepInclude(starts[0], {
-        id: child.originalId,
-        status: "cancelled",
-        attemptCount: 0,
-      });
-      assert.isEmpty(child.opens);
-    }).pipe(Effect.provide(child.context));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect.each([
-  ["mcp", "after enqueue"],
-  ["mcp", "at the adapter boundary"],
-  ["mcp", "at the native thread-load boundary"],
-  ["mcp", "when the witness disappears"],
-  ["delegated", "after enqueue"],
-  ["delegated", "at the native thread-load boundary"],
-  ["delegated", "when the witness disappears"],
-] as const)("holds a %s replacement %s", ([source, scenario]) =>
-  Effect.gen(function* () {
-    const prepared = yield* launchPreparedInput(source, {
-      ...(source === "delegated" ? { immediate: true } : {}),
-      ...(scenario === "at the adapter boundary" ? { swapAtNativeBoundary: true } : {}),
-      ...(scenario === "at the native thread-load boundary" ? { swapAtLoadBoundary: true } : {}),
-    });
-    yield* Effect.gen(function* () {
-      yield* reconcilePrepared(1);
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const pending = (yield* outbox.listByThreadId(prepared.run.threadId)).find(
-        (row) => row.status === "pending",
-      );
-      assert.isDefined(pending);
-      assert.equal(pending?.attemptCount, 0);
-      if (scenario === "after enqueue") yield* replacePreparedDirectory(prepared.cwd);
-      if (scenario === "when the witness disappears") {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`DELETE FROM jones_prepared_start_checkouts WHERE run_id = ${prepared.run.id}`;
-      }
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      assert.isTrue(yield* worker.runOnce());
-      // A run that reached the adapter settles as failed, and every settled run captures its
-      // rollback checkpoint. The worker claims that capture, never a second start.
-      if (scenario === "at the adapter boundary") {
-        const captureId = `effect:checkpoint.capture:${prepared.run.id}`;
-        assert.deepInclude(Option.getOrUndefined(yield* outbox.get(captureId)), {
+        assert.deepInclude(Option.getOrThrow(yield* outbox.get(child.originalId)), {
           status: "pending",
           attemptCount: 0,
         });
-        assert.isTrue(yield* worker.runOnce());
-        assert.deepInclude(Option.getOrUndefined(yield* outbox.get(captureId)), {
-          status: "succeeded",
-          attemptCount: 1,
-        });
-      }
-      assert.isFalse(yield* worker.runOnce());
-      const settled = Option.getOrThrow(yield* outbox.get(pending!.id));
-      assert.equal(settled.attemptCount, 1);
-      assert.isEmpty(prepared.sends);
-      const projection = yield* ProjectionStore.ProjectionStoreV2;
-      assert.equal(
-        (yield* projection.getRun(prepared.run.threadId, prepared.run.id))?.status,
-        "failed",
-      );
-      const adapterWasReached = scenario === "at the adapter boundary";
-      const openWasReached = adapterWasReached || scenario === "at the native thread-load boundary";
-      assert.lengthOf(prepared.opens, openWasReached ? 1 : 0);
-      assert.lengthOf(prepared.nativeLoads, adapterWasReached ? 1 : 0);
-      assert.lengthOf(prepared.beforeNative, adapterWasReached ? 1 : 0);
-    }).pipe(Effect.provide(prepared.context));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        assert.equal(
+          (yield* projection.getRun(child.run.threadId, child.run.id))?.status,
+          "starting",
+        );
+        assert.isEmpty(child.sends);
+      }).pipe(Effect.provide(child.context));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
-it.effect("sends a user's first message from a new worktree once after a planned restart", () =>
-  Effect.gen(function* () {
-    const { run, input, sends, cwd, context } = yield* launchPreparedInput("mcp", { byUser: true });
-    yield* Effect.gen(function* () {
-      yield* reconcilePrepared(1, "shutdown");
-      yield* reconcilePrepared(1_000);
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      assert.isTrue(yield* worker.runOnce());
-      assert.isFalse(yield* worker.runOnce());
-      assert.lengthOf(sends, 1);
-      assert.deepInclude(sends[0], { threadId: run.threadId, runId: run.id });
-      assert.deepInclude(sends[0]?.message, { messageId: input.messageId, text: input.text });
-      assert.equal(sends[0]?.runtimePolicy.cwd, cwd);
-    }).pipe(Effect.provide(context));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  it.effect.each([
+    {
+      name: "at startup when Stop fell between birth and release",
+      at: "startup",
+      immediate: undefined,
+    },
+    {
+      name: "at claim when Stop fell between birth and release",
+      at: "claim",
+      immediate: undefined,
+    },
+    { name: "at claim when Stop followed an immediate birth", at: "claim", immediate: true },
+    { name: "at claim when the earlier Stop event was pruned", at: "pruned", immediate: undefined },
+  ] as const)("blocks a delegated input $name", ({ at, immediate }) =>
+    Effect.gen(function* () {
+      const prepared = yield* launchPreparedInput("delegated", {
+        stop: at === "pruned" ? "before birth" : "after birth",
+        ...(immediate === undefined ? {} : { immediate }),
+      });
+      yield* Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const rows = outbox
+          .listByThreadId(prepared.run.threadId)
+          .pipe(
+            Effect.map((rows) =>
+              rows.filter(({ request }) => request.type === "provider-turn.start"),
+            ),
+          );
+        if (at === "startup") {
+          yield* reconcilePrepared(1);
+          assert.lengthOf(yield* rows, 1);
+        } else {
+          // Exercise claim admission independently of the startup Stop check.
+          if (at === "pruned") {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`DELETE FROM orchestration_events WHERE sequence = (
+              SELECT result_sequence FROM orchestration_command_receipts WHERE command_id = ${parentStopId}
+            )`;
+          }
+          yield* outbox.reconcileAfterProcessLoss;
+          const candidate = recoveryResendEffect(
+            prepared.run,
+            CommandId.make("stale-reconciliation"),
+          );
+          const sink = yield* EventSink.EventSinkV2;
+          yield* sink.writeWithEffects({ events: [], effects: [candidate] });
+          const parked = yield* outbox.claimNext({
+            workerId: "parked-parent-stop",
+            lane: "control",
+          });
+          assert.equal(Option.getOrThrow(parked).id, `effect:${parentStopId}:delegated-tasks.stop`);
+          const runStale = Effect.flatMap(EffectWorker.OrchestrationEffectWorkerV2, (worker) =>
+            worker.runOnce(),
+          ).pipe(
+            Effect.provide(
+              EffectWorker.layerWithOptions({ workerId: "prepared-stale-reconciliation" }).pipe(
+                Layer.provide(
+                  RecoveryStartDenial.layer.pipe(
+                    Layer.provide(Layer.merge(layerIdAllocatorWithRandom, Receipts.layer)),
+                  ),
+                ),
+              ),
+            ),
+          );
+          // A Stop before provider start queues a capture of the stopped child run's files. The
+          // worker runs it ahead of the stale candidate, which must not run. The parent's own
+          // capture waits behind its parked Stop.
+          const sqlCaptures = yield* SqlClient.SqlClient;
+          const [childCaptures] = yield* sqlCaptures<{ captures: number }>`
+          SELECT COUNT(*) AS captures FROM orchestration_v2_effect_outbox
+          WHERE effect_type = 'checkpoint.capture' AND status = 'pending'
+            AND thread_id <> ${parentId}`;
+          const captures = childCaptures?.captures ?? 0;
+          for (let capture = 0; capture < captures; capture++) assert.isTrue(yield* runStale);
+          const ran = yield* runStale;
+          assert.isFalse(ran);
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(candidate.id)), {
+            status: "failed",
+            attemptCount: 0,
+            leaseOwner: null,
+          });
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          assert.equal(
+            (yield* projections.getRun(prepared.run.threadId, prepared.run.id))?.status,
+            "starting",
+          );
+        }
+        assert.deepInclude(
+          (yield* rows).find((row) => row.id === prepared.originalId),
+          {
+            status: "cancelled",
+            attemptCount: 0,
+          },
+        );
+        assert.isEmpty(prepared.opens);
+        assert.isEmpty(prepared.sends);
+      }).pipe(Effect.provide(prepared.context));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    "wrong parent receipt",
+    "missing task birth",
+    "changed inherited checkout",
+    "an unbound parent",
+  ] as const)("holds an immediate delegation with %s", (scenario) =>
+    Effect.gen(function* () {
+      const child = yield* launchPreparedInput("delegated", {
+        immediate: true,
+        ...(scenario === "an unbound parent" ? { unboundParent: true } : {}),
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        if (scenario === "wrong parent receipt") {
+          yield* sql`UPDATE orchestration_command_receipts SET aggregate_id = ${child.run.threadId}
+            WHERE command_id = ${child.birthCommandId}`;
+        } else if (scenario === "missing task birth") {
+          yield* sql`DELETE FROM orchestration_events
+            WHERE command_id = ${child.birthCommandId} AND event_type = 'subagent.updated'`;
+        } else if (scenario === "changed inherited checkout") {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("immediate-start-changed-branch"),
+            threadId: child.run.threadId,
+            branch: "other-branch",
+          });
+        }
+        yield* reconcilePrepared(1);
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const starts = (yield* outbox.listByThreadId(child.run.threadId)).filter(
+          ({ request }) => request.type === "provider-turn.start",
+        );
+        assert.lengthOf(starts, 1);
+        assert.deepInclude(starts[0], {
+          id: child.originalId,
+          status: "cancelled",
+          attemptCount: 0,
+        });
+        assert.isEmpty(child.opens);
+      }).pipe(Effect.provide(child.context));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    ["mcp", "after enqueue"],
+    ["mcp", "at the adapter boundary"],
+    ["mcp", "at the native thread-load boundary"],
+    ["mcp", "when the witness disappears"],
+    ["delegated", "after enqueue"],
+    ["delegated", "at the native thread-load boundary"],
+    ["delegated", "when the witness disappears"],
+  ] as const)("holds a %s replacement %s", ([source, scenario]) =>
+    Effect.gen(function* () {
+      const prepared = yield* launchPreparedInput(source, {
+        ...(source === "delegated" ? { immediate: true } : {}),
+        ...(scenario === "at the adapter boundary" ? { swapAtNativeBoundary: true } : {}),
+        ...(scenario === "at the native thread-load boundary" ? { swapAtLoadBoundary: true } : {}),
+      });
+      yield* Effect.gen(function* () {
+        yield* reconcilePrepared(1);
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const pending = (yield* outbox.listByThreadId(prepared.run.threadId)).find(
+          (row) => row.status === "pending",
+        );
+        assert.isDefined(pending);
+        assert.equal(pending?.attemptCount, 0);
+        if (scenario === "after enqueue") yield* replacePreparedDirectory(prepared.cwd);
+        if (scenario === "when the witness disappears") {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM jones_prepared_start_checkouts WHERE run_id = ${prepared.run.id}`;
+        }
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        assert.isTrue(yield* worker.runOnce());
+        // A run that reached the adapter settles as failed, and every settled run captures its
+        // rollback checkpoint. The worker claims that capture, never a second start.
+        if (scenario === "at the adapter boundary") {
+          const captureId = `effect:checkpoint.capture:${prepared.run.id}`;
+          assert.deepInclude(Option.getOrUndefined(yield* outbox.get(captureId)), {
+            status: "pending",
+            attemptCount: 0,
+          });
+          assert.isTrue(yield* worker.runOnce());
+          assert.deepInclude(Option.getOrUndefined(yield* outbox.get(captureId)), {
+            status: "succeeded",
+            attemptCount: 1,
+          });
+        }
+        assert.isFalse(yield* worker.runOnce());
+        const settled = Option.getOrThrow(yield* outbox.get(pending!.id));
+        assert.equal(settled.attemptCount, 1);
+        assert.isEmpty(prepared.sends);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        assert.equal(
+          (yield* projection.getRun(prepared.run.threadId, prepared.run.id))?.status,
+          "failed",
+        );
+        const adapterWasReached = scenario === "at the adapter boundary";
+        const openWasReached =
+          adapterWasReached || scenario === "at the native thread-load boundary";
+        assert.lengthOf(prepared.opens, openWasReached ? 1 : 0);
+        assert.lengthOf(prepared.nativeLoads, adapterWasReached ? 1 : 0);
+        assert.lengthOf(prepared.beforeNative, adapterWasReached ? 1 : 0);
+      }).pipe(Effect.provide(prepared.context));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("sends a user's first message from a new worktree once after a planned restart", () =>
+    Effect.gen(function* () {
+      const { run, input, sends, cwd, context } = yield* launchPreparedInput("mcp", {
+        byUser: true,
+      });
+      yield* Effect.gen(function* () {
+        yield* reconcilePrepared(1, "shutdown");
+        yield* reconcilePrepared(1_000);
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        assert.isTrue(yield* worker.runOnce());
+        assert.isFalse(yield* worker.runOnce());
+        assert.lengthOf(sends, 1);
+        assert.deepInclude(sends[0], { threadId: run.threadId, runId: run.id });
+        assert.deepInclude(sends[0]?.message, { messageId: input.messageId, text: input.text });
+        assert.equal(sends[0]?.runtimePolicy.cwd, cwd);
+      }).pipe(Effect.provide(context));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
 
 const seedUnattendedStart = Effect.fnUntraced(function* (
   source: "mcp" | "scheduled" | "user",
@@ -1614,624 +1701,632 @@ const seedUnattendedStart = Effect.fnUntraced(function* (
   return { run, attempt, message, providerThread, original, birth, cwd };
 });
 
-it.effect.each(["mcp", "scheduled"] as const)(
-  "never repeats a %s send accepted before any provider turn was stored",
-  (source) =>
-    Effect.gen(function* () {
-      const { run, attempt, message, providerThread, original, cwd } =
-        yield* seedUnattendedStart(source);
-      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const admission = yield* StartAdmission;
-      const sends: string[] = [];
-      const send = (text: string) => Effect.sync(() => sends.push(text));
-      const row = Option.getOrThrow(
-        yield* outbox.claimNext({ workerId: "provider-before-crash", lane: "turns" }),
-      );
-      assert.equal(row.id, original.id);
-      yield* withActiveEffectClaim(outbox, row, 10_000, true, () =>
-        Effect.gen(function* () {
-          const claim = yield* admission.capture({
-            threadId: run.threadId,
-            run,
-            attemptId: attempt.id,
-            providerThread,
-          });
-          if (claim.revalidateCheckout) yield* claim.revalidateCheckout(cwd);
-          yield* claim.revalidate;
-          yield* send(message.text);
-        }),
-      );
-      // Crash before writing either the provider turn or the worker's completion.
-      for (const elapsed of [1, 2]) {
-        yield* TestClock.setTime(initialTime + elapsed);
-        yield* recovery.reconcile("startup");
-        const retry = yield* outbox.claimNext({ workerId: "provider-after-crash", lane: "turns" });
-        if (Option.isSome(retry) && retry.value.request.type === "provider-turn.start")
-          yield* send(message.text);
-        assert.isTrue(Option.isNone(retry));
-        assert.deepEqual(sends, [message.text]);
-      }
-      const starts = (yield* outbox.listByThreadId(run.threadId)).filter(
-        (effect) => effect.request.type === "provider-turn.start",
-      );
-      assert.lengthOf(starts, 1);
-      assert.equal(starts[0]?.status, "cancelled");
-    }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
-
-it.effect.each(["mcp", "scheduled"] as const)(
-  "delivers one %s start after two reconciliations that the worker never claimed",
-  (source) =>
-    Effect.gen(function* () {
-      const { run, attempt, message, providerThread, original, cwd } =
-        yield* seedUnattendedStart(source);
-      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const admission = yield* StartAdmission;
-      const sends: Array<{ readonly effectId: string; readonly text: string }> = [];
-      for (const elapsed of [1, 2]) {
-        yield* TestClock.setTime(initialTime + elapsed);
-        assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
-      }
-      const rows = yield* outbox.listByThreadId(run.threadId);
-      assert.lengthOf(rows, 3);
-      assert.deepInclude(
-        rows.find((row) => row.id === original.id),
-        {
-          status: "cancelled",
-          attemptCount: 0,
-        },
-      );
-      assert.lengthOf(
-        rows.filter((row) => row.status === "cancelled" && row.attemptCount === 0),
-        2,
-      );
-      const pending = rows.find((row) => row.status === "pending");
-      assert.isDefined(pending);
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
-        execute: (row) =>
+describe.concurrent("unattended and crash recovery", () => {
+  it.effect.each(["mcp", "scheduled"] as const)(
+    "never repeats a %s send accepted before any provider turn was stored",
+    (source) =>
+      Effect.gen(function* () {
+        const { run, attempt, message, providerThread, original, cwd } =
+          yield* seedUnattendedStart(source);
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const admission = yield* StartAdmission;
+        const sends: string[] = [];
+        const send = (text: string) => Effect.sync(() => sends.push(text));
+        const row = Option.getOrThrow(
+          yield* outbox.claimNext({ workerId: "provider-before-crash", lane: "turns" }),
+        );
+        assert.equal(row.id, original.id);
+        yield* withActiveEffectClaim(outbox, row, 10_000, true, () =>
           Effect.gen(function* () {
-            assert.deepEqual(row.request, { type: "provider-turn.start", runId: run.id });
             const claim = yield* admission.capture({
               threadId: run.threadId,
               run,
               attemptId: attempt.id,
               providerThread,
             });
-            assert.isDefined(claim.revalidateCheckout);
-            yield* claim.revalidateCheckout!(cwd);
+            if (claim.revalidateCheckout) yield* claim.revalidateCheckout(cwd);
             yield* claim.revalidate;
-            const messages = yield* projections.getMessagesById(run.threadId, [run.userMessageId]);
-            sends.push({ effectId: row.id, text: messages.get(run.userMessageId)!.text });
-          }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new EffectWorker.OrchestrationEffectExecutionError({
-                  effectId: row.id,
-                  effectType: row.request.type,
-                  cause,
-                }),
-            ),
-          ),
-      });
-      yield* Effect.gen(function* () {
-        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-        assert.isTrue(yield* worker.runOnce());
-        assert.isFalse(yield* worker.runOnce());
-      }).pipe(Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))));
-      assert.deepEqual(sends, [{ effectId: pending?.id, text: message.text }]);
-      assert.deepInclude(Option.getOrUndefined(yield* outbox.get(pending!.id)), {
-        status: "succeeded",
-        attemptCount: 1,
-      });
-    }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
+            yield* send(message.text);
+          }),
+        );
+        // Crash before writing either the provider turn or the worker's completion.
+        for (const elapsed of [1, 2]) {
+          yield* TestClock.setTime(initialTime + elapsed);
+          yield* recovery.reconcile("startup");
+          const retry = yield* outbox.claimNext({
+            workerId: "provider-after-crash",
+            lane: "turns",
+          });
+          if (Option.isSome(retry) && retry.value.request.type === "provider-turn.start")
+            yield* send(message.text);
+          assert.isTrue(Option.isNone(retry));
+          assert.deepEqual(sends, [message.text]);
+        }
+        const starts = (yield* outbox.listByThreadId(run.threadId)).filter(
+          (effect) => effect.request.type === "provider-turn.start",
+        );
+        assert.lengthOf(starts, 1);
+        assert.equal(starts[0]?.status, "cancelled");
+      }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
 
-it.effect.each(["mcp", "scheduled"] as const)(
-  "holds a recovered %s start when its original directory is replaced",
-  (source) =>
+  it.effect.each(["mcp", "scheduled"] as const)(
+    "delivers one %s start after two reconciliations that the worker never claimed",
+    (source) =>
+      Effect.gen(function* () {
+        const { run, attempt, message, providerThread, original, cwd } =
+          yield* seedUnattendedStart(source);
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const admission = yield* StartAdmission;
+        const sends: Array<{ readonly effectId: string; readonly text: string }> = [];
+        for (const elapsed of [1, 2]) {
+          yield* TestClock.setTime(initialTime + elapsed);
+          assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+        }
+        const rows = yield* outbox.listByThreadId(run.threadId);
+        assert.lengthOf(rows, 3);
+        assert.deepInclude(
+          rows.find((row) => row.id === original.id),
+          {
+            status: "cancelled",
+            attemptCount: 0,
+          },
+        );
+        assert.lengthOf(
+          rows.filter((row) => row.status === "cancelled" && row.attemptCount === 0),
+          2,
+        );
+        const pending = rows.find((row) => row.status === "pending");
+        assert.isDefined(pending);
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+          execute: (row) =>
+            Effect.gen(function* () {
+              assert.deepEqual(row.request, { type: "provider-turn.start", runId: run.id });
+              const claim = yield* admission.capture({
+                threadId: run.threadId,
+                run,
+                attemptId: attempt.id,
+                providerThread,
+              });
+              assert.isDefined(claim.revalidateCheckout);
+              yield* claim.revalidateCheckout!(cwd);
+              yield* claim.revalidate;
+              const messages = yield* projections.getMessagesById(run.threadId, [
+                run.userMessageId,
+              ]);
+              sends.push({ effectId: row.id, text: messages.get(run.userMessageId)!.text });
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new EffectWorker.OrchestrationEffectExecutionError({
+                    effectId: row.id,
+                    effectType: row.request.type,
+                    cause,
+                  }),
+              ),
+            ),
+        });
+        yield* Effect.gen(function* () {
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          assert.isTrue(yield* worker.runOnce());
+          assert.isFalse(yield* worker.runOnce());
+        }).pipe(Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))));
+        assert.deepEqual(sends, [{ effectId: pending?.id, text: message.text }]);
+        assert.deepInclude(Option.getOrUndefined(yield* outbox.get(pending!.id)), {
+          status: "succeeded",
+          attemptCount: 1,
+        });
+      }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
+
+  it.effect.each(["mcp", "scheduled"] as const)(
+    "holds a recovered %s start when its original directory is replaced",
+    (source) =>
+      Effect.gen(function* () {
+        const { run, original, cwd } = yield* seedUnattendedStart(source);
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        yield* TestClock.setTime(initialTime + 1);
+        assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+        const replacement = (yield* outbox.listByThreadId(run.threadId)).find(
+          (row) => row.status === "pending",
+        );
+        assert.isDefined(replacement);
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.rename(cwd, `${cwd}-displaced`);
+        yield* fs.makeDirectory(cwd);
+
+        yield* TestClock.setTime(initialTime + 2);
+        assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 1);
+        const rows = yield* outbox.listByThreadId(run.threadId);
+        assert.lengthOf(rows, 2);
+        for (const id of [original.id, replacement!.id])
+          assert.deepInclude(
+            rows.find((row) => row.id === id),
+            {
+              status: "cancelled",
+              attemptCount: 0,
+            },
+          );
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        assert.equal((yield* projection.getRun(run.threadId, run.id))?.status, "cancelled");
+      }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
+
+  it.effect(
+    "refuses native delivery when a recovered MCP start loses its checkout after claim",
+    () =>
+      Effect.gen(function* () {
+        const { run, attempt, providerThread, cwd } = yield* seedUnattendedStart("mcp");
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const admission = yield* StartAdmission;
+        const fs = yield* FileSystem.FileSystem;
+        yield* TestClock.setTime(initialTime + 1);
+        assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+        const refusals: string[] = [];
+        const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+          execute: (row) =>
+            Effect.gen(function* () {
+              const claim = yield* admission.capture({
+                threadId: run.threadId,
+                run,
+                attemptId: attempt.id,
+                providerThread,
+              });
+              assert.isDefined(claim.revalidateCheckout);
+              yield* claim.revalidateCheckout!(cwd);
+              yield* fs.rename(cwd, `${cwd}-displaced`);
+              yield* fs.makeDirectory(cwd);
+              const refusal = yield* Effect.flip(claim.revalidateCheckout!(cwd));
+              refusals.push(refusal.message);
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new EffectWorker.OrchestrationEffectExecutionError({
+                    effectId: row.id,
+                    effectType: row.request.type,
+                    cause,
+                  }),
+              ),
+            ),
+        });
+        yield* Effect.gen(function* () {
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          assert.isTrue(yield* worker.runOnce());
+          assert.isFalse(yield* worker.runOnce());
+        }).pipe(Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))));
+        assert.lengthOf(refusals, 1);
+        assert.include(refusals[0], "The checkout no longer matches the original start.");
+      }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
+
+  it.effect.each([
+    "claimed",
+    "missing outbox row",
+    "missing receipt",
+    "missing event",
+    "pruned history",
+    "conflicting message",
+    "native guard",
+    "control hold",
+  ] as const)("refuses to resend when a replacement has %s", (scenario) =>
     Effect.gen(function* () {
-      const { run, original, cwd } = yield* seedUnattendedStart(source);
+      const { run, original, birth } = yield* seedUnattendedStart("mcp");
       const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sql = yield* SqlClient.SqlClient;
       yield* TestClock.setTime(initialTime + 1);
       assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
       const replacement = (yield* outbox.listByThreadId(run.threadId)).find(
         (row) => row.status === "pending",
       );
       assert.isDefined(replacement);
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.rename(cwd, `${cwd}-displaced`);
-      yield* fs.makeDirectory(cwd);
-
-      yield* TestClock.setTime(initialTime + 2);
-      assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 1);
-      const rows = yield* outbox.listByThreadId(run.threadId);
-      assert.lengthOf(rows, 2);
-      for (const id of [original.id, replacement!.id])
-        assert.deepInclude(
-          rows.find((row) => row.id === id),
-          {
-            status: "cancelled",
-            attemptCount: 0,
-          },
-        );
-      const projection = yield* ProjectionStore.ProjectionStoreV2;
-      assert.equal((yield* projection.getRun(run.threadId, run.id))?.status, "cancelled");
-    }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
-
-it.effect("refuses native delivery when a recovered MCP start loses its checkout after claim", () =>
-  Effect.gen(function* () {
-    const { run, attempt, providerThread, cwd } = yield* seedUnattendedStart("mcp");
-    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-    const admission = yield* StartAdmission;
-    const fs = yield* FileSystem.FileSystem;
-    yield* TestClock.setTime(initialTime + 1);
-    assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
-    const refusals: string[] = [];
-    const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
-      execute: (row) =>
-        Effect.gen(function* () {
-          const claim = yield* admission.capture({
-            threadId: run.threadId,
-            run,
-            attemptId: attempt.id,
-            providerThread,
-          });
-          assert.isDefined(claim.revalidateCheckout);
-          yield* claim.revalidateCheckout!(cwd);
-          yield* fs.rename(cwd, `${cwd}-displaced`);
-          yield* fs.makeDirectory(cwd);
-          const refusal = yield* Effect.flip(claim.revalidateCheckout!(cwd));
-          refusals.push(refusal.message);
-        }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EffectWorker.OrchestrationEffectExecutionError({
-                effectId: row.id,
-                effectType: row.request.type,
-                cause,
-              }),
-          ),
-        ),
-    });
-    yield* Effect.gen(function* () {
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      assert.isTrue(yield* worker.runOnce());
-      assert.isFalse(yield* worker.runOnce());
-    }).pipe(Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))));
-    assert.lengthOf(refusals, 1);
-    assert.include(refusals[0], "The checkout no longer matches the original start.");
-  }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
-
-it.effect.each([
-  "claimed",
-  "missing outbox row",
-  "missing receipt",
-  "missing event",
-  "pruned history",
-  "conflicting message",
-  "native guard",
-  "control hold",
-] as const)("refuses to resend when a replacement has %s", (scenario) =>
-  Effect.gen(function* () {
-    const { run, original, birth } = yield* seedUnattendedStart("mcp");
-    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-    const outbox = yield* EffectOutbox.EffectOutboxV2;
-    const sql = yield* SqlClient.SqlClient;
-    yield* TestClock.setTime(initialTime + 1);
-    assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
-    const replacement = (yield* outbox.listByThreadId(run.threadId)).find(
-      (row) => row.status === "pending",
-    );
-    assert.isDefined(replacement);
-    const effectId = replacement!.id;
-    const reconciliationId = effectId.slice(`effect:restart-resend:${run.id}:`.length);
-    switch (scenario) {
-      case "claimed": {
-        const claimed = yield* outbox.claimNext({ workerId: "interrupted-before-run-start" });
-        assert.equal(Option.getOrUndefined(claimed)?.id, effectId);
-        break;
-      }
-      case "missing outbox row":
-        yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id = ${effectId}`;
-        break;
-      case "missing receipt":
-        yield* sql`DELETE FROM orchestration_command_receipts WHERE command_id = ${reconciliationId}`;
-        break;
-      case "missing event":
-        yield* sql`DELETE FROM orchestration_events
+      const effectId = replacement!.id;
+      const reconciliationId = effectId.slice(`effect:restart-resend:${run.id}:`.length);
+      switch (scenario) {
+        case "claimed": {
+          const claimed = yield* outbox.claimNext({ workerId: "interrupted-before-run-start" });
+          assert.equal(Option.getOrUndefined(claimed)?.id, effectId);
+          break;
+        }
+        case "missing outbox row":
+          yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id = ${effectId}`;
+          break;
+        case "missing receipt":
+          yield* sql`DELETE FROM orchestration_command_receipts WHERE command_id = ${reconciliationId}`;
+          break;
+        case "missing event":
+          yield* sql`DELETE FROM orchestration_events
           WHERE command_id = ${reconciliationId} AND event_type = 'run.updated'`;
-        break;
-      case "pruned history":
-        yield* sql`INSERT OR REPLACE INTO orchestration_v2_projection_metadata
+          break;
+        case "pruned history":
+          yield* sql`INSERT OR REPLACE INTO orchestration_v2_projection_metadata
           (projection_name, schema_version, last_sequence, updated_at)
           VALUES (${EVENT_LOG_PRUNED_THROUGH_PROJECTION}, 1, ${birth.receipt.resultSequence},
             ${DateTime.formatIso(birth.receipt.acceptedAt)})`;
-        break;
-      case "conflicting message":
-        yield* sql`UPDATE orchestration_events
+          break;
+        case "conflicting message":
+          yield* sql`UPDATE orchestration_events
           SET payload_json = json_set(payload_json, '$.userMessageId', 'message:other')
           WHERE command_id = ${reconciliationId} AND event_type = 'run.updated'`;
-        break;
-      case "native guard":
-        yield* sql`UPDATE orchestration_v2_effect_outbox
+          break;
+        case "native guard":
+          yield* sql`UPDATE orchestration_v2_effect_outbox
           SET payload_json = json_object('request', json(payload_json),
             'nativeCreationExecutionReference', json_object(
               'version', 2, 'claimId', 'native-claim', 'stageCommandId', ${original.commandId},
               'stage', 'native_command', 'effectId', effect_id
             ))
           WHERE effect_id = ${effectId}`;
-        break;
-      case "control hold":
-        yield* (yield* Control.ControlAdmission).holdStartup({
-          instanceId: run.providerInstanceId,
-          threadId: run.threadId,
-          nativeThreadId: "native:unknown-outcome",
-          producer: null,
-        });
-        break;
-    }
-    yield* TestClock.setTime(initialTime + 2);
-    assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 1);
-    const rows = yield* outbox.listByThreadId(run.threadId);
-    assert.isTrue(rows.every((row) => row.status === "cancelled"));
-    assert.isTrue(rows.every((row) => row.id === original.id || row.id === effectId));
-    const projection = yield* ProjectionStore.ProjectionStoreV2;
-    assert.equal((yield* projection.getRun(run.threadId, run.id))?.status, "cancelled");
-  }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
+          break;
+        case "control hold":
+          yield* (yield* Control.ControlAdmission).holdStartup({
+            instanceId: run.providerInstanceId,
+            threadId: run.threadId,
+            nativeThreadId: "native:unknown-outcome",
+            producer: null,
+          });
+          break;
+      }
+      yield* TestClock.setTime(initialTime + 2);
+      assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 1);
+      const rows = yield* outbox.listByThreadId(run.threadId);
+      assert.isTrue(rows.every((row) => row.status === "cancelled"));
+      assert.isTrue(rows.every((row) => row.id === original.id || row.id === effectId));
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      assert.equal((yield* projection.getRun(run.threadId, run.id))?.status, "cancelled");
+    }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
 
-it.effect("rolls back the recovery receipt and events when the replacement write fails", () =>
-  Effect.gen(function* () {
-    const { run, original } = yield* seedUnattendedStart("mcp");
-    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-    const outbox = yield* EffectOutbox.EffectOutboxV2;
-    const receipts = yield* Receipts.CommandReceiptStoreV2;
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`CREATE TEMP TRIGGER fail_recovery_outbox
+  it.effect("rolls back the recovery receipt and events when the replacement write fails", () =>
+    Effect.gen(function* () {
+      const { run, original } = yield* seedUnattendedStart("mcp");
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const receipts = yield* Receipts.CommandReceiptStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TEMP TRIGGER fail_recovery_outbox
       BEFORE INSERT ON orchestration_v2_effect_outbox
       WHEN NEW.command_id LIKE 'command:restart-resend:%'
       BEGIN SELECT RAISE(ABORT, 'replacement write failed'); END`;
-    yield* TestClock.setTime(initialTime + 1);
-    const timestamp = DateTime.formatIso(yield* DateTime.now);
-    const commandId = CommandId.make(
-      `command:runtime-reconcile:startup:${run.threadId}:${timestamp}`,
-    );
-    yield* recovery.reconcile("startup").pipe(Effect.flip);
-    assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
-    const events = yield* sql`SELECT 1 FROM orchestration_events WHERE command_id = ${commandId}`;
-    assert.lengthOf(events, 0);
-    const rows = yield* outbox.listByThreadId(run.threadId);
-    assert.lengthOf(rows, 1);
-    assert.deepInclude(rows[0], { id: original.id, status: "cancelled", attemptCount: 0 });
+      yield* TestClock.setTime(initialTime + 1);
+      const timestamp = DateTime.formatIso(yield* DateTime.now);
+      const commandId = CommandId.make(
+        `command:runtime-reconcile:startup:${run.threadId}:${timestamp}`,
+      );
+      yield* recovery.reconcile("startup").pipe(Effect.flip);
+      assert.isTrue(Option.isNone(yield* receipts.getByCommandId(commandId)));
+      const events = yield* sql`SELECT 1 FROM orchestration_events WHERE command_id = ${commandId}`;
+      assert.lengthOf(events, 0);
+      const rows = yield* outbox.listByThreadId(run.threadId);
+      assert.lengthOf(rows, 1);
+      assert.deepInclude(rows[0], { id: original.id, status: "cancelled", attemptCount: 0 });
 
-    yield* sql`DROP TRIGGER fail_recovery_outbox`;
-    assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
-    assert.isTrue(Option.isSome(yield* receipts.getByCommandId(commandId)));
-    const recovered = yield* outbox.listByThreadId(run.threadId);
-    assert.lengthOf(
-      recovered.filter((row) => row.status === "pending"),
-      1,
-    );
-  }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
-
-const plannedRestart = Effect.gen(function* () {
-  const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-  yield* recovery.prepareForShutdown;
-  yield* recovery.reconcile("shutdown");
-  yield* TestClock.adjust("1 second");
-  yield* recovery.recover;
-  yield* TestClock.adjust("1 second");
-});
-const firstMessageState = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
-  const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const outbox = yield* EffectOutbox.EffectOutboxV2;
-  const current = yield* projections.getRun(run.threadId, run.id);
-  const starts = (yield* outbox.listByThreadId(run.threadId)).filter(
-    ({ status, request }) => status === "pending" && request.type === "provider-turn.start",
-  );
-  return {
-    status: current?.status,
-    held: current?.queueHeld ?? false,
-    pendingStarts: starts.length,
-  };
-});
-const claimStart = (workerId: string) =>
-  Effect.flatMap(EffectOutbox.EffectOutboxV2, (outbox) =>
-    outbox.claimNext({ workerId, lane: "turns" }),
+      yield* sql`DROP TRIGGER fail_recovery_outbox`;
+      assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+      assert.isTrue(Option.isSome(yield* receipts.getByCommandId(commandId)));
+      const recovered = yield* outbox.listByThreadId(run.threadId);
+      assert.lengthOf(
+        recovered.filter((row) => row.status === "pending"),
+        1,
+      );
+    }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
   );
 
-it.effect("sends a user's first message once after a planned restart, and never again", () =>
-  Effect.gen(function* () {
-    const { run } = yield* seedUnattendedStart("user");
-    yield* plannedRestart;
-    assert.deepEqual(yield* firstMessageState(run), {
-      status: "starting",
-      held: false,
-      pendingStarts: 1,
-    });
-    const start = Option.getOrThrow(yield* claimStart("first-message"));
-    assert.deepEqual(start.request, { type: "provider-turn.start", runId: run.id });
-    assert.isTrue(Option.isNone(yield* claimStart("first-message-again")));
+  const plannedRestart = Effect.gen(function* () {
+    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+    yield* recovery.prepareForShutdown;
+    yield* recovery.reconcile("shutdown");
+    yield* TestClock.adjust("1 second");
+    yield* recovery.recover;
+    yield* TestClock.adjust("1 second");
+  });
+  const firstMessageState = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const current = yield* projections.getRun(run.threadId, run.id);
+    const starts = (yield* outbox.listByThreadId(run.threadId)).filter(
+      ({ status, request }) => status === "pending" && request.type === "provider-turn.start",
+    );
+    return {
+      status: current?.status,
+      held: current?.queueHeld ?? false,
+      pendingStarts: starts.length,
+    };
+  });
+  const claimStart = (workerId: string) =>
+    Effect.flatMap(EffectOutbox.EffectOutboxV2, (outbox) =>
+      outbox.claimNext({ workerId, lane: "turns" }),
+    );
 
-    // Once a worker takes the start, nothing proves the provider missed the message.
-    yield* plannedRestart;
-    assert.deepEqual(yield* firstMessageState(run), {
-      status: "cancelled",
-      held: false,
-      pendingStarts: 0,
-    });
-  }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
-
-it.effect("holds a user's first message after three planned restarts sent it in vain", () =>
-  Effect.gen(function* () {
-    const { run } = yield* seedUnattendedStart("user");
-    for (let restart = 0; restart < 3; restart++) {
+  it.effect("sends a user's first message once after a planned restart, and never again", () =>
+    Effect.gen(function* () {
+      const { run } = yield* seedUnattendedStart("user");
       yield* plannedRestart;
       assert.deepEqual(yield* firstMessageState(run), {
         status: "starting",
         held: false,
         pendingStarts: 1,
       });
-    }
-    yield* plannedRestart;
-    assert.deepEqual(yield* firstMessageState(run), {
-      status: "queued",
-      held: true,
-      pendingStarts: 0,
-    });
-  }).pipe(Effect.provide(unattendedRecoveryLayer)),
-);
+      const start = Option.getOrThrow(yield* claimStart("first-message"));
+      assert.deepEqual(start.request, { type: "provider-turn.start", runId: run.id });
+      assert.isTrue(Option.isNone(yield* claimStart("first-message-again")));
 
-const heldFirstMessage = { status: "queued", held: true, pendingStarts: 0 } as const;
-const cancelledFirstMessage = { status: "cancelled", held: false, pendingStarts: 0 } as const;
-it.effect.each([
-  { scenario: "a crash", expected: heldFirstMessage },
-  { scenario: "a crash after the resend", expected: heldFirstMessage },
-  { scenario: "a crash after a worker took the resend", expected: cancelledFirstMessage },
-  { scenario: "a quit over five minutes ago", expected: heldFirstMessage },
-  { scenario: "a Stop", expected: heldFirstMessage },
-  { scenario: "a started run", expected: cancelledFirstMessage },
-  { scenario: "a follow-up run", expected: heldFirstMessage },
-  { scenario: "continuation turned off", expected: heldFirstMessage },
-  { scenario: "continuation turned off during the restart", expected: heldFirstMessage },
-  { scenario: "a checkout replaced during the restart", expected: cancelledFirstMessage },
-] as const)(
-  "does not send a user's first message again after $scenario",
-  ({ scenario, expected }) =>
-    Effect.gen(function* () {
-      const { run, cwd } = yield* seedUnattendedStart("user", scenario === "a follow-up run");
-      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-      const settings = yield* ServerSettings.ServerSettingsService;
-      const shutDown = recovery.prepareForShutdown.pipe(
-        Effect.andThen(recovery.reconcile("shutdown")),
-        Effect.andThen(TestClock.adjust("1 second")),
-      );
-      const now = yield* DateTime.now;
-      const event = {
-        threadId: run.threadId,
-        runId: run.id,
-        occurredAt: now,
-        id: EventId.make("event:first-message:cut"),
-      };
-      switch (scenario) {
-        case "a crash":
-          break;
-        case "a crash after the resend":
-          yield* plannedRestart;
-          break;
-        case "a crash after a worker took the resend":
-          yield* plannedRestart;
-          assert.isTrue(Option.isSome(yield* claimStart("cut-before-the-provider")));
-          break;
-        case "a quit over five minutes ago":
-          yield* shutDown;
-          yield* TestClock.adjust("6 minutes");
-          break;
-        case "a Stop":
-          yield* (yield* EventSink.EventSinkV2).write({
-            events: [
-              {
-                ...event,
-                type: "turn-item.updated",
-                payload: {
-                  id: TurnItemId.make("item:first-message:stop"),
-                  type: "run_interrupt_request",
-                  threadId: run.threadId,
-                  runId: run.id,
-                  nodeId: run.rootNodeId,
-                  providerThreadId: run.providerThreadId,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
-                  ordinal: 200,
-                  status: "completed",
-                  title: "Interrupt requested",
-                  message: "Stop",
-                  startedAt: now,
-                  completedAt: now,
-                  updatedAt: now,
-                },
-              },
-            ],
-          });
-          yield* shutDown;
-          break;
-        case "a started run":
-          yield* (yield* EventSink.EventSinkV2).write({
-            events: [
-              {
-                ...event,
-                type: "run.updated",
-                payload: { ...run, status: "running", startedAt: now },
-              },
-            ],
-          });
-          yield* shutDown;
-          break;
-        case "a follow-up run":
-          yield* shutDown;
-          break;
-        case "continuation turned off":
-          yield* settings.updateSettings({ continueThreadsAfterServerUpdate: false });
-          yield* shutDown;
-          break;
-        case "continuation turned off during the restart":
-          yield* shutDown;
-          yield* settings.updateSettings({ continueThreadsAfterServerUpdate: false });
-          break;
-        case "a checkout replaced during the restart": {
-          yield* shutDown;
-          const fs = yield* FileSystem.FileSystem;
-          yield* fs.rename(cwd, `${cwd}-displaced`);
-          yield* fs.makeDirectory(cwd);
-          break;
-        }
-      }
-      yield* recovery.recover;
-      assert.deepEqual(yield* firstMessageState(run), expected);
-    }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
-);
-
-// Starts a crash cut while the server was handing a queued, steered or continued message over.
-const cutFixture = workModeFixture();
-const cutDriver = ProviderDriverKind.make("codex");
-const cutAdapter = {
-  instanceId,
-  driver: cutDriver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
-  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
-  openSession: (input) =>
-    Effect.gen(function* () {
-      const now = yield* DateTime.now;
-      return yield* Replay.withReplayThreadPublication(input, {
-        instanceId,
-        driver: cutDriver,
-        providerSessionId: input.providerSessionId,
-        providerSession: {
-          ...cutFixture.providerSessions[0]!,
-          id: input.providerSessionId,
-          createdAt: now,
-          updatedAt: now,
-        },
-        events: Stream.never,
-        ensureThread: () => Effect.die("unused"),
-        resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
-        startTurn: () => Effect.die("unused"),
-        steerTurn: () => Effect.die("unused"),
-        interruptTurn: () => Effect.void,
-        respondToRuntimeRequest: () => Effect.die("unused"),
-        readThreadSnapshot: () => Effect.die("unused"),
-        rollbackThread: () => Effect.die("unused"),
-        forkThread: () => Effect.die("unused"),
+      // Once a worker takes the start, nothing proves the provider missed the message.
+      yield* plannedRestart;
+      assert.deepEqual(yield* firstMessageState(run), {
+        status: "cancelled",
+        held: false,
+        pendingStarts: 0,
       });
-    }),
-} as ProviderAdapter.ProviderAdapter["Service"];
+    }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
 
-/** One boot of the server on the shared database. No worker runs, so a test owns every claim. */
-const boot = (name: string, restarted: boolean) =>
-  Layer.unwrap(
-    Effect.map(SqlClient.SqlClient, (sql) =>
-      Replay.layerWithRegistryAndServices({ name }, AdapterRegistry.layerSingle(cutAdapter), {
-        databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
-        runEffectWorker: false,
-        recoverOnStartup: restarted,
+  it.effect("holds a user's first message after three planned restarts sent it in vain", () =>
+    Effect.gen(function* () {
+      const { run } = yield* seedUnattendedStart("user");
+      for (let restart = 0; restart < 3; restart++) {
+        yield* plannedRestart;
+        assert.deepEqual(yield* firstMessageState(run), {
+          status: "starting",
+          held: false,
+          pendingStarts: 1,
+        });
+      }
+      yield* plannedRestart;
+      assert.deepEqual(yield* firstMessageState(run), {
+        status: "queued",
+        held: true,
+        pendingStarts: 0,
+      });
+    }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
+
+  const heldFirstMessage = { status: "queued", held: true, pendingStarts: 0 } as const;
+  const cancelledFirstMessage = { status: "cancelled", held: false, pendingStarts: 0 } as const;
+  it.effect.each([
+    { scenario: "a crash", expected: heldFirstMessage },
+    { scenario: "a crash after the resend", expected: heldFirstMessage },
+    { scenario: "a crash after a worker took the resend", expected: cancelledFirstMessage },
+    { scenario: "a quit over five minutes ago", expected: heldFirstMessage },
+    { scenario: "a Stop", expected: heldFirstMessage },
+    { scenario: "a started run", expected: cancelledFirstMessage },
+    { scenario: "a follow-up run", expected: heldFirstMessage },
+    { scenario: "continuation turned off", expected: heldFirstMessage },
+    { scenario: "continuation turned off during the restart", expected: heldFirstMessage },
+    { scenario: "a checkout replaced during the restart", expected: cancelledFirstMessage },
+  ] as const)(
+    "does not send a user's first message again after $scenario",
+    ({ scenario, expected }) =>
+      Effect.gen(function* () {
+        const { run, cwd } = yield* seedUnattendedStart("user", scenario === "a follow-up run");
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const shutDown = recovery.prepareForShutdown.pipe(
+          Effect.andThen(recovery.reconcile("shutdown")),
+          Effect.andThen(TestClock.adjust("1 second")),
+        );
+        const now = yield* DateTime.now;
+        const event = {
+          threadId: run.threadId,
+          runId: run.id,
+          occurredAt: now,
+          id: EventId.make("event:first-message:cut"),
+        };
+        switch (scenario) {
+          case "a crash":
+            break;
+          case "a crash after the resend":
+            yield* plannedRestart;
+            break;
+          case "a crash after a worker took the resend":
+            yield* plannedRestart;
+            assert.isTrue(Option.isSome(yield* claimStart("cut-before-the-provider")));
+            break;
+          case "a quit over five minutes ago":
+            yield* shutDown;
+            yield* TestClock.adjust("6 minutes");
+            break;
+          case "a Stop":
+            yield* (yield* EventSink.EventSinkV2).write({
+              events: [
+                {
+                  ...event,
+                  type: "turn-item.updated",
+                  payload: {
+                    id: TurnItemId.make("item:first-message:stop"),
+                    type: "run_interrupt_request",
+                    threadId: run.threadId,
+                    runId: run.id,
+                    nodeId: run.rootNodeId,
+                    providerThreadId: run.providerThreadId,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 200,
+                    status: "completed",
+                    title: "Interrupt requested",
+                    message: "Stop",
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ],
+            });
+            yield* shutDown;
+            break;
+          case "a started run":
+            yield* (yield* EventSink.EventSinkV2).write({
+              events: [
+                {
+                  ...event,
+                  type: "run.updated",
+                  payload: { ...run, status: "running", startedAt: now },
+                },
+              ],
+            });
+            yield* shutDown;
+            break;
+          case "a follow-up run":
+            yield* shutDown;
+            break;
+          case "continuation turned off":
+            yield* settings.updateSettings({ continueThreadsAfterServerUpdate: false });
+            yield* shutDown;
+            break;
+          case "continuation turned off during the restart":
+            yield* shutDown;
+            yield* settings.updateSettings({ continueThreadsAfterServerUpdate: false });
+            break;
+          case "a checkout replaced during the restart": {
+            yield* shutDown;
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.rename(cwd, `${cwd}-displaced`);
+            yield* fs.makeDirectory(cwd);
+            break;
+          }
+        }
+        yield* recovery.recover;
+        assert.deepEqual(yield* firstMessageState(run), expected);
+      }).pipe(Effect.provide(Layer.fresh(unattendedRecoveryLayer))),
+  );
+
+  // Starts a crash cut while the server was handing a queued, steered or continued message over.
+  const cutFixture = workModeFixture();
+  const cutDriver = ProviderDriverKind.make("codex");
+  const cutAdapter = {
+    instanceId,
+    driver: cutDriver,
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: (input) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        return yield* Replay.withReplayThreadPublication(input, {
+          instanceId,
+          driver: cutDriver,
+          providerSessionId: input.providerSessionId,
+          providerSession: {
+            ...cutFixture.providerSessions[0]!,
+            id: input.providerSessionId,
+            createdAt: now,
+            updatedAt: now,
+          },
+          events: Stream.never,
+          ensureThread: () => Effect.die("unused"),
+          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          startTurn: () => Effect.die("unused"),
+          steerTurn: () => Effect.die("unused"),
+          interruptTurn: () => Effect.void,
+          respondToRuntimeRequest: () => Effect.die("unused"),
+          readThreadSnapshot: () => Effect.die("unused"),
+          rollbackThread: () => Effect.die("unused"),
+          forkThread: () => Effect.die("unused"),
+        });
       }),
-    ),
-  );
+  } as ProviderAdapter.ProviderAdapter["Service"];
 
-/** Runs `before`, drops every service as a crash does, then recovers on the persisted rows. */
-const crash = <A, E, R, B, F, S>(
-  name: string,
-  before: Effect.Effect<A, E, R>,
-  after: (seeded: A) => Effect.Effect<B, F, S>,
-) =>
-  Effect.gen(function* () {
-    const seeded = yield* before.pipe(Effect.provide(boot(name, false)), Effect.scoped);
-    return yield* after(seeded).pipe(Effect.provide(boot(name, true)), Effect.scoped);
-  }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory)));
+  /** One boot of the server on the shared database. No worker runs, so a test owns every claim. */
+  const boot = (name: string, restarted: boolean) =>
+    Layer.unwrap(
+      Effect.map(SqlClient.SqlClient, (sql) =>
+        Replay.layerWithRegistryAndServices({ name }, AdapterRegistry.layerSingle(cutAdapter), {
+          databaseLayer: Layer.succeed(SqlClient.SqlClient, sql),
+          runEffectWorker: false,
+          recoverOnStartup: restarted,
+        }),
+      ),
+    );
 
-const waitForRun = Effect.fn("waitForRun")(function* (
-  runId: RunId,
-  status: OrchestrationV2Run["status"],
-) {
-  const sink = yield* EventSink.EventSinkV2;
-  const sequence = yield* sink.latestSequence({ threadId });
-  const current = yield* readRun(runId);
-  if (current.status === status) return current;
-  yield* sink.stream({ threadId, afterSequence: sequence }).pipe(
-    Stream.filter(
-      ({ event }) =>
-        event.type === "run.updated" &&
-        event.payload.id === runId &&
-        event.payload.status === status,
-    ),
-    Stream.runHead,
-    Effect.timeout("10 seconds"),
-  );
-  return yield* readRun(runId);
-});
+  /** Runs `before`, drops every service as a crash does, then recovers on the persisted rows. */
+  const crash = <A, E, R, B, F, S>(
+    name: string,
+    before: Effect.Effect<A, E, R>,
+    after: (seeded: A) => Effect.Effect<B, F, S>,
+  ) =>
+    Effect.gen(function* () {
+      const seeded = yield* before.pipe(Effect.provide(boot(name, false)), Effect.scoped);
+      return yield* after(seeded).pipe(Effect.provide(boot(name, true)), Effect.scoped);
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory)));
 
-const claimCutStart = Effect.gen(function* () {
-  const outbox = yield* EffectOutbox.EffectOutboxV2;
-  return Option.getOrThrow(
-    yield* outbox.claimNext({ workerId: "cut-before-the-provider", lane: "turns" }),
-  );
-});
-const startEffects = (runId: RunId) =>
-  Effect.gen(function* () {
+  const waitForRun = Effect.fn("waitForRun")(function* (
+    runId: RunId,
+    status: OrchestrationV2Run["status"],
+  ) {
+    const sink = yield* EventSink.EventSinkV2;
+    const sequence = yield* sink.latestSequence({ threadId });
+    const current = yield* readRun(runId);
+    if (current.status === status) return current;
+    yield* sink.stream({ threadId, afterSequence: sequence }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "run.updated" &&
+          event.payload.id === runId &&
+          event.payload.status === status,
+      ),
+      Stream.runHead,
+      Effect.timeout("10 seconds"),
+    );
+    return yield* readRun(runId);
+  });
+
+  const claimCutStart = Effect.gen(function* () {
     const outbox = yield* EffectOutbox.EffectOutboxV2;
-    return (yield* outbox.listByThreadId(threadId)).filter(
-      ({ request }) =>
-        (request.type === "provider-turn.start" || request.type === "provider-turn.restart") &&
-        request.runId === runId,
+    return Option.getOrThrow(
+      yield* outbox.claimNext({ workerId: "cut-before-the-provider", lane: "turns" }),
     );
   });
-/** Retire the first run's own start so the next claim takes the run under test. */
-const settleFirstStart = Effect.gen(function* () {
-  const claimed = yield* claimCutStart;
-  const sql = yield* SqlClient.SqlClient;
-  yield* sql`UPDATE orchestration_v2_effect_outbox
+  const startEffects = (runId: RunId) =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      return (yield* outbox.listByThreadId(threadId)).filter(
+        ({ request }) =>
+          (request.type === "provider-turn.start" || request.type === "provider-turn.restart") &&
+          request.runId === runId,
+      );
+    });
+  /** Retire the first run's own start so the next claim takes the run under test. */
+  const settleFirstStart = Effect.gen(function* () {
+    const claimed = yield* claimCutStart;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE orchestration_v2_effect_outbox
     SET status = 'succeeded', lease_owner = NULL, completed_at = created_at
     WHERE effect_id = ${claimed.id}`;
-});
-
-const shownMessages = (projection: OrchestrationV2ThreadProjection, messageId: string) =>
-  projection.visibleTurnItems.filter(
-    ({ item }) => item.type === "user_message" && item.messageId === messageId,
-  );
-const shownNotices = (projection: OrchestrationV2ThreadProjection, runId: RunId) =>
-  projection.visibleTurnItems.flatMap(({ item }) =>
-    item.type === "system_notice" && item.runId === runId ? [item.title] : [],
-  );
-const searchable = (text: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly messageId: string }>`${ThreadSearch.messageHitsQuery(sql, {
-      match: `"${text}"`,
-      cjkMatch: null,
-      substrings: "[]",
-      shortSpellings: "[]",
-      hitLimit: 20,
-      projectIds: null,
-      excludedThreadIds: "[]",
-    })}`;
-    return rows.map(({ messageId }) => messageId);
   });
 
-/** Search joins the thread's project, which these event-only threads otherwise lack. */
-const seedProject = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const at = DateTime.formatIso(yield* DateTime.now);
-  const { projectId } = cutFixture.thread;
-  yield* sql`INSERT INTO projection_projects (
+  const shownMessages = (projection: OrchestrationV2ThreadProjection, messageId: string) =>
+    projection.visibleTurnItems.filter(
+      ({ item }) => item.type === "user_message" && item.messageId === messageId,
+    );
+  const shownNotices = (projection: OrchestrationV2ThreadProjection, runId: RunId) =>
+    projection.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "system_notice" && item.runId === runId ? [item.title] : [],
+    );
+  const searchable = (text: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly messageId: string }>`${ThreadSearch.messageHitsQuery(sql, {
+        match: `"${text}"`,
+        cjkMatch: null,
+        substrings: "[]",
+        shortSpellings: "[]",
+        hitLimit: 20,
+        projectIds: null,
+        excludedThreadIds: "[]",
+      })}`;
+      return rows.map(({ messageId }) => messageId);
+    });
+
+  /** Search joins the thread's project, which these event-only threads otherwise lack. */
+  const seedProject = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const { projectId } = cutFixture.thread;
+    yield* sql`INSERT INTO projection_projects (
       project_id, title, has_custom_title, workspace_root, default_model_selection_json,
       default_thread_env_mode, auto_pull, favicon_path, project_icon_json, scripts_json,
       tracked_folders_json, pinned_at, archived_at, created_at, updated_at, deleted_at
@@ -2239,309 +2334,315 @@ const seedProject = Effect.gen(function* () {
       ${projectId}, ${projectId}, 0, '/workspace', NULL,
       'local', 0, NULL, NULL, '[]', '[]', NULL, NULL, ${at}, ${at}, NULL
     )`;
-});
-
-const promoteSecond = Effect.gen(function* () {
-  yield* seedProject;
-  yield* seedThread();
-  const first = yield* send("alpha", "the owner");
-  const second = yield* send("bravo", "the owner");
-  const withdrawn = yield* send("charlie", "the owner");
-  yield* dispatch({
-    type: "queued-run.cancel",
-    commandId: CommandId.make("cancel:charlie"),
-    threadId,
-    runId: withdrawn.id,
   });
-  yield* settleFirstStart;
-  yield* complete(first.id);
-  const promoted = yield* waitForRun(second.id, "starting");
-  assert.isNull(promoted.startedAt);
-  assert.equal((yield* readRun(withdrawn.id)).status, "cancelled");
-  return { first, second, withdrawn };
-});
 
-it.live("shows a queued prompt the server lost after a worker claimed its start", () =>
-  crash(
-    "interrupted-prompt-claimed",
-    promoteSecond.pipe(Effect.tap(() => claimCutStart)),
-    ({ second, withdrawn }) =>
-      Effect.gen(function* () {
-        const projection = yield* read;
-        assert.equal(projection.runs.find(({ id }) => id === second.id)?.status, "cancelled");
-        assert.lengthOf(shownMessages(projection, "bravo"), 1);
-        assert.deepEqual(shownNotices(projection, second.id), [UNCONFIRMED_PROMPT_TITLE]);
-        assert.deepEqual(yield* searchable("bravo"), ["bravo"]);
-
-        // Nobody sends it again.
-        assert.isEmpty(
-          (yield* startEffects(second.id)).filter(({ status }) => status === "pending"),
-        );
-        assert.lengthOf(projection.runs, 3);
-
-        // A prompt the user withdrew stays out of the conversation.
-        assert.isEmpty(shownMessages(projection, "charlie"));
-        assert.isEmpty(shownNotices(projection, withdrawn.id));
-        assert.isEmpty(yield* searchable("charlie"));
-      }),
-  ),
-);
-
-it.live("keeps a stopped prompt hidden when the crash also cut its start", () =>
-  crash(
-    "interrupted-prompt-stopped",
-    Effect.gen(function* () {
-      const seeded = yield* promoteSecond;
-      yield* claimCutStart;
-      const now = yield* DateTime.now;
-      const run = yield* readRun(seeded.second.id);
-      yield* record(
-        [
-          {
-            type: "turn-item.updated",
-            payload: {
-              id: TurnItemId.make("item:bravo:stop"),
-              type: "run_interrupt_request",
-              threadId,
-              runId: run.id,
-              nodeId: run.rootNodeId,
-              providerThreadId: run.providerThreadId,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 900,
-              status: "completed",
-              title: "Interrupt requested",
-              message: "Stop",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-            },
-          },
-        ],
-        run.id,
-      );
-      return seeded;
-    }),
-    ({ second }) =>
-      Effect.gen(function* () {
-        const projection = yield* read;
-        assert.equal(projection.runs.find(({ id }) => id === second.id)?.status, "cancelled");
-        assert.isEmpty(shownMessages(projection, "bravo"));
-        assert.notInclude(shownNotices(projection, second.id), UNCONFIRMED_PROMPT_TITLE);
-      }),
-  ),
-);
-
-/** A live first turn that a user's message restarts in place. */
-const restartFirst = Effect.gen(function* () {
-  yield* seedThread();
-  const first = yield* send("alpha", "the owner");
-  yield* settleFirstStart;
-  const now = yield* DateTime.now;
-  const projection = yield* read;
-  const attempt = projection.attempts.find(({ id }) => id === first.activeAttemptId)!;
-  const providerThread = projection.providerThreads.find(
-    ({ id }) => id === first.providerThreadId,
-  )!;
-  const node = projection.nodes.find(({ id }) => id === first.rootNodeId)!;
-  yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).open({
-    threadId,
-    providerSessionId: providerThread.providerSessionId!,
-    modelSelection: first.modelSelection,
-    revalidateStartAdmission: Effect.void,
-    runtimePolicy: {
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      cwd: process.cwd(),
-    },
+  const promoteSecond = Effect.gen(function* () {
+    yield* seedProject;
+    yield* seedThread();
+    const first = yield* send("alpha", "the owner");
+    const second = yield* send("bravo", "the owner");
+    const withdrawn = yield* send("charlie", "the owner");
+    yield* dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make("cancel:charlie"),
+      threadId,
+      runId: withdrawn.id,
+    });
+    yield* settleFirstStart;
+    yield* complete(first.id);
+    const promoted = yield* waitForRun(second.id, "starting");
+    assert.isNull(promoted.startedAt);
+    assert.equal((yield* readRun(withdrawn.id)).status, "cancelled");
+    return { first, second, withdrawn };
   });
-  yield* record(
-    [
-      {
-        type: "provider-thread.updated",
-        payload: {
-          ...providerThread,
-          nativeThreadRef: cutFixture.providerThreads[0]!.nativeThreadRef,
-          status: "active",
-          updatedAt: now,
-        },
-      },
-      { type: "run.updated", payload: { ...first, status: "running", startedAt: now } },
-      {
-        type: "run-attempt.updated",
-        payload: { ...attempt, status: "running", startedAt: now, providerTurnId: providerTurn.id },
-      },
-      { type: "node.updated", payload: { ...node, status: "running", startedAt: now } },
-      {
-        type: "provider-turn.updated",
-        payload: {
-          ...providerTurn,
-          providerThreadId: providerThread.id,
-          nodeId: node.id,
-          runAttemptId: attempt.id,
-          status: "running",
-          startedAt: now,
-          completedAt: null,
-        },
-      },
-    ],
-    first.id,
-  );
-  yield* dispatch({
-    type: "message.dispatch",
-    commandId: CommandId.make("send:delta"),
-    threadId,
-    messageId: MessageId.make("delta"),
-    text: "delta",
-    attachments: [],
-    createdBy: "user",
-    creationSource: "web",
-    dispatchMode: { type: "restart_active", targetRunId: first.id },
-  });
-  const restarted = yield* read;
-  const run = restarted.runs.find(({ id }) => id === first.id)!;
-  assert.equal(run.status, "starting");
-  assert.equal(run.userMessageId, "delta");
-  assert.isNotNull(run.startedAt);
-  assert.equal(
-    restarted.attempts.find(({ id }) => id === run.activeAttemptId)?.reason,
-    "steering_restart",
-  );
-  return run;
-});
 
-it.live("holds a steering restart no worker claimed as one queued message", () =>
-  crash("steering-restart-unclaimed", restartFirst, (run) =>
-    Effect.gen(function* () {
-      const projection = yield* read;
-      assert.equal(projection.runs.find(({ id }) => id === run.id)?.status, "cancelled");
-      const queued = projection.runs.filter(({ status }) => status === "queued");
-      assert.lengthOf(queued, 1);
-      assert.equal(queued[0]?.userMessageId, "delta");
-      assert.isTrue(queued[0]?.queueHeld);
-      assert.equal(projection.messages.find(({ id }) => id === "delta")?.runId, queued[0]?.id);
-      // The turn it replaced keeps its own prompt in the conversation.
-      assert.lengthOf(shownMessages(projection, "alpha"), 1);
-      assert.isEmpty(shownMessages(projection, "delta"));
-      assert.isEmpty((yield* startEffects(run.id)).filter(({ status }) => status === "pending"));
-    }),
-  ),
-);
-
-it.live.each([
-  ["upstream's pruning pass", null],
-  ["the attempt's birth", "run-attempt.created"],
-  ["the message it carried", "message.updated"],
-  ["the command's last event", "last"],
-] as const)(
-  "shows an unclaimed steering restart as not confirmed once the event log lost %s",
-  ([, lost]) =>
+  it.live("shows a queued prompt the server lost after a worker claimed its start", () =>
     crash(
-      `steering-restart-pruned-${lost}`,
-      restartFirst.pipe(
-        Effect.tap(() =>
-          Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            if (lost === null) {
-              const sink = yield* EventSink.EventSinkV2;
-              const pruned = yield* pruneEventLogLikeUpstream(yield* sink.latestSequence());
-              assert.isNotEmpty(pruned);
-              return;
-            }
-            const removed = yield* sql`DELETE FROM orchestration_events WHERE sequence = (
+      "interrupted-prompt-claimed",
+      promoteSecond.pipe(Effect.tap(() => claimCutStart)),
+      ({ second, withdrawn }) =>
+        Effect.gen(function* () {
+          const projection = yield* read;
+          assert.equal(projection.runs.find(({ id }) => id === second.id)?.status, "cancelled");
+          assert.lengthOf(shownMessages(projection, "bravo"), 1);
+          assert.deepEqual(shownNotices(projection, second.id), [UNCONFIRMED_PROMPT_TITLE]);
+          assert.deepEqual(yield* searchable("bravo"), ["bravo"]);
+
+          // Nobody sends it again.
+          assert.isEmpty(
+            (yield* startEffects(second.id)).filter(({ status }) => status === "pending"),
+          );
+          assert.lengthOf(projection.runs, 3);
+
+          // A prompt the user withdrew stays out of the conversation.
+          assert.isEmpty(shownMessages(projection, "charlie"));
+          assert.isEmpty(shownNotices(projection, withdrawn.id));
+          assert.isEmpty(yield* searchable("charlie"));
+        }),
+    ),
+  );
+
+  it.live("keeps a stopped prompt hidden when the crash also cut its start", () =>
+    crash(
+      "interrupted-prompt-stopped",
+      Effect.gen(function* () {
+        const seeded = yield* promoteSecond;
+        yield* claimCutStart;
+        const now = yield* DateTime.now;
+        const run = yield* readRun(seeded.second.id);
+        yield* record(
+          [
+            {
+              type: "turn-item.updated",
+              payload: {
+                id: TurnItemId.make("item:bravo:stop"),
+                type: "run_interrupt_request",
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: run.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 900,
+                status: "completed",
+                title: "Interrupt requested",
+                message: "Stop",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+          run.id,
+        );
+        return seeded;
+      }),
+      ({ second }) =>
+        Effect.gen(function* () {
+          const projection = yield* read;
+          assert.equal(projection.runs.find(({ id }) => id === second.id)?.status, "cancelled");
+          assert.isEmpty(shownMessages(projection, "bravo"));
+          assert.notInclude(shownNotices(projection, second.id), UNCONFIRMED_PROMPT_TITLE);
+        }),
+    ),
+  );
+
+  /** A live first turn that a user's message restarts in place. */
+  const restartFirst = Effect.gen(function* () {
+    yield* seedThread();
+    const first = yield* send("alpha", "the owner");
+    yield* settleFirstStart;
+    const now = yield* DateTime.now;
+    const projection = yield* read;
+    const attempt = projection.attempts.find(({ id }) => id === first.activeAttemptId)!;
+    const providerThread = projection.providerThreads.find(
+      ({ id }) => id === first.providerThreadId,
+    )!;
+    const node = projection.nodes.find(({ id }) => id === first.rootNodeId)!;
+    yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).open({
+      threadId,
+      providerSessionId: providerThread.providerSessionId!,
+      modelSelection: first.modelSelection,
+      revalidateStartAdmission: Effect.void,
+      runtimePolicy: {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      },
+    });
+    yield* record(
+      [
+        {
+          type: "provider-thread.updated",
+          payload: {
+            ...providerThread,
+            nativeThreadRef: cutFixture.providerThreads[0]!.nativeThreadRef,
+            status: "active",
+            updatedAt: now,
+          },
+        },
+        { type: "run.updated", payload: { ...first, status: "running", startedAt: now } },
+        {
+          type: "run-attempt.updated",
+          payload: {
+            ...attempt,
+            status: "running",
+            startedAt: now,
+            providerTurnId: providerTurn.id,
+          },
+        },
+        { type: "node.updated", payload: { ...node, status: "running", startedAt: now } },
+        {
+          type: "provider-turn.updated",
+          payload: {
+            ...providerTurn,
+            providerThreadId: providerThread.id,
+            nodeId: node.id,
+            runAttemptId: attempt.id,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+      ],
+      first.id,
+    );
+    yield* dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:delta"),
+      threadId,
+      messageId: MessageId.make("delta"),
+      text: "delta",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      dispatchMode: { type: "restart_active", targetRunId: first.id },
+    });
+    const restarted = yield* read;
+    const run = restarted.runs.find(({ id }) => id === first.id)!;
+    assert.equal(run.status, "starting");
+    assert.equal(run.userMessageId, "delta");
+    assert.isNotNull(run.startedAt);
+    assert.equal(
+      restarted.attempts.find(({ id }) => id === run.activeAttemptId)?.reason,
+      "steering_restart",
+    );
+    return run;
+  });
+
+  it.live("holds a steering restart no worker claimed as one queued message", () =>
+    crash("steering-restart-unclaimed", restartFirst, (run) =>
+      Effect.gen(function* () {
+        const projection = yield* read;
+        assert.equal(projection.runs.find(({ id }) => id === run.id)?.status, "cancelled");
+        const queued = projection.runs.filter(({ status }) => status === "queued");
+        assert.lengthOf(queued, 1);
+        assert.equal(queued[0]?.userMessageId, "delta");
+        assert.isTrue(queued[0]?.queueHeld);
+        assert.equal(projection.messages.find(({ id }) => id === "delta")?.runId, queued[0]?.id);
+        // The turn it replaced keeps its own prompt in the conversation.
+        assert.lengthOf(shownMessages(projection, "alpha"), 1);
+        assert.isEmpty(shownMessages(projection, "delta"));
+        assert.isEmpty((yield* startEffects(run.id)).filter(({ status }) => status === "pending"));
+      }),
+    ),
+  );
+
+  it.live.each([
+    ["upstream's pruning pass", null],
+    ["the attempt's birth", "run-attempt.created"],
+    ["the message it carried", "message.updated"],
+    ["the command's last event", "last"],
+  ] as const)(
+    "shows an unclaimed steering restart as not confirmed once the event log lost %s",
+    ([, lost]) =>
+      crash(
+        `steering-restart-pruned-${lost}`,
+        restartFirst.pipe(
+          Effect.tap(() =>
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              if (lost === null) {
+                const sink = yield* EventSink.EventSinkV2;
+                const pruned = yield* pruneEventLogLikeUpstream(yield* sink.latestSequence());
+                assert.isNotEmpty(pruned);
+                return;
+              }
+              const removed = yield* sql`DELETE FROM orchestration_events WHERE sequence = (
               SELECT MAX(sequence) FROM orchestration_events
               WHERE command_id = 'send:delta' AND (${lost} = 'last' OR event_type = ${lost})
             ) RETURNING sequence`;
-            assert.lengthOf(removed, 1);
-          }),
+              assert.lengthOf(removed, 1);
+            }),
+          ),
         ),
+        (run) =>
+          Effect.gen(function* () {
+            const projection = yield* read;
+            assert.lengthOf(projection.runs, 1);
+            assert.equal(projection.runs[0]?.status, "cancelled");
+            assert.lengthOf(shownMessages(projection, "delta"), 1);
+            assert.deepEqual(shownNotices(projection, run.id), [UNCONFIRMED_PROMPT_TITLE]);
+            assert.isEmpty(
+              (yield* startEffects(run.id)).filter(({ status }) => status === "pending"),
+            );
+          }),
       ),
-      (run) =>
+  );
+
+  it.live("does not queue a steering restart again once a worker claimed it", () =>
+    crash("steering-restart-claimed", restartFirst.pipe(Effect.tap(() => claimCutStart)), (run) =>
+      Effect.gen(function* () {
+        const projection = yield* read;
+        assert.lengthOf(projection.runs, 1);
+        assert.equal(projection.runs[0]?.status, "cancelled");
+        assert.lengthOf(shownMessages(projection, "delta"), 1);
+        assert.deepEqual(shownNotices(projection, run.id), [UNCONFIRMED_PROMPT_TITLE]);
+      }),
+    ),
+  );
+
+  const promoteHandoffResume = Effect.gen(function* () {
+    yield* seedThread();
+    const caller = yield* send("alpha", "the owner");
+    const messageId = resumeMessageId("handoff");
+    yield* dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:resume"),
+      threadId,
+      messageId,
+      text: "The workspace changed. Continue.",
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "server",
+      notification: {
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "Resumed thread",
+        sourceRunId: caller.id,
+      },
+      dispatchMode: { type: "queue_after_active" },
+    });
+    const resume = (yield* read).runs.find(({ userMessageId }) => userMessageId === messageId)!;
+    yield* settleFirstStart;
+    yield* complete(caller.id);
+    yield* waitForRun(resume.id, "starting");
+    return resume;
+  });
+
+  it.live("starts a promoted workspace continuation again when no worker claimed it", () =>
+    crash("handoff-resume-unclaimed", promoteHandoffResume, (resume) =>
+      Effect.gen(function* () {
+        const projection = yield* read;
+        assert.lengthOf(projection.runs, 2);
+        const run = projection.runs.find(({ id }) => id === resume.id)!;
+        assert.equal(run.status, "starting");
+        assert.notEqual(run.queueHeld, true);
+        const starts = yield* startEffects(run.id);
+        assert.sameDeepMembers(
+          starts.map(({ status, attemptCount }) => ({ status, attemptCount })),
+          [
+            { status: "cancelled", attemptCount: 0 },
+            { status: "pending", attemptCount: 0 },
+          ],
+        );
+      }),
+    ),
+  );
+
+  it.live("does not repeat a promoted workspace continuation a worker claimed", () =>
+    crash(
+      "handoff-resume-claimed",
+      promoteHandoffResume.pipe(Effect.tap(() => claimCutStart)),
+      (resume) =>
         Effect.gen(function* () {
           const projection = yield* read;
-          assert.lengthOf(projection.runs, 1);
-          assert.equal(projection.runs[0]?.status, "cancelled");
-          assert.lengthOf(shownMessages(projection, "delta"), 1);
-          assert.deepEqual(shownNotices(projection, run.id), [UNCONFIRMED_PROMPT_TITLE]);
+          assert.equal(projection.runs.find(({ id }) => id === resume.id)?.status, "cancelled");
           assert.isEmpty(
-            (yield* startEffects(run.id)).filter(({ status }) => status === "pending"),
+            (yield* startEffects(resume.id)).filter(({ status }) => status === "pending"),
           );
         }),
     ),
-);
-
-it.live("does not queue a steering restart again once a worker claimed it", () =>
-  crash("steering-restart-claimed", restartFirst.pipe(Effect.tap(() => claimCutStart)), (run) =>
-    Effect.gen(function* () {
-      const projection = yield* read;
-      assert.lengthOf(projection.runs, 1);
-      assert.equal(projection.runs[0]?.status, "cancelled");
-      assert.lengthOf(shownMessages(projection, "delta"), 1);
-      assert.deepEqual(shownNotices(projection, run.id), [UNCONFIRMED_PROMPT_TITLE]);
-    }),
-  ),
-);
-
-const promoteHandoffResume = Effect.gen(function* () {
-  yield* seedThread();
-  const caller = yield* send("alpha", "the owner");
-  const messageId = resumeMessageId("handoff");
-  yield* dispatch({
-    type: "message.dispatch",
-    commandId: CommandId.make("send:resume"),
-    threadId,
-    messageId,
-    text: "The workspace changed. Continue.",
-    attachments: [],
-    createdBy: "agent",
-    creationSource: "server",
-    notification: {
-      source: { kind: "system" },
-      outcome: "updated",
-      summary: "Resumed thread",
-      sourceRunId: caller.id,
-    },
-    dispatchMode: { type: "queue_after_active" },
-  });
-  const resume = (yield* read).runs.find(({ userMessageId }) => userMessageId === messageId)!;
-  yield* settleFirstStart;
-  yield* complete(caller.id);
-  yield* waitForRun(resume.id, "starting");
-  return resume;
+  );
 });
-
-it.live("starts a promoted workspace continuation again when no worker claimed it", () =>
-  crash("handoff-resume-unclaimed", promoteHandoffResume, (resume) =>
-    Effect.gen(function* () {
-      const projection = yield* read;
-      assert.lengthOf(projection.runs, 2);
-      const run = projection.runs.find(({ id }) => id === resume.id)!;
-      assert.equal(run.status, "starting");
-      assert.notEqual(run.queueHeld, true);
-      const starts = yield* startEffects(run.id);
-      assert.sameDeepMembers(
-        starts.map(({ status, attemptCount }) => ({ status, attemptCount })),
-        [
-          { status: "cancelled", attemptCount: 0 },
-          { status: "pending", attemptCount: 0 },
-        ],
-      );
-    }),
-  ),
-);
-
-it.live("does not repeat a promoted workspace continuation a worker claimed", () =>
-  crash(
-    "handoff-resume-claimed",
-    promoteHandoffResume.pipe(Effect.tap(() => claimCutStart)),
-    (resume) =>
-      Effect.gen(function* () {
-        const projection = yield* read;
-        assert.equal(projection.runs.find(({ id }) => id === resume.id)?.status, "cancelled");
-        assert.isEmpty(
-          (yield* startEffects(resume.id)).filter(({ status }) => status === "pending"),
-        );
-      }),
-  ),
-);
