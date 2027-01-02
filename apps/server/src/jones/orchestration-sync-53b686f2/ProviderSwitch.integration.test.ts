@@ -632,16 +632,6 @@ function makeTestAdapter(input: {
 // Supplying an isolated non-git scratch directory per scenario preserves every
 // checkpoint scope and outbox effect while avoiding thousands of git spawns on
 // an unchanged dummy README.
-const reusedWorkspaces = new Map<string, string>();
-
-const reuseWorkspace = (name: string, root: string) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      reusedWorkspaces.set(name, root);
-    }),
-    () => Effect.sync(() => void reusedWorkspaces.delete(name)),
-  );
-
 beforeAll(() =>
   Effect.gen(function* () {
     const original = ReplayWorkspace.checkpointWorkspace;
@@ -654,17 +644,10 @@ beforeAll(() =>
     yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
     const spy = vi
       .spyOn(ReplayWorkspace, "checkpointWorkspace")
-      .mockImplementation((name, files) => {
-        if (files !== undefined) return original(name, files);
-        const existing = reusedWorkspaces.get(name);
-        return existing === undefined ? makeScratchWorkspace(name) : Effect.succeed(existing);
-      });
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        spy.mockRestore();
-        reusedWorkspaces.clear();
-      }),
-    );
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : original(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
   }),
 );
 
@@ -2523,7 +2506,6 @@ describe.concurrent("orchestration v2 provider switching", () => {
       ]) {
         const key = `active-${scenario.activeSupportsQueue}-selected-${scenario.selectedSupportsQueue}`;
         const cwd = yield* checkpointWorkspace(`queued-capability-${key}`);
-        yield* reuseWorkspace(`queued-capability-${key}`, cwd);
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const started = yield* Deferred.make<void>();
         const scenarioThreadId = ThreadId.make(`thread:queued-capability:${key}`);
@@ -2654,7 +2636,6 @@ describe.concurrent("orchestration v2 provider switching", () => {
     holdOpenSession?: Deferred.Deferred<void>,
   ) {
     const cwd = yield* checkpointWorkspace(`steer-provider-switch-${key}`);
-    yield* reuseWorkspace(`steer-provider-switch-${key}`, cwd);
     const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const started = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
@@ -2888,7 +2869,6 @@ describe.concurrent("orchestration v2 provider switching", () => {
   it.live("hands completed Grok steering context to earlier queued Codex and later Claude", () =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("queued-steer-provider-switch");
-      yield* reuseWorkspace("queued-steer-provider-switch", cwd);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
@@ -3120,7 +3100,6 @@ describe.concurrent("orchestration v2 provider switching", () => {
   ])("$name", ({ released }) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("queued-account-switch");
-      yield* reuseWorkspace("queued-account-switch", cwd);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const destinationSessions = yield* Ref.make<ReadonlyArray<string>>([]);
       const retiredSources = yield* Ref.make<
@@ -3333,7 +3312,6 @@ describe.concurrent("orchestration v2 provider switching", () => {
   it.live("finishes earlier queued Codex turns before handing context to queued Claude", () =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("queued-provider-switch");
-      yield* reuseWorkspace("queued-provider-switch", cwd);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const started = yield* Deferred.make<void>();
       const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
@@ -3592,7 +3570,6 @@ describe.concurrent("orchestration v2 provider switching", () => {
       Effect.gen(function* () {
         const scenarioName = `pr-wake-${delivery}-${target}`.replace(/[^a-z0-9_-]+/gi, "-");
         const cwd = yield* checkpointWorkspace(scenarioName);
-        yield* reuseWorkspace(scenarioName, cwd);
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();

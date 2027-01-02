@@ -198,6 +198,11 @@ beforeAll(() =>
   }).pipe(Effect.provide(VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
 );
 
+const escapeGitConfig = (value: string) => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+const urlSectionPattern = /^\[url ".*"\](?=\r?$)/m;
+const remoteOriginUrlPattern =
+  /(\[remote "origin"\](?:\r?\n(?!\[)[^\r\n]*)*?\r?\n[ \t]*url[ \t]*=[ \t]*)[^\r\n]*/;
+
 /** An origin and the laptop's and the box's clones of it. */
 const makeRepos = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -210,10 +215,13 @@ const makeRepos = Effect.gen(function* () {
   for (const repo of [laptopRepo, boxRepo]) {
     const configPath = path.join(repo, ".git", "config");
     const config = yield* fileSystem.readFileString(configPath);
-    if (!config.includes(repoTemplate.origin)) {
-      return yield* Effect.die(`Expected template origin path in ${configPath}`);
+    if (!urlSectionPattern.test(config)) {
+      return yield* Effect.die(`Expected template url section in ${configPath}`);
     }
-    yield* fileSystem.writeFileString(configPath, config.replaceAll(repoTemplate.origin, origin));
+    yield* fileSystem.writeFileString(
+      configPath,
+      config.replace(urlSectionPattern, () => `[url "${escapeGitConfig(origin)}"]`),
+    );
   }
   return { root, laptopRepo, boxRepo, origin, forgeUrl };
 });
@@ -1493,12 +1501,15 @@ const makeLib = (root: string) =>
     for (const repo of [laptopLib, boxLib]) {
       const configPath = path.join(repo, ".git", "config");
       const config = yield* fileSystem.readFileString(configPath);
-      if (!config.includes(libTemplate.origin)) {
-        return yield* Effect.die(`Expected template lib origin path in ${configPath}`);
+      if (!remoteOriginUrlPattern.test(config)) {
+        return yield* Effect.die(`Expected template lib origin url in ${configPath}`);
       }
       yield* fileSystem.writeFileString(
         configPath,
-        config.replaceAll(libTemplate.origin, libOrigin),
+        config.replace(
+          remoteOriginUrlPattern,
+          (_match, prefix: string) => `${prefix}"${escapeGitConfig(libOrigin)}"`,
+        ),
       );
     }
     return { laptopLib, boxLib };
