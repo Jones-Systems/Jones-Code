@@ -11,7 +11,7 @@ const isolatedTests = [
 ];
 
 // Load the shared contracts graph directly with Node's TypeScript support.
-const workerOptions = { maxWorkers: 2, experimental: { viteModuleRunner: false } };
+const workerOptions = { maxWorkers: 4, experimental: { viteModuleRunner: false } };
 
 export default defineConfig({
   resolve: packageConfig.resolve!,

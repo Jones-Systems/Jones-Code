@@ -60,6 +60,8 @@ import argparse, fcntl, hashlib, pathlib, sqlite3, subprocess, time, uuid, shuti
 
 definitions = json.loads(sys.stdin.readline())
 compiled = compile(definitions, '<jones-native-helper>', 'exec')
+base_scope = {'__name__': '__main__'}
+exec(compiled, base_scope)
 
 def run(request):
     out, err = os.pipe(), os.pipe()
@@ -78,10 +80,12 @@ def run(request):
         else:
             sys.path[0] = os.path.dirname(filename)
             source = pathlib.Path(filename).read_text()
-        scope = {'__name__': '__main__', '__file__': filename}
         if request['suffix'] or source.startswith(definitions):
-            exec(compiled, scope)
+            scope = base_scope
+            scope['__file__'] = filename
             if not request['suffix']: source = source[len(definitions):]
+        else:
+            scope = {'__name__': '__main__', '__file__': filename}
         exec(compile(source, filename, 'exec'), scope)
         sys.exit(0)
 
@@ -201,9 +205,47 @@ afterAll(async () => {
   for (const root of fixtures) await cleanupFixture(root);
 });
 
+let fixtureParentPromise: Promise<string> | undefined;
+function resolveFixtureParent(): Promise<string> {
+  fixtureParentPromise ??= (async () => {
+    const fallback = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+    // Avoid ext4 fsync serialization under concurrent Linux tests while keeping
+    // "tmp" out of appPath (bundle_identity refuses paths containing "tmp").
+    if (HostProcess.Platform.defaultValue() === "linux") {
+      const uid = NodeOS.userInfo().uid;
+      const shmParent = NodePath.join("/dev/shm", `jones-updater-test-fixtures-${uid}`);
+      try {
+        await NodeFSP.mkdir(shmParent, { recursive: true, mode: 0o700 });
+        const stat = await NodeFSP.lstat(shmParent);
+        if (
+          !stat.isSymbolicLink() &&
+          stat.isDirectory() &&
+          stat.uid === uid &&
+          (stat.mode & 0o777) === 0o700
+        ) {
+          const probeDir = await NodeFSP.mkdtemp(NodePath.join(shmParent, "exec-probe-"));
+          try {
+            const probe = NodePath.join(probeDir, "probe");
+            const handle = await NodeFSP.open(probe, "wx", 0o700);
+            await handle.close();
+            await NodeFSP.access(probe, NodeFSP.constants.W_OK | NodeFSP.constants.X_OK);
+            return shmParent;
+          } finally {
+            await NodeFSP.rm(probeDir, { recursive: true, force: true });
+          }
+        }
+      } catch {
+        // Fall back to ~/.cache if /dev/shm is unavailable, read-only, noexec, or unowned.
+      }
+    }
+    await NodeFSP.mkdir(fallback, { recursive: true, mode: 0o700 });
+    return fallback;
+  })();
+  return fixtureParentPromise;
+}
+
 async function fixture() {
-  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
-  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const parent = await resolveFixtureParent();
   const directory = await NodeFSP.mkdtemp(NodePath.join(parent, "native-helper-"));
   fixtures.add(directory);
   return { directory, cleanup: () => cleanupFixture(directory) };
@@ -239,9 +281,66 @@ def historical_warm(identifier, prior, template, phase='rolled-back'):
 `;
 
 const activationScenario = String.raw`
+import atexit
 root, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
 extended_migration = fault.startswith('extended-')
 fault = fault.removeprefix('extended-')
+# Fork a clean cross-process SQLite lock probe BEFORE this process opens any SQLite
+# connection so libsqlite3's process-global inode table is completely independent.
+def _start_lock_probe():
+    if not hasattr(os, 'fork'):
+        return None
+    req_r, req_w = os.pipe()
+    res_r, res_w = os.pipe()
+    probe_pid = os.fork()
+    if probe_pid == 0:
+        os.close(req_w)
+        os.close(res_r)
+        with os.fdopen(req_r, 'r', encoding='utf8') as req_in, os.fdopen(res_w, 'w', encoding='utf8') as res_out:
+            for line in req_in:
+                target = json.loads(line)
+                code, message = 2, ''
+                c = None
+                try:
+                    c = sqlite3.connect(target, timeout=0, isolation_level=None)
+                    c.execute('BEGIN EXCLUSIVE')
+                    c.execute('ROLLBACK')
+                    code = 0
+                except sqlite3.OperationalError as error:
+                    code, message = 1, str(error)
+                except Exception as error:
+                    code, message = 2, str(error)
+                finally:
+                    if c is not None:
+                        try: c.close()
+                        except Exception: pass
+                res_out.write(json.dumps([code, message]) + '\n')
+                res_out.flush()
+        os._exit(0)
+    os.close(req_r)
+    os.close(res_w)
+    req_out = os.fdopen(req_w, 'w', encoding='utf8')
+    res_in = os.fdopen(res_r, 'r', encoding='utf8')
+    closed = [False]
+    def _close_probe():
+        if closed[0]: return
+        closed[0] = True
+        try: req_out.close()
+        except Exception: pass
+        try: res_in.close()
+        except Exception: pass
+        try: os.waitpid(probe_pid, 0)
+        except ChildProcessError: pass
+    atexit.register(_close_probe)
+    def _probe(target):
+        req_out.write(json.dumps(str(target)) + '\n')
+        req_out.flush()
+        reply = res_in.readline()
+        if not reply:
+            raise RuntimeError('Lock probe exited before returning a result')
+        return json.loads(reply)
+    return _probe
+_lock_probe = _start_lock_probe()
 def seed_record(path, value, exclusive=False):
     # These isolated input records have no observer until synchronous setup ends.
     # Restore real fsync before every tested transition and durability fault.
@@ -348,9 +447,13 @@ def synthetic_transition(active, selected, operation, guard=None):
     assert selected == staged
     # The real home/profile exclusion transactions must remain held at BOTH boundaries.
     for path, scope in native_writer_lease_paths(active):
-        probe = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1],timeout=0,isolation_level=None); c.execute('BEGIN EXCLUSIVE')"
-        result = subprocess.run([sys.executable, '-c', probe, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        assert result.returncode != 0 and b'database is locked' in result.stderr, 'Native writer exclusion released before transition'
+        if _lock_probe is not None:
+            probe_status, probe_err = _lock_probe(path)
+            assert probe_status == 1 and 'database is locked' in probe_err, 'Native writer exclusion released before transition'
+        else:
+            probe = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1],timeout=0,isolation_level=None); c.execute('BEGIN EXCLUSIVE')"
+            result = subprocess.run([sys.executable, '-c', probe, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            assert result.returncode != 0 and b'database is locked' in result.stderr, 'Native writer exclusion released before transition'
     events.append('authority-' + operation)
     if operation == 'fence':
         assert events.count('authority-fence') == 1
@@ -1930,12 +2033,14 @@ else:
     assert manifest_path.read_bytes() == before
     assert (tx / 'journal.json').exists() == (mode in ('trial-old', 'fenced'))
 `;
-        const script = NodePath.join(f.directory, "reconcile-running.py");
-        await NodeFSP.writeFile(script, definitions + "\n" + setup + "\n" + scenario);
-        await execFileAsync("python3", [script, f.directory, "success", fault], {
-          encoding: "utf8",
-          timeout: 10000,
-        });
+        await runPython(
+          definitions + "\n" + setup + "\n" + scenario,
+          [f.directory, "success", fault],
+          {
+            encoding: "utf8",
+            timeout: 10000,
+          },
+        );
       } finally {
         await f.cleanup();
       }
@@ -3735,14 +3840,15 @@ with open(manifest_path.with_name('jones-activation.lock'), 'w+') as retention_l
         assert {path: path.read_bytes() for path in live_bindings} == live_bindings
     finally: retention_exclusion_held = False
 `;
-      // Keep generated programs out of argv: Linux limits each argument to 128 KiB.
-      const script = NodePath.join(f.directory, "retirement-scenario.py");
-      await NodeFSP.writeFile(script, `${nativeFunctions}\n${runtime}\n${scenario}`);
-      await execFileAsync("python3", [script, f.directory, "trial-mismatch", fault], {
-        encoding: "utf8",
-        timeout: 10000,
-        maxBuffer: 1024 * 1024,
-      });
+      await runPython(
+        `${nativeFunctions}\n${runtime}\n${scenario}`,
+        [f.directory, "trial-mismatch", fault],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          maxBuffer: 1024 * 1024,
+        },
+      );
     } finally {
       await f.cleanup();
     }
@@ -4580,17 +4686,14 @@ else: raise AssertionError('Ordinary launch bypassed unresolved restore')
 assert 'restart-previous' not in events
 `
             : "";
-        const script = NodePath.join(f.directory, "activation-scenario.py");
         const functions =
           fault === "installed-signing-refused"
             ? productionNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0]
             : nativeFunctions;
-        await NodeFSP.writeFile(script, `${functions}\n${activationScenario}\n${heldLaunch}`);
         const result = JSON.parse(
-          await execFileAsync(
-            "python3",
+          await runPython(
+            `${functions}\n${activationScenario}\n${heldLaunch}`,
             [
-              script,
               f.directory,
               fault!,
               process.execPath,
