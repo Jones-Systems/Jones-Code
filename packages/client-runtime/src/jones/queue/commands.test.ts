@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { QUEUED_STEER_BATCH_LIMITS } from "@t3tools/contracts/jones/queuedSteerBatch";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -19,37 +20,52 @@ import {
   PrimaryConnectionTarget,
   type PreparedConnection,
 } from "../../connection/model.ts";
+import { RpcPermissionGuard } from "../../rpc/client.ts";
+import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import type { RpcSession } from "../../rpc/session.ts";
-
-const mocks = vi.hoisted(() => ({ config: vi.fn(), request: vi.fn() }));
-vi.mock(
-  import("../../rpc/client.ts"),
-  () =>
-    ({
-      getInitialServerConfig: mocks.config,
-      request: mocks.request,
-    }) as never,
-);
 import { promoteQueuedBatch } from "./commands.ts";
 
-const supervisor = Layer.effect(
-  EnvironmentSupervisor,
-  Effect.gen(function* () {
-    return EnvironmentSupervisor.of({
-      target: new PrimaryConnectionTarget({
-        environmentId: EnvironmentId.make("batch-test"),
-        label: "Synthetic batch environment",
-        httpBaseUrl: "https://batch.example.test",
-        wsBaseUrl: "wss://batch.example.test/ws",
-      }),
-      state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
-      session: yield* SubscriptionRef.make(Option.none<RpcSession>()),
-      prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
-      connect: Effect.void,
-      disconnect: Effect.void,
-      retryNow: Effect.void,
-    });
-  }),
+let currentConfig: ServerConfig;
+const dispatchCommand = vi.fn();
+
+const rpcSession: RpcSession = {
+  client: {
+    [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (payload: unknown) =>
+      Effect.sync(() => dispatchCommand(payload)).pipe(Effect.as({ sequence: 1 })),
+  } as unknown as WsRpcProtocolClient,
+  initialConfig: Effect.sync(() => currentConfig),
+  subscribeServerConfig: () => {
+    throw new Error("unused");
+  },
+  ready: Effect.void,
+  probe: Effect.void,
+  socketOpened: Effect.void,
+  inboundFrames: Effect.succeed(0),
+  awaitingReply: Effect.succeed(false),
+  closed: Effect.never,
+};
+
+const supervisor = Layer.mergeAll(
+  Layer.effect(
+    EnvironmentSupervisor,
+    Effect.gen(function* () {
+      return EnvironmentSupervisor.of({
+        target: new PrimaryConnectionTarget({
+          environmentId: EnvironmentId.make("batch-test"),
+          label: "Synthetic batch environment",
+          httpBaseUrl: "https://batch.example.test",
+          wsBaseUrl: "wss://batch.example.test/ws",
+        }),
+        state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+        session: yield* SubscriptionRef.make(Option.some(rpcSession)),
+        prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+    }),
+  ),
+  Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
 );
 
 const input = {
@@ -64,30 +80,28 @@ const input = {
 };
 
 beforeEach(() => {
-  mocks.request.mockReset().mockReturnValue(Effect.succeed({ sequence: 1 }));
-  mocks.config.mockReset().mockReturnValue(
-    Effect.succeed({
-      environment: { capabilities: { queuedSteerBatch: QUEUED_STEER_BATCH_LIMITS } },
-    }),
-  );
+  dispatchCommand.mockReset();
+  currentConfig = {
+    environment: { capabilities: { queuedSteerBatch: QUEUED_STEER_BATCH_LIMITS } },
+  } as ServerConfig;
 });
 
 describe("batch command", () => {
   it.effect("dispatches one batch RPC with all message versions and the caller identity", () =>
     Effect.gen(function* () {
       yield* promoteQueuedBatch(input);
-      expect(mocks.request).toHaveBeenCalledExactlyOnceWith(
-        ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
-        { ...input, type: "queued-message.promote-batch-to-steer" },
-      );
+      expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith({
+        ...input,
+        type: "queued-message.promote-batch-to-steer",
+      });
     }).pipe(Effect.provide(supervisor)),
   );
 
   it.effect("refuses a server without capability and never falls back to per-row calls", () =>
     Effect.gen(function* () {
-      mocks.config.mockReturnValue(Effect.succeed({ environment: { capabilities: {} } }));
+      currentConfig = { environment: { capabilities: {} } } as ServerConfig;
       expect(yield* Effect.exit(promoteQueuedBatch(input))).toMatchObject({ _tag: "Failure" });
-      expect(mocks.request).not.toHaveBeenCalled();
+      expect(dispatchCommand).not.toHaveBeenCalled();
     }).pipe(Effect.provide(supervisor)),
   );
 });

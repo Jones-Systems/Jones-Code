@@ -11,6 +11,7 @@ import {
   type ReviewClient,
 } from "./controller.ts";
 
+const waitFor = <T>(callback: () => T) => vi.waitFor(callback, { interval: 1 });
 const time = "2026-11-19T16:00:00.000Z";
 const hold: Item = {
   record: {
@@ -85,7 +86,7 @@ it("surfaces a current hold on reconnect while Done is selected and the next cha
   expect(controller.getSnapshot().incoming).toEqual([]);
   const feed = controller.watchResults();
   try {
-    await vi.waitFor(() => expect(client.changes).toHaveBeenCalled());
+    await waitFor(() => expect(client.changes).toHaveBeenCalled());
     expect(controller.getSnapshot().view).toBe("done");
     expect(controller.getSnapshot().incoming).toEqual([hold]);
     expect(controller.getSnapshot().results).toEqual([]);
@@ -290,7 +291,7 @@ it("retries watchResults after a transient feed failure instead of stopping perm
   const controller = createReviewController(client, { feedRetryBaseMs: 5, feedRetryMaxMs: 10 });
   const feed = controller.watchResults();
   try {
-    await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2));
   } finally {
     controller.stopResults();
     await feed;
@@ -539,7 +540,7 @@ it("keeps message and other non-launch results out of the thread-created feed", 
   const controller = createReviewController(client);
   const feed = controller.watchResults();
   try {
-    await vi.waitFor(() => expect(controller.getSnapshot().results).toHaveLength(1));
+    await waitFor(() => expect(controller.getSnapshot().results).toHaveLength(1));
     expect(controller.getSnapshot().results.map((item) => item.record.id)).toEqual([
       createdLaunch.record.id,
     ]);
@@ -684,18 +685,18 @@ it("tracks resolved non-launch outcomes across mutate and change batches without
 
   const feed = controller.watchResults();
   try {
-    await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(client.changes).toHaveBeenCalledTimes(1));
     deliverBatch({ cursor: "after-delivered", revision: "rev-2", results: [delivered] });
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(controller.getSnapshot().resolvedItems[sendKey]?.outcome).toBe("succeeded"),
     );
     expect(controller.getSnapshot().selectedItem).toEqual(delivered);
     expect(controller.getSnapshot().results).toEqual([]);
 
     // A stale awaiting snapshot at the same updatedAt never regresses a confirmed outcome.
-    await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(client.changes).toHaveBeenCalledTimes(2));
     deliverBatch({ cursor: "after-stale", revision: "rev-3", results: [staleAwaiting] });
-    await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(client.changes).toHaveBeenCalledTimes(3));
     expect(controller.getSnapshot().resolvedItems[sendKey]?.outcome).toBe("succeeded");
     expect(controller.getSnapshot().selectedItem?.outcome).toBe("succeeded");
   } finally {
@@ -809,12 +810,12 @@ it("reads the opened older pages again on every feed refresh instead of dropping
   const refresh = async () => {
     const count = polls.length;
     polls.at(-1)!.resolve({ cursor: "head", revision, results: [] });
-    await vi.waitFor(() => expect(polls).toHaveLength(count + 1));
+    await waitFor(() => expect(polls).toHaveLength(count + 1));
     return controller.getSnapshot();
   };
   const listed = () => controller.getSnapshot().page!.records.map((entry) => entry.record.id);
   try {
-    await vi.waitFor(() => expect(polls).toHaveLength(1));
+    await waitFor(() => expect(polls).toHaveLength(1));
     await controller.load("current", true);
     expect(listed()).toEqual(["a", "b", "c", "d"]);
 
@@ -872,7 +873,7 @@ it.each(["the first head", "the held requests at start", "the held requests afte
     const incoming = () => controller.getSnapshot().incoming.map((entry) => entry.record.id);
     try {
       if (failing === "the held requests after a change") {
-        await vi.waitFor(() => expect(client.changes).toHaveBeenCalledOnce());
+        await waitFor(() => expect(client.changes).toHaveBeenCalledOnce());
         expect(incoming()).toEqual(["first"]);
         broken = true;
         const change = poll;
@@ -880,10 +881,10 @@ it.each(["the first head", "the held requests at start", "the held requests afte
         change.resolve({ cursor: "changed", revision: "revision-2", results: [] });
       }
       held = [heldItem("second")];
-      await vi.waitFor(() => expect(controller.getSnapshot().error).toContain(unavailable));
+      await waitFor(() => expect(controller.getSnapshot().error).toContain(unavailable));
       const polls = vi.mocked(client.changes).mock.calls.length;
       broken = false;
-      await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(polls + 1));
+      await waitFor(() => expect(client.changes).toHaveBeenCalledTimes(polls + 1));
       expect(incoming()).toEqual(["second"]);
       expect(controller.getSnapshot().error).toBeNull();
     } finally {

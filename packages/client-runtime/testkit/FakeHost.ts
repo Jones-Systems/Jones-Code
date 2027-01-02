@@ -57,24 +57,33 @@ const RpcAck = Schema.TaggedStruct("Ack", {
 });
 export type FakeRpcAckFrame = typeof RpcAck.Type;
 
-const RpcInterrupt = Schema.TaggedStruct("Interrupt", {
-  requestId: Schema.Union([Schema.String, Schema.Number]),
-});
-
-const RpcPing = Schema.TaggedStruct("Ping", {});
-
-const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = (raw: string): unknown => JSON.parse(raw);
+const encodeJson = (value: unknown): string => JSON.stringify(value);
 const encodeServerConfig = Schema.encodeSync(ServerConfig);
 const encodeServerConfigStreamEvent = Schema.encodeSync(ServerConfigStreamEvent);
 const encodeDefect = Schema.encodeSync(Schema.Defect());
 const decodeActivityReport = Schema.decodeUnknownSync(
   Schema.toCodecJson(ClientActivityReportInput),
 );
-const isRpcRequest = Schema.is(RpcRequest);
-const isRpcAck = Schema.is(RpcAck);
-const isRpcInterrupt = Schema.is(RpcInterrupt);
-const isRpcPing = Schema.is(RpcPing);
+const isRecord = (u: unknown): u is Record<string, unknown> =>
+  typeof u === "object" && u !== null && !Array.isArray(u);
+const isRequestId = (u: unknown): u is string | number =>
+  typeof u === "string" || typeof u === "number";
+const isRpcRequest = (u: unknown): u is FakeRpcRequestFrame =>
+  isRecord(u) &&
+  u._tag === "Request" &&
+  isRequestId(u.id) &&
+  typeof u.tag === "string" &&
+  (u.traceId === undefined || typeof u.traceId === "string") &&
+  (u.spanId === undefined || typeof u.spanId === "string") &&
+  (u.sampled === undefined || typeof u.sampled === "boolean");
+const isRpcAck = (u: unknown): u is FakeRpcAckFrame =>
+  isRecord(u) && u._tag === "Ack" && isRequestId(u.requestId);
+const isRpcInterrupt = (
+  u: unknown,
+): u is { readonly _tag: "Interrupt"; readonly requestId: string | number } =>
+  isRecord(u) && u._tag === "Interrupt" && isRequestId(u.requestId);
+const isRpcPing = (u: unknown): boolean => isRecord(u) && u._tag === "Ping";
 
 export class FakeWebSocket {
   static readonly CONNECTING = 0;
@@ -87,6 +96,7 @@ export class FakeWebSocket {
   readonly url: string;
   readonly headers: Readonly<Record<string, string>> | undefined;
   readonly origin: string;
+  readonly httpOrigin: string;
   readonly sentChanges: Queue.Queue<void>;
   private readonly listeners = new Map<SocketEventType, Set<SocketListener>>();
   private readonly onClientSend: (socket: FakeWebSocket, data: string) => void;
@@ -101,7 +111,11 @@ export class FakeWebSocket {
   }) {
     this.url = options.url;
     this.headers = options.headers;
-    this.origin = new URL(options.url).origin;
+    const parsed = new URL(options.url);
+    this.origin = parsed.origin;
+    if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    else if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    this.httpOrigin = parsed.origin;
     this.sentChanges = options.sentChanges;
     this.onClientSend = options.onClientSend;
     this.onClientClose = options.onClientClose;
@@ -553,6 +567,13 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
     },
   };
   let serverConfig = makeDefaultServerConfig(descriptor, options.serverConfig);
+  let encodedServerConfig: unknown;
+  const getEncodedServerConfig = () => {
+    if (encodedServerConfig === undefined) {
+      encodedServerConfig = encodeServerConfig(serverConfig);
+    }
+    return encodedServerConfig;
+  };
 
   const httpRequests: Array<RecordedHostHttpRequest> = [];
   const sockets: Array<FakeWebSocket> = [];
@@ -817,7 +838,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
   };
 
   const handleRpcFrame = (socket: FakeWebSocket, raw: string) => {
-    const behavior = getBehavior(socket.origin);
+    const behavior = behaviors.get(socket.httpOrigin) ?? getBehavior(socket.httpOrigin);
     if (behavior.socketSilent) return;
     if (behavior.headerSockets !== "ok" && socket.headers !== undefined) return;
     let frame: unknown;
@@ -913,7 +934,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
                     {
                       version: 1,
                       type: "snapshot",
-                      config: encodeServerConfig(serverConfig),
+                      config: getEncodedServerConfig(),
                     },
                   ]);
                 }
@@ -928,7 +949,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
         {
           version: 1,
           type: "snapshot",
-          config: encodeServerConfig(serverConfig),
+          config: getEncodedServerConfig(),
         },
       ]);
       return;
@@ -954,7 +975,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
     }
 
     if (frame.tag === WS_METHODS.serverGetConfig) {
-      socket.sendExitSuccess(frame.id, encodeServerConfig(serverConfig));
+      socket.sendExitSuccess(frame.id, getEncodedServerConfig());
       return;
     }
 
@@ -1027,6 +1048,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
     set descriptor(next) {
       descriptor = next;
       serverConfig = { ...serverConfig, environment: next };
+      encodedServerConfig = undefined;
     },
     get serverConfig() {
       return serverConfig;
@@ -1034,6 +1056,7 @@ export const makeFakeHost = Effect.fn("ClientTestkit.makeFakeHost")(function* (
     set serverConfig(next) {
       serverConfig = next;
       descriptor = next.environment;
+      encodedServerConfig = undefined;
     },
     endpointBehavior: getBehavior,
     setHttpHandler: (pathname, handler) => {

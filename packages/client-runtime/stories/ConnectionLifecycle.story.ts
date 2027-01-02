@@ -1,7 +1,7 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import { setBackgroundUse } from "../src/connection/backgroundUse.ts";
@@ -118,7 +118,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
 
       return Story.make({
         name: "direct-dpop-header-upgrade-and-ticket-fallback",
-        connection: { directWebSocketHeaders: "dpop" },
+        connection: { directWebSocketHeaders: "dpop", pingInterval: Duration.infinity },
         hosts: [paired, bearer],
       })(
         // DPoP-only headers leave a Bearer pairing on tickets, which a proxy that drops
@@ -176,7 +176,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         });
         return Story.make({
           name: `header-sockets-${headerSockets}`,
-          connection: { directWebSocketHeaders: "dpop" },
+          connection: { directWebSocketHeaders: "dpop", pingInterval: Duration.infinity },
           hosts: [box],
         })(
           Story.Client.pair(box),
@@ -273,7 +273,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     });
     return Story.make({
       name: "header-upgrade-network-change",
-      connection: { directWebSocketHeaders: "dpop" },
+      connection: { directWebSocketHeaders: "dpop", pingInterval: Duration.infinity },
       hosts: [box],
     })(
       Story.Client.pair(box),
@@ -1373,6 +1373,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
 
     return Story.make({
       name: "left-app-rests",
+      connection: { pingInterval: Duration.infinity },
       initialCloudAccount: { accountId: "account-1" },
       hosts: [box, other],
     })(

@@ -1,3 +1,4 @@
+import { AuthStandardClientScopes, type AuthSessionState } from "@t3tools/contracts/auth";
 import {
   CommandId,
   EnvironmentId,
@@ -24,28 +25,25 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { vi } from "vite-plus/test";
 
-import { BearerConnectionTarget } from "../../connection/model.ts";
+import {
+  BearerConnectionTarget,
+  type NetworkStatus,
+  type PreparedConnection,
+} from "../../connection/model.ts";
 import * as EnvironmentRegistry from "../../connection/registry.ts";
 import * as EnvironmentSupervisor from "../../connection/supervisor.ts";
+import { layerRemoteHttpClient } from "../../rpc/http.ts";
 import type { RpcSession } from "../../rpc/session.ts";
 import {
   makeThreadTriageOutboxStore,
   ThreadTriageOutboxStore,
 } from "../../platform/threadTriageOutboxStore.ts";
 import * as EnvironmentShells from "../../state/environmentShells.ts";
+import { EnvironmentSessions } from "../../state/environmentSessions.ts";
 import * as EnvironmentThreads from "../../state/environmentThreads.ts";
 import { createThreadEnvironmentAtoms } from "../../state/threadCommands.ts";
 import * as ThreadCommandQueue from "../../state/threadCommandQueue.ts";
-
-vi.mock("../../state/commandPermissions.ts", () => ({
-  createCommandPermissions: () => ({
-    authorize: () => Effect.void,
-    requiredScopes: () => [],
-    permissionAtom: () => Atom.make(true),
-  }),
-}));
 
 describe("stop observation isolation evidence", () => {
   it.effect("records same-thread Send and interrupt waiting while another thread progresses", () =>
@@ -59,35 +57,56 @@ describe("stop observation isolation evidence", () => {
         command: OrchestrationV2Command;
         reply: Deferred.Deferred<{ sequence: number }>;
       }>();
+      const target = new BearerConnectionTarget({
+        environmentId,
+        label: "Command isolation environment",
+        connectionId: "command-isolation-connection",
+      });
+      const prepared: PreparedConnection = {
+        environmentId,
+        label: target.label,
+        target,
+        httpBaseUrl: "https://command-isolation.example.test",
+        socketUrl: "wss://command-isolation.example.test/ws",
+        httpAuthorization: null,
+      };
+      const rpcSession = {
+        client: {
+          [ORCHESTRATION_V2_WS_METHODS.observeCurrentThreadRuntimeStop]: () =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(null),
+            ),
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+            Effect.gen(function* () {
+              const reply = yield* Deferred.make<{ sequence: number }>();
+              yield* Queue.offer(requests, { command, reply });
+              return yield* Deferred.await(reply);
+            }),
+        },
+      } as unknown as RpcSession;
       const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
-        target: new BearerConnectionTarget({
-          environmentId,
-          label: "Command isolation environment",
-          connectionId: "command-isolation-connection",
-        }),
-        session: yield* SubscriptionRef.make(
-          Option.some({
-            client: {
-              [ORCHESTRATION_V2_WS_METHODS.observeCurrentThreadRuntimeStop]: () =>
-                Deferred.succeed(entered, undefined).pipe(
-                  Effect.andThen(Deferred.await(release)),
-                  Effect.as(null),
-                ),
-              [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
-                Effect.gen(function* () {
-                  const reply = yield* Deferred.make<{ sequence: number }>();
-                  yield* Queue.offer(requests, { command, reply });
-                  return yield* Deferred.await(reply);
-                }),
-            },
-          } as unknown as RpcSession),
-        ),
+        target,
+        session: yield* SubscriptionRef.make(Option.some(rpcSession)),
       } as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+      const authSession: AuthSessionState = {
+        authenticated: true,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "test",
+        },
+        scopes: AuthStandardClientScopes,
+        permissions: AuthStandardClientScopes,
+      };
+      const networkStatus = yield* SubscriptionRef.make<NetworkStatus>("online");
       const runtime = Atom.runtime(
         ThreadCommandQueue.layer.pipe(
           Layer.provideMerge(
             Layer.mergeAll(
               Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+                networkStatus,
                 run: (_id, effect) =>
                   Effect.provideService(
                     effect,
@@ -95,6 +114,14 @@ describe("stop observation isolation evidence", () => {
                     supervisor,
                   ),
               } as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+              Layer.succeed(EnvironmentSessions, {
+                initialConfig: () => Stream.make(Option.none()),
+                preparedConnection: () => Stream.make(Option.some(prepared)),
+                transportSession: () => Stream.make(Option.some(rpcSession)),
+                sessionGeneration: () => Stream.make(1),
+                authorize: () => Effect.void,
+              }),
+              layerRemoteHttpClient(async () => Response.json(authSession)),
               Layer.succeed(
                 SecureRandom.SecureRandom,
                 SecureRandom.make((size) => new Uint8Array(size)),

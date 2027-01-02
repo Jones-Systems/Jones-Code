@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { AuthAccessTokenType } from "@t3tools/contracts/auth";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Base64Url from "effect/encoding/Base64Url";
 
 import { BearerConnectionTarget, RelayConnectionTarget } from "../src/connection/model.ts";
@@ -902,6 +902,7 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       });
     return Story.make({
       name: "slow-relay-older-host",
+      connection: { pingInterval: Duration.infinity },
       initialCloudAccount: readableAccount,
       hosts: [stuck, older],
     })(

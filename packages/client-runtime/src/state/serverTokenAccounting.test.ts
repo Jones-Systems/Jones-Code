@@ -9,7 +9,6 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { TokenAccountingReadResult } from "@t3tools/contracts/tokenAccounting";
 import { expect, it } from "@effect/vitest";
-import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,13 +17,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
+  type NetworkStatus,
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
@@ -32,17 +31,12 @@ import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as EnvironmentServers from "./environmentServers.ts";
+import { EnvironmentSessions } from "./environmentSessions.ts";
 import { EnvironmentCacheStore } from "../platform/persistence.ts";
+import { layerRemoteHttpClient } from "../rpc/http.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { createServerEnvironmentAtoms } from "./server.ts";
-
-vi.mock("./session.ts", () => ({
-  createEnvironmentSessionAtoms: () => ({ sessionStateAtom: grantedSessions }),
-}));
-const grantedSessions = Atom.family((_id: EnvironmentId) =>
-  Atom.make<AsyncResult.AsyncResult<AuthSessionState>>(AsyncResult.initial()),
-);
 
 const target = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("accounting-environment"),
@@ -50,6 +44,14 @@ const target = new PrimaryConnectionTarget({
   httpBaseUrl: "https://accounting.example.test",
   wsBaseUrl: "wss://accounting.example.test",
 });
+const prepared: PreparedConnection = {
+  environmentId: target.environmentId,
+  label: target.label,
+  target,
+  httpBaseUrl: target.httpBaseUrl,
+  socketUrl: target.wsBaseUrl,
+  httpAuthorization: null,
+};
 const result: TokenAccountingReadResult = {
   state: "unavailable",
   status: "missing",
@@ -107,6 +109,7 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
   });
   const environments = EnvironmentRegistry.EnvironmentRegistry.of({
     // The environment stays registered, so its server lists are not cleared mid-test.
+    networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
     entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(
       new Map([[target.environmentId, {} as ConnectionCatalogEntry]]),
     ),
@@ -130,14 +133,35 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
     clearVcsRefs: () => Effect.void,
     clear: () => Effect.void,
   });
+  const authSession: AuthSessionState = {
+    authenticated: true,
+    auth: {
+      policy: "remote-reachable",
+      bootstrapMethods: [],
+      sessionMethods: [],
+      sessionCookieName: "test",
+    },
+    scopes: diagnosticsGranted ? [AuthDiagnosticsReadScope] : [AuthOrchestrationReadScope],
+    permissions: diagnosticsGranted ? [AuthDiagnosticsReadScope] : [AuthOrchestrationReadScope],
+  };
   const runtime = Atom.runtime(
-    EnvironmentServers.layer().pipe(
-      Layer.provideMerge(
-        Layer.merge(
-          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
-          Layer.succeed(EnvironmentCacheStore, cache),
+    Layer.merge(
+      EnvironmentServers.layer().pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
+            Layer.succeed(EnvironmentCacheStore, cache),
+            layerRemoteHttpClient(async () => Response.json(authSession)),
+          ),
         ),
       ),
+      Layer.succeed(EnvironmentSessions, {
+        initialConfig: () => Stream.make(Option.some(config)),
+        preparedConnection: () => Stream.make(Option.some(prepared)),
+        transportSession: () => Stream.make(Option.some(session)),
+        sessionGeneration: () => Stream.make(1),
+        authorize: () => Effect.void,
+      }),
     ),
   );
   const atoms = createServerEnvironmentAtoms(runtime, {
@@ -145,25 +169,6 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
   });
   const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (registry) =>
     Effect.sync(() => registry.dispose()),
-  );
-  const sessionState = grantedSessions(target.environmentId);
-  yield* Effect.acquireRelease(
-    Effect.sync(() => registry.mount(sessionState)),
-    (unmount) => Effect.sync(unmount),
-  );
-  registry.set(
-    sessionState,
-    AsyncResult.success({
-      authenticated: true,
-      auth: {
-        policy: "remote-reachable",
-        bootstrapMethods: [],
-        sessionMethods: [],
-        sessionCookieName: "test",
-      },
-      scopes: diagnosticsGranted ? [AuthDiagnosticsReadScope] : [AuthOrchestrationReadScope],
-      permissions: diagnosticsGranted ? [AuthDiagnosticsReadScope] : [AuthOrchestrationReadScope],
-    }),
   );
   return { atoms, registry, sessionRef, session, config, reads: () => reads };
 });

@@ -3233,6 +3233,89 @@ describe("streamed feed updates", () => {
   // here rather than duplicating them in a Jones test module.
   // Closures on activities are not part of what a row shows.
   const values = (rows: ReadonlyArray<ThreadFeedEntry>) => JSON.parse(JSON.stringify(rows));
+  const normalizeJsonValue = (value: unknown): unknown =>
+    value === undefined || typeof value === "function" || typeof value === "symbol" ? null : value;
+  const sameFeedValues = (left: unknown, right: unknown): boolean => {
+    if (typeof left === "bigint" || typeof right === "bigint") return false;
+    if (Object.is(left, right)) return true;
+    if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+      return false;
+    }
+    const leftProto = Object.getPrototypeOf(left);
+    const rightProto = Object.getPrototypeOf(right);
+    if (leftProto === Date.prototype || rightProto === Date.prototype) {
+      return (
+        leftProto === Date.prototype &&
+        rightProto === Date.prototype &&
+        !Object.hasOwn(left, "toJSON") &&
+        !Object.hasOwn(right, "toJSON") &&
+        Object.is((left as Date).getTime(), (right as Date).getTime())
+      );
+    }
+    if (
+      ("toJSON" in left && typeof (left as { toJSON?: unknown }).toJSON === "function") ||
+      ("toJSON" in right && typeof (right as { toJSON?: unknown }).toJSON === "function")
+    ) {
+      return false;
+    }
+    if (Array.isArray(left) || Array.isArray(right)) {
+      if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+        return false;
+      }
+      for (let i = 0; i < left.length; i += 1) {
+        if (!sameFeedValues(normalizeJsonValue(left[i]), normalizeJsonValue(right[i]))) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (
+      (leftProto !== Object.prototype && leftProto !== null) ||
+      (rightProto !== Object.prototype && rightProto !== null)
+    ) {
+      return false;
+    }
+    const leftObj = left as Record<string, unknown>;
+    const rightObj = right as Record<string, unknown>;
+    let leftCount = 0;
+    for (const key of Object.keys(leftObj)) {
+      const value = leftObj[key];
+      if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+        continue;
+      }
+      leftCount += 1;
+      if (!Object.prototype.propertyIsEnumerable.call(rightObj, key)) {
+        return false;
+      }
+      const other = rightObj[key];
+      if (
+        other === undefined ||
+        typeof other === "function" ||
+        typeof other === "symbol" ||
+        !sameFeedValues(value, other)
+      ) {
+        return false;
+      }
+    }
+    let rightCount = 0;
+    for (const key of Object.keys(rightObj)) {
+      const value = rightObj[key];
+      if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+        continue;
+      }
+      rightCount += 1;
+    }
+    return leftCount === rightCount;
+  };
+  const expectSameFeedValues = (
+    actual: ReadonlyArray<ThreadFeedEntry>,
+    expected: ReadonlyArray<ThreadFeedEntry>,
+    message?: string,
+  ) => {
+    if (!sameFeedValues(actual, expected)) {
+      expect(values(actual), message).toEqual(values(expected));
+    }
+  };
   const sizedHistory = (size: number, namespace: string) =>
     Array.from({ length: size / 3 }, (_, turn) => {
       const run = RunId.make(`${namespace}-run-${turn}`);
@@ -3279,7 +3362,7 @@ describe("streamed feed updates", () => {
         const cache = createThreadFeedCache();
         for (const [index, step] of updates.entries()) {
           const actual = present(step, expandedRunIds, cache);
-          expect(values(actual), `update ${index}`).toEqual(values(present(step, expandedRunIds)));
+          expectSameFeedValues(actual, present(step, expandedRunIds), `update ${index}`);
         }
         const messages = present(updates.at(-1)!, expandedRunIds, cache).flatMap((entry) =>
           entry.type === "message" ? [entry.message.text] : [],
@@ -3368,7 +3451,7 @@ describe("streamed feed updates", () => {
       expect(cachedPresentationReads.tail).toBeLessThan(
         freshPresentationReads.prefix + freshPresentationReads.tail,
       );
-      expect(values(cachedRows)).toEqual(values(freshRows));
+      expectSameFeedValues(cachedRows, freshRows);
     },
   );
 
@@ -3390,15 +3473,17 @@ describe("streamed feed updates", () => {
     const before = present(first, expandedRunIds, firstCache);
     present(second, expandedRunIds, secondCache);
     const after = present(first, expandedRunIds, firstCache);
-    expect(values(after)).toEqual(values(present(first, expandedRunIds)));
+    expectSameFeedValues(after, present(first, expandedRunIds));
     expect(after[0]).toBe(before[0]);
     for (const next of [second, first, second]) {
-      expect(values(present(next, expandedRunIds, firstCache))).toEqual(
-        values(present(next, expandedRunIds)),
+      expectSameFeedValues(
+        present(next, expandedRunIds, firstCache),
+        present(next, expandedRunIds),
       );
     }
-    expect(values(present(second, expandedRunIds, secondCache))).toEqual(
-      values(present(second, expandedRunIds)),
+    expectSameFeedValues(
+      present(second, expandedRunIds, secondCache),
+      present(second, expandedRunIds),
     );
   });
 
@@ -3410,7 +3495,7 @@ describe("streamed feed updates", () => {
     const streamed = steps.map((step) => present(step, expandedRunIds, cache));
     const fresh = steps.map((step) => present(step, expandedRunIds));
     for (const [index, rows] of streamed.entries()) {
-      expect(values(rows), `step ${index}`).toEqual(values(fresh[index]!));
+      expectSameFeedValues(rows, fresh[index]!, `step ${index}`);
     }
   });
 
