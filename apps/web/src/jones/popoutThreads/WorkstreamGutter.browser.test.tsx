@@ -14,7 +14,7 @@ import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 // oxlint-disable-next-line t3code/require-disposable-render -- Reuses the mounted AppRoot shell across compatible tests and disposes it when the file finishes.
-import { afterAll, expect, it, vi } from "vite-plus/test";
+import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "../../AppRoot";
@@ -36,6 +36,7 @@ import {
   type FakeDriver,
   type FakeThread,
   installFakeEnvironment,
+  PROJECT_ID,
   threadWithHistory,
   runningRun,
   updateFakeServerConfig,
@@ -275,29 +276,72 @@ function setupEnvironment(
   };
 }
 
+function shellsMatchFixture(threads: ReadonlyArray<FakeThread>): boolean {
+  const expected = threads.filter((t) => !t.olderSettled && !t.deleted && !t.archived);
+  const actual = readThreadShells().filter((shell) => shell.environmentId === ENVIRONMENT_ID);
+  if (actual.length !== expected.length) return false;
+  const byId = new Map(actual.map((shell) => [shell.id, shell] as const));
+  return expected.every((thread) => {
+    const shell = byId.get(thread.id);
+    if (!shell) return false;
+    return (
+      shell.projectId === (thread.projectId ?? PROJECT_ID) &&
+      shell.title === thread.title &&
+      (shell.activeOrderKey ?? null) === (thread.activeOrderKey ?? null) &&
+      (shell.pinnedAt != null) === (thread.pinnedAt != null) &&
+      (shell.pinOrderKey ?? null) === (thread.pinOrderKey ?? null) &&
+      (shell.settledAt != null) === Boolean(thread.settled) &&
+      (shell.snoozedUntil != null) === (thread.snoozedUntil != null || Boolean(thread.woke)) &&
+      (shell.lastSnoozeWakeAt != null) === (thread.lastSnoozeWakeAt != null)
+    );
+  });
+}
+
 async function disposeMountedGutter() {
   const current = mountedGutter;
   mountedGutter = null;
   mountedGutterStale = false;
-  if (!current) return;
-  resetGutterState(true);
-  await current.screen[Symbol.asyncDispose]();
+  if (!current) {
+    appAtomRegistry.set(sharedWorkstreamsAtom, EMPTY_GUTTER_STATE);
+    return;
+  }
+  try {
+    resetGutterState(true);
+    await current.screen[Symbol.asyncDispose]();
+  } finally {
+    appAtomRegistry.set(sharedWorkstreamsAtom, EMPTY_GUTTER_STATE);
+    vi.mocked(usePersonalWorkstreams).mockReset();
+  }
 }
+
+// oxlint-disable-next-line t3code/require-disposable-render -- Invalidates the reused AppRoot shell if a test fails mid-way so state cannot leak.
+afterEach(async (ctx) => {
+  if (ctx.task.result?.state === "fail") {
+    envDirty = true;
+    await disposeMountedGutter();
+  }
+});
 
 // oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared AppRoot shell, environment, style tag, and viewport when the file finishes.
 afterAll(async () => {
-  await disposeMountedGutter();
-  retainedEnv?.[Symbol.dispose]();
-  retainedEnv = null;
-  retainedThreads = null;
-  envDirty = true;
-  noMotionStyle?.remove();
-  noMotionStyle = null;
-  if (
-    window.innerWidth !== initialViewport.width ||
-    window.innerHeight !== initialViewport.height
-  ) {
-    await page.viewport(initialViewport.width, initialViewport.height);
+  try {
+    await disposeMountedGutter();
+  } finally {
+    try {
+      retainedEnv?.[Symbol.dispose]();
+    } finally {
+      retainedEnv = null;
+      retainedThreads = null;
+      envDirty = true;
+      noMotionStyle?.remove();
+      noMotionStyle = null;
+      if (
+        window.innerWidth !== initialViewport.width ||
+        window.innerHeight !== initialViewport.height
+      ) {
+        await page.viewport(initialViewport.width, initialViewport.height);
+      }
+    }
   }
 });
 
@@ -311,7 +355,14 @@ function resetGutterState(full = false) {
   setWorkstreamGutterFilter("left", OTHER_WORKSTREAM, null);
   setWorkstreamGutterFilter("right", OTHER_WORKSTREAM, null);
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
-  useRightPanelStore.setState({ byThreadKey: {} });
+  useRightPanelStore.setState({
+    byThreadKey: {},
+    pendingMaximizeThreadKey: null,
+    threadPanelVisibilityByThreadKey: {},
+    userActionRevisionByThreadKey: {},
+    closeRevisionByThreadKey: {},
+    terminalObservationsByThreadKey: {},
+  });
   useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
   chatFixture.resetMainPanel?.();
   finishWorkstreamReferenceDrag();
@@ -339,6 +390,16 @@ async function renderGutter(options: Options = {}) {
     await disposeMountedGutter();
   }
   const layoutKey = `${Boolean(options.realHeader)}:${options.viewport ?? 1920}:${options.focusLayout ?? "centered"}:${options.focusPercent ?? ""}`;
+  const targetViewport = options.viewport ?? 1920;
+  const viewportChanged = window.innerWidth !== targetViewport || window.innerHeight !== 1080;
+  if (mountedGutter && reusable && (mountedGutter.layoutKey !== layoutKey || viewportChanged)) {
+    // Unmount the gutter pane before swapping ChatViewStub or viewport geometry so
+    // ResizeObserver and ChatViewStub measure fresh.
+    await act(() => {
+      usePopoutSlotStore.setState({ left: null, right: null });
+    });
+    mountedGutter.layoutKey = layoutKey;
+  }
   // ChatView imports the workspace that mounts this stub. Let the mock finish registering
   // before loading the real module for the two header journeys.
   chatFixture.ChatView = options.realHeader
@@ -394,44 +455,72 @@ async function renderGutter(options: Options = {}) {
       onboardingCompletedAt: at,
     });
   };
-  const targetViewport = options.viewport ?? 1920;
-  const viewportChanged = window.innerWidth !== targetViewport || window.innerHeight !== 1080;
   await setViewport(targetViewport, 1080);
   const targetPath = `/${ENVIRONMENT_ID}/${main.id}`;
+  const waitGutterReady = async () => {
+    // The Workstream list is given synchronously, so the pane draws its sidebar at once, but its rows
+    // and chat come from thread shells that arrive over the fake connection. The first test of the
+    // file opens that connection cold, which took over two seconds on a loaded CI runner: longer
+    // than a poll's default second. Each test starts once the environment's threads and config are live.
+    const live = await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: environmentShell.statusAtom(ENVIRONMENT_ID),
+      predicate: (status) => status === "live",
+      timeoutMs: 10_000,
+    });
+    if (!live) {
+      throw new Error("The fake environment's thread shells never went live");
+    }
+    await poll(
+      () =>
+        !readEnvironmentSupportsSettlement(ENVIRONMENT_ID) &&
+        (retainedThreads !== null
+          ? shellsMatchFixture(retainedThreads)
+          : readThreadShells().some(
+              (shell) => shell.environmentId === ENVIRONMENT_ID && shell.id === main.id,
+            )),
+      { timeout: 10_000 },
+    ).toBe(true);
+  };
   let router: AppRouter;
   let localScreen: Screen | null = null;
   if (mountedGutter && reusable) {
     router = mountedGutter.router;
-    if (mountedGutter.layoutKey !== layoutKey || viewportChanged) {
-      // Unmount the gutter pane before applying a new header mode or layout geometry so
-      // ResizeObserver and ChatViewStub measure fresh.
+    try {
       await act(() => {
-        usePopoutSlotStore.setState({ left: null, right: null });
+        applySetup();
+        return router.state.location.pathname !== targetPath
+          ? router.navigate({ to: targetPath, replace: true })
+          : undefined;
       });
-      mountedGutter.layoutKey = layoutKey;
+      await waitGutterReady();
+    } catch (error) {
+      await disposeMountedGutter();
+      throw error;
     }
-    await act(() => {
-      applySetup();
-      return router.state.location.pathname !== targetPath
-        ? router.navigate({ to: targetPath, replace: true })
-        : undefined;
-    });
   } else {
     applySetup();
-    router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
-    await router.load();
-    localScreen = await render(<AppRoot router={router} />, { router: false, locale: false }).catch(
-      (error: unknown) => {
+    try {
+      router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
+      await router.load();
+      localScreen = await render(<AppRoot router={router} />, { router: false, locale: false });
+      await waitGutterReady();
+    } catch (error) {
+      try {
+        await localScreen?.[Symbol.asyncDispose]();
+      } finally {
         resetGutterState(true);
-        throw error;
-      },
-    );
+        appAtomRegistry.set(sharedWorkstreamsAtom, EMPTY_GUTTER_STATE);
+        vi.mocked(usePersonalWorkstreams).mockReset();
+      }
+      throw error;
+    }
     if (reusable) {
       mountedGutter = { router, screen: localScreen, layoutKey };
       localScreen = null;
     }
   }
-  const gutter = {
+  return {
     router,
     stateAtom: sharedWorkstreamsAtom,
     async [Symbol.asyncDispose]() {
@@ -439,29 +528,13 @@ async function renderGutter(options: Options = {}) {
         await localScreen?.[Symbol.asyncDispose]();
       } finally {
         resetGutterState(!reusable);
+        if (!reusable) {
+          appAtomRegistry.set(sharedWorkstreamsAtom, EMPTY_GUTTER_STATE);
+          vi.mocked(usePersonalWorkstreams).mockReset();
+        }
       }
     },
   };
-  // The Workstream list is given synchronously, so the pane draws its sidebar at once, but its rows
-  // and chat come from thread shells that arrive over the fake connection. The first test of the
-  // file opens that connection cold, which took over two seconds on a loaded CI runner: longer
-  // than a poll's default second. Each test starts once the environment's threads are live.
-  const live = await waitForAtomValue({
-    registry: appAtomRegistry,
-    atom: environmentShell.statusAtom(ENVIRONMENT_ID),
-    predicate: (status) => status === "live",
-    timeoutMs: 10_000,
-  });
-  if (!live) {
-    await gutter[Symbol.asyncDispose]();
-    throw new Error("The fake environment's thread shells never went live");
-  }
-  await poll(() =>
-    readThreadShells().some(
-      (shell) => shell.environmentId === ENVIRONMENT_ID && shell.id === main.id,
-    ),
-  ).toBe(true);
-  return gutter;
 }
 
 const pane = (side: "left" | "right" = "left") =>
@@ -1234,16 +1307,21 @@ async function installProfiles() {
     activeProfilesCount -= 1;
     envDirty = true;
   });
-  resources.use(answerRpc("sidebarProfiles.subscribe", server.subscribe));
-  resources.use(answerRpc("sidebarProfiles.put", server.put));
-  resources.defer(() => localStorage.removeItem(SELECTED_SIDEBAR_PROFILE_KEY));
-  await updateFakeServerConfig((config) => ({
-    ...config,
-    environment: {
-      ...config.environment,
-      capabilities: { ...config.environment.capabilities, sidebarProfiles: { version: 2 } },
-    },
-  }));
+  try {
+    resources.use(answerRpc("sidebarProfiles.subscribe", server.subscribe));
+    resources.use(answerRpc("sidebarProfiles.put", server.put));
+    resources.defer(() => localStorage.removeItem(SELECTED_SIDEBAR_PROFILE_KEY));
+    await updateFakeServerConfig((config) => ({
+      ...config,
+      environment: {
+        ...config.environment,
+        capabilities: { ...config.environment.capabilities, sidebarProfiles: { version: 2 } },
+      },
+    }));
+  } catch (error) {
+    resources.dispose();
+    throw error;
+  }
   return { server, [Symbol.dispose]: () => resources.dispose() };
 }
 const circle = (name: string) =>

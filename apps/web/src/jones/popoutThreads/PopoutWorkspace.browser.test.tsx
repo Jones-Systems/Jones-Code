@@ -3,7 +3,7 @@ import "~/index.css";
 import "~/components/ChatView";
 
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, NodeId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { DeviceServiceState } from "@t3tools/contracts/device";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -21,7 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 // oxlint-disable-next-line t3code/require-disposable-render -- Reuses the mounted AppRoot shell across compatible tests and disposes it when the file finishes.
-import { afterAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterAll, afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "../../AppRoot";
@@ -43,16 +43,20 @@ import {
 } from "../../rightPanelStore";
 import { getRouter, type AppRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { readThreadShells } from "../../state/entities";
 import { environmentShell } from "../../state/shell";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { type ThreadPopout, useThreadPopoutStore } from "../../threadPopoutStore";
+import { useThreadSelectionStore } from "../../threadSelectionStore";
+import { useUiStateStore } from "../../uiStateStore";
 import {
   answerRpc,
   ENVIRONMENT_ID,
   type FakeDriver,
   type FakeThread,
   installFakeEnvironment,
+  PROJECT_ID,
   threadWithHistory,
 } from "../../../test/fakeEnvironment";
 import { act, render, type Screen } from "../../../test/render";
@@ -74,7 +78,6 @@ import { threadSlot } from "./popoutSlots";
 import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
 
 // The app, routes, panes and placement hooks all run against the normal client runtime.
-vi.mock("../../components/Sidebar", () => ({ default: () => null }));
 vi.mock("../../jones/attentionNotifications/AttentionNotificationCoordinator", () => ({
   AttentionNotificationCoordinator: () => null,
 }));
@@ -220,49 +223,110 @@ function installSharedRpcs(): Disposable {
   return stack;
 }
 
+function shellsMatchFixture(threads: ReadonlyArray<FakeThread>): boolean {
+  const expected = threads.filter((t) => !t.olderSettled && !t.deleted && !t.archived);
+  const actual = readThreadShells().filter((shell) => shell.environmentId === ENVIRONMENT_ID);
+  if (actual.length !== expected.length) return false;
+  const byId = new Map(actual.map((shell) => [shell.id, shell] as const));
+  return expected.every((thread) => {
+    const shell = byId.get(thread.id);
+    if (!shell) return false;
+    return (
+      shell.projectId === (thread.projectId ?? PROJECT_ID) &&
+      shell.title === thread.title &&
+      (shell.activeOrderKey ?? null) === (thread.activeOrderKey ?? null) &&
+      (shell.pinnedAt != null) === (thread.pinnedAt != null) &&
+      (shell.pinOrderKey ?? null) === (thread.pinOrderKey ?? null) &&
+      (shell.settledAt != null) === Boolean(thread.settled) &&
+      (shell.snoozedUntil != null) === (thread.snoozedUntil != null || Boolean(thread.woke)) &&
+      (shell.lastSnoozeWakeAt != null) === (thread.lastSnoozeWakeAt != null)
+    );
+  });
+}
+
+function resetRightPanelStore() {
+  useRightPanelStore.setState({
+    byThreadKey: {},
+    pendingMaximizeThreadKey: null,
+    threadPanelVisibilityByThreadKey: {},
+    userActionRevisionByThreadKey: {},
+    closeRevisionByThreadKey: {},
+    terminalObservationsByThreadKey: {},
+  });
+}
+
+function slotHasDraft(
+  slotState: ReturnType<typeof usePopoutSlotStore.getState>["left"],
+  drafts: ReturnType<typeof useComposerDraftStore.getState>["draftsByThreadKey"],
+): boolean {
+  if (!slotState) return false;
+  if (slotState.kind === "thread") {
+    return Boolean(drafts[scopedThreadKey(slotState.ref)]);
+  }
+  return slotState.selectedThreadRef
+    ? Boolean(drafts[scopedThreadKey(slotState.selectedThreadRef)])
+    : false;
+}
+
 async function disposeMountedApp() {
   const current = mountedApp;
   if (!current) return;
   mountedApp = null;
   try {
-    resetWorkspaceState(true);
+    await resetWorkspaceState(true);
     await current.screen[Symbol.asyncDispose]();
   } finally {
-    current.extra[Symbol.dispose]();
-    current.env[Symbol.dispose]();
+    try {
+      current.extra[Symbol.dispose]();
+    } finally {
+      current.env[Symbol.dispose]();
+    }
   }
 }
 
-// oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared AppRoot shell, style tag, and viewport when the file finishes.
-afterAll(async () => {
-  await disposeMountedApp();
-  noMotionStyle?.remove();
-  noMotionStyle = null;
-  if (
-    window.innerWidth !== initialViewport.width ||
-    window.innerHeight !== initialViewport.height
-  ) {
-    await page.viewport(initialViewport.width, initialViewport.height);
+// oxlint-disable-next-line t3code/require-disposable-render -- Invalidates the reused AppRoot shell if a test fails mid-way so state cannot leak.
+afterEach(async (ctx) => {
+  if (ctx.task.result?.state === "fail") {
+    await disposeMountedApp();
   }
 });
 
-function resetWorkspaceState(full = false) {
+// oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared AppRoot shell, style tag, and viewport when the file finishes.
+afterAll(async () => {
+  try {
+    await disposeMountedApp();
+  } finally {
+    noMotionStyle?.remove();
+    noMotionStyle = null;
+    if (
+      window.innerWidth !== initialViewport.width ||
+      window.innerHeight !== initialViewport.height
+    ) {
+      await page.viewport(initialViewport.width, initialViewport.height);
+    }
+  }
+});
+
+async function resetWorkspaceState(full = false) {
   const drafts = useComposerDraftStore.getState().draftsByThreadKey;
-  const gammaKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, gamma.id));
-  const betaKey = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, beta.id));
-  if (full) {
-    usePopoutSlotStore.setState({ left: null, right: null });
-  } else if (drafts[gammaKey] || drafts[betaKey]) {
-    // Unmount only a pop-out slot whose Lexical editor received draft text so the next test starts clean.
-    usePopoutSlotStore.setState((state) => ({
-      left: drafts[betaKey] ? null : state.left,
-      right: drafts[gammaKey] ? null : state.right,
-    }));
+  const slots = usePopoutSlotStore.getState();
+  const unmountLeft = full || slotHasDraft(slots.left, drafts);
+  const unmountRight = full || slotHasDraft(slots.right, drafts);
+  if (unmountLeft || unmountRight) {
+    // Commit Lexical slot unmount before the next test re-opens pop-out slots.
+    await act(() => {
+      usePopoutSlotStore.setState((state) => ({
+        left: unmountLeft ? null : state.left,
+        right: unmountRight ? null : state.right,
+      }));
+    });
   }
   usePopoutThreadDetailsStore.setState({ openThreadKeyBySlot: { left: null, right: null } });
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
-  useRightPanelStore.setState({ byThreadKey: {} });
+  resetRightPanelStore();
   useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
+  useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+  useThreadSelectionStore.getState().clearSelection();
   if (full) {
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     for (const key of [
@@ -323,60 +387,81 @@ async function renderWorkspace(
   if (mountedApp) {
     const current = mountedApp;
     const threadsChanged = current.threads !== threads;
-    await act(() => {
+    try {
+      await act(() => {
+        if (threadsChanged) {
+          installFakeEnvironment(threads);
+          current.threads = threads;
+        }
+        applySetup();
+        return current.router.state.location.pathname !== targetPath
+          ? current.router.navigate({ to: targetPath, replace: true })
+          : undefined;
+      });
       if (threadsChanged) {
-        installFakeEnvironment(threads);
-        current.threads = threads;
+        await poll(() => shellsMatchFixture(threads), { timeout: 10_000 }).toBe(true);
       }
-      applySetup();
-      return current.router.state.location.pathname !== targetPath
-        ? current.router.navigate({ to: targetPath, replace: true })
-        : undefined;
-    });
-  } else {
-    localEnv = installFakeEnvironment(threads);
-    localExtra = installSharedRpcs();
-    applySetup();
-    const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
-    await router.load();
-    localScreen = await render(<AppRoot router={router} />, { router: false, locale: false });
-    // The chats in the main pane and both pop-out slots come from thread shells that arrive over the
-    // fake connection. The first test of the file opens that connection cold, which can take longer
-    // than a poll's default second on a loaded CI runner. Each test starts once the threads are live.
-    const live = await waitForAtomValue({
-      registry: appAtomRegistry,
-      atom: environmentShell.statusAtom(ENVIRONMENT_ID),
-      predicate: (status) => status === "live",
-      timeoutMs: 10_000,
-    });
-    if (!live) {
-      await localScreen[Symbol.asyncDispose]();
-      localExtra[Symbol.dispose]();
-      localEnv[Symbol.dispose]();
-      throw new Error("The fake environment's thread shells never went live");
+    } catch (error) {
+      await disposeMountedApp();
+      throw error;
     }
-    if (!fresh) {
-      mountedApp = {
-        router,
-        screen: localScreen,
-        env: localEnv,
-        threads,
-        extra: localExtra,
-      };
-      localScreen = null;
-      localEnv = null;
-      localExtra = null;
+  } else {
+    try {
+      localEnv = installFakeEnvironment(threads);
+      localExtra = installSharedRpcs();
+      applySetup();
+      const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
+      await router.load();
+      localScreen = await render(<AppRoot router={router} />, { router: false, locale: false });
+      // The chats in the main pane and both pop-out slots come from thread shells that arrive over the
+      // fake connection. The first test of the file opens that connection cold, which can take longer
+      // than a poll's default second on a loaded CI runner. Each test starts once the threads are live.
+      const live = await waitForAtomValue({
+        registry: appAtomRegistry,
+        atom: environmentShell.statusAtom(ENVIRONMENT_ID),
+        predicate: (status) => status === "live",
+        timeoutMs: 10_000,
+      });
+      if (!live) {
+        throw new Error("The fake environment's thread shells never went live");
+      }
+      await poll(() => shellsMatchFixture(threads), { timeout: 10_000 }).toBe(true);
+      if (!fresh) {
+        mountedApp = {
+          router,
+          screen: localScreen,
+          env: localEnv,
+          threads,
+          extra: localExtra,
+        };
+        localScreen = null;
+        localEnv = null;
+        localExtra = null;
+      }
+    } catch (error) {
+      try {
+        await resetWorkspaceState(true);
+        await localScreen?.[Symbol.asyncDispose]();
+      } finally {
+        try {
+          localExtra?.[Symbol.dispose]();
+        } finally {
+          localEnv?.[Symbol.dispose]();
+        }
+      }
+      throw error;
     }
   }
 
   return {
     async [Symbol.asyncDispose]() {
-      resetWorkspaceState(fresh);
-      if (localScreen || localEnv || localExtra) {
+      try {
+        await resetWorkspaceState(fresh);
+        await localScreen?.[Symbol.asyncDispose]();
+      } finally {
         try {
-          await localScreen?.[Symbol.asyncDispose]();
-        } finally {
           localExtra?.[Symbol.dispose]();
+        } finally {
           localEnv?.[Symbol.dispose]();
         }
       }
@@ -738,7 +823,7 @@ it("shows subagent hover details beside the hovered icon in left, main, and righ
   const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
   const withSubagent = (name: string, remote = false) => {
     const base = threadWithHistory(`Sub${name}`, 1);
-    const runId = RunId.make(`${name}-run-0`);
+    const runId = base.runs[0]!.id;
     const item = {
       id: TurnItemId.make(`${name}-sub-1`),
       threadId: base.id,
@@ -865,7 +950,7 @@ describe("floating device panel state", () => {
       useThreadPopoutStore.setState({ popouts: [] });
       resetDeviceSessionBaselinesForTests();
       usePreviewMiniPlayerStore.setState({ byThreadKey: {} });
-      useRightPanelStore.setState({ byThreadKey: {} });
+      resetRightPanelStore();
     };
     reset();
     snapshot([]);
@@ -1096,7 +1181,9 @@ describe("floating device panel in the app", () => {
     const reset = () => {
       resetDeviceSessionBaselinesForTests();
       usePreviewMiniPlayerStore.setState({ byThreadKey: {} });
-      useRightPanelStore.setState({ byThreadKey: {} });
+      resetRightPanelStore();
+      useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+      useThreadSelectionStore.getState().clearSelection();
       toastManager.close();
       if (
         document.activeElement instanceof HTMLElement &&
@@ -1124,26 +1211,62 @@ describe("floating device panel in the app", () => {
     if (mountedApp) {
       const current = mountedApp;
       const threadsChanged = current.threads !== deviceThreads;
-      await act(() => {
+      try {
+        await act(() => {
+          if (threadsChanged) {
+            installFakeEnvironment(deviceThreads);
+            current.threads = deviceThreads;
+          }
+          applySettings();
+          return current.router.state.location.pathname !== targetPath
+            ? current.router.navigate({ to: targetPath, replace: true })
+            : undefined;
+        });
         if (threadsChanged) {
-          installFakeEnvironment(deviceThreads);
-          current.threads = deviceThreads;
+          await poll(() => shellsMatchFixture(deviceThreads), { timeout: 10_000 }).toBe(true);
         }
-        applySettings();
-        return current.router.state.location.pathname !== targetPath
-          ? current.router.navigate({ to: targetPath, replace: true })
-          : undefined;
-      });
+        await expect.element(page.getByTestId("composer-editor"), { interval: 10 }).toBeVisible();
+      } catch (error) {
+        await disposeMountedApp();
+        throw error;
+      }
     } else {
-      const env = installFakeEnvironment(deviceThreads);
-      const extra = installSharedRpcs();
-      applySettings();
-      const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
-      await router.load();
-      const screen = await render(<AppRoot router={router} />, { router: false, locale: false });
-      mountedApp = { router, screen, env, threads: deviceThreads, extra };
+      let env: Disposable | null = null;
+      let extra: Disposable | null = null;
+      let screen: Screen | null = null;
+      try {
+        env = installFakeEnvironment(deviceThreads);
+        extra = installSharedRpcs();
+        applySettings();
+        const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
+        await router.load();
+        screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+        const live = await waitForAtomValue({
+          registry: appAtomRegistry,
+          atom: environmentShell.statusAtom(ENVIRONMENT_ID),
+          predicate: (status) => status === "live",
+          timeoutMs: 10_000,
+        });
+        if (!live) {
+          throw new Error("The fake environment's thread shells never went live");
+        }
+        await poll(() => shellsMatchFixture(deviceThreads), { timeout: 10_000 }).toBe(true);
+        await expect.element(page.getByTestId("composer-editor"), { interval: 10 }).toBeVisible();
+        mountedApp = { router, screen, env, threads: deviceThreads, extra };
+      } catch (error) {
+        try {
+          await resetWorkspaceState(true);
+          await screen?.[Symbol.asyncDispose]();
+        } finally {
+          try {
+            extra?.[Symbol.dispose]();
+          } finally {
+            env?.[Symbol.dispose]();
+          }
+        }
+        throw error;
+      }
     }
-    await expect.element(page.getByTestId("composer-editor"), { interval: 10 }).toBeVisible();
     const serve = (state: DeviceServiceState) =>
       act(() => {
         publishDeviceState(state);

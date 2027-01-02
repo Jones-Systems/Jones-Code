@@ -56,6 +56,7 @@ import {
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  PROJECT_ID,
   refreshFakeShell,
   rejectPendingCommand,
   threadWithHistory,
@@ -79,9 +80,17 @@ import { personalGroupCollapsedKey } from "./personalSidebarOrder";
 import { personalThreadExpandedKey, personalThreadLimitKey } from "./personalThreadWindow";
 
 vi.mock("~/components/ChatView", () => ({ default: () => null }));
-vi.mock("~/components/CommandPaletteHost", () => ({
-  CommandPalette: ({ children }: { children: React.ReactNode }) => children,
-}));
+vi.mock("~/components/CommandPaletteHost", async () => {
+  const { ThreadContextDragGhost } = await import("~/components/chat/ThreadContextDragGhost");
+  return {
+    CommandPalette: ({ children }: { children: React.ReactNode }) => (
+      <>
+        <ThreadContextDragGhost />
+        {children}
+      </>
+    ),
+  };
+});
 vi.mock("~/components/settings/ThemeEditorHost", () => ({ ThemeEditorHost: () => null }));
 vi.mock("~/jones/attentionNotifications/AttentionNotificationCoordinator", () => ({
   AttentionNotificationCoordinator: () => null,
@@ -345,6 +354,7 @@ const waitFor: typeof vi.waitFor = (callback, options) =>
     typeof options === "number" ? { timeout: options, interval: 5 } : { interval: 5, ...options },
   );
 
+const initialViewport = { width: window.innerWidth, height: window.innerHeight };
 let noMotionStyle: HTMLStyleElement | null = null;
 function ensureNoMotionStyle() {
   if (noMotionStyle) return;
@@ -437,30 +447,46 @@ async function clearOpenToasts() {
     );
   } catch {
     // If a toast updated mid-pointer-gesture refuses to dismiss, remount cleanly on the next test.
-    if (mountedSidebar) await disposeMountedSidebar();
+    if (mountedSidebar) await disposeMountedSidebar({ skipToastClear: true });
   }
 }
 
-async function disposeMountedSidebar() {
+async function disposeMountedSidebar(options?: { readonly skipToastClear?: boolean }) {
   const current = mountedSidebar;
-  if (!current) return;
+  if (!current) {
+    appAtomRegistry.set(sharedWorkstreamsAtom, EMPTY_WORKSTREAMS_STATE);
+    return;
+  }
   mountedSidebar = null;
   try {
-    await clearOpenToasts();
+    if (!options?.skipToastClear) {
+      await clearOpenToasts();
+    }
     await current.screen[Symbol.asyncDispose]();
   } finally {
     current.env[Symbol.dispose]();
+    appAtomRegistry.set(sharedWorkstreamsAtom, EMPTY_WORKSTREAMS_STATE);
     activeWorkstreamsController = null;
     vi.mocked(usePersonalWorkstreams).mockReset();
     useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+    useThreadSelectionStore.getState().clearSelection();
   }
 }
 
-// oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared AppRoot shell and style tag when the file finishes.
+// oxlint-disable-next-line t3code/require-disposable-render -- Tears down the shared AppRoot shell, style tag, and viewport when the file finishes.
 afterAll(async () => {
-  await disposeMountedSidebar();
-  noMotionStyle?.remove();
-  noMotionStyle = null;
+  try {
+    await disposeMountedSidebar();
+  } finally {
+    noMotionStyle?.remove();
+    noMotionStyle = null;
+    if (
+      window.innerWidth !== initialViewport.width ||
+      window.innerHeight !== initialViewport.height
+    ) {
+      await page.viewport(initialViewport.width, initialViewport.height);
+    }
+  }
 });
 
 type WorkstreamAssign = ReturnType<typeof usePersonalWorkstreams>["controller"]["assign"];
@@ -474,6 +500,7 @@ function shellsMatchFixture(threads: readonly FakeThread[]): boolean {
     const shell = byId.get(thread.id);
     if (!shell) return false;
     return (
+      shell.projectId === (thread.projectId ?? PROJECT_ID) &&
       shell.title === thread.title &&
       (shell.activeOrderKey ?? null) === (thread.activeOrderKey ?? null) &&
       (shell.pinnedAt != null) === (thread.pinnedAt != null) &&
@@ -679,105 +706,112 @@ async function withSidebar(
       : {}),
   };
   let localEnv: Disposable | null = null;
-  if (!mountedSidebar) {
-    localEnv = installFakeEnvironment(threads, envOptions);
-  }
+  let screen: Screen | null = null;
+  let secondaryRegistered = false;
+  let failed = false;
   using profileResources = new DisposableStack();
-  if (profiles) {
-    const profileServer = fakeProfileServer(ENVIRONMENT_ID, profiles);
-    const selected = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
-    const cacheKey = `jones.sidebar-profiles.snapshot.v1:${ENVIRONMENT_ID}`;
-    const cached = localStorage.getItem(cacheKey);
-    profileResources.defer(() => {
-      selectSidebarProfile(selected);
-      if (cached === null) localStorage.removeItem(cacheKey);
-      else localStorage.setItem(cacheKey, cached);
-    });
-    selectSidebarProfile(null);
-    profileResources.use(answerRpc("sidebarProfiles.subscribe", profileServer.subscribe));
-    profileResources.use(answerRpc("sidebarProfiles.put", profileServer.put));
-    await updateFakeServerConfig((config) => ({
-      ...config,
-      environment: {
-        ...config.environment,
-        capabilities: { ...config.environment.capabilities, sidebarProfiles: { version: 1 } },
-      },
-    }));
-  }
-  placements.length = 0;
-  const finishDrop = async () => {
-    await waitFor(() => expect(placements).toHaveLength(1));
-    return placements.shift()!;
-  };
-  const targetPath = `/${ENVIRONMENT_ID}/${threads[0]!.id}`;
-  const applySettings = () => {
-    appAtomRegistry.set(sharedWorkstreamsAtom, state);
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      boringSidebarEnabled: folders,
-      sidebarWorkingShelfEnabled: false,
-      onboardingCompletedAt: at,
-    });
-    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
-  };
-  await setViewport(1400, viewportHeight);
-  const waitReady = async (checkFilterVisible: boolean) => {
-    const recentFilter =
-      sessionStorage.getItem(THREAD_STATUS_FILTER_SESSION_KEY) === JSON.stringify("recent");
-    await waitFor(
-      () => {
-        if (checkFilterVisible) {
-          expect(activePane()).not.toBeNull();
-        }
-        expect(sidebarRowsAreHeld()).toBe(false);
-        expect(readEnvironmentSupportsActiveReorder(ENVIRONMENT_ID)).toBe(true);
-        expect(readEnvironmentSupportsPinReorder(ENVIRONMENT_ID)).toBe(true);
-        expect(readEnvironmentSupportsGuardedActiveReorder(ENVIRONMENT_ID)).toBe(
-          guardedActiveThreadReorder,
-        );
-        expect(readEnvironmentSupportsSettlement(ENVIRONMENT_ID)).toBe(false);
-        expect(shellsMatchFixture(threads)).toBe(true);
-        if (!workstreamsReady || recentFilter) {
-          expect(activePane()?.querySelector("[data-native-workstream]")).toBeNull();
-        } else {
-          expect(activePane()?.querySelector("[data-native-workstream]")).not.toBeNull();
-        }
-      },
-      { timeout: 10_000 },
-    );
-  };
-  const mount = async () => {
-    const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
-    await router.load();
-    const screen = await render(<AppRoot router={router} />, {
-      router: false,
-      locale: false,
-    });
-    await waitReady(true);
-    return { router, screen };
-  };
-  let screen: Screen;
-  if (mountedSidebar && reusable) {
-    const current = mountedSidebar;
-    await act(() => {
-      installFakeEnvironment(threads, envOptions);
-      applySettings();
-      return current.router.state.location.pathname !== targetPath
-        ? current.router.navigate({ to: targetPath, replace: true })
-        : undefined;
-    });
-    await waitReady(false);
-    screen = current.screen;
-  } else {
-    applySettings();
-    const mounted = await mount();
-    screen = mounted.screen;
-    if (reusable) {
-      mountedSidebar = { router: mounted.router, screen: mounted.screen, env: localEnv! };
-      localEnv = null;
-    }
-  }
   try {
+    if (!mountedSidebar) {
+      localEnv = installFakeEnvironment(threads, envOptions);
+    }
+    if (profiles) {
+      const profileServer = fakeProfileServer(ENVIRONMENT_ID, profiles);
+      const selected = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+      const cacheKey = `jones.sidebar-profiles.snapshot.v1:${ENVIRONMENT_ID}`;
+      const cached = localStorage.getItem(cacheKey);
+      profileResources.defer(() => {
+        selectSidebarProfile(selected);
+        if (cached === null) localStorage.removeItem(cacheKey);
+        else localStorage.setItem(cacheKey, cached);
+      });
+      selectSidebarProfile(null);
+      profileResources.use(answerRpc("sidebarProfiles.subscribe", profileServer.subscribe));
+      profileResources.use(answerRpc("sidebarProfiles.put", profileServer.put));
+      await updateFakeServerConfig((config) => ({
+        ...config,
+        environment: {
+          ...config.environment,
+          capabilities: { ...config.environment.capabilities, sidebarProfiles: { version: 1 } },
+        },
+      }));
+    }
+    placements.length = 0;
+    const finishDrop = async () => {
+      await waitFor(() => expect(placements).toHaveLength(1));
+      return placements.shift()!;
+    };
+    const targetPath = `/${ENVIRONMENT_ID}/${threads[0]!.id}`;
+    const applySettings = () => {
+      appAtomRegistry.set(sharedWorkstreamsAtom, state);
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        boringSidebarEnabled: folders,
+        sidebarWorkingShelfEnabled: false,
+        onboardingCompletedAt: at,
+      });
+      useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+    };
+    await setViewport(1400, viewportHeight);
+    const waitReady = async (checkFilterVisible: boolean) => {
+      const recentFilter =
+        sessionStorage.getItem(THREAD_STATUS_FILTER_SESSION_KEY) === JSON.stringify("recent");
+      await waitFor(
+        () => {
+          if (checkFilterVisible) {
+            expect(activePane()).not.toBeNull();
+          }
+          expect(sidebarRowsAreHeld()).toBe(false);
+          expect(readEnvironmentSupportsActiveReorder(ENVIRONMENT_ID)).toBe(true);
+          expect(readEnvironmentSupportsPinReorder(ENVIRONMENT_ID)).toBe(true);
+          expect(readEnvironmentSupportsGuardedActiveReorder(ENVIRONMENT_ID)).toBe(
+            guardedActiveThreadReorder,
+          );
+          expect(readEnvironmentSupportsSettlement(ENVIRONMENT_ID)).toBe(false);
+          expect(shellsMatchFixture(threads)).toBe(true);
+          if (!workstreamsReady || recentFilter) {
+            expect(activePane()?.querySelector("[data-native-workstream]")).toBeNull();
+          } else {
+            expect(activePane()?.querySelector("[data-native-workstream]")).not.toBeNull();
+          }
+        },
+        { timeout: 10_000 },
+      );
+    };
+    const mount = async () => {
+      const router = getRouter(createMemoryHistory({ initialEntries: [targetPath] }));
+      await router.load();
+      const mountedScreen = await render(<AppRoot router={router} />, {
+        router: false,
+        locale: false,
+      });
+      try {
+        await waitReady(true);
+      } catch (error) {
+        await mountedScreen[Symbol.asyncDispose]();
+        throw error;
+      }
+      return { router, screen: mountedScreen };
+    };
+    if (mountedSidebar && reusable) {
+      const current = mountedSidebar;
+      await act(() => {
+        installFakeEnvironment(threads, envOptions);
+        applySettings();
+        return current.router.state.location.pathname !== targetPath
+          ? current.router.navigate({ to: targetPath, replace: true })
+          : undefined;
+      });
+      await waitReady(false);
+      screen = current.screen;
+    } else {
+      applySettings();
+      const mounted = await mount();
+      screen = mounted.screen;
+      if (reusable) {
+        mountedSidebar = { router: mounted.router, screen: mounted.screen, env: localEnv! };
+        localEnv = null;
+      }
+    }
     if (secondaryThreads) {
       const connectionId = "fixture-secondary";
       const label = "Mini";
@@ -802,6 +836,7 @@ async function withSidebar(
           }),
         ),
       );
+      secondaryRegistered = true;
       await waitFor(() =>
         expect(
           readThreadShells().some(({ environmentId }) => environmentId === secondEnvironment),
@@ -876,34 +911,58 @@ async function withSidebar(
         }),
       remount: async () => {
         const saved = structuredClone(appAtomRegistry.get(sharedWorkstreamsAtom));
-        await screen[Symbol.asyncDispose]();
-        appAtomRegistry.set(sharedWorkstreamsAtom, saved);
-        const mounted = await mount();
-        screen = mounted.screen;
-        if (mountedSidebar && reusable) {
-          mountedSidebar.router = mounted.router;
-          mountedSidebar.screen = mounted.screen;
+        const previous = mountedSidebar;
+        mountedSidebar = null;
+        const currentScreen = screen;
+        screen = null;
+        try {
+          await currentScreen?.[Symbol.asyncDispose]();
+          appAtomRegistry.set(sharedWorkstreamsAtom, saved);
+          const mounted = await mount();
+          screen = mounted.screen;
+          if (reusable && previous) {
+            mountedSidebar = {
+              router: mounted.router,
+              screen: mounted.screen,
+              env: previous.env,
+            };
+          }
+        } catch (error) {
+          previous?.env[Symbol.dispose]();
+          throw error;
         }
       },
     });
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    if (secondaryThreads) {
-      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- Remove the fixture from the mounted app's Atom registry.
-      await Effect.runPromise(environmentCatalog.remove.run(appAtomRegistry, secondEnvironment));
-    }
-    await clearOpenToasts();
-    useUiStateStore.getState().setSidebarProjectScopeKeys([]);
-    useThreadSelectionStore.getState().clearSelection();
-    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
-      document.activeElement.blur();
-    }
-    if (!reusable) {
-      try {
-        await screen[Symbol.asyncDispose]();
-      } finally {
-        localEnv?.[Symbol.dispose]();
-        activeWorkstreamsController = null;
-        vi.mocked(usePersonalWorkstreams).mockReset();
+    try {
+      if (secondaryRegistered) {
+        // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- Remove the fixture from the mounted app's Atom registry.
+        await Effect.runPromise(environmentCatalog.remove.run(appAtomRegistry, secondEnvironment));
+      }
+      await clearOpenToasts();
+    } finally {
+      useUiStateStore.getState().setSidebarProjectScopeKeys([]);
+      useThreadSelectionStore.getState().clearSelection();
+      if (
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement !== document.body
+      ) {
+        document.activeElement.blur();
+      }
+      if (failed && mountedSidebar) {
+        await disposeMountedSidebar({ skipToastClear: true });
+      } else if (!reusable || failed) {
+        try {
+          await screen?.[Symbol.asyncDispose]();
+        } finally {
+          localEnv?.[Symbol.dispose]();
+          appAtomRegistry.set(sharedWorkstreamsAtom, EMPTY_WORKSTREAMS_STATE);
+          activeWorkstreamsController = null;
+          vi.mocked(usePersonalWorkstreams).mockReset();
+        }
       }
     }
   }
