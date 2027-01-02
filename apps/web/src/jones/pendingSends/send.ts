@@ -38,7 +38,7 @@ type SavePrepared = (prepared: PreparedThreadTurn, createdAt: string) => string 
  * Whether a confirmed-rejected prepared turn can safely be sent as a fresh attempt without
  * risking duplicate thread creation.
  */
-export function canResendRejectedPreparedTurn(
+function canResendRejectedPreparedTurn(
   prepared: PreparedThreadTurn,
   evidence: DeliveryEvidence | undefined,
   issued: boolean,
