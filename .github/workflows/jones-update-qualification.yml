@@ -27,8 +27,11 @@ on:
       - apps/web/src/components/sidebar/SidebarUpdatePill.tsx
       - apps/server/src/jones/updates/**
       - apps/server/src/jones/fleetUpdates/**
+      - apps/server/src/jones/unattendedUpdates/**
       - apps/server/integration/jones-e2e/installRehearsal/**
       - apps/server/src/jones/cloud/qualified*.ts
+      - apps/server/src/jones/cloud/macBuild*
+      - apps/server/src/jones/cloud/signedMacMove*
       - apps/server/src/jones/cloud/stoppedServerOwnership*
       - apps/server/src/jones/cloud/capturedProcess*
       - apps/server/src/jones/cloud/ownedScratch*
@@ -56,6 +59,7 @@ on:
       - packages/contracts/src/jones/jonesOperations*
       - packages/contracts/src/jones/installPlan*
       - packages/contracts/src/jones/fleetUpdates/**
+      - packages/contracts/src/jones/unattendedUpdates*
       - packages/shared/src/jones/jonesActions*
       - packages/shared/src/jones/downloadProgressText.ts
       - packages/shared/src/jones/installPlan*
@@ -65,6 +69,7 @@ on:
       - packages/shared/src/jones/buildTime*
       - scripts/stamp-jones-build*
       - scripts/build-desktop-artifact*
+      - scripts/jones/signing/policy*
       - scripts/jones/updates/**
       - scripts/jones/boundary/fragments/qualified-updates.json
       - scripts/jones/boundary/fragments/update-continuity.json
@@ -270,8 +275,11 @@ jobs:
             'apps/web/src/components/sidebar/SidebarUpdatePill.tsx'
             'apps/server/src/jones/updates/**'
             'apps/server/src/jones/fleetUpdates/**'
+            'apps/server/src/jones/unattendedUpdates/**'
             'apps/server/integration/jones-e2e/installRehearsal/**'
             'apps/server/src/jones/cloud/qualified*.ts'
+            'apps/server/src/jones/cloud/macBuild*'
+            'apps/server/src/jones/cloud/signedMacMove*'
             'apps/server/src/jones/cloud/stoppedServerOwnership*'
             'apps/server/src/jones/cloud/capturedProcess*'
             'apps/server/src/jones/cloud/ownedScratch*'
@@ -299,6 +307,7 @@ jobs:
             'packages/contracts/src/jones/jonesOperations*'
             'packages/contracts/src/jones/installPlan*'
             'packages/contracts/src/jones/fleetUpdates/**'
+            'packages/contracts/src/jones/unattendedUpdates*'
             'packages/shared/src/jones/jonesActions*'
             'packages/shared/src/jones/downloadProgressText.ts'
             'packages/shared/src/jones/installPlan*'
@@ -308,6 +317,7 @@ jobs:
             'packages/shared/src/jones/buildTime*'
             'scripts/stamp-jones-build*'
             'scripts/build-desktop-artifact*'
+            'scripts/jones/signing/policy*'
             'scripts/jones/updates/**'
             'scripts/jones/boundary/fragments/qualified-updates.json'
             'scripts/jones/boundary/fragments/update-continuity.json'
@@ -527,6 +537,7 @@ jobs:
               'packages/contracts/src/jones/jonesOperations*'
               'packages/contracts/src/jones/installPlan*'
               packages/contracts/src/jones/fleetUpdates/
+              'packages/contracts/src/jones/unattendedUpdates*'
               'packages/shared/src/jones/buildTime*'
               packages/shared/src/jones/downloadProgressText.ts
               'scripts/jones/updates/install-preview-*'

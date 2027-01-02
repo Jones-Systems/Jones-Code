@@ -11,6 +11,7 @@ import {
 } from "./installPlan.ts";
 import { JonesOperationId, JonesOperationReceipt, JonesSourceSha } from "./jonesOperations.ts";
 import { JonesUpdateState } from "./jonesUpdates.ts";
+import { UnattendedUpdatesStatus } from "./unattendedUpdates.ts";
 
 export const INSTALL_STATUS_TOOL = "t3_install_status";
 
@@ -336,6 +337,7 @@ const LocalDiagnostics = Schema.Struct({
     }),
   ),
   linkedEnvironments: Schema.optionalKey(Schema.Array(DeviceMatch)),
+  unattendedUpdates: Schema.optionalKey(UnattendedUpdatesStatus),
 });
 export const JonesInstallDiagnosticsReport = Schema.Struct({
   ...LocalDiagnostics.fields,

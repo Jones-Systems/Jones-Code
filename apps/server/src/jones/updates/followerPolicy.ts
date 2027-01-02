@@ -5,10 +5,10 @@ import * as Schema from "effect/Schema";
 const isUpdatePolicy = Schema.is(JonesUpdatePolicy);
 
 /**
- * Provisional owner default. Input history is not persisted, so the window also starts no earlier
- * than this server's own start.
+ * How long a computer with nothing running must go without input before it updates itself. Input
+ * history is not persisted, so the wait also starts no earlier than this server's own start.
  */
-export const QUIET_INPUT_IDLE_MS = 30 * 60_000;
+export const QUIET_INPUT_IDLE_MS = 10 * 60_000;
 /** Spacing between automatic activations. A manual Install is explicit intent and never waits. */
 export const AUTOMATIC_ACTIVATION_SPACING_MS = 15 * 60_000;
 

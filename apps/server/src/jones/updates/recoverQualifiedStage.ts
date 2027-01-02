@@ -20,6 +20,7 @@ import {
   validateJonesStagedArtifact,
   type JonesArtifactReceipt,
 } from "@t3tools/shared/jones/jonesActions";
+import { isDesktopMacWorkflow } from "../cloud/macBuild.ts";
 import { parseServiceState, SERVICE_STATE_FILE } from "../../cloud/serviceProtocol.ts";
 import { assertNoUnreconciledUpdateOperations, isUpdateOperationId } from "./launcherOperation.ts";
 import { assertStageNotRevoked } from "./stageRevocation.ts";
@@ -215,7 +216,7 @@ async function inspect(input: RecoveryInput, api: RecoveryApi): Promise<Recovery
   if (
     receipt.platform !== "darwin" ||
     receipt.architecture !== "arm64" ||
-    receipt.workflow !== ".github/workflows/artifact-desktop-mac.yml" ||
+    !isDesktopMacWorkflow(receipt.workflow) ||
     receipt.sourceSha !== input.targetSource ||
     receipt.sourceTree !== input.targetTree ||
     receipt.runId !== input.runId ||

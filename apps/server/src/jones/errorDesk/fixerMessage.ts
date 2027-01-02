@@ -64,7 +64,17 @@ What to do
 3. Make the smallest fix that makes that test pass. You may make one more repair pass if it does not.
 4. Open a pull request with this line in its description: Error-Desk: ${incident.incidentId}
 5. Run: t3 errors link-pr ${incident.incidentId} <pull request URL>
-6. Get its required checks green, then stop. Do not merge it, even where this repository normally allows that.
+6. Get its required checks green.
+7. If it is a standard fix, merge it under this repository's merge rules. A standard fix only stops this error, and your new test proves that it does.
+8. After it merges, run: t3 errors link-pr ${incident.incidentId} <pull request URL> --merged <full merge commit ID>. Then stop. Do not install or release it.
+
+Before you merge, ask M Jones in this thread to approve or deny, and wait for the answer, if the fix does any of these or you are not sure:
+- changes how Jones Code works, looks or behaves beyond stopping this error
+- changes a setting, a default, or how an account, model or provider is chosen
+- changes stored data or a database migration, or can delete or lose anything
+- touches sign-in, permissions, secrets, privacy or what is sent outside this computer
+- removes or loosens a test, a check or a safety limit
+- is large, adds a dependency, or works around the cause instead of fixing it
 
 Stop and report what you found, without a pull request, if:
 - you cannot show the cause

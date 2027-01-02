@@ -19,6 +19,7 @@ export const BOOT_WORKERS = [
   "settlement-origin-retention",
   "slot-pool-reconciler",
   "thread-result-dependencies",
+  "unattended-updates",
   "work-mode",
   "workstream-fleet",
   "worktree-publish-reconcile",

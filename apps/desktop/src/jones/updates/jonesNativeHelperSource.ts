@@ -1,4 +1,4 @@
-import { jonesSigningSource } from "./jonesSigningSource.ts";
+import { jonesIdentityBootstrapSource, jonesSigningSource } from "./jonesSigningSource.ts";
 import { jonesPairedStateSource } from "./jonesPairedStateSource.ts";
 
 /** Kept outside the app bundle before handoff so quitting Electron cannot stop activation. */
@@ -847,8 +847,8 @@ def prepare_bundle(expected, staged, transaction_id):
     sync_parent(incoming)
     return incoming, previous
 
-def swap_bundle(expected, incoming, previous):
-    verify_signing_transition(expected, incoming)
+def swap_bundle(expected, incoming, previous, bootstrap=False):
+    (verify_identity_bootstrap if bootstrap else verify_signing_transition)(expected, incoming)
     stable = pathlib.Path(expected['appPath'])
     current, _ = previous_bundle_paths(expected)
     if previous != current: raise RuntimeError('Unknown previous bundle binding; preserved.')
@@ -2146,7 +2146,26 @@ def inspect_recovery(active, handle, selection_path, selection_sha256):
     finally:
         for descriptor in descriptors: os.close(descriptor)
 
-def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
+def prepared_activation_claim(intent, tx):
+    expected, staged = intent['expected'], intent['staged']
+    verify_app(staged, expected)
+    continuation = read(intent['continuationReceipt'])
+    for field in ('transactionId', 'home', 'databasePath', 'profile', 'environmentId'):
+        wanted = intent['transactionId'] if field == 'transactionId' else expected[field]
+        if continuation.get(field) != wanted: raise RuntimeError('Continuation receipt has a stale native binding.')
+    if type(continuation.get('protocol')) is not int or continuation['protocol'] != PROTOCOL or type(continuation.get('preparationClaimProtocol')) is not int or continuation['preparationClaimProtocol'] not in (2, 3) or continuation.get('stagedHandle') != staged['handle'] or continuation.get('prepared') is not True:
+        raise RuntimeError('Native continuations were not prepared.')
+    claim = preparation_claim(expected, staged['handle'], intent['transactionId'], continuation['selectionPath'], continuation['selectionSha256'], continuation['preparationClaimProtocol'])
+    if continuation != dict(claim, prepared=True) or read(tx / 'prepare-intent.json') != claim or read(tx / 'prepare-dispatched.json') != claim:
+        raise RuntimeError('Native preparation dispatch did not prove its selection claim.')
+    _, selection, _, _ = selection_binding(expected, staged['handle'], claim['selectionPath'], claim['selectionSha256'])
+    attempt_selection_binding(expected, staged['handle'], intent['transactionId'], claim['selectionPath'], claim['selectionSha256'])
+    if selection['app'] != staged: raise RuntimeError('Native preparation selection changed.')
+    return claim
+
+def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS, bootstrap=None):
+    # Only the owner's identity bootstrap passes its captured processes here; it has no
+    # preparation to prove, and every later step is the same as for an automatic update.
     intent = read(intent_file)
     if 'stateRecovery' in intent and intent['stateRecovery'] != 'clone-required':
         raise RuntimeError('Unknown recovery policy; activation refused before effects.')
@@ -2167,25 +2186,15 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
         return
     if intent['protocol'] != PROTOCOL or not same_binding(read(manifest_path), expected):
         raise RuntimeError('Active binding changed; install refused.')
-    verify_app(staged, expected)
-    continuation = read(intent['continuationReceipt'])
-    for field in ('transactionId', 'home', 'databasePath', 'profile', 'environmentId'):
-        wanted = intent['transactionId'] if field == 'transactionId' else expected[field]
-        if continuation.get(field) != wanted: raise RuntimeError('Continuation receipt has a stale native binding.')
-    if type(continuation.get('protocol')) is not int or continuation['protocol'] != PROTOCOL or type(continuation.get('preparationClaimProtocol')) is not int or continuation['preparationClaimProtocol'] not in (2, 3) or continuation.get('stagedHandle') != staged['handle'] or continuation.get('prepared') is not True:
-        raise RuntimeError('Native continuations were not prepared.')
-    claim = preparation_claim(expected, staged['handle'], intent['transactionId'], continuation['selectionPath'], continuation['selectionSha256'], continuation['preparationClaimProtocol'])
-    if continuation != dict(claim, prepared=True) or read(tx / 'prepare-intent.json') != claim or read(tx / 'prepare-dispatched.json') != claim:
-        raise RuntimeError('Native preparation dispatch did not prove its selection claim.')
-    _, selection, _, _ = selection_binding(expected, staged['handle'], claim['selectionPath'], claim['selectionSha256'])
-    attempt_selection_binding(expected, staged['handle'], intent['transactionId'], claim['selectionPath'], claim['selectionSha256'])
-    if selection['app'] != staged: raise RuntimeError('Native preparation selection changed.')
+    if bootstrap is None: claim = prepared_activation_claim(intent, tx)
+    elif not identity_bootstrap_record(intent): raise RuntimeError('This activation is not an identity bootstrap.')
     journal = {'intent': intent, 'phase': 'intent'}
     def record(phase, **fields):
         if phase == 'blocked': fields.setdefault('phaseBeforeBlock', journal['phase'])
         journal.update(fields, phase=phase)
         durable(journal_path, journal)
     def relaunch_previous():
+        if bootstrap is not None: return  # Its caller reopens the app, after moving the record out of the update history.
         try: launch(expected)
         except Exception as relaunch_failure:
             detail = 'Native reopen could not be proved.' if 'preEffect' in journal else str(relaunch_failure)
@@ -2195,6 +2204,9 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
         else:
             if 'preEffect' in journal: record('rolled-back', preEffect=dict(journal['preEffect'], relaunch='started'))
     trial = MigrationTrial(intent, migration_seconds)
+    if bootstrap is not None:
+        bootstrap['trial'] = trial
+        trial.stopped = bootstrap.get('stopped') is True
     record('intent')
     candidate = None
     backend_process = None
@@ -2207,7 +2219,8 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
     captured_processes = None
     try:
         trial.bind()
-        captured_processes = capture_activation_processes(intent, original_activation_proofs(intent, tx, claim))
+        captured_processes = (bootstrap['processes'] if bootstrap is not None
+                              else capture_activation_processes(intent, original_activation_proofs(intent, tx, claim)))
         preparation_step = 'storage'
         storage = storage_preflight(expected, staged, tx, clone_required)
         if clone_required and strict_recovery_probe(pathlib.Path(expected['databasePath']).parent, tx)['status'] != 'proved':
@@ -2238,8 +2251,13 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
         pair_state(expected, tx / 'previous-pair', clone_required)
         pair = read(tx / 'previous-pair' / 'pair.json')
         record('paired', pairedState=str(tx / 'previous-pair'), **({'recovery': pair['recovery']} if 'recovery' in pair else {}))
-        record('swap-intent')
-        swap_bundle(expected, incoming, previous)
+        if bootstrap is None:
+            record('swap-intent')
+            swap_bundle(expected, incoming, previous)
+        else:
+            if trial.stopped: raise RuntimeError('Owner requested migration stop before commit.')
+            record('swap-intent', rollbackDigest=rollback_digest)
+            swap_bundle(expected, incoming, previous, bootstrap=True)
         record('swapped')
         descriptor = {'protocol': PROTOCOL, 'startupGateProtocol': STARTUP_GATE_PROTOCOL, 'transactionId': intent['transactionId'], 'stagedHandle': staged['handle'],
                       'home': expected['home'], 'databasePath': expected['databasePath'],
@@ -2249,7 +2267,7 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
                       'trialReceiptPath': str(tx / 'trial-receipt.json'), 'commitGrantPath': str(tx / 'commit-grant.json')}
         durable(tx / 'trial-descriptor.json', descriptor, True)
         next_active = dict(expected, generation=intent['transactionId'], transactionId=intent['transactionId'],
-                           **{key: staged[key] for key in ('version', 'sourceSha', 'sourceTree', 'appDigest')},
+                           **{key: staged[key] for key in ('version', 'sourceSha', 'sourceTree', 'appDigest') + (('bundleIdentifier',) if bootstrap is not None else ())},
                            executablePath=str(pathlib.Path(expected['appPath']) / pathlib.Path(staged['executablePath']).relative_to(staged['appPath'])))
         record('trial')
         release_writer_exclusion(exclusive_writers)
@@ -2349,7 +2367,7 @@ def activate(intent_file, *, migration_seconds=TRIAL_READINESS_SECONDS):
                     return
                 release_writer_exclusion(exclusive_writers)
                 discard_rolled_back_copy(expected, tx, staged_copy)
-                if captured_processes is not None and recorded_processes_exited(captured_processes):
+                if bootstrap is None and captured_processes is not None and recorded_processes_exited(captured_processes):
                     relaunch_previous()
                 return
             record('blocked', message='Pre-effect state is uncertain; previous binary and state retained.')
@@ -2455,7 +2473,10 @@ def warm_retention_inventory(retiring=None, holds=None, resuming=()):
             raise RuntimeError('Unknown warm recovery entry; retention held.')
         identity = retention_inode(directory, root)
         names = {child.name for child in directory.iterdir()}
-        if names - allowed or not {'intent.json', 'journal.json', 'prepare-intent.json', 'prepare-dispatched.json', 'continuation.json'} <= names:
+        # An identity bootstrap has no preparation. Its two bundle IDs are checked with its intent below.
+        unprepared = not names & set(PREPARATION_RECORDS + WITHDRAWAL_RECORDS)
+        required = {'intent.json', 'journal.json'} | (set() if unprepared else {'prepare-intent.json', 'prepare-dispatched.json', 'continuation.json'})
+        if names - allowed or not required <= names:
             raise RuntimeError('Incomplete or unknown warm recovery records; retention held.')
         values, bindings = {}, []
         paths = [directory / name for name in sorted(names) if name.endswith('.json')]
@@ -2475,8 +2496,11 @@ def warm_retention_inventory(retiring=None, holds=None, resuming=()):
         intent, journal = values['intent.json'], values['journal.json']
         if not warm_intent_shape(intent) or type(intent.get('protocol')) is not int or intent['protocol'] != PROTOCOL or intent.get('transactionId') != identifier or not isinstance(intent.get('expected'), dict) or journal.get('intent') != intent or intent.get('continuationReceipt') != str(directory / 'continuation.json') or not valid_activation_processes(intent.get('processes')) or not isinstance(intent.get('listener'), str) or not intent['listener'].strip():
             raise RuntimeError('Warm recovery binding is unknown; retention held.')
-        expected, staged, claim = intent['expected'], intent['staged'], values['prepare-intent.json']
-        if pathlib.Path(expected['home']) / 'runtime' / 'jones-active-install.json' != manifest_path or claim != preparation_claim(expected, staged['handle'], identifier, claim['selectionPath'], claim['selectionSha256'], claim['preparationClaimProtocol']) or values['prepare-dispatched.json'] != claim or values['continuation.json'] != dict(claim, prepared=True):
+        expected, staged, claim = intent['expected'], intent['staged'], values.get('prepare-intent.json')
+        if unprepared:
+            if not identity_bootstrap_record(intent): raise RuntimeError('Incomplete or unknown warm recovery records; retention held.')
+            if pathlib.Path(expected['home']) / 'runtime' / 'jones-active-install.json' != manifest_path: raise RuntimeError('Identity bootstrap binding is unknown; retention held.')
+        elif pathlib.Path(expected['home']) / 'runtime' / 'jones-active-install.json' != manifest_path or claim != preparation_claim(expected, staged['handle'], identifier, claim['selectionPath'], claim['selectionSha256'], claim['preparationClaimProtocol']) or values['prepare-dispatched.json'] != claim or values['continuation.json'] != dict(claim, prepared=True):
             raise RuntimeError('Incomplete warm preparation binding; retention held.')
         if journal.get('phase') not in ('resumed', 'rolled-back') or (identifier != retiring and 'retirement-intent.json' in names and 'retirement-receipt.json' not in names):
             raise RuntimeError('Unsettled warm recovery; retention held.')
@@ -4434,7 +4458,7 @@ def manual_process_preflight(expected, proofs):
     if not any(p['role'] == 'main' and p['pid'] in captured for p in found['processes']):
         raise RuntimeError('The plan does not capture a live Desktop main process; stage the installation again.')
 
-def manual_install_plan(plan_path, plan_sha256, clone_required=False):
+def manual_install_plan(plan_path, plan_sha256, clone_required=False, bootstrap=False):
     # Returns the plan and every earlier pre-swap abort proved abort-clean now;
     # apply settles those first, inspection only reports them.
     plan, raw, _ = bounded_native_json(pathlib.Path(plan_path))
@@ -4442,6 +4466,8 @@ def manual_install_plan(plan_path, plan_sha256, clone_required=False):
         raise RuntimeError('Manual installation plan changed or restart mode is unsupported.')
     if ('stateRecovery' in plan) != clone_required or ('stateRecovery' in plan and plan['stateRecovery'] != 'clone-required'):
         raise RuntimeError('Manual state recovery policy must match --require-clone.')
+    if ('identityBootstrap' in plan) != bootstrap or (bootstrap and plan['identityBootstrap'] != {'from': LEGACY_BUNDLE_ID, 'to': PRODUCTION_BUNDLE_ID}):
+        raise RuntimeError('The plan must match --allow-identity-bootstrap.')
     expected, manifest_raw, _ = bounded_native_json(manifest_path)
     if hashlib.sha256(manifest_raw).hexdigest() != plan.get('expectedManifestSha256') or expected.get('owner') != 'desktop' or expected.get('protocol') != PROTOCOL:
         raise RuntimeError('Manual installation admission preimage changed.')
@@ -4481,7 +4507,11 @@ def manual_install_plan(plan_path, plan_sha256, clone_required=False):
             raise RuntimeError('The actual installed bundle must retain the existing state paths.')
     bundle_identity(installed)
     bundle_identity(candidate, stable=False)
-    if installed.get('bundleIdentifier') != candidate.get('bundleIdentifier'):
+    if bootstrap:
+        # Rollback restores the recorded app, so the installed app must be exactly that one.
+        if installed != expected: raise RuntimeError('The installed app differs from the active install record; reconcile it before the identity bootstrap.')
+        verify_identity_bootstrap(expected, candidate['appPath'])
+    elif installed.get('bundleIdentifier') != candidate.get('bundleIdentifier'):
         raise RuntimeError('Manual candidate bundle identity differs.')
     if pathlib.Path(candidate['appPath']).resolve() == pathlib.Path(installed['appPath']).resolve():
         raise RuntimeError('Manual candidate must be separate from the installed app.')
@@ -4505,13 +4535,13 @@ def manual_install_plan(plan_path, plan_sha256, clone_required=False):
             raise RuntimeError('Required state clones need same-volume recovery; installation was not started.')
     return plan, expected, manifest_raw, settle
 
-def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
+def manual_install(plan_path, plan_sha256, apply=False, clone_required=False, bootstrap=False):
     # This explicit operator route uses ordinary restart, never forged warm
     # preparation/continuation receipts. Legacy relaunchers must be stopped by
     # the operator; lsof and cooperative leases do not establish universal exclusion.
     # Only explicit clone-required recovery omits state copy capacity and reserves
     # headroom before shutdown; defaults retain conservative copy fallback.
-    plan, expected, manifest_raw, settle = manual_install_plan(plan_path, plan_sha256, clone_required)
+    plan, expected, manifest_raw, settle = manual_install_plan(plan_path, plan_sha256, clone_required, bootstrap)
     state_recovery = 'clone-required' if clone_required else 'clone-or-copy'
     if not apply:
         # Inspection reports the exact budget the apply preflight will enforce.
@@ -4521,9 +4551,10 @@ def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
         except (OSError, RuntimeError, KeyError, TypeError) as error: storage = {'status': 'unknown', 'reason': str(error)[:512]}
         return {'protocol': 1, 'operation': 'manual-install', 'status': 'ready', 'pendingSettlements': settle,
                 'automaticContinuationRequested': False, 'sourceSha': plan['candidate']['sourceSha'], 'stateRecovery': state_recovery,
-                'storage': storage}
+                'storage': storage, **({'identityBootstrap': plan['identityBootstrap']} if bootstrap else {})}
     # Earlier pre-swap aborts are settled before this attempt creates any record.
     for item in settle: manual_settle_abort(manifest_path.parent / 'jones-manual-installs' / item['transactionId'], 'manual-install-preflight')
+    if bootstrap: return detached_identity_bootstrap(plan, plan_path, plan_sha256, expected, clone_required)
     transaction_id = uuid.uuid4().hex + uuid.uuid4().hex
     directory = manifest_path.parent / 'jones-manual-installs' / transaction_id
     directory.mkdir(parents=True, mode=0o700)
@@ -4601,7 +4632,7 @@ def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
             'sourceSha': next_active['sourceSha'], 'process': process, 'receiptPath': str(receipt_path),
             'automaticContinuationRequested': False, 'readinessVerified': False, 'stateRecovery': state_recovery}
 
-
+${jonesIdentityBootstrapSource}
 parser = argparse.ArgumentParser()
 parser.add_argument('--manifest')
 action = parser.add_mutually_exclusive_group(required=True)
@@ -4615,6 +4646,7 @@ action.add_argument('--inspect-manual-settlement')
 action.add_argument('--settle-manual-install')
 action.add_argument('--inspect-manual-install')
 action.add_argument('--manual-install')
+action.add_argument('--restore-identity-bootstrap')
 action.add_argument('--inspect-install-retention', action='store_true')
 action.add_argument('--resume-install-retention', action='store_true')
 action.add_argument('--retire-install-retention')
@@ -4646,6 +4678,7 @@ parser.add_argument('--snapshot', action='append')
 parser.add_argument('--target-hashes')
 parser.add_argument('--automatic-install-retention', action='store_true')
 parser.add_argument('--require-clone', action='store_true')
+parser.add_argument('--allow-identity-bootstrap', action='store_true')
 migration = parser.add_mutually_exclusive_group()
 migration.add_argument('--extended-migration', action='store_true')
 migration.add_argument('--migration-seconds', type=migration_seconds, action='append')
@@ -4694,6 +4727,7 @@ if database_action:
     try: database_selection(args.snapshot)
     except SelectionRefused: parser.error('--snapshot must be a unique manual:ID or warm:ID with 64 lowercase hex characters')
 if args.require_clone and not (args.inspect_manual_install or args.manual_install): parser.error('--require-clone requires a manual installation action')
+if args.allow_identity_bootstrap and not (args.inspect_manual_install or args.manual_install): parser.error('--allow-identity-bootstrap requires a manual installation action')
 if args.fix and not args.install_doctor: parser.error('--fix requires --install-doctor')
 if (args.install_doctor or args.discover_processes) and any(value not in (None, False, []) for key, value in vars(args).items() if key not in ('manifest', 'install_doctor', 'discover_processes', 'fix')):
     parser.error('unrelated flags are not allowed for the install doctor or process discovery')
@@ -4832,7 +4866,11 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         raise SystemExit('Native launcher bootstrap is required.')
     manual_plan = args.inspect_manual_install or args.manual_install
     if manual_plan:
-        print(json.dumps(manual_install(manual_plan, args.plan_sha256, apply=args.manual_install is not None, clone_required=args.require_clone)))
+        result = manual_install(manual_plan, args.plan_sha256, apply=args.manual_install is not None, clone_required=args.require_clone, bootstrap=args.allow_identity_bootstrap)
+        print(json.dumps(result))
+        raise SystemExit(0 if result['status'] in ('ready', 'launched') else 1)
+    if args.restore_identity_bootstrap:
+        print(json.dumps(restore_identity_bootstrap(args.restore_identity_bootstrap)))
         raise SystemExit(0)
     bundle_identity(active)
     if args.withdraw_preparation:

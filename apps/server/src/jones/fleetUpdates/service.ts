@@ -39,12 +39,15 @@ import { forkParked } from "../../serverActivation.ts";
 import { JonesUpdates } from "../updates/service.ts";
 import { JonesSourceRelation } from "../updates/sourceRelation.ts";
 import {
+  AUTOMATIC_ACTIVATION_SPACING_MS,
   QUIET_INPUT_IDLE_MS,
   automaticActivationDecision,
   type AutomaticActivationDecision,
 } from "../updates/followerPolicy.ts";
 import type { FollowerLauncherAdmission } from "./launcherAdmission.ts";
 import { makeFleetQuietSignals, type FleetQuietSignals } from "./quietSignals.ts";
+import { makeOvernight, type Overnight } from "../unattendedUpdates/overnight.ts";
+import { overnightActivation } from "../unattendedUpdates/policy.ts";
 import {
   createFleetHostStore,
   DIRECTIVE_HISTORY_LIMIT,
@@ -308,6 +311,8 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
   readonly store: FleetHostStore;
   readonly updates: FleetHostUpdater;
   readonly quiet: FleetQuietSignals;
+  /** This host's own overnight setting; absent where unattended installs are not wired. */
+  readonly overnight?: Pick<Overnight, "state" | "decide" | "noteSkip">;
   /** Ancestry of two commits; without it the staging check alone refuses a downgrade. */
   readonly relation?: JonesSourceRelation["Service"]["relation"];
   /** Ordered launcher readback. File absence alone cannot prove a dispatch ended. */
@@ -801,7 +806,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
    * cheap signals allow it. Admission just before the handoff ignores spacing, which the
    * activation itself has just recorded.
    */
-  const quietDecision = Effect.fn("FleetUpdates.quietDecision")(function* (
+  const ordinaryQuietDecision = Effect.fn("FleetUpdates.ordinaryQuietDecision")(function* (
     lastAutomaticActivationAt: number | null,
   ) {
     const base = {
@@ -820,6 +825,26 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
       runningTerminals: yield* quiet.runningTerminals,
       work,
     });
+  });
+  /**
+   * Running work holds an update, except under this host's own overnight setting inside its own
+   * window. Those rules can then only add a way to start; spacing still applies.
+   */
+  const quietDecision = Effect.fn("FleetUpdates.quietDecision")(function* (
+    lastAutomaticActivationAt: number | null,
+  ) {
+    const ordinary = yield* ordinaryQuietDecision(lastAutomaticActivationAt);
+    const { overnight } = options;
+    if (ordinary.ready || overnight === undefined || (yield* overnight.state).kind !== "open")
+      return ordinary;
+    if (
+      lastAutomaticActivationAt !== null &&
+      (yield* Clock.currentTimeMillis) < lastAutomaticActivationAt + AUTOMATIC_ACTIVATION_SPACING_MS
+    )
+      return ordinary;
+    const judged = yield* overnight.decide;
+    if (!judged.ready) yield* overnight.noteSkip(judged);
+    return overnightActivation(ordinary.inputIdleMs, judged);
   });
   const admit = () =>
     runPromise(
@@ -1708,13 +1733,17 @@ export const layer = Layer.effect(
     const sourceRelation = yield* JonesSourceRelation;
     const serviceMode = config.mode !== "desktop";
     const wakeups = yield* Queue.sliding<void>(1);
+    const quiet = yield* makeFleetQuietSignals;
+    const follows = serviceMode && updates.fleetOperationsSupported;
     const fleet = yield* makeFleetUpdates({
       wakeups,
       environmentId: yield* environment.getEnvironmentId,
       serviceMode,
       store: createFleetHostStore(config.baseDir),
       updates,
-      quiet: yield* makeFleetQuietSignals,
+      quiet,
+      // A planned host update carries queued runs over to the next server.
+      ...(follows ? { overnight: yield* makeOvernight({ quiet, queuesCarryOver: true }) } : {}),
       relation: sourceRelation.relation,
       ...(launcher.qualifiedOutcomes && launcher.reconcileUpdate !== undefined
         ? {
@@ -1726,7 +1755,7 @@ export const layer = Layer.effect(
           }
         : {}),
     });
-    if (serviceMode && updates.fleetOperationsSupported)
+    if (follows)
       yield* forkParked(
         fleet.follow.pipe(
           Effect.andThen(

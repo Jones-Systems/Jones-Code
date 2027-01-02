@@ -52,7 +52,7 @@
   },
   "headroom": {
     "apps/server": {
-      "jonesTestFiles": 2,
+      "jonesTestFiles": 4,
       "jonesTinyTestFiles": 1,
       "jonesTestToProdLocRatio": 0
     },
@@ -62,7 +62,7 @@
       "jonesTestToProdLocRatio": 0
     },
     "apps/desktop": {
-      "jonesTestFiles": 0,
+      "jonesTestFiles": 2,
       "jonesTinyTestFiles": 0,
       "jonesTestToProdLocRatio": 0
     },
@@ -79,7 +79,7 @@
   },
   "budgets": {
     "apps/server": {
-      "maxJonesTestFiles": 997,
+      "maxJonesTestFiles": 999,
       "maxJonesTinyTestFiles": 65,
       "maxJonesTestToProdLocRatio": 2.89,
       "maxRuntimeSeconds": 1080
@@ -91,7 +91,7 @@
       "maxRuntimeSeconds": 600
     },
     "apps/desktop": {
-      "maxJonesTestFiles": 104,
+      "maxJonesTestFiles": 106,
       "maxJonesTinyTestFiles": 11,
       "maxJonesTestToProdLocRatio": 1.44,
       "maxRuntimeSeconds": 300

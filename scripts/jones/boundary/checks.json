@@ -5443,11 +5443,13 @@
         "apps/desktop/src/jones/updates/jonesSigningSource.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts",
-        "scripts/build-desktop-artifact.test.ts"
+        "scripts/build-desktop-artifact.test.ts",
+        "apps/desktop/src/jones/connectionCatalog/catalogKey.test.ts",
+        "scripts/jones/updates/stage-laptop-manual-install.test.ts"
       ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/signing/admission.node-test.mjs",
-        "vp test run packages/shared/src/jones/jonesActions.test.ts apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts scripts/jones/signing/policy.test.ts scripts/jones/signing/profile.test.ts scripts/jones/signing/sign.test.ts apps/desktop/src/jones/updates/jonesSigningSource.test.ts apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts scripts/build-desktop-artifact.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run packages/shared/src/jones/jonesActions.test.ts apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts scripts/jones/signing/policy.test.ts scripts/jones/signing/profile.test.ts scripts/jones/signing/sign.test.ts apps/desktop/src/jones/updates/jonesSigningSource.test.ts apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts scripts/build-desktop-artifact.test.ts apps/desktop/src/jones/connectionCatalog/catalogKey.test.ts scripts/jones/updates/stage-laptop-manual-install.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/shared typecheck",
         "vp run --filter @t3tools/scripts typecheck",
         "vp run --filter @t3tools/desktop typecheck",
@@ -8730,6 +8732,23 @@
       "commands": [
         "cd apps/server && vp test run src/jones/errorDesk --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/syncComposition/blendedChoices.browser.test.tsx",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-unattended-overnight-installs",
+      "tests": [
+        "apps/server/src/jones/unattendedUpdates/overnight.test.ts",
+        "apps/server/src/jones/unattendedUpdates/unattendedUpdates.test.ts",
+        "apps/desktop/src/jones/unattendedInstall/unattendedInstall.test.ts",
+        "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
+        "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx"
+      ],
+      "commands": [
+        "cd apps/server && vp test run src/jones/unattendedUpdates src/jones/updates/desktopInstall.test.ts src/jones/updates/followerPolicy.test.ts src/jones/fleetUpdates/service.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/desktop && vp test run src/jones/unattendedInstall src/jones/updates/backgroundPreparation.test.ts src/updates/DesktopRemoteUpdates.test.ts --maxWorkers=1",
+        "cd apps/web && vp test run --project browser src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

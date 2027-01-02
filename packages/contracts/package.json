@@ -129,6 +129,7 @@
     "./jones/threadToolIds": "./src/jones/threadToolIds.ts",
     "./jones/threadWait": "./src/jones/threadWait.ts",
     "./jones/uiVariations": "./src/jones/uiVariations.ts",
+    "./jones/unattendedUpdates": "./src/jones/unattendedUpdates.ts",
     "./jones/userResponseRequest": "./src/jones/userResponseRequest.ts",
     "./jones/workQueueMetadata": "./src/jones/workQueueMetadata.ts",
     "./jones/workspaceInspection": "./src/jones/workspaceInspection.ts",

@@ -215,7 +215,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "b8c19d15f53aad76501e40ee7f2431fb1a94685d9f5a04daeba8620247977fee"
+          "sha256": "d276a79bbedeb430f2b19dec2709d2fb1feb5a146a9216aee3d5a2945920e61a"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -278,47 +278,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "f8eb1dca4c9b55ec8d4ee3e1ea060ea65449ca9947fb864c91e80afc2895571e"
+          "sha256": "2f69e2cce4e11751dac22309c9de2c0db4f88f3cc86b71035e5043a0836ff488"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "307c8ff15b32571a32d118c683751d17bfcc2c9cabac27b1266ff296bc69519e"
+          "sha256": "071a5c3af1f25ba526e334dc2150f171a3e4db014e9d5316368c5ab397a1672e"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "da6fa4c1dd5de51ed4c14880a5a6cf0fda0a364b8f0f85d5faa075522e472e90"
+          "sha256": "58fde6e1963d5c4934fabc92581a7a9c69cc821445eff0aa3a7ebddfbf0679c0"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "a4271ac0f2f0528467a372438650eb76854ad087f2374b34779e7fb0b7574d19"
+          "sha256": "1dec982514a808422b635449144c70966a8a98934247443c9257e8d0b83716ec"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "4ad51498bd4a9922d4e2844c9ef3f127d8f657480a233e5090702bbbbc95c4e6"
+          "sha256": "b191548dac70cdcd416c49474912858f87b40328ec16f35502d62d94b8253339"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "3ba474e56a91f92a11b2f2cc69af72da31de24fff5618ecbe8146d7abaa34dc3"
+          "sha256": "275bba8ffc12884e5454b422f589a81031858220872f58e2f40a94ac415dbe48"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "503cbdb527f23e8380d854bdf82f09ed57567f533d5f5e1a67a0867bd4059792"
+          "sha256": "ac1eb36fb48a5da3b8186feca864f066856ae0155f8128b23ae72ba90ddd755d"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "d36c8a32b452862a02b172f53f0a66ad8a66d5e198037f0fb4d3329803affec2"
+          "sha256": "e33504f0d0119684b6322a7e47bc44ce342bf9fd6f84d2cfe14eda532ee82d9c"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "e7d437df40d30ad251ece63ac16efa98aa0b9d98b91a1984fc2ce4d386dcc657"
+          "sha256": "238ba83c64b873c379dc44bb8c7839319d6d9bf86ffa9d5c749f0abf5a64ce6f"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "5569a6f4244c49c2fdaf7f21ca37c292239548d2845f34d52b1f10965644ce73"
+          "sha256": "e2a69de9ffcaf636463254e3531e200aa02d1fd42c2269ebffaa26a524686c79"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "a6d2fdc5bae4143e15aa5b4a5de35799ef9ba577019c21b7500854fc64c7a63a"
+          "sha256": "285e754decf844e6f5407fd9a32e69feb81b0bf29eb31693582791aa29924261"
         }
       ],
       "targets": [
@@ -1157,7 +1157,7 @@
     },
     {
       "from": "scripts/build-desktop-artifact.ts",
-      "sourceSha256": "8d06eab2db794209d3bb1f1b6e02d3f12d105b132b72bfd407ee75bf089c9289",
+      "sourceSha256": "1ad592d731779266b6bcf0d84247a909ead09c90559f15cf7b79b68fe3b7f2ad",
       "expression": "import.meta.resolve(\"vite-plus/pack\")",
       "reason": "The desktop packager lazily loads Rolldown from the installed Vite+ pack entry to regroup the trusted Windows server bundle. The root manifest and workspace catalog bind the dependency. The packer's installed module and generated bundle are outside this source check.",
       "anchors": [

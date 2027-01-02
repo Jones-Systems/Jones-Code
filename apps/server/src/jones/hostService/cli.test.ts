@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -10,7 +11,43 @@ import * as Command from "effect/cli/Command";
 
 import * as HostService from "./HostService.ts";
 import { jonesCommand } from "./cli.ts";
+import {
+  type SignedBuildReport,
+  approveSignedBuild,
+  inspectSignedBuild,
+  planLauncherRestart,
+  type SignedBuildHost,
+} from "./signedBuild.ts";
 import type * as SystemAdoption from "./systemAdoption.ts";
+import { afterEach, describe } from "vite-plus/test";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import {
+  renderBootServicePlist,
+  UPSTREAM_BOOT_SERVICE_IDENTITY,
+  type BootServiceIdentity,
+} from "../../cloud/bootService.ts";
+import { publishServiceLauncher, serviceLauncherDir } from "../../serviceLauncher.ts";
+import { publishLauncherCapabilityReceipt } from "../cloud/launcherCapability.ts";
+import {
+  AD_HOC_MAC_WORKFLOW,
+  SIGNED_MAC_WORKFLOW,
+  type DesktopMacWorkflow,
+} from "../cloud/macBuild.ts";
+import {
+  INSTALLED_SOURCE,
+  INSTALLED_VERSION,
+  macHost,
+  makeMacHome,
+  NEXT_SOURCE,
+  stageMacBuild,
+  writeMacBuild,
+  writeMacState,
+} from "../cloud/macHome.testkit.ts";
+import { readSignedMacMove } from "../cloud/signedMacMove.ts";
+import { retainStagedSelection } from "../updates/stagedSelection.ts";
+import { JONES_BOOT_SERVICE_IDENTITY } from "./identity.ts";
 
 const baseDir = "/task-owned/jones-host";
 const decodeUnknownJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -45,6 +82,22 @@ const systemPlan = {
     enable: [],
   },
 } as unknown as SystemAdoption.SystemAdoptionPlanResult;
+
+const signedReport: SignedBuildReport = {
+  baseDir,
+  activeVersion: "old",
+  activeSource: "a".repeat(40),
+  activeBuild: "ad-hoc",
+  launcher: { version: "older", processId: 20, build: "ad-hoc", acceptsSignedBuild: false },
+  service: {
+    label: "com.t3tools.t3code.service",
+    program: "/task-owned/t3",
+    startsActiveBuild: true,
+  },
+  updatePending: false,
+  approval: "none",
+  next: "Restart the launcher first.",
+};
 
 function testService() {
   const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
@@ -88,6 +141,31 @@ function testService() {
         planSha256,
         launcherProcessId: 20,
         childProcessId: 21,
+      }),
+    signedBuildStatus: (input) => record("signed-build-status", input, signedReport),
+    approveSignedBuild: (input) =>
+      record("signed-build-approve", input, {
+        report: signedReport,
+        ...(input.dryRun
+          ? {}
+          : {
+              approval: {
+                schema: 1 as const,
+                environmentId: "fixture",
+                activeVersion: "old",
+                activeSourceSha: "a".repeat(40),
+                targetSourceSha: input.sourceCommit,
+                afterUpdateId: null,
+                approvedAt: "2027-01-01T00:00:00.000Z",
+                expiresAt: "2027-01-01T02:00:00.000Z",
+              },
+            }),
+      }),
+    restartLauncher: (input) =>
+      record("restart-launcher", input, {
+        state: input.dryRun ? ("dry-run" as const) : ("restarted" as const),
+        label: "com.t3tools.t3code.service",
+        report: signedReport,
       }),
     plan: (input) => record("plan", input, plan),
     setup: (input) =>
@@ -234,6 +312,47 @@ it.effect("route-remove forwards dry-run without exposing a route override", () 
     yield* t.run(["host", "route-remove", "--base-dir", baseDir, "--dry-run"]);
     expect(t.calls).toEqual([{ method: "route-remove", input: { baseDir, dryRun: true } }]);
     expect(t.printed.at(-1)).toContain("dry-run");
+  }),
+);
+
+it.effect("signed-build status names the launcher, the service and the next step", () =>
+  Effect.gen(function* () {
+    const t = testService();
+    yield* t.run(["host", "signed-build", "status", "--base-dir", baseDir]);
+    expect(t.calls).toEqual([{ method: "signed-build-status", input: { baseDir } }]);
+    const printed = t.printed.at(-1);
+    expect(printed).toContain("does not accept the signed build");
+    expect(printed).toContain("com.t3tools.t3code.service");
+    expect(printed).toContain("Next: Restart the launcher first.");
+  }),
+);
+
+it.effect("signed-build approve needs one source and says when the approval ends", () =>
+  Effect.gen(function* () {
+    const t = testService();
+    const approve = ["host", "signed-build", "approve", "--base-dir", baseDir];
+    yield* t.run(approve).pipe(Effect.flip);
+    expect(t.calls).toEqual([]);
+    const source = "b".repeat(40);
+    yield* t.run([...approve, "--source-commit", source, "--dry-run"]);
+    expect(t.printed.at(-1)).toContain("Nothing was written");
+    yield* t.run([...approve, "--source-commit", source]);
+    expect(t.printed.at(-1)).toContain("2027-01-01T02:00:00.000Z");
+    expect(t.calls.map((call) => call.input)).toEqual([
+      { baseDir, sourceCommit: source, dryRun: true },
+      { baseDir, sourceCommit: source, dryRun: false },
+    ]);
+  }),
+);
+
+it.effect("signed-build restart-launcher forwards dry-run and names the restarted service", () =>
+  Effect.gen(function* () {
+    const t = testService();
+    const restart = ["host", "signed-build", "restart-launcher", "--base-dir", baseDir];
+    yield* t.run([...restart, "--dry-run"]);
+    expect(t.printed.at(-1)).toContain("would restart com.t3tools.t3code.service");
+    yield* t.run(restart);
+    expect(t.printed.at(-1)).toContain("Restarted com.t3tools.t3code.service");
   }),
 );
 
@@ -426,3 +545,211 @@ it.effect("exposes pointer bootstrap independently of applying either adoption p
     expect(t.calls[0]?.input).toMatchObject({ launcherPointer: true });
   }),
 );
+
+describe("the signed build on a Mac host", () => {
+  const OLD_LAUNCHER = "0.1.0-preview.20261228.90.1";
+  const removals: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    for (const remove of removals.splice(0)) await remove();
+  });
+
+  async function fixture(
+    options: {
+      readonly active?: DesktopMacWorkflow;
+      readonly launcherVersion?: string;
+      readonly acceptsSigned?: boolean;
+      readonly identity?: BootServiceIdentity;
+      readonly signature?: "refused";
+    } = {},
+  ) {
+    const mac = await makeMacHome(options.active);
+    removals.push(mac.remove);
+    const { base, home } = mac;
+    const launcherVersion = options.launcherVersion ?? INSTALLED_VERSION;
+    if (launcherVersion !== INSTALLED_VERSION)
+      await writeMacBuild(base, {
+        workflow: AD_HOC_MAC_WORKFLOW,
+        source: "7".repeat(40),
+        version: launcherVersion,
+      });
+    const launcherDir = serviceLauncherDir(base);
+    const program = NodePath.join(launcherDir, "t3");
+    const openVersion = (version: string) =>
+      publishServiceLauncher(
+        launcherDir,
+        NodePath.join(base, "runtime", "versions", version, "t3"),
+        version,
+      );
+    await openVersion(INSTALLED_VERSION);
+    await publishLauncherCapabilityReceipt({
+      schema: 1,
+      baseDir: base,
+      launcherVersion,
+      launcherPid: 101,
+      launcherProtocol: 4,
+      qualifiedUpdatesProtocol: 1,
+      startupGateProtocol: 1,
+      ...(options.acceptsSigned === false ? {} : { signedMacBuildProtocol: 1 as const }),
+      childPid: 102,
+      childVersion: INSTALLED_VERSION,
+    });
+    const agents = NodePath.join(home, "Library", "LaunchAgents");
+    await NodeFSP.mkdir(agents, { recursive: true });
+    const writeAgent = async (identity: BootServiceIdentity) => {
+      const unitPath = NodePath.join(agents, `${identity.launchdLabel}.plist`);
+      await NodeFSP.writeFile(
+        unitPath,
+        renderBootServicePlist(
+          {
+            baseDir: base,
+            program: [program, "__service-launcher"],
+            unitPath,
+            logPath: NodePath.join(base, "boot.log"),
+          },
+          { homeDir: home, environmentPath: "/usr/bin:/bin" },
+          identity,
+        ),
+      );
+    };
+    await writeAgent(options.identity ?? UPSTREAM_BOOT_SERVICE_IDENTITY);
+    const host: SignedBuildHost = {
+      ...macHost,
+      home,
+      cliVersion: INSTALLED_VERSION,
+      run: async () => {
+        if (options.signature === "refused") throw new Error("synthetic refusal");
+      },
+      processGuard: { uid: NodeOS.userInfo().uid, isOwnedLive: async () => true },
+    };
+    return { base, host, openVersion, writeAgent };
+  }
+
+  const approval = (baseDir: string, environmentId = "fixture-mac") =>
+    readSignedMacMove({
+      baseDir,
+      environmentId,
+      activeVersion: INSTALLED_VERSION,
+      activeSourceSha: INSTALLED_SOURCE,
+    });
+
+  it("walks a Mac with an old launcher through the whole move", async () => {
+    const before = await fixture({ launcherVersion: OLD_LAUNCHER, acceptsSigned: false });
+    const old = await inspectSignedBuild(before.base, before.host);
+    expect(old).toMatchObject({
+      activeBuild: "ad-hoc",
+      launcher: { version: OLD_LAUNCHER, build: "ad-hoc", acceptsSignedBuild: false },
+      service: { label: "com.t3tools.t3code.service", startsActiveBuild: true },
+      approval: "none",
+    });
+    expect(old.next).toContain("Restart the launcher first");
+    await expect(
+      approveSignedBuild({ baseDir: before.base, sourceCommit: NEXT_SOURCE }, before.host),
+    ).rejects.toThrow("too old to accept the signed build");
+    expect((await approval(before.base)).state).toBe("none");
+
+    const ready = await fixture();
+    expect((await inspectSignedBuild(ready.base, ready.host)).next).toContain("Approve one source");
+    await approveSignedBuild({ baseDir: ready.base, sourceCommit: NEXT_SOURCE }, ready.host);
+    expect(await inspectSignedBuild(ready.base, ready.host)).toMatchObject({
+      approval: "valid",
+      approvedSource: NEXT_SOURCE,
+    });
+
+    const moved = await fixture({ active: SIGNED_MAC_WORKFLOW, launcherVersion: OLD_LAUNCHER });
+    const installed = await inspectSignedBuild(moved.base, moved.host);
+    expect(installed).toMatchObject({
+      activeBuild: "signed",
+      signature: "valid",
+      launcher: { build: "ad-hoc" },
+    });
+    expect(installed.next).toContain("Restart the launcher");
+
+    const done = await fixture({ active: SIGNED_MAC_WORKFLOW });
+    expect(await inspectSignedBuild(done.base, done.host)).toMatchObject({
+      launcher: { build: "signed" },
+      next: expect.stringContaining("Nothing."),
+    });
+  });
+
+  it("writes no approval on a dry run", async () => {
+    const f = await fixture();
+    const result = await approveSignedBuild(
+      { baseDir: f.base, sourceCommit: NEXT_SOURCE, dryRun: true },
+      f.host,
+    );
+    expect(result.approval).toBeUndefined();
+    expect((await approval(f.base)).state).toBe("none");
+  });
+
+  it("refuses an approval that could not lead to the signed build", async () => {
+    const f = await fixture();
+    const approve = (sourceCommit: string, host = f.host) =>
+      approveSignedBuild({ baseDir: f.base, sourceCommit }, host);
+    await expect(approve("abc123")).rejects.toThrow("one full commit SHA");
+    await expect(approve(INSTALLED_SOURCE)).rejects.toThrow("already runs that source");
+    await expect(
+      approve(NEXT_SOURCE, { ...f.host, cliVersion: "0.1.0-preview.20270101.150.1" }),
+    ).rejects.toThrow("the installed build's own t3");
+    await expect(approve(NEXT_SOURCE, { ...f.host, platform: "linux" })).rejects.toThrow(
+      "Apple silicon",
+    );
+    await retainStagedSelection(
+      await stageMacBuild(f.base, {
+        workflow: AD_HOC_MAC_WORKFLOW,
+        source: NEXT_SOURCE,
+        version: "0.1.0-preview.20270101.201.1",
+      }),
+    );
+    await expect(approve(NEXT_SOURCE)).rejects.toThrow("already downloaded the ad-hoc build");
+    const signed = await fixture({ active: SIGNED_MAC_WORKFLOW });
+    await expect(
+      approveSignedBuild({ baseDir: signed.base, sourceCommit: NEXT_SOURCE }, signed.host),
+    ).rejects.toThrow("already runs the signed build");
+  });
+
+  it.each([UPSTREAM_BOOT_SERVICE_IDENTITY, JONES_BOOT_SERVICE_IDENTITY])(
+    "restarts only the label that serves this home: $launchdLabel",
+    async (identity) => {
+      const f = await fixture({ launcherVersion: OLD_LAUNCHER, identity });
+      expect((await planLauncherRestart(f.base, f.host)).identity).toBe(identity);
+    },
+  );
+
+  it("does not restart a launcher that already runs the active build", async () => {
+    const f = await fixture();
+    expect((await planLauncherRestart(f.base, f.host)).identity).toBeUndefined();
+  });
+
+  it("refuses a restart that would not put the launcher on the active build", async () => {
+    const stale = await fixture({ launcherVersion: OLD_LAUNCHER });
+    await stale.openVersion(OLD_LAUNCHER);
+    await expect(planLauncherRestart(stale.base, stale.host)).rejects.toThrow(
+      `would not start ${INSTALLED_VERSION}`,
+    );
+    const twice = await fixture({ launcherVersion: OLD_LAUNCHER });
+    await twice.writeAgent(JONES_BOOT_SERVICE_IDENTITY);
+    await expect(planLauncherRestart(twice.base, twice.host)).rejects.toThrow("Two launch agents");
+  });
+
+  it("does not restart onto an app that fails its signature", async () => {
+    const f = await fixture({
+      active: SIGNED_MAC_WORKFLOW,
+      launcherVersion: OLD_LAUNCHER,
+      signature: "refused",
+    });
+    expect(await inspectSignedBuild(f.base, f.host)).toMatchObject({
+      signature: "invalid",
+      next: expect.stringContaining("Do not restart"),
+    });
+    await expect(planLauncherRestart(f.base, f.host)).rejects.toThrow("does not satisfy");
+  });
+
+  it("reports a spent approval after an attempt that returned to the ad-hoc build", async () => {
+    const f = await fixture();
+    await approveSignedBuild({ baseDir: f.base, sourceCommit: NEXT_SOURCE }, f.host);
+    await writeMacState(f.base, INSTALLED_VERSION, "11111111-1111-4111-8111-111111111111");
+    const report = await inspectSignedBuild(f.base, f.host);
+    expect(report).toMatchObject({ activeBuild: "ad-hoc", approval: "used" });
+    expect(report.next).toContain("Approve one source");
+  });
+});
