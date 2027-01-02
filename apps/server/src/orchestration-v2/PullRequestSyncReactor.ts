@@ -743,6 +743,7 @@ export const make = Effect.gen(function* () {
         const layerUrl = siblingChangeRequestUrl(url ?? link.url, layer.number);
         if (layerUrl === null) continue;
         const uuid = yield* random.uuidV4();
+        if (!isActiveSweep()) return;
         yield* engine.dispatch({
           type: "thread.pull-request.link",
           commandId: CommandId.make(`server:pr-stack-link:${thread.id}:${uuid}`),
@@ -755,6 +756,7 @@ export const make = Effect.gen(function* () {
       }
       if (changed) {
         const uuid = yield* random.uuidV4();
+        if (!isActiveSweep()) return;
         yield* engine.dispatch({
           type: "thread.pull-request-link.sync",
           commandId: CommandId.make(`server:pr-sync:${thread.id}:${uuid}`),
@@ -780,7 +782,10 @@ export const make = Effect.gen(function* () {
       );
       // A stack retry reads past the cache, or it could get back the layer list it is retrying.
       const invalidated = refreshRequested || missingMergedAt || retryStacks.has(key);
-      if (invalidated) yield* pullRequests.invalidate({ reference: ref });
+      if (invalidated) {
+        yield* pullRequests.invalidate({ reference: ref });
+        if (!isActiveSweep()) return;
+      }
       const summary = yield* pullRequests.summary(ref, { recoverTransientFailure: false }).pipe(
         Effect.tapError((error) =>
           error.reason === "not-found" || error._tag === "PullRequestUnavailableError"
@@ -876,7 +881,8 @@ export const make = Effect.gen(function* () {
           syncEntry(entry, fields, fetchedStack, summary).pipe(
             persistence.withPermits(1),
             Effect.catchCause(() => {
-              if (isActiveSweep()) retryStacks.add(key);
+              if (!isActiveSweep()) return Effect.void;
+              retryStacks.add(key);
               return Effect.logWarning("pull request sync skipped", {
                 threadId: entry.thread.id,
                 key,
@@ -996,8 +1002,10 @@ export const make = Effect.gen(function* () {
       },
       { concurrency: "unbounded", discard: true },
     );
-    for (const [reason, { count, key }] of skips) {
-      yield* Effect.logWarning("pull request sync skipped", { count, key, reason });
+    if (isActiveSweep()) {
+      for (const [reason, { count, key }] of skips) {
+        yield* Effect.logWarning("pull request sync skipped", { count, key, reason });
+      }
     }
   });
 
