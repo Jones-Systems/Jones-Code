@@ -3522,4 +3522,105 @@ it.layer(
         expect(caughtUp.sequence).toBe(missed.sequence);
       }),
   );
+
+  it.effect("does not deliver stale pre-clear output to later global listeners after clear", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+
+      const publishing = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const afterClearReceived = yield* Deferred.make<void>();
+      const receivedByB: TerminalEvent[] = [];
+
+      const unsubscribeA = yield* manager.subscribe((event) => {
+        if (event.type === "output" && event.data === "stale before clear\r\n") {
+          return Deferred.succeed(publishing, undefined).pipe(
+            Effect.andThen(Deferred.await(resume)),
+          );
+        }
+        return Effect.void;
+      });
+      yield* Effect.addFinalizer(() =>
+        Deferred.succeed(resume, undefined).pipe(Effect.andThen(Effect.sync(unsubscribeA))),
+      );
+
+      const unsubscribeB = yield* manager.subscribe((event) => {
+        receivedByB.push(event);
+        if (event.type === "output" && event.data === "fresh after clear\r\n") {
+          return Deferred.succeed(afterClearReceived, undefined).pipe(Effect.asVoid);
+        }
+        return Effect.void;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribeB));
+
+      process.emitData("stale before clear\r\n");
+      yield* Deferred.await(publishing);
+
+      yield* manager.clear({ threadId: input.threadId, terminalId: input.terminalId });
+      expect(receivedByB.map((event) => event.type)).toEqual(["cleared"]);
+
+      yield* Deferred.succeed(resume, undefined);
+      process.emitData("fresh after clear\r\n");
+      yield* Deferred.await(afterClearReceived);
+
+      expect(
+        receivedByB.map((event) =>
+          event.type === "output" ? { type: event.type, data: event.data } : { type: event.type },
+        ),
+      ).toEqual([{ type: "cleared" }, { type: "output", data: "fresh after clear\r\n" }]);
+    }),
+  );
+
+  it.effect(
+    "still delivers in-flight output to later global listeners when a terminal closes without clear",
+    () =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager();
+        const input = openInput();
+        yield* manager.open(input);
+        const process = ptyAdapter.processes[0]!;
+
+        const publishing = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const receivedOutput = yield* Deferred.make<void>();
+        const receivedByB: TerminalEvent[] = [];
+
+        const unsubscribeA = yield* manager.subscribe((event) => {
+          if (event.type === "output" && event.data === "final output before close\r\n") {
+            return Deferred.succeed(publishing, undefined).pipe(
+              Effect.andThen(Deferred.await(resume)),
+            );
+          }
+          return Effect.void;
+        });
+        yield* Effect.addFinalizer(() =>
+          Deferred.succeed(resume, undefined).pipe(Effect.andThen(Effect.sync(unsubscribeA))),
+        );
+
+        const unsubscribeB = yield* manager.subscribe((event) => {
+          receivedByB.push(event);
+          if (event.type === "output" && event.data === "final output before close\r\n") {
+            return Deferred.succeed(receivedOutput, undefined).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(unsubscribeB));
+
+        process.emitData("final output before close\r\n");
+        yield* Deferred.await(publishing);
+
+        yield* manager.close({ threadId: input.threadId, terminalId: input.terminalId });
+        yield* Deferred.succeed(resume, undefined);
+        yield* Deferred.await(receivedOutput);
+
+        expect(
+          receivedByB.map((event) =>
+            event.type === "output" ? { type: event.type, data: event.data } : { type: event.type },
+          ),
+        ).toEqual([{ type: "closed" }, { type: "output", data: "final output before close\r\n" }]);
+      }),
+  );
 });
