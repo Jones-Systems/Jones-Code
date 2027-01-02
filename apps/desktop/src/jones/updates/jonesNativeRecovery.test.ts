@@ -54,16 +54,59 @@ compiled_cli = compile(header['cli'], '<jones-native-helper-cli>', 'exec')
 base_scope = {'__name__': '__main__', '__file__': '<stdin>'}
 exec(compiled_definitions, base_scope)
 clean_cli_scope = dict(base_scope)
+active_child_pid = None
+
+def close_extra_fds():
+    try:
+        fds = [int(name) for name in os.listdir('/proc/self/fd') if name.isdigit()]
+        for fd in fds:
+            if fd >= 3:
+                try: os.close(fd)
+                except OSError: pass
+        return
+    except OSError:
+        pass
+    os.closerange(3, 4096)
+
+def kill_child_group(pid):
+    try: os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        try: os.kill(pid, signal.SIGKILL)
+        except OSError: pass
+
+def handle_sigterm(_signum, _frame):
+    pid = active_child_pid
+    if pid is not None:
+        kill_child_group(pid)
+        try: os.waitpid(pid, 0)
+        except OSError: pass
+    os._exit(143)
+
+signal.signal(signal.SIGTERM, handle_sigterm)
+
+def exit_code_for(exit_err):
+    if type(exit_err.code) is int:
+        return exit_err.code
+    if exit_err.code is None:
+        return 0
+    print(exit_err.code, file=sys.stderr)
+    return 1
 
 def run_helper_cli(args):
+    sys.stdout.flush()
+    sys.stderr.flush()
     out, err = os.pipe(), os.pipe()
     pid = os.fork()
     if pid == 0:
         try:
+            try: os.setpgrp()
+            except OSError: pass
             os.dup2(out[1], 1)
             os.dup2(err[1], 2)
-            with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
-            os.closerange(3, 1024)
+            devnull = os.open(os.devnull, os.O_RDONLY)
+            os.dup2(devnull, 0)
+            close_extra_fds()
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, 5)
             sys.platform = 'darwin'
             sys.argv = ['-', *args]
@@ -74,7 +117,7 @@ def run_helper_cli(args):
             exec(compiled_cli, base_scope)
             code = 0
         except SystemExit as exit_err:
-            code = exit_err.code if isinstance(exit_err.code, int) else (0 if exit_err.code is None else 1)
+            code = exit_code_for(exit_err)
         except BaseException:
             traceback.print_exc()
             code = 1
@@ -104,37 +147,63 @@ def run_helper_cli(args):
 base_scope['_run_helper_cli'] = run_helper_cli
 
 def run(request):
+    global active_child_pid
+    sys.stdout.flush()
+    sys.stderr.flush()
     out, err = os.pipe(), os.pipe()
     pid = os.fork()
     if pid == 0:
-        os.dup2(out[1], 1)
-        os.dup2(err[1], 2)
-        with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
-        for fd in out + err: os.close(fd)
-        signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
-        sys.argv = ['-', *request['args']]
-        scope = base_scope
-        scope['__file__'] = '<stdin>'
-        exec(compile(request['body'], '<stdin>', 'exec'), scope)
-        sys.exit(0)
+        try:
+            try: os.setpgrp()
+            except OSError: pass
+            os.dup2(out[1], 1)
+            os.dup2(err[1], 2)
+            devnull = os.open(os.devnull, os.O_RDONLY)
+            os.dup2(devnull, 0)
+            close_extra_fds()
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
+            sys.argv = ['-', *request['args']]
+            scope = base_scope
+            scope['__file__'] = '<stdin>'
+            exec(compile(request['body'], '<stdin>', 'exec'), scope)
+            code = 0
+        except SystemExit as exit_err:
+            code = exit_code_for(exit_err)
+        except BaseException:
+            traceback.print_exc()
+            code = 1
+        try: sys.stdout.flush()
+        except Exception: pass
+        try: sys.stderr.flush()
+        except Exception: pass
+        os._exit(code)
+    active_child_pid = pid
     os.close(out[1])
     os.close(err[1])
     streams = {out[0]: bytearray(), err[0]: bytearray()}
     pending = list(streams)
-    while pending:
-        for fd in select.select(pending, [], [])[0]:
-            block = os.read(fd, 65536)
-            if not block:
-                pending.remove(fd)
-                os.close(fd)
-            else:
-                streams[fd].extend(block)
-                if len(streams[fd]) > request['maxBuffer']:
-                    os.kill(pid, signal.SIGKILL)
-                    os.waitpid(pid, 0)
-                    raise RuntimeError('Python scenario exceeded maxBuffer')
-    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-    return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+    try:
+        while pending:
+            for fd in select.select(pending, [], [])[0]:
+                block = os.read(fd, 65536)
+                if not block:
+                    pending.remove(fd)
+                    os.close(fd)
+                else:
+                    streams[fd].extend(block)
+                    if len(streams[fd]) > request['maxBuffer']:
+                        for open_fd in pending:
+                            try: os.close(open_fd)
+                            except OSError: pass
+                        pending.clear()
+                        kill_child_group(pid)
+                        os.waitpid(pid, 0)
+                        return [1, '', 'Python scenario exceeded maxBuffer']
+        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+    finally:
+        active_child_pid = None
 
 for line in sys.stdin:
     print(json.dumps(run(json.loads(line))), flush=True)
@@ -149,32 +218,88 @@ function startWorker() {
   const child = NodeChildProcess.spawn("python3", ["-B", "-c", pythonWorker], {
     stdio: ["pipe", "pipe", "inherit"],
   });
-  const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+  let alive = true;
   let failure: Error | undefined;
+  const onProcessExit = () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Worker already exited.
+      }
+    }
+  };
+  process.once("exit", onProcessExit);
+  const closed = new Promise<number | null>((resolve) => {
+    child.once("close", (code) => {
+      alive = false;
+      process.off("exit", onProcessExit);
+      resolve(code);
+    });
+  });
   child.once("error", (error) => {
+    alive = false;
     failure = error;
   });
-  child.stdin.on("error", () => {});
-  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  child.stdin.on("error", () => {
+    alive = false;
+  });
+  const rl = NodeReadline.createInterface({ input: child.stdout });
+  const lines = rl[Symbol.asyncIterator]();
   child.stdin.write(JSON.stringify({ definitions: definitions!, cli: cliTail }) + "\n");
   shutdown.push(async () => {
+    alive = false;
     child.stdin.end();
-    const code = await closed;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
+    const code = await Promise.race([
+      closed,
+      new Promise<number | null>((resolve) => {
+        // oxlint-disable-next-line t3code/no-real-time-wait-in-tests, effecttsgo/global-timers -- Bounded escalation if a timed-out test left a Python worker blocked.
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Worker already exited.
+          }
+          // oxlint-disable-next-line effecttsgo/global-timers -- Bounded SIGKILL escalation after SIGTERM grace.
+          sigkillTimer = setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Worker already exited.
+            }
+          }, 1_000);
+          sigkillTimer.unref();
+          void closed.then(resolve);
+        }, 5_000);
+        killTimer.unref();
+      }),
+    ]);
+    if (killTimer !== undefined) clearTimeout(killTimer);
+    if (sigkillTimer !== undefined) clearTimeout(sigkillTimer);
+    rl.close();
     if (failure) throw failure;
     if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
   });
-  return async (
-    body: string,
-    args: ReadonlyArray<string>,
-    { timeout, maxBuffer = 1024 * 1024 }: ExecOptions,
-  ) => {
-    child.stdin.write(JSON.stringify({ body, args, timeout, maxBuffer }) + "\n");
-    const line = await lines.next();
-    if (line.done) throw new Error("Python worker closed before returning a result");
-    const [status, stdout, stderr] = JSON.parse(line.value) as [number, string, string];
-    if (status !== 0)
-      throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
-    return stdout;
+  return {
+    isAlive: () => alive && child.exitCode === null && child.signalCode === null && !failure,
+    run: async (
+      body: string,
+      args: ReadonlyArray<string>,
+      { timeout, maxBuffer = 1024 * 1024 }: ExecOptions,
+    ) => {
+      child.stdin.write(JSON.stringify({ body, args, timeout, maxBuffer }) + "\n");
+      const line = await lines.next();
+      if (line.done) {
+        alive = false;
+        throw new Error("Python worker closed before returning a result");
+      }
+      const [status, stdout, stderr] = JSON.parse(line.value) as [number, string, string];
+      if (status !== 0)
+        throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
+      return stdout;
+    },
   };
 }
 
@@ -186,11 +311,13 @@ async function runRecoveryPython(
   options: ExecOptions = { timeout: 15_000 },
 ): Promise<string> {
   if (HostProcess.Platform.defaultValue() === "linux") {
-    const worker = idleWorkers.pop() ?? startWorker();
+    let worker = idleWorkers.pop();
+    while (worker && !worker.isAlive()) worker = idleWorkers.pop();
+    worker ??= startWorker();
     try {
-      return await worker(body, args, options);
+      return await worker.run(body, args, options);
     } finally {
-      idleWorkers.push(worker);
+      if (worker.isAlive()) idleWorkers.push(worker);
     }
   }
   return execFileAsync("python3", ["-B", "-", ...args], `${definitions!}\n${body}`, options);

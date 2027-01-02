@@ -189,6 +189,7 @@ afterEach(async () => {
   }
 });
 
+const MIN_SHM_HEADROOM_BYTES = 256n * 1024n * 1024n;
 let fixtureParentPromise: Promise<string> | undefined;
 function resolveFixtureParent(): Promise<string> {
   fixtureParentPromise ??= (async () => {
@@ -199,27 +200,30 @@ function resolveFixtureParent(): Promise<string> {
       const uid = NodeOS.userInfo().uid;
       const shmParent = NodePath.join("/dev/shm", `jones-updater-test-fixtures-${uid}`);
       try {
-        await NodeFSP.mkdir(shmParent, { recursive: true, mode: 0o700 });
-        const stat = await NodeFSP.lstat(shmParent);
-        if (
-          !stat.isSymbolicLink() &&
-          stat.isDirectory() &&
-          stat.uid === uid &&
-          (stat.mode & 0o777) === 0o700
-        ) {
-          const probeDir = await NodeFSP.mkdtemp(NodePath.join(shmParent, "exec-probe-"));
-          try {
-            const probe = NodePath.join(probeDir, "probe");
-            const handle = await NodeFSP.open(probe, "wx", 0o700);
-            await handle.close();
-            await NodeFSP.access(probe, NodeFSP.constants.W_OK | NodeFSP.constants.X_OK);
-            return shmParent;
-          } finally {
-            await NodeFSP.rm(probeDir, { recursive: true, force: true });
+        const fsStats = await NodeFSP.statfs("/dev/shm", { bigint: true });
+        if (fsStats.bavail * fsStats.bsize >= MIN_SHM_HEADROOM_BYTES) {
+          await NodeFSP.mkdir(shmParent, { recursive: true, mode: 0o700 });
+          const stat = await NodeFSP.lstat(shmParent);
+          if (
+            !stat.isSymbolicLink() &&
+            stat.isDirectory() &&
+            stat.uid === uid &&
+            (stat.mode & 0o777) === 0o700
+          ) {
+            const probeDir = await NodeFSP.mkdtemp(NodePath.join(shmParent, "exec-probe-"));
+            try {
+              const probe = NodePath.join(probeDir, "probe");
+              const handle = await NodeFSP.open(probe, "wx", 0o700);
+              await handle.close();
+              await NodeFSP.access(probe, NodeFSP.constants.W_OK | NodeFSP.constants.X_OK);
+              return shmParent;
+            } finally {
+              await NodeFSP.rm(probeDir, { recursive: true, force: true });
+            }
           }
         }
       } catch {
-        // Fall back to ~/.cache if /dev/shm is unavailable, read-only, noexec, or unowned.
+        // Fall back to ~/.cache if /dev/shm is unavailable, small, read-only, noexec, or unowned.
       }
     }
     await NodeFSP.mkdir(fallback, { recursive: true, mode: 0o700 });
@@ -1157,7 +1161,6 @@ describe("reclaimJonesStagePayload", () => {
     await expectHistoryUnchanged(root, bytes);
   });
 
-  // Cases that assert Vitest spy histories run alone so sibling teardown cannot clear them.
   it.concurrent("LEGACY-LEDGER-RECOVERY clears only after restored history permits both roots to finish", async () => {
     const root = await updatesRoot(true);
     const old = await completedStage(root, replaced);

@@ -26,7 +26,7 @@ const cliParserTail = jonesNativeHelperSource.slice(definitionsIndex).replace(pl
 // multiplex concurrent scenarios in fresh isolated forks so monkey patches,
 // process state and locks die with each test case without re-compiling Python.
 const pythonWorkerSource = String.raw`
-import json, os, select, signal, sys, traceback
+import json, os, select, selectors, signal, sys, traceback
 from types import SimpleNamespace
 
 stdin_buf = bytearray()
@@ -42,6 +42,32 @@ def read_line_raw():
             return None
         stdin_buf.extend(chunk)
 
+def close_extra_fds():
+    try:
+        fds = [int(name) for name in os.listdir('/proc/self/fd') if name.isdigit()]
+        for fd in fds:
+            if fd >= 3:
+                try: os.close(fd)
+                except OSError: pass
+        return
+    except OSError:
+        pass
+    os.closerange(3, 4096)
+
+def kill_child_group(pid):
+    try: os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        try: os.kill(pid, signal.SIGKILL)
+        except OSError: pass
+
+def exit_code_for(exit_err):
+    if type(exit_err.code) is int:
+        return exit_err.code
+    if exit_err.code is None:
+        return 0
+    print(exit_err.code, file=sys.stderr)
+    return 1
+
 header = json.loads(read_line_raw())
 compiled = compile(header['definitions'], '<jones-native-helper>', 'exec')
 compiled_cli = compile(header['cli'], '<jones-native-helper-cli>', 'exec')
@@ -50,15 +76,20 @@ exec(compiled, base_scope)
 clean_cli_scope = dict(base_scope)
 
 def run_helper_cli_result(argv, timeout=20):
+    sys.stdout.flush()
+    sys.stderr.flush()
     out, err = os.pipe(), os.pipe()
     pid = os.fork()
     if pid == 0:
         try:
+            try: os.setpgrp()
+            except OSError: pass
             os.dup2(out[1], 1)
             os.dup2(err[1], 2)
             devnull = os.open(os.devnull, os.O_RDONLY)
             os.dup2(devnull, 0)
-            os.closerange(3, 4096)
+            close_extra_fds()
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, timeout)
             sys.argv = list(argv)
             base_scope.clear()
@@ -68,13 +99,7 @@ def run_helper_cli_result(argv, timeout=20):
             exec(compiled_cli, base_scope)
             code = 0
         except SystemExit as exit_err:
-            if isinstance(exit_err.code, int):
-                code = exit_err.code
-            elif exit_err.code is None:
-                code = 0
-            else:
-                print(exit_err.code, file=sys.stderr)
-                code = 1
+            code = exit_code_for(exit_err)
         except BaseException:
             traceback.print_exc()
             code = 1
@@ -102,18 +127,32 @@ def run_helper_cli_result(argv, timeout=20):
 base_scope['_run_helper_cli_result'] = run_helper_cli_result
 
 active = {}
-fd_to_job = {}
+selector = selectors.DefaultSelector()
+
+def handle_sigterm(_signum, _frame):
+    for pid in list(active):
+        kill_child_group(pid)
+        try: os.waitpid(pid, 0)
+        except OSError: pass
+    os._exit(143)
+
+signal.signal(signal.SIGTERM, handle_sigterm)
 
 def start_job(request):
+    sys.stdout.flush()
+    sys.stderr.flush()
     out, err = os.pipe(), os.pipe()
     pid = os.fork()
     if pid == 0:
         try:
+            try: os.setpgrp()
+            except OSError: pass
             os.dup2(out[1], 1)
             os.dup2(err[1], 2)
             devnull = os.open(os.devnull, os.O_RDONLY)
             os.dup2(devnull, 0)
-            os.closerange(3, 4096)
+            close_extra_fds()
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
             if request.get('cli'):
                 sys.argv = request['args']
@@ -127,13 +166,7 @@ def start_job(request):
                 exec(compile(request['body'], '<stdin>', 'exec'), base_scope)
             code = 0
         except SystemExit as exit_err:
-            if isinstance(exit_err.code, int):
-                code = exit_err.code
-            elif exit_err.code is None:
-                code = 0
-            else:
-                print(exit_err.code, file=sys.stderr)
-                code = 1
+            code = exit_code_for(exit_err)
         except BaseException:
             traceback.print_exc()
             code = 1
@@ -155,8 +188,8 @@ def start_job(request):
         'maxBuffer': request['maxBuffer'],
     }
     active[pid] = job
-    fd_to_job[out[0]] = (job, 'out')
-    fd_to_job[err[0]] = (job, 'err')
+    selector.register(out[0], selectors.EVENT_READ, (job, 'out'))
+    selector.register(err[0], selectors.EVENT_READ, (job, 'err'))
 
 def finish_job(job, override=None):
     pid = job['pid']
@@ -166,11 +199,12 @@ def finish_job(job, override=None):
     for key in ('out_fd', 'err_fd'):
         fd = job[key]
         if fd is not None:
-            fd_to_job.pop(fd, None)
+            try: selector.unregister(fd)
+            except KeyError: pass
             os.close(fd)
             job[key] = None
     if override is not None:
-        os.kill(pid, signal.SIGKILL)
+        kill_child_group(pid)
         os.waitpid(pid, 0)
         payload = [job['id'], *override]
     else:
@@ -179,6 +213,7 @@ def finish_job(job, override=None):
     print(json.dumps(payload), flush=True)
 
 stdin_open = True
+selector.register(0, selectors.EVENT_READ, 'stdin')
 while True:
     while True:
         nl = stdin_buf.find(b'\n')
@@ -190,22 +225,22 @@ while True:
             start_job(json.loads(line))
     if not stdin_open and not active:
         break
-    watch = ([0] if stdin_open else []) + list(fd_to_job)
-    for fd in select.select(watch, [], [])[0]:
-        if fd == 0:
+    for key, _events in selector.select():
+        fd = key.fileobj
+        if key.data == 'stdin':
             chunk = os.read(0, 65536)
             if not chunk:
                 stdin_open = False
+                try: selector.unregister(0)
+                except KeyError: pass
             else:
                 stdin_buf.extend(chunk)
             continue
-        entry = fd_to_job.get(fd)
-        if entry is None:
-            continue
-        job, stream = entry
+        job, stream = key.data
         block = os.read(fd, 65536)
         if not block:
-            fd_to_job.pop(fd, None)
+            try: selector.unregister(fd)
+            except KeyError: pass
             os.close(fd)
             job[stream + '_fd'] = None
             if job['out_fd'] is None and job['err_fd'] is None:
@@ -217,23 +252,40 @@ while True:
 `;
 
 let activeWorker;
+let activeWorkerChild;
 const workerShutdown = [];
 NodeTest.after(async () => {
   await Promise.all(workerShutdown.map((close) => close()));
 });
+
+function killActivePythonWorker() {
+  const child = activeWorkerChild;
+  if (child && child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Worker already exited.
+    }
+  }
+}
 
 function getPythonWorker() {
   if (activeWorker) return activeWorker;
   const child = NodeChildProcess.spawn("python3", ["-B", "-c", pythonWorkerSource], {
     stdio: ["pipe", "pipe", "inherit"],
   });
+  activeWorkerChild = child;
   let failure;
   let nextId = 1;
   const pending = new Map();
   let workerFn;
   const onProcessExit = () => {
     if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGTERM");
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Worker already exited.
+      }
     }
   };
   process.once("exit", onProcessExit);
@@ -248,6 +300,7 @@ function getPythonWorker() {
       settled = true;
       process.off("exit", onProcessExit);
       if (activeWorker === workerFn) activeWorker = undefined;
+      if (activeWorkerChild === child) activeWorkerChild = undefined;
       rejectAll(
         failure ?? new Error(`Python worker closed before returning a result (status ${code})`),
       );
@@ -275,7 +328,32 @@ function getPythonWorker() {
   child.stdin.write(`${JSON.stringify({ definitions, cli: cliParserTail })}\n`);
   workerShutdown.push(async () => {
     child.stdin.end();
-    const code = await closed;
+    let killTimer;
+    let sigkillTimer;
+    const code = await Promise.race([
+      closed,
+      new Promise((resolve) => {
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // Worker already exited.
+          }
+          sigkillTimer = setTimeout(() => {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Worker already exited.
+            }
+          }, 1_000);
+          sigkillTimer.unref();
+          void closed.then(resolve);
+        }, 5_000);
+        killTimer.unref();
+      }),
+    ]);
+    if (killTimer !== undefined) clearTimeout(killTimer);
+    if (sigkillTimer !== undefined) clearTimeout(sigkillTimer);
     rl.close();
     if (failure) throw failure;
     if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
@@ -402,16 +480,33 @@ def unreferenced_warm(layout='legacy'):
     return active, identifier, pair, previous
 `;
 
+const activeFixtureRoots = new Set();
+let signalCleanupInstalled = false;
+function ensureSignalCleanupInstalled() {
+  if (signalCleanupInstalled) return;
+  signalCleanupInstalled = true;
+  const onSignal = (sig) => {
+    killActivePythonWorker();
+    for (const root of activeFixtureRoots) {
+      try {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup across all active concurrent fixtures.
+      }
+    }
+    activeFixtureRoots.clear();
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGTERM", () => onSignal("SIGTERM"));
+  process.once("SIGINT", () => onSignal("SIGINT"));
+}
+
 async function fixture(action) {
+  ensureSignalCleanupInstalled();
   const root = await NodeFSP.realpath(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-install-retention-")),
   );
-  const cancelled = () => {
-    NodeFS.rmSync(root, { recursive: true, force: true });
-    process.exit(143);
-  };
-  process.once("SIGTERM", cancelled);
-  process.once("SIGINT", cancelled);
+  activeFixtureRoots.add(root);
   let primary;
   try {
     return await action(root);
@@ -419,8 +514,6 @@ async function fixture(action) {
     primary = error;
     throw error;
   } finally {
-    process.removeListener("SIGTERM", cancelled);
-    process.removeListener("SIGINT", cancelled);
     try {
       await NodeFSP.rm(root, { recursive: true });
       await NodeAssert.strict.rejects(NodeFSP.lstat(root), { code: "ENOENT" });
@@ -430,6 +523,8 @@ async function fixture(action) {
           cause: error,
         });
       throw error;
+    } finally {
+      activeFixtureRoots.delete(root);
     }
   }
 }
