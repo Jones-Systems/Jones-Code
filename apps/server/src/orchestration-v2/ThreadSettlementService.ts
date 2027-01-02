@@ -4,7 +4,7 @@ import * as RetirementRuntime from "../jones/workspaceRetirement/Runtime.ts";
 import * as SettlementRecovery from "../jones/workspaceRetirement/SettlementRecovery.ts";
 import * as RetirementConfig from "../config.ts";
 import * as SqlClient from "effect/sql/SqlClient";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import { backgroundRead } from "../jones/serverParallelism/readClassification.ts";
 import { keepRunning } from "../jones/liveness/keepRunning.ts";
@@ -32,6 +32,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
@@ -1680,15 +1681,59 @@ export const make = Effect.gen(function* () {
   )(function* () {
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
     if (Option.isSome(dependencyChanges)) {
-      const subscription = yield* dependencyChanges.value.subscribe;
-      yield* Stream.fromSubscription(subscription).pipe(
-        Stream.runForEach((change) =>
-          Effect.forEach(change.threadIds, enqueueThread, { discard: true }),
+      const liveDependencyChanges = Stream.unwrap(
+        Effect.map(dependencyChanges.value.subscribe, Stream.fromSubscription),
+      );
+      const initialDependencyScope = yield* Scope.fork(yield* Effect.scope);
+      let dependencyStream = yield* dependencyChanges.value.subscribe.pipe(
+        Effect.provideService(Scope.Scope, initialDependencyScope),
+        Effect.map((subscription) =>
+          Stream.fromSubscription(subscription).pipe(
+            Stream.ensuring(Scope.close(initialDependencyScope, Exit.void)),
+          ),
         ),
-        Effect.forkScoped,
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Settlement dependency stream unavailable, retrying", {
+            cause,
+          }).pipe(
+            Effect.andThen(Scope.close(initialDependencyScope, Exit.void)),
+            Effect.as(liveDependencyChanges),
+          ),
+        ),
+      );
+      yield* keepRunning(
+        "thread-settlement.dependencies",
+        Stream.runForEach(
+          Stream.suspend(() => {
+            const current = dependencyStream;
+            dependencyStream = liveDependencyChanges;
+            return current;
+          }),
+          (change) =>
+            Effect.forEach(change.threadIds, enqueueThread, { discard: true }).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Thread settlement dependency change failed", { cause }),
+              ),
+            ),
+        ),
       );
     }
-    const settingsChanges = yield* settingsService.subscribeChanges;
+    const liveSettingsChanges = Stream.unwrap(settingsService.subscribeChanges);
+    const initialSettingsScope = yield* Scope.fork(yield* Effect.scope);
+    let settingsChanges = yield* settingsService.subscribeChanges.pipe(
+      Effect.provideService(Scope.Scope, initialSettingsScope),
+      Effect.map((stream) =>
+        stream.pipe(Stream.ensuring(Scope.close(initialSettingsScope, Exit.void))),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Settlement settings stream unavailable, retrying on activation", {
+          cause,
+        }).pipe(
+          Effect.andThen(Scope.close(initialSettingsScope, Exit.void)),
+          Effect.as(liveSettingsChanges),
+        ),
+      ),
+    );
     const mergedPullRequests = yield* pullRequests.subscribeMerges;
     // Capture the replay baseline before admitting sweep side effects or delayed subscription.
     const liveEvents = Stream.unwrap(orchestrator.acquireDomainEvents);
@@ -1707,28 +1752,43 @@ export const make = Effect.gen(function* () {
         startSettleScript({ threadId: script.threadId, queuedAt: script.settledAt }),
       ),
     );
-    yield* forkParked(
+    yield* keepRunning(
+      "thread-settlement.sweeps",
       Effect.gen(function* () {
         yield* enqueueFullSweep();
         yield* fullSweeps.drain;
       }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      forkParked,
     );
-    yield* forkParked(
-      Stream.runForEach(settingsChanges, (settings) => {
-        const key = autoSettlementSettingsKey(settings);
-        if (key === lastSettlementSettings) {
-          return Effect.void;
-        }
-        lastSettlementSettings = key;
-        return enqueueFullSweep();
-      }),
+    yield* keepRunning(
+      "thread-settlement.settings",
+      Stream.runForEach(
+        Stream.suspend(() => {
+          const current = settingsChanges;
+          settingsChanges = liveSettingsChanges;
+          return current;
+        }),
+        (settings) => {
+          const key = autoSettlementSettingsKey(settings);
+          if (key === lastSettlementSettings) {
+            return Effect.void;
+          }
+          lastSettlementSettings = key;
+          return enqueueFullSweep();
+        },
+      ),
+      forkParked,
     );
     yield* keepRunning(
       "thread-settlement.merges",
       Stream.runForEach(mergedPullRequests, (event) => runSweep(event)),
       forkParked,
     );
-    yield* forkParked(Stream.runForEach(pullRequests.subscribeRefreshes, pauseQuietReads));
+    yield* keepRunning(
+      "thread-settlement.refreshes",
+      Stream.runForEach(pullRequests.subscribeRefreshes, pauseQuietReads),
+      forkParked,
+    );
     yield* keepRunning(
       "thread-settlement.events",
       Stream.runForEach(

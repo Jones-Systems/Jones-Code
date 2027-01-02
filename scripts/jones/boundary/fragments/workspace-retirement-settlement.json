@@ -237,6 +237,10 @@
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/checkoutOwed.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
+      "to": "apps/server/src/jones/threadResultDependencies/DependencyChanges.ts"
     }
   ]
 }

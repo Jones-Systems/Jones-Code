@@ -31,8 +31,10 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -138,7 +140,8 @@ function makeSummary(
 
 interface HarnessOptions {
   readonly invalidate?: PullRequestService.PullRequestService["Service"]["invalidate"];
-  readonly batchesReads?: (input: PullRequestRef) => boolean;
+  readonly withSharedProjectReads?: PullRequestService.PullRequestService["Service"]["withSharedProjectReads"];
+  readonly batchesReads?: (input: PullRequestRef) => boolean | Effect.Effect<boolean>;
   readonly threads: ReadonlyArray<OrchestrationV2AppThread>;
   readonly summary?: (
     input: PullRequestRef,
@@ -302,8 +305,12 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     decoratedProjections,
     decoratedOrchestrator,
     pullRequestServiceTestLayer({
-      withSharedProjectReads: (effect) => effect,
-      batchesReads: (input) => Effect.succeed(options.batchesReads?.(input) ?? true),
+      withSharedProjectReads: options.withSharedProjectReads ?? ((effect) => effect),
+      batchesReads: (input) => {
+        const result = options.batchesReads?.(input);
+        if (result === undefined) return Effect.succeed(true);
+        return typeof result === "boolean" ? Effect.succeed(result) : result;
+      },
       summary,
       stack,
       invalidate: options.invalidate ?? (() => Effect.void),
@@ -1630,6 +1637,158 @@ describe("PullRequestSyncReactor sweep limit", () => {
       assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
       assert.strictEqual(yield* calls(13), 2);
     }),
+  );
+
+  it.effect("resumes periodic sweeps after an inherited interrupt, until shutdown", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const baseClock = yield* Clock.Clock;
+      const sleepInterrupted = yield* Deferred.make<void>();
+      let interruptedPeriodicSleep = false;
+      const interruptingClock: Clock.Clock = Object.assign(Object.create(baseClock), {
+        sleep: (duration: Duration.Duration) =>
+          Duration.toMillis(duration) === 60_000 && !interruptedPeriodicSleep
+            ? Effect.sync(() => {
+                interruptedPeriodicSleep = true;
+              }).pipe(
+                Effect.andThen(Deferred.succeed(sleepInterrupted, undefined)),
+                Effect.andThen(Effect.interrupt),
+              )
+            : baseClock.sleep(duration),
+      });
+      const fixture = yield* makeHarness({
+        threads: [makeSyncThread("periodic", { pullRequests: [makeLink(7)] })],
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Deferred.await(sleepInterrupted);
+
+        yield* TestClock.adjust("1 second");
+        assert.isAbove(yield* Queue.size(fixture.snapshotReads), 0);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+
+        yield* TestClock.adjust("1 minute");
+        assert.isAbove(yield* Queue.size(fixture.snapshotReads), 0);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(fixture.layer),
+        Effect.provideService(Clock.Clock, interruptingClock),
+      );
+
+      yield* Queue.clear(fixture.snapshotReads);
+      yield* TestClock.adjust("10 minutes");
+      assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+    }),
+  );
+
+  it.effect.each(["interrupt", "defect"] as const)(
+    "syncs other hosts when one host's batchesReads fails with %s",
+    (mode) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const hostALink = makeLink(7, null, {
+          host: "host-a.example",
+          url: "https://host-a.example/owner/repository/pull/7",
+        });
+        const hostBLink = makeLink(8, null, {
+          host: "host-b.example",
+          url: "https://host-b.example/owner/repository/pull/8",
+        });
+        const fixture = yield* makeHarness({
+          threads: [
+            makeSyncThread("host-a", { pullRequests: [hostALink] }),
+            makeSyncThread("host-b", { pullRequests: [hostBLink] }),
+          ],
+          batchesReads: (input) =>
+            input.host === "host-a.example"
+              ? mode === "interrupt"
+                ? Effect.failCause(Cause.interrupt())
+                : Effect.die(new Error("batchesReads failed"))
+              : Effect.yieldNow.pipe(Effect.as(true)),
+        });
+
+        yield* Effect.gen(function* () {
+          yield* startAndSweep(fixture);
+          assert.deepStrictEqual(
+            (yield* Ref.get(fixture.syncCommands)).map((command) => command.number),
+            [8],
+          );
+          assert.deepStrictEqual(
+            (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number),
+            [8],
+          );
+        }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+      }),
+  );
+
+  it.effect(
+    "ignores stale state mutations when an abandoned timed-out sweep resumes during a newer sweep",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const releaseFirst = yield* Deferred.make<void>();
+        const firstEntered = yield* Deferred.make<void>();
+        const secondEntered = yield* Deferred.make<void>();
+        let sweeps = 0;
+        let reads = 0;
+        const fixture = yield* makeHarness({
+          threads: [makeSyncThread("hung", { pullRequests: [makeLink(13)] })],
+          // Keep the abandoned first sweep uninterruptible so it runs its completion path while
+          // the second sweep is active.
+          withSharedProjectReads: (effect) =>
+            Effect.suspend(() => (++sweeps === 1 ? Effect.uninterruptible(effect) : effect)),
+          summary: (input) =>
+            Effect.gen(function* () {
+              const call = ++reads;
+              if (call === 1) {
+                yield* Deferred.succeed(firstEntered, undefined);
+                yield* Deferred.await(releaseFirst);
+                return makeSummary(input);
+              }
+              if (call === 2) {
+                yield* Deferred.succeed(secondEntered, undefined);
+                return yield* Effect.never;
+              }
+              return makeSummary(input);
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+          yield* reactor.start();
+          yield* Deferred.succeed(fixture.activation, undefined);
+          yield* Queue.take(fixture.snapshotReads);
+          yield* Deferred.await(firstEntered);
+
+          // First sweep times out and leaves its uninterruptible read running.
+          yield* TestClock.adjust("5 minutes");
+          assert.strictEqual(reads, 1);
+
+          // Start a second sweep on the same pull request, which also hangs.
+          yield* reactor.requestSync(makeLink(13));
+          yield* Queue.take(fixture.snapshotReads);
+          yield* Deferred.await(secondEntered);
+          assert.strictEqual(reads, 2);
+
+          // Let the abandoned first sweep finish while the second sweep is active.
+          yield* Deferred.succeed(releaseFirst, undefined);
+          yield* TestClock.adjust("1 second");
+          assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+
+          // Second sweep times out; its reading entry must still be present so #13 backs off.
+          yield* TestClock.adjust("5 minutes");
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.strictEqual(reads, 2);
+        }).pipe(
+          Effect.ensuring(Deferred.succeed(releaseFirst, undefined)),
+          Effect.scoped,
+          Effect.provide(fixture.layer),
+        );
+      }),
   );
 });
 

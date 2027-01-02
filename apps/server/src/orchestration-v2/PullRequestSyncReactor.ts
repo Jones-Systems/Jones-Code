@@ -557,6 +557,8 @@ export const make = Effect.gen(function* () {
   const failedReads = new Map<string, { readonly retryAtMs: number; readonly backoffMs: number }>();
   // Groups being read now. The ones left when a sweep is given up on are what it hung on.
   const reading = new Set<string>();
+  // Monotonic sweep generation; guards shared sweep state from abandoned timed-out fibers.
+  let activeSweepId = 0;
   // Group keys the host answered not-found for, or this server cannot read (no CLI, signed out,
   // unsupported host); they are read on the slow cadence until a read succeeds.
   const missing = new Set<string>();
@@ -629,6 +631,8 @@ export const make = Effect.gen(function* () {
   };
 
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
+    const sweepId = ++activeSweepId;
+    const isActiveSweep = () => activeSweepId === sweepId;
     const lookup = scope === "all" ? undefined : requestedLookup(pendingRequests, requested);
     // A full sweep that ran first already took these requests.
     if (lookup?.keys.size === 0) return;
@@ -639,6 +643,7 @@ export const make = Effect.gen(function* () {
       )
       .pipe(scope === "all" ? backgroundRead : interactiveRead);
     const now = yield* DateTime.now;
+    if (!isActiveSweep()) return;
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
 
@@ -708,6 +713,7 @@ export const make = Effect.gen(function* () {
       fetchedStack: { readonly stack: ThreadPullRequestStack | null } | null,
       summary: PullRequestSummary,
     ) {
+      if (!isActiveSweep()) return;
       const { thread, link } = entry;
       const fields = withKnownMergeability(link.snapshot, hostFields, summary.provider);
       const nextStack = fetchedStack === null ? link.stack : fetchedStack.stack;
@@ -779,6 +785,7 @@ export const make = Effect.gen(function* () {
         Effect.tapError((error) =>
           error.reason === "not-found" || error._tag === "PullRequestUnavailableError"
             ? Effect.sync(() => {
+                if (!isActiveSweep()) return;
                 // Not-found, or a host this server cannot read, won't change by asking again
                 // next sweep: it consumes the refresh and starts the backoff.
                 missing.add(key);
@@ -788,6 +795,7 @@ export const make = Effect.gen(function* () {
             : Effect.void,
         ),
       );
+      if (!isActiveSweep()) return;
       missing.delete(key);
       const fields = snapshotFieldsOf(summary);
       const needsStack =
@@ -808,12 +816,13 @@ export const make = Effect.gen(function* () {
       // A sibling can flag this group while its summary read is in flight.
       if (!invalidated && retryStacks.has(key) && !knownUnstacked) {
         yield* pullRequests.invalidate({ reference: ref });
+        if (!isActiveSweep()) return;
       }
       const stackRetried = retryStacks.has(key);
       // The retry this read answers is consumed before the read, not after it: a sibling may
       // flag this group again while the read is in flight, and that flag must survive to the
       // next sweep because the answer below may predate the sibling's layers.
-      if (needsStack) retryStacks.delete(key);
+      if (needsStack && isActiveSweep()) retryStacks.delete(key);
       const fetchedStack = !needsStack
         ? null
         : knownUnstacked
@@ -826,14 +835,15 @@ export const make = Effect.gen(function* () {
                 (cause) => !Cause.hasInterruptsOnly(cause),
                 (cause) =>
                   rateLimitRetryAt(cause) !== undefined
-                    ? Effect.sync(() => retryStacks.add(key)).pipe(
-                        Effect.andThen(Effect.failCause(cause)),
-                      )
+                    ? Effect.sync(() => {
+                        if (isActiveSweep()) retryStacks.add(key);
+                      }).pipe(Effect.andThen(Effect.failCause(cause)))
                     : Effect.logWarning("pull request stack lookup failed", {
                         key,
                       }).pipe(Effect.as(null)),
               ),
             );
+      if (!isActiveSweep()) return;
       if (needsStack && fetchedStack === null) {
         retryStacks.add(key);
         // The summary's answer is still true, so save it beside the layers already known. Only a
@@ -866,7 +876,7 @@ export const make = Effect.gen(function* () {
           syncEntry(entry, fields, fetchedStack, summary).pipe(
             persistence.withPermits(1),
             Effect.catchCause(() => {
-              retryStacks.add(key);
+              if (isActiveSweep()) retryStacks.add(key);
               return Effect.logWarning("pull request sync skipped", {
                 threadId: entry.thread.id,
                 key,
@@ -879,24 +889,32 @@ export const make = Effect.gen(function* () {
 
     const skips = new Map<string, { count: number; readonly key: string }>();
     const readGroup = (key: string, entries: ReadonlyArray<LinkEntry>, pauseKey: string) =>
-      Effect.sync(() => reading.add(key)).pipe(
-        Effect.andThen(syncGroup(key, entries)),
-        Effect.tap(() => Effect.sync(() => reading.delete(key))),
-        Effect.catchCause((cause) => {
-          reading.delete(key);
-          const retryAt = rateLimitRetryAt(cause);
-          if (retryAt !== undefined) {
-            pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
-          } else {
-            backOff(key, nowMs);
-          }
-          const reason = skipReason(cause);
-          const skip = skips.get(reason);
-          if (skip === undefined) skips.set(reason, { count: 1, key });
-          else skip.count += 1;
-          return Effect.void;
-        }),
-      );
+      Effect.suspend(() => {
+        if (!isActiveSweep()) return Effect.void;
+        reading.add(key);
+        return syncGroup(key, entries).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              if (isActiveSweep()) reading.delete(key);
+            }),
+          ),
+          Effect.catchCause((cause) => {
+            if (!isActiveSweep()) return Effect.void;
+            reading.delete(key);
+            const retryAt = rateLimitRetryAt(cause);
+            if (retryAt !== undefined) {
+              pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
+            } else {
+              backOff(key, nowMs);
+            }
+            const reason = skipReason(cause);
+            const skip = skips.get(reason);
+            if (skip === undefined) skips.set(reason, { count: 1, key });
+            else skip.count += 1;
+            return Effect.void;
+          }),
+        );
+      });
     const pools = {
       // Wider than one summary batch, so reads that finish their cache checks at different
       // times still share batches.
@@ -915,10 +933,12 @@ export const make = Effect.gen(function* () {
     ) =>
       reads.withPermits(1)(
         Effect.suspend(() =>
-          isDue(key, entries, nowMs)
+          isActiveSweep() && isDue(key, entries, nowMs)
             ? Clock.currentTimeMillis.pipe(
                 Effect.flatMap((startedAtMs) =>
-                  isPaused(pauseKey, startedAtMs) ? Effect.void : readGroup(key, entries, pauseKey),
+                  !isActiveSweep() || isPaused(pauseKey, startedAtMs)
+                    ? Effect.void
+                    : readGroup(key, entries, pauseKey),
                 ),
               )
             : Effect.void,
@@ -934,13 +954,34 @@ export const make = Effect.gen(function* () {
         // A host paused or with nothing due skips the lookup. Stack retries only flag groups on
         // the flagging group's own host, so nothing on it becomes due this sweep.
         if (
+          !isActiveSweep() ||
           isPaused(pauseKey, nowMs) ||
           !hostGroups.some(([key, entries]) => isDue(key, entries, nowMs))
         ) {
           return Effect.void;
         }
         return pullRequests.batchesReads(referenceOf(hostGroups[0]![1][0]!)).pipe(
+          Effect.catchCause((cause) => {
+            if (!isActiveSweep()) return Effect.succeed<boolean | null>(null);
+            const retryAt = rateLimitRetryAt(cause);
+            const dueKeys = hostGroups
+              .filter(([key, entries]) => isDue(key, entries, nowMs))
+              .map(([key]) => key);
+            if (retryAt !== undefined) {
+              pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
+            } else {
+              for (const key of dueKeys) backOff(key, nowMs);
+            }
+            const reason = skipReason(cause);
+            const count = Math.max(1, dueKeys.length);
+            const key = dueKeys[0] ?? hostGroups[0]![0];
+            const skip = skips.get(reason);
+            if (skip === undefined) skips.set(reason, { count, key });
+            else skip.count += count;
+            return Effect.succeed<boolean | null>(null);
+          }),
           Effect.flatMap((batches) => {
+            if (batches === null || !isActiveSweep()) return Effect.void;
             const { width, reads } = batches ? pools.batched : pools.unbatched;
             return Effect.forEach(
               hostGroups,
@@ -962,6 +1003,7 @@ export const make = Effect.gen(function* () {
 
   // What the sweep hung on waits at least as long as it held the others up.
   const giveUpOnSweep = Effect.gen(function* () {
+    activeSweepId += 1;
     const nowMs = yield* Clock.currentTimeMillis;
     const hung = [...reading];
     reading.clear();
@@ -1150,11 +1192,13 @@ export const make = Effect.gen(function* () {
       }),
       forkParked,
     );
-    yield* forkParked(
+    yield* keepRunning(
+      "pull-request-sync.periodic",
       Effect.gen(function* () {
         yield* worker.enqueue("all");
         yield* worker.drain;
       }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      forkParked,
     );
   });
 
