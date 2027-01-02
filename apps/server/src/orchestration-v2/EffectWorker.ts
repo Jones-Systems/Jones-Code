@@ -47,6 +47,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import * as Schedule from "effect/Schedule";
 import * as SqlError from "effect/sql/SqlError";
@@ -90,6 +91,7 @@ import {
 } from "../jones/orchestration/DelegatedWakeDelivery.ts";
 import {
   HoldRecoveredSteer,
+  decideSteerDelivery,
   SteerBatchFollowUps,
   SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
@@ -100,6 +102,9 @@ import {
   steerFollowUpReceiptId,
   findPromotedSteerRun,
   makeDiscardedSteerBatchStore,
+  unconfirmedSteer,
+  unofferedSteer,
+  unreportedSteer,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { settleRunOfIdleTurn } from "../jones/orchestration/IdleTurnSettlement.ts";
 import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
@@ -172,6 +177,7 @@ export interface OrchestrationEffectExecutorV2Shape {
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: {
       readonly willRetry: boolean;
+      readonly pendingSteerRefusals?: EffectOutbox.EffectOutboxV2Shape["pendingSteerRefusals"];
       readonly launchSlot?: LaunchSlot;
       readonly retainSteerBatchRestoration?: Effect.Effect<
         void,
@@ -763,7 +769,12 @@ export const layerExecutor: Layer.Layer<
                       ),
                       Effect.provideService(
                         HoldRecoveredSteer,
-                        effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true,
+                        decideSteerDelivery(
+                          "not-offered",
+                          effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true
+                            ? "exited"
+                            : "completed",
+                        ) === "hold",
                       ),
                     );
                 }
@@ -824,6 +835,72 @@ export const layerExecutor: Layer.Layer<
                     steerEffectId: effect.id,
                   }),
                 );
+              // Jones: a steer the provider refused is saved first and never offered again. Its
+              // pending item is restored in order when the run ends, unless the agent read it.
+              // The provider's reader can call this, so a save that fails is repeated outside it,
+              // and the effect stays unsettled until the refusal is saved.
+              let unsavedRefusal: Fiber.Fiber<void, SteerDeliveryReceiptError> | undefined;
+              const saveRefusal = (nativeOfferId: string) => {
+                const release = options?.pendingSteerRefusals?.remember(effect, nativeOfferId);
+                const save =
+                  discardedSteerBatches?.record(effect, nativeOfferId).pipe(Effect.asVoid) ??
+                  Effect.void;
+                return save.pipe(
+                  Effect.retry({ times: 2 }),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Could not record a refused steer; trying again", {
+                      effectId: effect.id,
+                      cause,
+                    }).pipe(
+                      Effect.andThen(
+                        save.pipe(
+                          Effect.retry({ schedule: Schedule.spaced("1 second"), times: 600 }),
+                          // Ends the effect without another offer; recovery then reports it.
+                          Effect.mapError(
+                            (error) => new SteerDeliveryReceiptError({ cause: error }),
+                          ),
+                          Effect.ensuring(Effect.sync(() => release?.())),
+                          Effect.forkIn(wakeSettlementScope),
+                        ),
+                      ),
+                      Effect.tap((fiber) => Effect.sync(() => (unsavedRefusal = fiber))),
+                      Effect.asVoid,
+                    ),
+                  ),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      if (unsavedRefusal === undefined) release?.();
+                    }),
+                  ),
+                );
+              };
+              const refusalSaved = Effect.suspend(() =>
+                unsavedRefusal === undefined ? Effect.void : Fiber.join(unsavedRefusal),
+              );
+              const saveUnconfirmed = (offer = unconfirmedSteer) =>
+                discardedSteerBatches?.recordUncertainty(effect, offer) ?? Effect.succeed(false);
+              // The terminal may have been processed while the adapter was sending. Recheck
+              // outside the provider callback, which must never wait on the thread lock.
+              const reconcileUnconfirmed = Effect.suspend(() =>
+                threads.reconcileUnconfirmedSteer(effect.threadId, request.messageId),
+              );
+              // A native refusal can race a read or a terminal. Use the same journal and
+              // outcome check as run settlement, including when retrying a saved refusal.
+              const settleRefusal = refusalSaved.pipe(Effect.andThen(reconcileUnconfirmed));
+              const refusedOffer = yield* (
+                discardedSteerBatches?.refusedBefore(effect) ?? Effect.undefined
+              );
+              if (refusedOffer !== undefined) {
+                // The end of the run reports an unclear offer; sending it again could repeat it.
+                if (refusedOffer === unconfirmedSteer || refusedOffer === unreportedSteer)
+                  return yield* saveUnconfirmed(refusedOffer).pipe(
+                    Effect.andThen(reconcileUnconfirmed),
+                  );
+                yield* saveRefusal(refusedOffer);
+                return yield* settleRefusal;
+              }
+              let refused = false;
+              let unconfirmed = false;
               const sent = yield* providerTurnControl
                 .steer({
                   threadId: effect.threadId,
@@ -831,6 +908,15 @@ export const layerExecutor: Layer.Layer<
                   providerThreadId: request.providerThreadId,
                   providerTurnId: request.providerTurnId,
                   messageId: request.messageId,
+                  ...(effect.attemptCount > 1 ? { retry: true } : {}),
+                  onRefused: (nativeOfferId) =>
+                    Effect.suspend(() => {
+                      refused = true;
+                      return saveRefusal(nativeOfferId);
+                    }),
+                  onUnconfirmed: saveUnconfirmed().pipe(
+                    Effect.tap((saved) => Effect.sync(() => void (unconfirmed = saved))),
+                  ),
                   ...(delegatedWake
                     ? {
                         onNativeSteerOutcome: (
@@ -867,32 +953,26 @@ export const layerExecutor: Layer.Layer<
                     ? {}
                     : { modelSelection: request.modelSelection }),
                   ...(request.type === "provider-turn.steer-batch"
-                    ? {
-                        messageIds: request.messageIds,
-                        ...(discardedSteerBatches !== undefined
-                          ? {
-                              onBatchDiscarded: (nativeOfferId: string) =>
-                                discardedSteerBatches.record(effect, nativeOfferId).pipe(
-                                  Effect.catchCause((cause) =>
-                                    Effect.logWarning("Could not record a discarded steer batch", {
-                                      effectId: effect.id,
-                                      cause,
-                                    }),
-                                  ),
-                                ),
-                            }
-                          : {}),
-                      }
+                    ? { messageIds: request.messageIds }
                     : {}),
                 })
                 .pipe(
                   Effect.catch((error) =>
                     Effect.gen(function* () {
+                      if (refused) return yield* settleRefusal;
+                      if (unconfirmed) {
+                        yield* reconcileUnconfirmed;
+                        return yield* new SteerDeliveryReceiptError({ cause: error });
+                      }
+                      const steerFailure = findSteerFailure(error);
                       const steerDeclined =
-                        "steerDeclined" in error && error.steerDeclined === true;
+                        ("steerDeclined" in error && error.steerDeclined === true) ||
+                        (steerMessage?.notification === undefined &&
+                          steerFailure?._tag === "SteerNotDispatched");
+                      if (steerDeclined && request.type === "provider-turn.steer" && !delegatedWake)
+                        yield* saveRefusal(unofferedSteer).pipe(Effect.andThen(refusalSaved));
                       const turnCompleted =
                         "turnCompleted" in error && error.turnCompleted === true;
-                      const steerFailure = findSteerFailure(error);
                       if (delegatedWake) {
                         if (
                           steerDeclined ||
@@ -926,7 +1006,24 @@ export const layerExecutor: Layer.Layer<
                         }
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
-                      if (steerFailure !== undefined) return yield* error;
+                      const uncertain =
+                        "steerUncertain" in error ? error.steerUncertain : undefined;
+                      if (
+                        steerMessage?.notification === undefined &&
+                        (uncertain !== undefined || steerFailure?._tag === "SteerOutcomeUnknown")
+                      ) {
+                        yield* saveUnconfirmed(uncertain);
+                        yield* reconcileUnconfirmed;
+                        return yield* new SteerDeliveryReceiptError({ cause: error });
+                      }
+                      // Nothing was sent, and nothing else puts a batch back.
+                      if (
+                        !steerDeclined &&
+                        steerFailure !== undefined &&
+                        (steerFailure._tag === "SteerOutcomeUnknown" ||
+                          request.type === "provider-turn.steer")
+                      )
+                        return yield* error;
                       if (isGoalNotificationDeliveryUnknown(error)) {
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
@@ -939,7 +1036,14 @@ export const layerExecutor: Layer.Layer<
                         return yield* new GoalNotificationDeliveryUnknown({ cause: error });
                       }
                       if (request.type === "provider-turn.steer-batch") {
-                        if (!turnCompleted && !steerDeclined) return yield* error;
+                        // A last attempt that failed before the offer has nobody left to deliver it.
+                        if (
+                          !turnCompleted &&
+                          !steerDeclined &&
+                          steerFailure === undefined &&
+                          willRetry
+                        )
+                          return yield* error;
                         return yield* restoreBatch;
                       }
                       const projection = yield* threads.getThreadRecords(
@@ -1051,6 +1155,7 @@ export const layerExecutor: Layer.Layer<
                     (cause) => new GoalNotificationDeliveryUnknown({ cause }),
                   ),
                 );
+              yield* refusalSaved;
               if (
                 !delegatedWake ||
                 sent === "handled_locally" ||
@@ -1868,6 +1973,7 @@ export const layerWithOptions = (
               const execution = executor
                 .execute(effect, {
                   willRetry: !singleAttempt && effect.attemptCount < maxAttempts,
+                  pendingSteerRefusals: outbox.pendingSteerRefusals,
                   ...(slot && { launchSlot: slot }),
                   ...(effect.request.type === "provider-turn.steer-batch"
                     ? {

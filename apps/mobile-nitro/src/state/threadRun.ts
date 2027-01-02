@@ -3,7 +3,9 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import {
   makeQueuedRunEditStore,
   makeQueuedRunsAtom,
-  pinnedQueuedEditModel,
+  movedQueuedEditSelection,
+  queuedEditBasedOn,
+  type QueuedEditBase,
   resolveQueuedEditExit,
   withoutRemovedScreenshots,
 } from "@t3tools/client-runtime/queued-run-edit";
@@ -270,8 +272,12 @@ export interface QueuedRunEdit {
   readonly context?: OrchestrationMessageContext | undefined;
   readonly modelSelection: ModelSelection;
   readonly followsThreadSelection: boolean;
+  /** The message as it was when the edit opened. */
+  readonly base: QueuedEditBase | undefined;
   /** Picked while editing; the thread's own model stays as it is. */
   readonly pickedModel?: ModelSelection;
+  /** The pick chose an account, not only an option of the shown one. */
+  readonly accountPicked?: true;
 }
 
 const queuedRunEdits = makeQueuedRunEditStore<QueuedRunEdit>({
@@ -529,11 +535,20 @@ export function endQueuedRunEdit(ref: ThreadRef) {
 }
 
 /** Sets the model the composer's text runs with: the open queued edit's, else the thread's. */
-export function selectComposerModel(ref: ThreadRef, modelSelection: ModelSelection) {
+export function selectComposerModel(
+  ref: ThreadRef,
+  modelSelection: ModelSelection,
+  accountPicked = false,
+) {
   if (isQueuedRunEditSaving(ref)) return;
   const key = threadKey(ref);
   if (queuedRunEdits.get(key) === null) selectThreadModel(ref, modelSelection);
-  else queuedRunEdits.update(key, (edit) => ({ ...edit, pickedModel: modelSelection }));
+  else
+    queuedRunEdits.update(key, (edit) => ({
+      ...edit,
+      pickedModel: modelSelection,
+      ...(accountPicked ? { accountPicked } : {}),
+    }));
 }
 
 /** Drops one of the queued message's attachments from the edit; saving sends the rest. */
@@ -599,7 +614,25 @@ export async function saveQueuedRunEdit(
   );
   const recordsChanged =
     addedRecords.length > 0 || keptRecords.length !== (edit.context?.records.length ?? 0);
-  const modelSelection = pinnedQueuedEditModel(edit);
+  const projection = () =>
+    appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(ref))?.projection;
+  const latest = () => projection()?.messages.find((message) => message.id === edit.messageId);
+  // A pick here replaces the account or options, so only the message itself can be outdated.
+  const basedOn = () =>
+    queuedEditBasedOn(
+      { ...edit, modelSelection: undefined },
+      { message: latest(), modelSelection: undefined },
+    );
+  // An option changed here goes along when the message moved to another account meanwhile.
+  const modelSelection =
+    edit.pickedModel === undefined || edit.followsThreadSelection
+      ? edit.pickedModel
+      : (movedQueuedEditSelection({
+          accountPicked: edit.accountPicked === true,
+          original: edit.modelSelection,
+          drafted: edit.pickedModel,
+          current: projection()?.runs.find((run) => run.id === edit.runId)?.modelSelection,
+        }) ?? edit.pickedModel);
   const result = await runAtomCommand(appAtomRegistry, threadEnvironment.editQueuedRun, {
     environmentId: ref.environmentId,
     input: {
@@ -607,6 +640,10 @@ export async function saveQueuedRunEdit(
       runId: edit.runId,
       text: restoreAttachmentOnlyBootstrapPrompt(trimMessageText(text), attachments.length > 0),
       ...(modelSelection ? { modelSelection } : {}),
+      ...(edit.accountPicked || (modelSelection && !edit.followsThreadSelection)
+        ? { modelSelectionExplicit: edit.accountPicked === true }
+        : {}),
+      basedOnUpdatedAt: basedOn(),
       edit: {
         messageId: edit.messageId,
         attachments,
@@ -631,7 +668,11 @@ export async function saveQueuedRunEdit(
     if (finish(true)) discardEditDraft(ref, edit.runId);
     return null;
   }
-  return finish(false)
-    ? mNow(msg("It may have already started. Your edit is still in the composer."))
-    : null;
+  if (!finish(false)) return null;
+  const message = latest();
+  if (edit.base !== undefined && message !== undefined && basedOn() !== message.updatedAt) {
+    queuedRunEdits.update(key, (current) => ({ ...current, base: message }));
+    return mNow(msg("This message changed while you were editing it. Review it and save again."));
+  }
+  return mNow(msg("It may have already started. Your edit is still in the composer."));
 }

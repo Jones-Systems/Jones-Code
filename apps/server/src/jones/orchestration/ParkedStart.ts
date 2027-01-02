@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
+import { CONTINUE_MESSAGE_PREFIX } from "../codexFailover/MessageAccountChoice.ts";
 import { ConversationWorkspaceError } from "../conversationWorkspace/ConversationPolicy.ts";
 import { isWriterRetirementWaitExpired } from "../providerRetirement/admissionWait.ts";
 import { findTransferRefusal } from "../providerRetirement/transferPreflight.ts";
@@ -94,7 +95,12 @@ export const mayPark = (input: {
   readonly thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">;
   readonly message: Pick<
     OrchestrationV2ConversationMessage,
-    "creationSource" | "scheduledTaskId" | "idleCompaction" | "delegatedCompletion" | "notification"
+    | "id"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "idleCompaction"
+    | "delegatedCompletion"
+    | "notification"
   >;
   readonly run: OrchestrationV2Run;
   readonly attempt: Pick<OrchestrationV2RunAttempt, "reason" | "startedAt" | "providerTurnId">;
@@ -107,6 +113,7 @@ export const mayPark = (input: {
   input.message.delegatedCompletion === undefined &&
   input.message.notification === undefined &&
   input.message.creationSource !== "provider" &&
+  !input.message.id.startsWith(CONTINUE_MESSAGE_PREFIX) &&
   input.run.restartContinuationOfRunId === undefined &&
   input.run.manualContinuationOfRunId === undefined &&
   input.run.usageLimitContinuationOfRunId === undefined &&
@@ -163,6 +170,21 @@ export const runToFollow = (
           (command.modelSelection === undefined ||
             command.modelSelection.instanceId === run.providerInstanceId),
       );
+
+/**
+ * Whether all held work only follows a start that waits. No Stop, restart or failure holds the
+ * queue then, so a steer that returns late needs no hold of its own.
+ */
+export const holdsOnlyBehindWait = (
+  held: ReadonlyArray<OrchestrationV2Run>,
+  holds: ReadonlyMap<RunId, QueueHold>,
+) => {
+  const waits = held.filter((run) => parseStartHold(holds.get(run.id)?.reason)?.waits === true);
+  return (
+    waits.length > 0 &&
+    held.every((run) => waits.includes(run) || holds.get(run.id)?.reason === "inherited")
+  );
+};
 
 /** Whether an event may show that the previous provider's work or session ended. */
 export const mayFreeSource = (event: OrchestrationV2DomainEvent) =>
@@ -240,7 +262,7 @@ interface Wait {
   readonly runId: RunId;
   readonly blocker: StartBlocker;
   readonly since: number;
-  readonly messageUpdatedAt: number | undefined;
+  messageUpdatedAt: number | undefined;
   readonly selectedInstanceId: ProviderInstanceId;
   attempts: number;
   /** The start under way is this wait's own, so a new refusal continues the same 30 minutes. */
@@ -258,6 +280,14 @@ export interface StartWaits {
   readonly begin: (threadId: ThreadId, runId: RunId) => Effect.Effect<void, StartWaitError>;
   /** Checks a wait now instead of at its next delay. Synchronous and cheap without one. */
   readonly recheck: (threadId: ThreadId, blockers: ReadonlyArray<StartBlocker>) => void;
+  /**
+   * Runs work that may move waiting messages to another account. A move gives its message a new
+   * version, which is not an edit, so the wait goes on. The caller holds the thread lock.
+   */
+  readonly keepThroughMove: <A, E, R>(
+    threadId: ThreadId,
+    move: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
 }
 
 /**
@@ -410,8 +440,29 @@ export const makeStartWaits = Effect.fn("ParkedStart.makeStartWaits")(function* 
     fork(loop(threadId, wake));
   });
 
+  const messageVersion = (threadId: ThreadId, wait: Wait) =>
+    ports.read(threadId, wait.runId).pipe(
+      Effect.map((queue) => queue.messageUpdatedAt),
+      // An unknown version ends the wait, and the message then needs Resume.
+      Effect.orElseSucceed(() => undefined),
+    );
+  const keepThroughMove = Effect.fn("ParkedStart.keepThroughMove")(function* <A, E, R>(
+    threadId: ThreadId,
+    move: Effect.Effect<A, E, R>,
+  ) {
+    const wait = waits.get(threadId);
+    if (wait === undefined) return yield* move;
+    const before = yield* messageVersion(threadId, wait);
+    const result = yield* move;
+    // An edit made before the move still ends the wait.
+    if (before !== undefined && before === wait.messageUpdatedAt)
+      wait.messageUpdatedAt = (yield* messageVersion(threadId, wait)) ?? before;
+    return result;
+  });
+
   return {
     begin,
+    keepThroughMove,
     recheck: (threadId, blockers) => {
       const wait = waits.get(threadId);
       if (wait !== undefined && blockers.includes(wait.blocker)) wakes.get(threadId)?.openUnsafe();

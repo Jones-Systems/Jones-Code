@@ -1066,6 +1066,36 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
+  it.effect("declines a steer that arrives after its turn ended, except on a retry", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeMuse();
+      const harness = yield* makeHarness(fake);
+      const turn = yield* startConversation(harness, fake);
+      yield* fake.emit("turn/completed", { turnId: turn.nativeId, terminal: "completed" });
+      yield* harness.takeEvent("turn.terminal");
+      const input = yield* turnInput(harness.providerThread);
+      const steer = {
+        threadId: THREAD_ID,
+        runId: input.runId,
+        providerThread: harness.providerThread,
+        providerTurnId: turn.providerTurn.id,
+        message: input.message,
+      };
+      const late = yield* harness.runtime.steerTurn!(steer).pipe(Effect.flip);
+      assert.strictEqual(late._tag, "ProviderAdapterSteerDeclinedError");
+      // A delegated result's offer also carries a callback, which proves nothing about an earlier send.
+      for (const tracked of [{}, { onNativeSteerOutcome: () => Effect.void }]) {
+        const retried = yield* harness.runtime.steerTurn!({
+          ...steer,
+          ...tracked,
+          retry: true,
+        }).pipe(Effect.flip);
+        assert.strictEqual(retried._tag, "ProviderAdapterSteerRunError");
+      }
+      assert.isFalse(fake.calls.some((call) => call.method === "turn/steer"));
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
   it.effect("resumes the requested native session and reads the same session snapshot", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakeMuse();

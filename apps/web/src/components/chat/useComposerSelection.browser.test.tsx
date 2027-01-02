@@ -86,6 +86,7 @@ function Picker(props: {
   settings?: UnifiedSettings;
   providers?: ReadonlyArray<ServerProvider>;
   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
+  onAccountPicked?: () => void;
 }) {
   const { onProviderModelSelectStable } = useComposerSelection({
     providerInstanceEntries: deriveProviderInstanceEntries(providers),
@@ -110,6 +111,7 @@ function Picker(props: {
     setPendingServerThreadEnvModeEntry: () => {},
     setPendingServerThreadStartFromOriginByThreadId: () => {},
     scheduleComposerFocus: () => {},
+    onAccountPicked: props.onAccountPicked ?? (() => {}),
   });
   return (
     <button
@@ -157,10 +159,25 @@ it("keeps a queued edit's model pick in its own draft", async () => {
   const thread = cursorThread("thread-queued-edit");
   const threadRef = scopeThreadRef(environmentId, thread.id);
   const draftTarget = queuedRunEditDraftId(threadRef, RunId.make("queued-run"));
+  const onAccountPicked = vi.fn();
   await using _screen = await render(
-    <Picker thread={thread} runtime={null} model="auto-smart" draftTarget={draftTarget} />,
+    <Picker
+      thread={thread}
+      runtime={null}
+      model="auto-smart"
+      draftTarget={draftTarget}
+      onAccountPicked={onAccountPicked}
+    />,
   );
-  await page.getByRole("button", { name: "Pick the model" }).click();
+  const pick = page.getByRole("button", { name: "Pick the model" });
+  await pick.click();
+  expect(onAccountPicked).toHaveBeenCalledExactlyOnceWith();
+  // Picking what is already selected is a choice too.
+  await pick.click();
+  expect(onAccountPicked).toHaveBeenCalledTimes(2);
+  expect(onAccountPicked).toHaveBeenLastCalledWith(
+    expect.objectContaining({ model: "auto-smart" }),
+  );
   const store = useComposerDraftStore.getState();
   expect(store.getComposerDraft(draftTarget)?.modelSelectionByProvider[cursor]?.model).toBe(
     "auto-smart",

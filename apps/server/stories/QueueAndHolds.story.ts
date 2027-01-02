@@ -593,7 +593,8 @@ describe("Spec: Queue and Holds", () => {
                   ]
                 : [
                     Story.emit(Provider.turnCompleted(t1)),
-                    Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
+                    // Jones: a refusal proves the agent never got it; an unclear error does not.
+                    Story.fail(Provider.steerTurn, Provider.steerDeclined()),
                   ]),
             ]),
         Story.turnStarts(t1, /follow-up/),
@@ -607,4 +608,41 @@ describe("Spec: Queue and Holds", () => {
       );
     },
   );
+
+  it.effect("Send now reports a held message whose steer got no clear answer", () => {
+    const story = Story.make({
+      name: "send-now-unclear-steer",
+      expectedFailedEffects: ["provider-turn.steer"],
+    });
+    const t1 = Thread.ref("unclear-steer");
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "follow-up"), Thread.queue(t1, "still held")),
+      Story.emit(Provider.turnFailed(t1, { message: "HTTP 502" })),
+      Story.when(Thread.send(t1, "agent work", { createdBy: "agent", creationSource: "mcp" })),
+      Story.turnStarts(t1, /agent work/),
+      Story.when(Thread.promoteQueued(t1, 0)),
+      Story.call(Provider.steerTurn, { threadId: t1, text: /follow-up/ }),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
+      Story.projection(t1, (p) => {
+        const notices = p.turnItems.flatMap((item) =>
+          item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+            ? [item.message]
+            : [],
+        );
+        assert.lengthOf(notices, 1);
+        assert.include(notices[0], "follow-up");
+        const queued = p.runs.filter((run) => run.status === "queued");
+        assert.deepEqual(
+          queued.map((run) => run.queueHeld),
+          [true],
+        );
+        assert.equal(
+          p.messages.find((message) => message.id === queued[0]?.userMessageId)?.text,
+          "still held",
+        );
+      }),
+    );
+  });
 });

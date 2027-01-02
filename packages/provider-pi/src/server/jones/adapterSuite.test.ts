@@ -6066,6 +6066,80 @@ describe("PiAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect.each([{ saved: true }, { saved: false }])(
+    "offers a steer held by a compaction only once its doubt is saved: $saved",
+    ({ saved }) =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakePi;
+        const { runtime, takeEvent } = yield* openRuntime(fake);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        yield* startTurn(runtime, providerThread);
+        yield* fake.takeRequest("prompt");
+        const running = yield* takeEvent(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        );
+        const providerTurnId =
+          running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+        assert.isDefined(providerTurnId);
+        fake.setStreaming(true);
+        fake.setCompacting(true);
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+        yield* takeEvent(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "compaction",
+        );
+
+        const steers = () =>
+          fake.allRequests().filter((request) => request["message"] === "Steer while compacting");
+        const saving = yield* Deferred.make<number>();
+        yield* runtime.steerTurn({
+          threadId: THREAD_ID,
+          runId: RunId.make("run:thread-pi-test:1"),
+          providerThread,
+          providerTurnId: providerTurnId!,
+          onUnconfirmed: Effect.suspend(() => Deferred.succeed(saving, steers().length)).pipe(
+            Effect.andThen(saved ? Effect.succeed(true) : Effect.never),
+          ),
+          message: {
+            messageId: "message:thread-pi-test:held-steer" as never,
+            text: "Steer while compacting",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+        const held = yield* takeEvent((event) => event.type === "steer.updated");
+        assert.deepInclude(held, { status: "pending" });
+        assert.isFalse(yield* Deferred.isDone(saving));
+
+        fake.setCompacting(false);
+        yield* fake.emit({
+          type: "compaction_end",
+          reason: "threshold",
+          result: { summary: "Compacted" },
+          aborted: false,
+          willRetry: false,
+        });
+        assert.equal(yield* Deferred.await(saving), 0);
+        if (saved) {
+          yield* fake.takeRequest("prompt");
+          assert.lengthOf(steers(), 1);
+        } else {
+          yield* TestClock.adjust("2 seconds");
+          fake.setStreaming(false);
+          yield* fake.emit({ type: "agent_settled" });
+          yield* TestClock.adjust("2 seconds");
+          yield* takeEvent((event) => event.type === "turn.terminal");
+          assert.lengthOf(steers(), 0);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect("moves a steer after the reply Pi finished before reading it", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -6108,6 +6182,47 @@ describe("PiAdapter", () => {
       yield* fake.emit({ type: "message_start", message: { role: "user" } });
       const read = yield* takeEvent((event) => event.type === "steer.updated");
       assert.deepInclude(read, { messageId, status: "completed", atPromptStart: true });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("declines a steer that arrives after its turn ended, except on a retry", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      fake.queueState({ isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+      yield* fake.emit({ type: "agent_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      if (terminal.type !== "turn.terminal") return yield* Effect.die("Expected a terminal");
+      const steer = {
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: terminal.providerTurnId,
+        message: {
+          messageId: "message:thread-pi-test:too-late" as never,
+          text: "Add a table",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      } satisfies ProviderAdapter.ProviderAdapterSteerInput;
+      const late = yield* runtime.steerTurn(steer).pipe(Effect.flip);
+      assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
+      // A delegated result's offer also carries a callback, which proves nothing about an earlier send.
+      for (const tracked of [{}, { onNativeSteerOutcome: () => Effect.void }]) {
+        const retried = yield* runtime
+          .steerTurn({ ...steer, ...tracked, retry: true })
+          .pipe(Effect.flip);
+        assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+      }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

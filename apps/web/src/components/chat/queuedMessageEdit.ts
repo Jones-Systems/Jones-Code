@@ -1,6 +1,7 @@
 import {
   makeQueuedRunEditStore,
   resolveQueuedEditExit,
+  type QueuedEditBase,
 } from "@t3tools/client-runtime/queued-run-edit";
 import type { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -79,6 +80,10 @@ export interface EditingQueuedRun {
   readonly originalText: string;
   readonly originalModelSelection?: ModelSelection;
   readonly followsThreadSelection: boolean;
+  /** Whether the person picked the account in this edit; undefined after a reload, which forgets it. */
+  readonly accountPicked?: boolean;
+  /** The message as last shown to the person; undefined after a reload. */
+  readonly base?: QueuedEditBase;
   readonly originalAttachments: ReadonlyArray<ChatAttachment>;
   readonly existingAttachments: ReadonlyArray<ChatAttachment>;
   readonly context?: OrchestrationMessageContext | undefined;

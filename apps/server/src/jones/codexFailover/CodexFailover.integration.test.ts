@@ -9,26 +9,38 @@ import {
   CommandId,
   RuntimeRequestId,
   MessageId,
+  NodeId,
+  ProviderThreadId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ServerCommand,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -56,6 +68,7 @@ import { reactiveAccountLimit } from "../accountRouting/reactiveAccountLimits.ts
 import * as ServerConfig from "../../config.ts";
 import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -67,9 +80,24 @@ import * as Settings from "../../serverSettings.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as Evidence from "./CodexFailoverEvidence.ts";
+import {
+  awaitHeldOn,
+  awaitThread,
+  describeRuns,
+  isIdle,
+  makeServer,
+  selectionOn,
+  provideFailoverTest,
+  send,
+  threadId,
+  type Account,
+} from "./CodexFailover.testkit.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
+import { makeRestartHold } from "../orchestration/RestartHold.testkit.ts";
+import { CodexSteerTimeout } from "../orchestration/LateSteer.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
+import { makeSqlFault } from "../testing/SqlFaults.testkit.ts";
 
 const accounts = ["A", "B", "C", "D", "E"] as const;
 const instanceId = (account: string) => ProviderInstanceId.make(`synthetic-codex-${account}`);
@@ -137,11 +165,6 @@ const catalogs: ReadonlyArray<ServerProvider> = accounts.map((account): ServerPr
   slashCommands: [],
   skills: [],
 }));
-
-const isIdle = (projection: OrchestrationV2ThreadProjection) =>
-  projection.runs.every(
-    (run) => !["queued", "starting", "running", "waiting"].includes(run.status),
-  );
 
 const awaitMilestone = Effect.fn("CodexFailoverTest.awaitMilestone")(function* (
   threadId: ThreadId,
@@ -1170,5 +1193,1648 @@ describe("Codex automatic account failover through the real server and subproces
   it.live(
     "exhausts A/B/C/D/E exactly once and terminates failed without duplicate continuation",
     () => scenario("all-unavailable").pipe(Effect.provide(NodeCrypto.layer)),
+  );
+});
+
+const queued = { type: "queue_after_active" } as const;
+const runOf = (projection: OrchestrationV2ThreadProjection, marker: string) =>
+  projection.runs.findLast((run) => run.userMessageId === marker);
+const finished = (marker: string) => (projection: OrchestrationV2ThreadProjection) =>
+  isIdle(projection) && runOf(projection, marker)?.status === "completed";
+
+/** Sends a steer into the running turn, and returns once the server is done offering it. */
+const steerInto = Effect.fn("steerInto")(function* (
+  account: Account,
+  modelSelection?: ModelSelection,
+) {
+  const { run, projection, nativeTurnId } = yield* awaitHeldOn(account);
+  yield* send("SYNTHETIC_STEER", {
+    dispatchMode: { type: "steer_active", targetRunId: run.id },
+    ...(modelSelection === undefined ? {} : { modelSelection }),
+  });
+  const turn = projection.providerTurns.find((row) => row.nativeTurnRef?.nativeId === nativeTurnId);
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  yield* outbox.awaitSettled(`effect:send:SYNTHETIC_STEER:provider-turn.steer:${turn!.id}`);
+  return { run, nativeTurnId };
+});
+/** Sends the first queued messages into the running turn, as "Send now" and "Steer all" do. */
+const sendNow = Effect.fn("sendNow")(function* (...markers: ReadonlyArray<string>) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
+  const items = markers.map((marker) => ({
+    queuedRunId: runOf(projection, marker)!.id,
+    messageId: MessageId.make(marker),
+    messageUpdatedAt: DateTime.formatIso(
+      projection.messages.find((message) => message.id === marker)!.updatedAt,
+    ),
+  }));
+  const target = { commandId: CommandId.make("owner-send-now"), threadId, targetRunId: run.id };
+  yield* orchestrator.dispatch(
+    items.length === 1
+      ? {
+          ...target,
+          type: "queued-message.promote-to-steer",
+          queuedRunId: items[0]!.queuedRunId,
+        }
+      : { ...target, type: "queued-message.promote-batch-to-steer", items },
+  );
+  const turn = projection.providerTurns.find(
+    (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+  )!;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const effectType = items.length === 1 ? "steer" : "steer-batch";
+  yield* outbox.awaitSettled(`effect:owner-send-now:provider-turn.${effectType}:${turn.id}`);
+  return { run, nativeTurnId };
+});
+
+const countOf = (
+  rows: ReadonlyArray<{
+    readonly method: string;
+    readonly inputMarker?: string | null | undefined;
+  }>,
+  method: string,
+) => rows.filter((row) => row.method === method && row.inputMarker === "SYNTHETIC_STEER").length;
+
+describe("Restart after a Codex steer times out", () => {
+  it.live.each([
+    ["direct", "late"],
+    ["single", "before"],
+    ["single", "late"],
+    ["single", "after"],
+    ["batch", "terminal"],
+    ["batch", "before"],
+    ["batch", "late"],
+    ["batch", "after"],
+    ["batch", "unreported"],
+  ] as const)("never repeats a %s offer (read: %s)", ([size, read]) =>
+    Effect.gen(function* () {
+      const members = size === "batch" ? ["SYNTHETIC_ONE", "SYNTHETIC_TWO"] : ["SYNTHETIC_ONE"];
+      const admission = yield* ControlAdmission.ControlAdmission;
+      const acknowledged = yield* Deferred.make<void>();
+      const server = yield* makeServer(
+        `restart-${size}-${read}`,
+        {
+          A: `--hold-marker SYNTHETIC_ORIGINAL --outcome success --steer timeout-${read}`,
+        },
+        ["A"],
+      ).pipe(
+        Effect.provideService(ControlAdmission.ControlAdmission, {
+          ...admission,
+          acknowledge: (dispatch, binding) =>
+            admission
+              .acknowledge(dispatch, binding)
+              .pipe(
+                Effect.tap((matched) =>
+                  matched ? Deferred.succeed(acknowledged, undefined) : Effect.void,
+                ),
+              ),
+        }),
+      );
+      const after = yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
+          if (size === "direct") {
+            yield* send(members[0]!, {
+              dispatchMode: { type: "steer_active", targetRunId: run.id },
+            });
+            const turn = projection.providerTurns.find(
+              (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+            )!;
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            yield* outbox.awaitSettled(`effect:send:${members[0]}:provider-turn.steer:${turn.id}`);
+          } else {
+            for (const marker of members) yield* send(marker, { dispatchMode: queued });
+            yield* sendNow(...members);
+          }
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(
+            (yield* sql`SELECT native_offer_id FROM jones_discarded_steer_batches`).map(
+              (row) => row.native_offer_id,
+            ),
+            ["unconfirmed"],
+          );
+          const dispatches = admission.snapshot(instanceId("A"));
+          assert.deepEqual(
+            (yield* dispatches).map((row) => row.unknown),
+            [true],
+          );
+          if (read !== "after") {
+            yield* server.release("steer");
+            // A matching RPC acknowledgement unblocks Restart. It is not a read receipt.
+            yield* Deferred.await(acknowledged).pipe(Effect.timeout("10 seconds"));
+            assert.isEmpty(yield* dispatches);
+          }
+          if (read === "before")
+            yield* awaitThread((p) =>
+              p.turnItems.some(
+                (item) =>
+                  item.type === "user_message" &&
+                  item.messageId === members[0] &&
+                  item.status === "completed",
+              ),
+            );
+          yield* send("SYNTHETIC_RESTART", {
+            dispatchMode: { type: "restart_active", targetRunId: run.id },
+          });
+          return yield* awaitThread(
+            (p) =>
+              isIdle(p) &&
+              (read !== "unreported" ||
+                p.turnItems.some(
+                  (item) =>
+                    item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+                )),
+          );
+        }),
+      );
+      assert.isTrue(yield* Deferred.isDone(acknowledged));
+      const traces = yield* server.traces;
+      const inputs = (method: string) =>
+        traces.filter((row) => row.method === method).map((row) => row.inputMarker);
+      const offered = size === "batch" ? "SYNTHETIC_BOTH" : "SYNTHETIC_ONE";
+      assert.deepEqual(inputs("turn/steer"), [offered]);
+      assert.deepEqual(inputs("synthetic/steer-read"), read === "unreported" ? [] : [offered]);
+      assert.lengthOf(inputs("turn/interrupt"), 1);
+      assert.deepEqual(inputs("turn/start"), ["SYNTHETIC_ORIGINAL", "SYNTHETIC_RESTART"]);
+      assert.lengthOf(inputs("synthetic/late-ack"), read === "after" ? 1 : 0);
+      assert.lengthOf(inputs("synthetic/late-read"), read === "late" || read === "after" ? 1 : 0);
+      const notices = after.turnItems.filter(
+        (item) => item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+      );
+      assert.lengthOf(notices, read === "unreported" ? members.length : 0);
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "user_message" && members.includes(item.messageId) ? [item.status] : [],
+        ),
+        members.map(() => (read === "unreported" ? "cancelled" : "completed")),
+      );
+    }).pipe(Effect.provideService(CodexSteerTimeout, 1000), provideFailoverTest),
+  );
+});
+
+describe("Restart with a sparse Codex interrupt", () => {
+  it.live.each([
+    ["single", "accept"],
+    ["batch", "accept"],
+    ["single", "refuse"],
+    ["batch", "refuse"],
+    ["single", "late-refuse"],
+    ["batch", "late-refuse"],
+    ["batch", "unreported"],
+    ["none", "clean"],
+  ] as const)("keeps the replacement separate (%s, %s)", ([size, reply]) =>
+    Effect.gen(function* () {
+      const members =
+        size === "none"
+          ? []
+          : size === "batch"
+            ? ["SYNTHETIC_ONE", "SYNTHETIC_TWO"]
+            : ["SYNTHETIC_ONE"];
+      const admission = yield* ControlAdmission.ControlAdmission;
+      const refused = yield* Deferred.make<void>();
+      const server = yield* makeServer(
+        `sparse-${size}-${reply}`,
+        {
+          A: `--hold-marker SYNTHETIC_ORIGINAL --outcome success --steer sparse-${reply}`,
+        },
+        ["A"],
+      ).pipe(
+        Effect.provideService(ControlAdmission.ControlAdmission, {
+          ...admission,
+          rejectNonApplying: (dispatch) =>
+            admission
+              .rejectNonApplying(dispatch)
+              .pipe(Effect.tap(() => Deferred.succeed(refused, undefined))),
+        }),
+      );
+      const after = yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run } = yield* awaitHeldOn("A");
+          for (const member of members) yield* send(member, { dispatchMode: queued });
+          if (members.length > 0) yield* sendNow(...members);
+          if (reply === "late-refuse") {
+            const sql = yield* SqlClient.SqlClient;
+            assert.deepEqual(
+              (yield* sql`SELECT native_offer_id FROM jones_discarded_steer_batches`).map(
+                (row) => row.native_offer_id,
+              ),
+              ["unconfirmed"],
+            );
+            yield* server.release("steer");
+          }
+          if (reply === "late-refuse" || reply === "refuse") {
+            yield* Deferred.await(refused).pipe(Effect.timeout("10 seconds"));
+            const sql = yield* SqlClient.SqlClient;
+            assert.deepEqual(
+              (yield* sql`SELECT native_offer_id FROM jones_discarded_steer_batches`).map(
+                (row) => row.native_offer_id,
+              ),
+              [reply === "late-refuse" ? "unconfirmed" : members[0]],
+            );
+          }
+          yield* send("SYNTHETIC_RESTART", {
+            dispatchMode: { type: "restart_active", targetRunId: run.id },
+          });
+          return yield* awaitThread(
+            (p) =>
+              isIdle(p) &&
+              (reply !== "unreported" ||
+                p.turnItems.some(
+                  (item) =>
+                    item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+                )),
+          );
+        }),
+      );
+      const traces = yield* server.traces;
+      const inputs = (method: string) =>
+        traces.filter((row) => row.method === method).map((row) => row.inputMarker);
+      const offered =
+        size === "none" ? [] : [size === "batch" ? "SYNTHETIC_BOTH" : "SYNTHETIC_ONE"];
+      assert.deepEqual(inputs("turn/steer"), offered);
+      assert.lengthOf(inputs("turn/interrupt"), 1);
+      assert.deepEqual(inputs("synthetic/steer-read"), reply === "unreported" ? [] : offered);
+      assert.lengthOf(inputs("synthetic/late-read"), reply === "unreported" ? 0 : offered.length);
+      assert.deepEqual(inputs("turn/start"), ["SYNTHETIC_ORIGINAL", "SYNTHETIC_RESTART"]);
+      assert.isFalse(after.runs.some((run) => run.status === "queued"));
+      const notices = after.turnItems.filter(
+        (item) => item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+      );
+      assert.lengthOf(notices, reply === "unreported" ? members.length : 0);
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "user_message" && members.includes(item.messageId) ? [item.status] : [],
+        ),
+        members.map(() => (reply === "unreported" ? "cancelled" : "completed")),
+      );
+    }).pipe(Effect.provideService(CodexSteerTimeout, 1000), provideFailoverTest),
+  );
+});
+
+describe("a steer Codex reads but also refuses", () => {
+  it.live.each([
+    ["read-then-refuse", "fails"],
+    ["refuse-then-read", "fails"],
+    ["read-then-refuse", "completes"],
+    ["refuse-then-read", "completes"],
+    // Only the turn's closing items name it before the turn is over.
+    ["record-refuse-end", "fails"],
+    ["record-end-refuse", "fails"],
+    ["record-refuse-end", "completes"],
+    ["record-end-refuse", "completes"],
+  ] as const)("is never sent again (%s, and the turn %s)", ([order, end]) =>
+    Effect.gen(function* () {
+      const outcome = end === "completes" ? " --outcome success" : "";
+      const server = yield* makeServer(`read-${order}-${end}`, {
+        A: `--hold --steer ${order}${outcome}`,
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* steerInto("A");
+          yield* server.release(nativeTurnId);
+          yield* awaitThread(
+            (projection) => isIdle(projection) && projection.runs.at(-1)?.status === "completed",
+          );
+        }),
+      );
+      yield* server.run(awaitThread(isIdle));
+      const traces = yield* server.traces;
+      assert.equal(countOf(traces, "synthetic/steer-read"), 1);
+      assert.equal(countOf(traces, "turn/steer"), 1);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+    }).pipe(provideFailoverTest),
+  );
+});
+
+describe("a steer Codex refuses because its turn just ended", () => {
+  const settledAfterSteer = (projection: OrchestrationV2ThreadProjection) =>
+    finished("SYNTHETIC_BEHIND")(projection) && runOf(projection, "SYNTHETIC_STEER") !== undefined;
+  const holdFirst = "--hold-marker SYNTHETIC_ORIGINAL --steer";
+  it.live.each(["refuse-then-end", "end-then-refuse"] as const)(
+    "is delivered once after the failed turn (%s)",
+    (order) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(`refused-${order}`, { A: `${holdFirst} ${order}` }, [
+          "A",
+          "C",
+        ]);
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { run } = yield* awaitHeldOn("A");
+            yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
+            yield* send("SYNTHETIC_STEER", {
+              dispatchMode: { type: "steer_active", targetRunId: run.id },
+            });
+            yield* awaitThread(
+              (current) => runOf(current, "SYNTHETIC_BEHIND")?.status === "completed",
+            );
+            yield* awaitThread(settledAfterSteer);
+          }),
+        );
+        // A restart finds nothing left to deliver.
+        yield* server.run(awaitThread(isIdle));
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_BEHIND"), ["C"]);
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("is not offered to the running turn when it names another account", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("steer-other-account", { A: `${holdFirst} refuse` });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run } = yield* awaitHeldOn("A");
+          yield* send("SYNTHETIC_STEER", {
+            modelSelection: selectionOn("C"),
+            dispatchMode: { type: "steer_active", targetRunId: run.id },
+          });
+          // The message replaces the held turn, so nothing else may end that turn.
+          yield* awaitThread(finished("SYNTHETIC_STEER"));
+        }),
+      );
+      assert.equal(countOf(yield* server.traces, "turn/steer"), 0);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("is not delivered after the owner stops the turn, even across a restart", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("refused-stop", { A: "--hold --steer refuse" });
+      yield* server.run(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run } = yield* steerInto("A");
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("owner-stop"),
+            threadId,
+            runId: run.id,
+          });
+          yield* awaitThread(isIdle);
+        }),
+      );
+      const after = yield* server.run(awaitThread(isIdle));
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+      assert.deepEqual(describeRuns(after), ["ORIGINAL@A interrupted"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each(["after", "before"] as const)(
+    "stays open while its refusal cannot be saved, and is sent once (saved %s the turn ends)",
+    (saved) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(
+          `refused-unsaved-${saved}`,
+          {
+            A: `${holdFirst} refuse`,
+          },
+          ["A", "C"],
+        );
+        yield* server.run(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            yield* sql`CREATE TRIGGER synthetic_refusal_block
+              BEFORE INSERT ON jones_discarded_steer_batches
+              BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
+            yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
+            yield* send("SYNTHETIC_STEER", {
+              dispatchMode: { type: "steer_active", targetRunId: run.id },
+            });
+            const turn = projection.providerTurns.find(
+              (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+            )!;
+            const settled = outbox.awaitSettled(
+              `effect:send:SYNTHETIC_STEER:provider-turn.steer:${turn.id}`,
+            );
+            assert.isTrue(Option.isNone(yield* settled.pipe(Effect.timeoutOption("3 seconds"))));
+            const save = sql`DROP TRIGGER synthetic_refusal_block`.pipe(Effect.andThen(settled));
+            if (saved === "before") yield* save;
+            yield* server.release(nativeTurnId);
+            yield* awaitThread(
+              (current) => runOf(current, "SYNTHETIC_BEHIND")?.status === "completed",
+            );
+            yield* awaitThread(settledAfterSteer);
+            if (saved === "after") yield* save;
+          }),
+        );
+        yield* server.run(awaitThread(isIdle));
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
+      }).pipe(provideFailoverTest),
+  );
+});
+
+describe("a steer Codex refuses without showing whether it was read", () => {
+  const uncertain = (projection: OrchestrationV2ThreadProjection) =>
+    projection.turnItems.some(
+      (item) => item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+    );
+  it.live.each([
+    ["the server restarts first", "record-refuse"],
+    ["the server restarts first, unread", "refuse"],
+    ["Codex exits first", "record-refuse-exit"],
+  ] as const)("is shown as uncertain and not sent again when %s", ([, order]) =>
+    Effect.gen(function* () {
+      const server = yield* makeServer(`uncertain-${order}`, { A: `--hold --steer ${order}` });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* steerInto("A");
+          if (order === "record-refuse-exit") yield* awaitThread(uncertain);
+        }),
+      );
+      yield* server.run(awaitThread((projection) => isIdle(projection) && uncertain(projection)));
+      assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+    }).pipe(provideFailoverTest),
+  );
+});
+
+describe("a steer Codex never confirms", () => {
+  const fate = (projection: OrchestrationV2ThreadProjection, marker: string) => {
+    const item = projection.turnItems.find(
+      (row) => row.type === "user_message" && row.messageId === marker,
+    );
+    const warnings = projection.turnItems.filter(
+      (row) =>
+        row.type === "system_notice" &&
+        row.title === "Steer delivery not confirmed" &&
+        row.message.includes(marker),
+    );
+    return {
+      status: item?.status,
+      warnings: warnings.length,
+      requeued: runOf(projection, marker)?.status === "queued",
+    };
+  };
+  const unclear = { status: "cancelled", warnings: 1, requeued: false } as const;
+  const moved = (projection: OrchestrationV2ThreadProjection) =>
+    isIdle(projection) && projection.runs.at(-1)?.status === "completed";
+
+  it.live.each(["late", "blocked", "promoted"] as const)(
+    "does not replay a steer when a usage limit cancels the claim before its %s answer",
+    (answer) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(
+          "cancelled-" + answer,
+          {
+            A:
+              "--hold-marker SYNTHETIC_ORIGINAL --steer " +
+              (answer === "blocked" ? "error" : "end-then-error"),
+          },
+          ["A", "C"],
+        );
+        const writeBlocked = yield* Deferred.make<void>();
+        const observeWrite = Logger.make(({ message }) => {
+          if (Array.isArray(message) && message.includes("Retrying unconfirmed steer persistence"))
+            Deferred.doneUnsafe(writeBlocked, Effect.void);
+        });
+        yield* server
+          .run(
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              if (answer === "blocked")
+                yield* sql`CREATE TEMP TRIGGER block_uncertain BEFORE INSERT ON jones_discarded_steer_batches
+            BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+              yield* send("SYNTHETIC_ORIGINAL");
+              const { run, nativeTurnId } = yield* awaitHeldOn("A");
+              const sink = yield* Sink.EventSinkV2;
+              const ended = yield* sink.stream({ threadId }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "run.updated" &&
+                    event.payload.id === run.id &&
+                    event.payload.status === "failed",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.forkScoped,
+              );
+              if (answer === "promoted") {
+                yield* send("SYNTHETIC_STEER", { dispatchMode: queued });
+                yield* sendNow("SYNTHETIC_STEER");
+              } else
+                yield* send("SYNTHETIC_STEER", {
+                  dispatchMode: { type: "steer_active", targetRunId: run.id },
+                });
+              if (answer === "blocked") {
+                yield* Deferred.await(writeBlocked).pipe(Effect.timeout("10 seconds"));
+                yield* server.release(nativeTurnId);
+              }
+              yield* Fiber.join(ended).pipe(Effect.timeout("10 seconds"));
+              if (answer !== "blocked") yield* server.release("steer");
+              const after = yield* awaitThread(
+                (p) =>
+                  moved(p) &&
+                  p.runs.some((r) => r.modelSelection.instanceId === selectionOn("C").instanceId),
+              );
+              if (answer === "blocked") yield* sql`DROP TRIGGER block_uncertain`;
+              assert.deepEqual(
+                fate(after, "SYNTHETIC_STEER"),
+                unclear,
+                JSON.stringify(describeRuns(after)),
+              );
+            }).pipe(Effect.scoped),
+          )
+          .pipe(Effect.provide(Logger.layer([observeWrite])));
+        assert.deepEqual(fate(yield* server.run(awaitThread(isIdle)), "SYNTHETIC_STEER"), unclear);
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live.each(["error", "acknowledgement"] as const)(
+    "is shown as uncertain after an %s without a read",
+    (reply) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(`steer-${reply}`, {
+          A: reply === "error" ? "--hold --steer error" : "--hold",
+        });
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { nativeTurnId } = yield* steerInto("A");
+            yield* server.release(nativeTurnId);
+            assert.deepEqual(fate(yield* awaitThread(moved), "SYNTHETIC_STEER"), unclear);
+          }),
+        );
+        assert.deepEqual(fate(yield* server.run(awaitThread(isIdle)), "SYNTHETIC_STEER"), unclear);
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("counts as read when Codex reports it after such an error", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("steer-error-read", { A: "--hold --steer error-then-read" });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* steerInto("A");
+          yield* server.release(nativeTurnId);
+          assert.deepEqual(fate(yield* awaitThread(moved), "SYNTHETIC_STEER"), {
+            status: "completed",
+            warnings: 0,
+            requeued: false,
+          });
+        }),
+      );
+      assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each([
+    ["accept", "the turn fails"],
+    ["error", "the turn fails"],
+    ["accept", "the server restarts"],
+    ["error", "the server restarts"],
+    ["accept", "the owner stops it"],
+  ] as const)(
+    "accounts for every message of a batch (Codex answers: %s, then %s)",
+    ([answer, end]) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(`batch-unread-${answer}`, {
+          A: `--hold${answer === "error" ? " --steer error" : ""}`,
+        });
+        const members = ["SYNTHETIC_ONE", "SYNTHETIC_TWO", "SYNTHETIC_THREE"];
+        yield* server.run(
+          Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* send("SYNTHETIC_ORIGINAL");
+            yield* awaitHeldOn("A");
+            for (const marker of members) yield* send(marker, { dispatchMode: queued });
+            const { run, nativeTurnId } = yield* sendNow(...members);
+            if (end === "the server restarts") return;
+            if (end === "the turn fails") yield* server.release(nativeTurnId);
+            else
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make("owner-stop"),
+                threadId,
+                runId: run.id,
+              });
+            yield* awaitThread(end === "the turn fails" ? moved : isIdle);
+          }),
+        );
+        const everyFate = (projection: OrchestrationV2ThreadProjection) =>
+          members.map((marker) => fate(projection, marker));
+        const after = yield* server.run(
+          awaitThread(
+            (current) => isIdle(current) && everyFate(current).every((row) => row.warnings > 0),
+          ),
+        );
+        assert.deepEqual(
+          everyFate(after),
+          members.map(() => unclear),
+        );
+        const notices = after.turnItems.filter(
+          (row) => row.type === "system_notice" && row.title === "Steer delivery not confirmed",
+        );
+        assert.lengthOf(notices, members.length);
+        for (const marker of members) assert.deepEqual(yield* server.startedOn(marker), []);
+      }).pipe(provideFailoverTest),
+  );
+});
+
+describe("a steer whose turn's first ending reaction failed", () => {
+  const senderId = ThreadId.make("synthetic-steer-sender");
+  const warning = (projection: OrchestrationV2ThreadProjection) =>
+    projection.turnItems.filter(
+      (row) => row.type === "system_notice" && row.title === "Steer delivery not confirmed",
+    );
+  const steerStatus = (projection: OrchestrationV2ThreadProjection) =>
+    projection.turnItems.find(
+      (row) => row.type === "user_message" && row.messageId === "SYNTHETIC_STEER",
+    )?.status;
+  const settled = (projection: OrchestrationV2ThreadProjection) =>
+    steerStatus(projection) === "cancelled" && warning(projection).length === 1;
+  const senderNotices = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { messages } = yield* orchestrator.getThreadProjection(senderId);
+    return messages.filter((message) => message.text.includes("may not have been delivered"));
+  });
+  const stopThread = Effect.gen(function* () {
+    yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("owner-stop"),
+      threadId,
+    });
+  });
+  /**
+   * Another thread steers a turn on C, which ends without reporting a read, while the matching
+   * reads fail. Returns once they have, before the retry a second later.
+   */
+  const endWithFailedReads = Effect.fn("endWithFailedReads")(function* (
+    server: Effect.Success<ReturnType<typeof makeServer>>,
+    fault: Effect.Success<ReturnType<typeof makeSqlFault>>,
+    failures: number,
+    waiting?: "queued" | "held since an earlier Stop",
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("synthetic:create-sender"),
+      threadId: senderId,
+      projectId: ProjectId.make("synthetic-project"),
+      title: "Synthetic sender",
+      modelSelection: selectionOn("D"),
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    if (waiting === "held since an earlier Stop") {
+      yield* send("SYNTHETIC_EARLIER", { modelSelection: selectionOn("C") });
+      yield* awaitHeldOn("C");
+      yield* send("SYNTHETIC_QUEUED", { dispatchMode: queued });
+      yield* stopThread;
+      yield* awaitThread((current) => runOf(current, "SYNTHETIC_EARLIER")?.completedAt != null);
+    }
+    yield* send("SYNTHETIC_ORIGINAL", { modelSelection: selectionOn("C") });
+    const { run, projection, nativeTurnId } = yield* awaitHeldOn("C");
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:SYNTHETIC_STEER"),
+      threadId,
+      messageId: MessageId.make("SYNTHETIC_STEER"),
+      text: "SYNTHETIC_STEER",
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: senderId,
+      dispatchMode: { type: "steer_active", targetRunId: run.id },
+    });
+    const turn = projection.providerTurns.find(
+      (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+    )!;
+    yield* (yield* EffectOutbox.EffectOutboxV2).awaitSettled(
+      `effect:send:SYNTHETIC_STEER:provider-turn.steer:${turn.id}`,
+    );
+    if (waiting === "queued") yield* send("SYNTHETIC_QUEUED", { dispatchMode: queued });
+    fault.state.remaining = failures;
+    yield* server.release(nativeTurnId);
+    for (let read = 0; read < failures; read++)
+      yield* Queue.take(fault.state.failed).pipe(Effect.timeout("10 seconds"));
+  });
+  // The reaction's own read of the ended run's steers. It runs three times before it gives up.
+  const isSteerRead = (_query: string, parameters: ReadonlyArray<unknown>) =>
+    parameters.includes('["user_message","notification"]') &&
+    parameters.includes('["pending","completed","cancelled"]');
+
+  const isQueueRead = (query: string) => query.includes("SELECT 1 AS ready FROM");
+  const heldRun = (projection: OrchestrationV2ThreadProjection, marker: string) => {
+    const run = runOf(projection, marker);
+    return run?.status === "queued" && run.queueHeld === true;
+  };
+  const firstNotice = Effect.gen(function* () {
+    yield* (yield* Sink.EventSinkV2)
+      .stream({ threadId: senderId, afterSequence: 0, eventType: "message.updated" })
+      .pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "message.updated" &&
+            event.payload.text.includes("may not have been delivered"),
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.timeout("10 seconds"),
+      );
+    return yield* senderNotices;
+  });
+
+  it.live.each(["a held queue", "a newer run"] as const)(
+    "is settled by the retry behind %s, and its sender hears once",
+    (trigger) =>
+      Effect.gen(function* () {
+        const fault = yield* makeSqlFault(isSteerRead);
+        const server = yield* makeServer(`retried-end-${trigger.replaceAll(" ", "-")}`, {
+          C: "--hold",
+        });
+        yield* server
+          .run(
+            Effect.gen(function* () {
+              yield* endWithFailedReads(
+                server,
+                fault,
+                3,
+                trigger === "a held queue" ? "queued" : undefined,
+              );
+              if (trigger === "a held queue") yield* stopThread;
+              else yield* send("SYNTHETIC_NEWER", { modelSelection: selectionOn("C") });
+              const after = yield* awaitThread(settled);
+              assert.isUndefined(runOf(after, "SYNTHETIC_STEER"));
+              if (trigger === "a held queue") assert.isTrue(heldRun(after, "SYNTHETIC_QUEUED"));
+              assert.lengthOf(yield* firstNotice, 1);
+            }),
+          )
+          .pipe(Effect.provide(fault.layer));
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("waits with the held queue when Codex had refused it", () =>
+    Effect.gen(function* () {
+      const fault = yield* makeSqlFault(isSteerRead);
+      const server = yield* makeServer("retried-end-refused", { C: "--hold --steer refuse" });
+      yield* server
+        .run(
+          Effect.gen(function* () {
+            yield* endWithFailedReads(server, fault, 3, "held since an earlier Stop");
+            const after = yield* awaitThread((current) => heldRun(current, "SYNTHETIC_STEER"));
+            assert.isTrue(heldRun(after, "SYNTHETIC_QUEUED"));
+            assert.lengthOf(warning(after), 0);
+            assert.lengthOf(yield* senderNotices, 0);
+          }),
+        )
+        .pipe(Effect.provide(fault.layer));
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("is still settled when a newer run's ending reaction fails as well", () =>
+    Effect.gen(function* () {
+      const fault = yield* makeSqlFault(isSteerRead);
+      const server = yield* makeServer("retried-end-twice", { C: "--hold" });
+      const bothFailed = yield* Deferred.make<void>();
+      let failedEndings = 0;
+      const countEndings = Logger.make(({ message }) => {
+        if (
+          Array.isArray(message) &&
+          message.includes("Failed to start the next queued V2 run") &&
+          ++failedEndings === 2
+        )
+          Deferred.doneUnsafe(bothFailed, Effect.void);
+      });
+      yield* server
+        .run(
+          Effect.gen(function* () {
+            yield* endWithFailedReads(server, fault, 3);
+            yield* send("SYNTHETIC_NEWER", { modelSelection: selectionOn("C") });
+            fault.state.remaining = Number.POSITIVE_INFINITY;
+            const { nativeTurnId } = yield* awaitHeldOn("C");
+            yield* server.release(nativeTurnId);
+            yield* Deferred.await(bothFailed).pipe(Effect.timeout("10 seconds"));
+            fault.state.remaining = 0;
+            yield* awaitThread(settled);
+          }),
+        )
+        .pipe(Effect.provide(Layer.merge(fault.layer, Logger.layer([countEndings]))));
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("is reported to its sender once when only the next start keeps failing", () =>
+    Effect.gen(function* () {
+      const fault = yield* makeSqlFault(isQueueRead);
+      const server = yield* makeServer("retried-start", { C: "--hold" });
+      yield* server
+        .run(
+          Effect.gen(function* () {
+            // The first reaction and the first retry both settle and report before they fail.
+            yield* endWithFailedReads(server, fault, 2, "queued");
+            const after = yield* awaitThread(
+              (current) => runOf(current, "SYNTHETIC_QUEUED")?.status === "running",
+            );
+            assert.isTrue(settled(after));
+            assert.lengthOf(yield* firstNotice, 1);
+          }),
+        )
+        .pipe(Effect.provide(fault.layer));
+    }).pipe(provideFailoverTest),
+  );
+});
+
+describe("messages waiting when Codex moves to another account", () => {
+  // The thread is on C with its "continue" turn held open, and these messages still wait.
+  const moveToC = Effect.fn("moveToC")(function* <E, R>(
+    server: Effect.Success<ReturnType<typeof makeServer>>,
+    waiting: Effect.Effect<void, E, R>,
+  ) {
+    const { nativeTurnId } = yield* awaitHeldOn("A");
+    yield* waiting;
+    yield* server.release(nativeTurnId);
+    return yield* awaitHeldOn("C");
+  });
+  const holdingC = { A: "--hold", C: "--hold-marker SYNTHETIC_CONTINUATION" };
+  // Account and ordering checks need a positive refusal. An acknowledgement
+  // with no read leaves the offer uncertain, even after an ordinary failure.
+  const refusedOnA = { ...holdingC, A: "--hold --steer refuse" };
+  const steerAndFollower = (modelSelection?: ModelSelection) =>
+    Effect.gen(function* () {
+      yield* steerInto("A", modelSelection);
+      yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
+    });
+
+  it.live("shows a held queue when missing native child evidence defers failover", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("deferred-queue", { B: "--hold" });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run, nativeTurnId } = yield* awaitHeldOn("B");
+          yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
+          const sink = yield* Sink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const driver = CodexAdapterSupport.CODEX_DRIVER_KIND;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("missing-native"),
+                type: "subagent.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: NodeId.make("missing-native"),
+                  threadId,
+                  runId: run.id,
+                  parentNodeId: run.rootNodeId!,
+                  origin: "provider_native",
+                  createdBy: "agent",
+                  driver,
+                  providerInstanceId: run.providerInstanceId,
+                  providerThreadId: ProviderThreadId.make("missing-provider"),
+                  childThreadId: ThreadId.make("missing-child"),
+                  nativeTaskRef: { driver, nativeId: "native-child", strength: "strong" },
+                  prompt: "child",
+                  title: "child",
+                  model: run.modelSelection.model,
+                  status: "completed",
+                  result: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          yield* server.release(nativeTurnId);
+          yield* awaitThread((p) => p.runs.some((r) => r.id === run.id && r.status === "failed"));
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.resumeQueuedRuns;
+          const sql = yield* SqlClient.SqlClient;
+          const states = yield* sql`SELECT d.state, d.decision FROM jones_codex_failover_decisions d
+          JOIN jones_codex_failover_evidence e USING(provider_turn_id) WHERE e.run_id = ${run.id}`;
+          assert.deepEqual(
+            states.map((s) => s.state),
+            ["deferred"],
+            JSON.stringify(states),
+          );
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(
+            runOf(after, "SYNTHETIC_BEHIND")?.queueHeld,
+            JSON.stringify(describeRuns(after)),
+          );
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            threadId,
+            commandId: CommandId.make("resume"),
+          });
+          yield* awaitThread((p) => runOf(p, "SYNTHETIC_BEHIND")?.status !== "queued");
+        }),
+      );
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each(["continue", "Stop, restart and Send now"] as const)(
+    "a queued cancellation reacts after a 503 and before failover (%s)",
+    (action) =>
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        const server = yield* makeServer(
+          "cancel-before-switch",
+          {
+            B: "--hold",
+            C: "--hold-marker SYNTHETIC_CONTINUATION",
+          },
+          undefined,
+          Deferred.await(release),
+        );
+        const first = "SYNTHETIC_BEHIND";
+        const second = "SYNTHETIC_SECOND";
+        yield* server.run(
+          Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* send("SYNTHETIC_ORIGINAL");
+            const b = yield* awaitHeldOn("B");
+            for (const id of [first, second, "SYNTHETIC_CANCEL"])
+              yield* send(id, { dispatchMode: queued });
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            yield* orchestrator.dispatch({
+              type: "queued-run.cancel",
+              commandId: CommandId.make("cancel"),
+              threadId,
+              runId: runOf(projection, "SYNTHETIC_CANCEL")!.id,
+            });
+            yield* server.release(b.nativeTurnId);
+            yield* awaitThread((current) =>
+              current.runs.some((run) => run.id === b.run.id && run.status === "failed"),
+            );
+            yield* Deferred.succeed(release, undefined);
+            const c = yield* awaitHeldOn("C");
+            for (const id of [first, second]) {
+              const waiting = runOf(c.projection, id)!;
+              assert.deepEqual(waiting.modelSelection, selectionOn("C"));
+              assert.isFalse(waiting.queueHeld === true, JSON.stringify(waiting));
+            }
+            if (action === "continue") {
+              yield* server.release(c.nativeTurnId);
+              yield* awaitThread(finished(second));
+            } else {
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make("stop"),
+                threadId,
+                runId: c.run.id,
+                holdQueue: true,
+              });
+              yield* awaitThread((p) =>
+                p.runs.some((run) => run.id === c.run.id && run.status === "interrupted"),
+              );
+            }
+          }),
+        );
+        if (action !== "continue") {
+          yield* server.run(
+            Effect.gen(function* () {
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              const held = yield* orchestrator.getThreadProjection(threadId);
+              for (const id of [first, second]) assert.isTrue(runOf(held, id)?.queueHeld);
+              yield* orchestrator.dispatch({
+                type: "queued-run.start",
+                commandId: CommandId.make("send-now"),
+                threadId,
+                runId: runOf(held, second)!.id,
+              });
+              // Send now explicitly resumes the queue with the selected message first.
+              yield* awaitThread(finished(first));
+            }),
+          );
+        }
+        const starts = (yield* server.traces).filter(
+          (row) =>
+            row.method === "turn/start" &&
+            (row.inputMarker === first || row.inputMarker === second),
+        );
+        assert.deepEqual(
+          starts.map((row) => [row.instance, row.inputMarker]),
+          action === "continue"
+            ? [
+                ["C", first],
+                ["C", second],
+              ]
+            : [
+                ["C", second],
+                ["C", first],
+              ],
+        );
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live.each(["unknown", "known"] as const)(
+    "an unread steer follows the thread, first in line (reset time %s)",
+    (limit) =>
+      Effect.gen(function* () {
+        const reset = limit === "known" ? " --limit 3600" : "";
+        const server = yield* makeServer(`unread-${limit}`, {
+          ...holdingC,
+          A: `--hold --steer refuse${reset}`,
+        });
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { nativeTurnId, projection } = yield* moveToC(server, steerAndFollower());
+            assert.deepEqual(
+              ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"].map(
+                (marker) => runOf(projection, marker)?.modelSelection,
+              ),
+              [selectionOn("C"), selectionOn("C")],
+            );
+            assert.equal(
+              projection.turnItems.some(
+                (item) => item.type === "error" && item.failure.resetAt != null,
+              ),
+              limit === "known",
+            );
+            yield* server.release(nativeTurnId);
+            yield* awaitThread(finished("SYNTHETIC_BEHIND"));
+          }),
+        );
+        const starts = (yield* server.traces).filter((row) => row.method === "turn/start");
+        assert.deepEqual(
+          starts.filter((row) => row.instance === "C").map((row) => row.inputMarker),
+          ["SYNTHETIC_CONTINUATION", "SYNTHETIC_STEER", "SYNTHETIC_BEHIND"],
+        );
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("a steer the owner pointed at another account goes there instead", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("unread-pointed", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* steerAndFollower(selectionOn("D"));
+          yield* awaitThread(finished("SYNTHETIC_BEHIND"));
+        }),
+      );
+      yield* server.run(awaitThread(isIdle));
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["D"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("a restart after the move keeps the account and the order, and sends each once", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("unread-restart", refusedOnA);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* moveToC(server, steerAndFollower());
+        }),
+      );
+      yield* server.run(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const waiting = yield* orchestrator.getThreadProjection(threadId);
+          for (const marker of ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"])
+            assert.deepEqual(runOf(waiting, marker)?.modelSelection, selectionOn("C"));
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("owner-resume"),
+            threadId,
+          });
+          yield* awaitThread(finished("SYNTHETIC_BEHIND"));
+        }),
+      );
+      const onC = (yield* server.traces).filter(
+        (row) =>
+          row.method === "turn/start" &&
+          row.instance === "C" &&
+          row.inputMarker !== "SYNTHETIC_CONTINUATION",
+      );
+      assert.deepEqual(
+        onC.map((row) => row.inputMarker),
+        ["SYNTHETIC_STEER", "SYNTHETIC_BEHIND"],
+      );
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), ["C"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  type Edit = Extract<OrchestrationV2ServerCommand, { readonly type: "queued-run.edit" }>;
+  /** Saves an edit of the queued message, as a client that last saw this projection would. */
+  const edit = Effect.fn("edit")(function* (
+    seen: OrchestrationV2ThreadProjection,
+    commandId: string,
+    changes: Pick<Edit, "modelSelection" | "modelSelectionExplicit">,
+    marker = "SYNTHETIC_QUEUED",
+    text = "SYNTHETIC_EDITED",
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const message = seen.messages.find((row) => row.id === marker)!;
+    yield* orchestrator.dispatch({
+      type: "queued-run.edit",
+      commandId: CommandId.make(commandId),
+      threadId,
+      runId: runOf(seen, marker)!.id,
+      text,
+      ...(changes.modelSelectionExplicit === undefined
+        ? {}
+        : { basedOnUpdatedAt: message.updatedAt }),
+      ...changes,
+    });
+  });
+  const resumed = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "queue.resume",
+      commandId: CommandId.make("owner-resume"),
+      threadId,
+    });
+    return yield* awaitThread(finished("SYNTHETIC_QUEUED"));
+  });
+  const queueOne = send("SYNTHETIC_QUEUED", { dispatchMode: queued });
+  const fewerOptions = (account: Account): ModelSelection => ({
+    ...selectionOn(account),
+    options: selectionOn(account).options!.slice(0, 1),
+  });
+
+  const edits: ReadonlyArray<
+    readonly [string, Pick<Edit, "modelSelection" | "modelSelectionExplicit">, ModelSelection]
+  > = [
+    [
+      "picking another account is honoured",
+      { modelSelection: selectionOn("D"), modelSelectionExplicit: true },
+      selectionOn("D"),
+    ],
+    [
+      "changing only the options keeps the new account",
+      { modelSelection: fewerOptions("C"), modelSelectionExplicit: false },
+      fewerOptions("C"),
+    ],
+    ["changing only the text keeps the new account", {}, selectionOn("C")],
+    [
+      "an older client's save keeps the new account it shows, and its changed options",
+      { modelSelection: fewerOptions("C") },
+      fewerOptions("C"),
+    ],
+    [
+      "an older client naming another account is honoured",
+      { modelSelection: selectionOn("D") },
+      selectionOn("D"),
+    ],
+  ];
+  it.live.each(edits)("%s for a queued message, across a restart", ([_title, changes, expected]) =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-edit", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueOne);
+          assert.deepEqual(runOf(projection, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("C"));
+          yield* edit(projection, "owner-edit", changes);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const shown = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(runOf(shown, "SYNTHETIC_QUEUED")?.modelSelection, expected);
+        }),
+      );
+      const done = yield* server.run(resumed);
+      assert.deepEqual(runOf(done, "SYNTHETIC_QUEUED")?.modelSelection, expected);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), [
+        expected.instanceId.slice(-1) as Account,
+      ]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each(["starts by itself", "waits for Resume after an edit"] as const)(
+    "a refused start that inherited its account follows the move, and %s",
+    (after) =>
+      Effect.gen(function* () {
+        const edited = after === "waits for Resume after an edit";
+        const hold = yield* makeRestartHold();
+        // The ending cannot read its usage-limit evidence, so its retry makes the move later.
+        const fault = yield* makeSqlFault((query) =>
+          query.includes("(d.state IS NULL OR d.state <> 'decided')"),
+        );
+        const server = yield* makeServer(
+          `parked-${edited ? "edited" : "moved"}`,
+          holdingC,
+          ["A", "C"],
+          undefined,
+          hold.layer,
+        );
+        yield* server
+          .run(
+            Effect.gen(function* () {
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              yield* send("SYNTHETIC_ORIGINAL");
+              const { nativeTurnId } = yield* awaitHeldOn("A");
+              fault.state.remaining = Number.POSITIVE_INFINITY;
+              yield* server.release(nativeTurnId);
+              yield* awaitThread(isIdle);
+              yield* Queue.take(fault.state.failed).pipe(Effect.timeout("10 seconds"));
+              hold.state.closed = true;
+              yield* send("SYNTHETIC_QUEUED");
+              const parked = yield* awaitThread(
+                (current) => runOf(current, "SYNTHETIC_QUEUED")?.queueHeld === true,
+              );
+              // Refused once to start, and once more when the wait first looked again.
+              yield* Queue.take(hold.state.refused);
+              yield* Queue.take(hold.state.refused).pipe(Effect.timeout("10 seconds"));
+              if (edited)
+                yield* edit(parked, "owner-edit", {
+                  modelSelection: selectionOn("A"),
+                  modelSelectionExplicit: false,
+                });
+              hold.state.closed = false;
+              fault.state.remaining = 0;
+              const c = yield* awaitHeldOn("C");
+              assert.deepEqual(
+                runOf(c.projection, "SYNTHETIC_QUEUED")?.modelSelection,
+                selectionOn("C"),
+              );
+              yield* server.release(c.nativeTurnId);
+              yield* awaitThread((current) =>
+                current.runs.some((run) => run.id === c.run.id && run.status === "completed"),
+              );
+              hold.release(threadId);
+              if (edited) {
+                const sql = yield* SqlClient.SqlClient;
+                const sink = yield* Sink.EventSinkV2;
+                const reason = sql<{ readonly reason: string }>`SELECT reason FROM jones_queue_holds
+                  WHERE run_id = ${runOf(parked, "SYNTHETIC_QUEUED")!.id}`;
+                yield* sink.stream({ threadId, afterSequence: 0 }).pipe(
+                  Stream.mapEffect(() => reason),
+                  Stream.filter((rows) => rows[0]?.reason === "start_held:restart"),
+                  Stream.take(1),
+                  Stream.runDrain,
+                  Effect.timeout("10 seconds"),
+                );
+                assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), []);
+                yield* orchestrator.dispatch({
+                  type: "queue.resume",
+                  commandId: CommandId.make("owner-resume"),
+                  threadId,
+                });
+              }
+              yield* awaitThread(finished("SYNTHETIC_QUEUED"));
+            }),
+          )
+          .pipe(Effect.provide(fault.layer));
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_QUEUED"), edited ? [] : ["C"]);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), edited ? ["C"] : []);
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("a save from before the move is refused, and the next one keeps the new account", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-outdated", holdingC);
+      const changes = { modelSelection: fewerOptions("A"), modelSelectionExplicit: false };
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* awaitHeldOn("A");
+          yield* queueOne;
+          const before = yield* awaitThread(
+            (projection) => runOf(projection, "SYNTHETIC_QUEUED") !== undefined,
+          );
+          yield* server.release(nativeTurnId);
+          const { projection } = yield* awaitHeldOn("C");
+          const refused = yield* Effect.exit(edit(before, "outdated-edit", changes));
+          assert.isTrue(Exit.isFailure(refused));
+          yield* edit(projection, "owner-edit", changes);
+        }),
+      );
+      const done = yield* server.run(resumed);
+      assert.deepEqual(runOf(done, "SYNTHETIC_QUEUED")?.modelSelection, fewerOptions("C"));
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), ["C"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("protects a context-only edit from an unversioned overwrite", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-context", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueOne);
+          const message = projection.messages.find((row) => row.id === "SYNTHETIC_QUEUED")!;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const context = {
+            version: 1 as const,
+            records: [
+              threadContextRecord(
+                { threadId, environmentId: EnvironmentId.make("test") },
+                "Updated context",
+              ),
+            ],
+          };
+          yield* orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make("context-only"),
+            threadId,
+            runId: message.runId!,
+            text: message.text,
+            basedOnUpdatedAt: message.updatedAt,
+            context,
+          });
+          const refused = yield* Effect.exit(edit(projection, "older-client", {}));
+          assert.isTrue(Exit.isFailure(refused));
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(current.messages.find((row) => row.id === message.id)?.context, context);
+        }),
+      );
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("an older client can edit repeatedly, but never replaces a versioned edit", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-versionless", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueOne);
+          // The move changed the message too, but not its text, so an older client may save.
+          yield* edit(projection, "older-client", { modelSelection: fewerOptions("C") });
+          yield* edit(projection, "older-client-again", {}, "SYNTHETIC_QUEUED", "SYNTHETIC_TYPO");
+          // A client that names the version it saw goes on editing.
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          const keep = { modelSelectionExplicit: false } as const;
+          yield* edit(current, "newer-client", keep, "SYNTHETIC_QUEUED", "SYNTHETIC_FINAL");
+          const refused = yield* Effect.exit(
+            edit(projection, "older-client-late", {}, "SYNTHETIC_QUEUED", "SYNTHETIC_OVERWRITE"),
+          );
+          assert.isTrue(Exit.isFailure(refused));
+        }),
+      );
+      yield* server.run(resumed);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_FINAL"), ["C"]);
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_OVERWRITE"), []);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("an account picked in an edit survives the next move, also when it was current", () =>
+    Effect.gen(function* () {
+      // B is unavailable, so the thread goes A, B, C.
+      const server = yield* makeServer("queued-picked", {
+        A: "--hold",
+        B: "--hold-marker SYNTHETIC_CONTINUATION",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* awaitHeldOn("A");
+          yield* queueOne;
+          yield* server.release(nativeTurnId);
+          const { nativeTurnId: heldOnB, projection } = yield* awaitHeldOn("B");
+          assert.deepEqual(runOf(projection, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("B"));
+          yield* edit(projection, "owner-edit", {
+            modelSelection: selectionOn("B"),
+            modelSelectionExplicit: true,
+          });
+          yield* server.release(heldOnB);
+          const moved = yield* awaitThread(
+            (current) => current.thread.modelSelection.instanceId === selectionOn("C").instanceId,
+          );
+          assert.deepEqual(runOf(moved, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("B"));
+        }),
+      );
+    }).pipe(provideFailoverTest),
+  );
+
+  // Some clients send the thread's account along with a message whose account nobody picked.
+  const queueWithAccount = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:SYNTHETIC_QUEUED"),
+      threadId,
+      messageId: MessageId.make("SYNTHETIC_QUEUED"),
+      text: "SYNTHETIC_QUEUED",
+      modelSelection: selectionOn("A"),
+      modelSelectionExplicit: false,
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      dispatchMode: queued,
+    });
+  });
+  /** As an older server left it: the message shows A, and C is stored beside it. */
+  const showOldAccount = Effect.fn("showOldAccount")(function* (
+    projection: OrchestrationV2ThreadProjection,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json,
+      '$.modelSelection', json(${JSON.stringify(selectionOn("A"))}),
+      '$.providerInstanceId', ${selectionOn("A").instanceId})
+      WHERE run_id = ${runOf(projection, "SYNTHETIC_QUEUED")!.id}`;
+    const older = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(runOf(older, "SYNTHETIC_QUEUED")?.modelSelection, selectionOn("A"));
+    return older;
+  });
+  it.live.each([
+    ["can be picked again", true, "A"],
+    ["is no pick when an older client saves it unchanged", undefined, "C"],
+  ] as const)("an account shown from before an upgrade %s", ([, modelSelectionExplicit, account]) =>
+    Effect.gen(function* () {
+      const server = yield* makeServer(`queued-upgrade-${account}`, {
+        ...holdingC,
+        A: "--hold-marker SYNTHETIC_ORIGINAL",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueWithAccount);
+          yield* edit(yield* showOldAccount(projection), "owner-edit", {
+            modelSelection: selectionOn("A"),
+            ...(modelSelectionExplicit === undefined ? {} : { modelSelectionExplicit }),
+          });
+        }),
+      );
+      yield* server.run(
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("owner-resume"),
+            threadId,
+          });
+          yield* awaitThread(
+            (current) =>
+              !["queued", "starting", "running"].includes(
+                runOf(current, "SYNTHETIC_QUEUED")?.status ?? "",
+              ),
+          );
+        }),
+      );
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), [account]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each([
+    ["inherited", "picked"],
+    ["picked", "inherited"],
+  ] as const)("a refused batch keeps each message's own choice (%s, then %s)", (order) =>
+    Effect.gen(function* () {
+      // B is unavailable, so the thread goes A, B, C.
+      const server = yield* makeServer(`batch-${order[0]}`, {
+        A: "--hold --steer refuse",
+        C: "--hold-marker SYNTHETIC_CONTINUATION",
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(
+            server,
+            Effect.gen(function* () {
+              for (const choice of order)
+                yield* send(`SYNTHETIC_${choice.toUpperCase()}`, { dispatchMode: queued });
+              yield* edit(
+                (yield* awaitHeldOn("A")).projection,
+                "owner-edit",
+                { modelSelection: selectionOn("B"), modelSelectionExplicit: true },
+                "SYNTHETIC_PICKED",
+              );
+              yield* sendNow(...order.map((choice) => `SYNTHETIC_${choice.toUpperCase()}`));
+            }),
+          );
+          const returned = order.map((choice) =>
+            runOf(projection, `SYNTHETIC_${choice.toUpperCase()}`),
+          );
+          assert.deepEqual(
+            returned.map((run) => ({ status: run?.status, on: run?.modelSelection })),
+            order.map((choice) => ({
+              status: "queued" as const,
+              on: selectionOn(choice === "picked" ? "B" : "C"),
+            })),
+          );
+        }),
+      );
+      assert.equal((yield* server.traces).filter((row) => row.method === "turn/steer").length, 1);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each([
+    ["an account an older client picked", { modelSelection: selectionOn("D") }, selectionOn("D")],
+    [
+      "edited options, on the new account",
+      { modelSelection: fewerOptions("A"), modelSelectionExplicit: false },
+      fewerOptions("C"),
+    ],
+  ] as const)(
+    "a queued message edited, sent now and never read returns with %s",
+    ([, changes, expected]) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer("edited-returned", refusedOnA);
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { projection } = yield* moveToC(
+              server,
+              Effect.gen(function* () {
+                yield* queueOne;
+                yield* edit((yield* awaitHeldOn("A")).projection, "owner-edit", changes);
+                yield* sendNow("SYNTHETIC_QUEUED");
+              }),
+            );
+            const returned = runOf(projection, "SYNTHETIC_QUEUED");
+            assert.equal(returned?.status, "queued");
+            assert.deepEqual(returned?.modelSelection, expected);
+          }),
+        );
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("the choice of a message that waits is never forgotten, however old", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("choice-prune", { A: "--hold" });
+      const choices = Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{ readonly id: string; readonly choice: string }>`
+          SELECT message_id AS id, choice FROM jones_message_account_choices ORDER BY message_id`;
+      });
+      yield* server.run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* awaitHeldOn("A");
+          yield* queueOne;
+          yield* sql`INSERT INTO jones_message_account_choices
+            (message_id, thread_id, choice, updated_at)
+            VALUES ('SYNTHETIC_GONE', ${threadId}, 'inherited', '')`;
+          yield* sql`UPDATE jones_message_account_choices SET updated_at = '2020-01-01T00:00:00.000Z'`;
+        }),
+      );
+      assert.deepEqual(yield* server.run(choices), [
+        { id: "SYNTHETIC_QUEUED", choice: "inherited" },
+      ]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live.each([
+    ["picked", "refused", "A"],
+    ["inherited", "refused", "C"],
+    ["picked", "acknowledged", null],
+    ["inherited", "acknowledged", null],
+  ] as const)(
+    "a queued message sent now with its %s account is %s before failover",
+    ([choice, answer, account]) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(
+          `promoted-${choice}-${answer}`,
+          answer === "refused" ? refusedOnA : holdingC,
+        );
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { projection } = yield* moveToC(
+              server,
+              Effect.gen(function* () {
+                yield* send("SYNTHETIC_QUEUED", {
+                  dispatchMode: queued,
+                  ...(choice === "picked" ? { modelSelection: selectionOn("A") } : {}),
+                });
+                // Wait for the worker to record the offer before failing A.
+                // A claim cancelled mid-send has unknown delivery and must warn.
+                yield* sendNow("SYNTHETIC_QUEUED");
+              }),
+            );
+            const returned = runOf(projection, "SYNTHETIC_QUEUED");
+            if (account === null) {
+              assert.equal(returned?.status, "cancelled");
+              assert.lengthOf(
+                projection.turnItems.filter(
+                  (item) =>
+                    item.type === "system_notice" &&
+                    item.title === "Steer delivery not confirmed" &&
+                    item.message.includes("SYNTHETIC_QUEUED"),
+                ),
+                1,
+              );
+              return;
+            }
+            assert.equal(returned?.status, "queued");
+            assert.deepEqual(returned?.modelSelection, selectionOn(account));
+          }),
+        );
+        assert.deepEqual(
+          (yield* server.traces)
+            .filter((row) => row.method === "turn/steer")
+            .map((row) => row.inputMarker),
+          ["SYNTHETIC_QUEUED"],
+        );
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_QUEUED"), []);
+      }).pipe(provideFailoverTest),
   );
 });

@@ -124,6 +124,7 @@ import {
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 import {
   makePiPromptAcknowledgments,
+  mayReleaseHeldPrompt,
   PI_PROMPT_ACK_DEADLINE,
   PI_PROMPT_ACK_SETTLEMENT_GRACE,
   piPromptAckUnreachableFailure,
@@ -3573,6 +3574,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                     stopRequested
                   )
                     continue;
+                  if (!(yield* mayReleaseHeldPrompt(held))) continue;
                   yield* sendPrompt(held);
                   releasedPromptTurnId = held.providerTurnId;
                 }
@@ -5101,13 +5103,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         steerTurn: Effect.fn("PiAdapter.steerTurn")(
           function* (steerInput: ProviderAdapter.ProviderAdapterSteerInput) {
             const inactive = () =>
-              steerInput.onNativeSteerOutcome === undefined
-                ? protocolError(`Pi turn ${steerInput.providerTurnId} is not active`)
-                : new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-                    driver: PI_PROVIDER,
-                    providerThreadId: steerInput.providerThread.id,
-                    providerTurnId: steerInput.providerTurnId,
-                  });
+              ProviderAdapter.inactiveSteerError(
+                PI_PROVIDER,
+                steerInput,
+                `Pi turn ${steerInput.providerTurnId} is not active`,
+              );
             const turn = threadState?.activeTurn ?? null;
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* inactive();
@@ -5145,6 +5145,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                     ...(steerInput.onNativeSteerOutcome === undefined
                       ? {}
                       : { onNativeSteerOutcome: steerInput.onNativeSteerOutcome }),
+                    ...(steerInput.onUnconfirmed === undefined
+                      ? {}
+                      : { onUnconfirmed: steerInput.onUnconfirmed }),
                     record: {
                       type: "prompt",
                       message: payload.message,

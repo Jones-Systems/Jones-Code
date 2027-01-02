@@ -659,6 +659,10 @@ it.effect(
   },
 );
 
+// The fixture writes the requeue or discard itself. Mark host updates as reconciliation
+// so the run listener cannot resolve the steer before the waiter observes it unread.
+const promotedHostUpdate = CommandId.make("command:runtime-reconcile:promoted-host");
+
 /** A queued message that Send now moved into the running turn, and named waits on it. */
 const promotedMessage = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -751,6 +755,7 @@ const promotedMessage = Effect.gen(function* () {
     ],
   });
   const endHost = sink.write({
+    commandId: promotedHostUpdate,
     events: [
       runEvent("active-done", "run.updated", { ...active, status: "completed", completedAt: now }),
     ],
@@ -1125,6 +1130,7 @@ it.effect("waitForThread settles once Stop discards the promoted message's unrea
     const { sink, now, active, steer, wait, sawUnread } = yield* promotedMessage;
     const waiter = yield* wait({ untilDelegatedWorkSettled: true });
     yield* sink.write({
+      commandId: promotedHostUpdate,
       events: [
         runEvent("active-stopped", "run.updated", {
           ...active,
@@ -1133,7 +1139,7 @@ it.effect("waitForThread settles once Stop discards the promoted message's unrea
         }),
       ],
     });
-    yield* sawUnread;
+    expect(yield* Effect.raceFirst(Fiber.join(waiter), sawUnread)).toBeUndefined();
     yield* sink.write({
       events: [
         turnItemUpdatedEvent("steer-discarded", {

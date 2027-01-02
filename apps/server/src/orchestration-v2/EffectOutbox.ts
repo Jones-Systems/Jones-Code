@@ -11,8 +11,10 @@ import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperatio
 import {
   pendingSteerBatchRestoration,
   makeDiscardedSteerBatchStore,
+  pendingSteerRefusals,
   processLossCancellation,
   recordedSteerBatchRestoration,
+  endedTurnCancellation,
   restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
 } from "../jones/orchestration/SteerRecovery.ts";
@@ -204,6 +206,7 @@ export interface ClaimOptions {
 }
 
 export interface EffectOutboxV2Shape {
+  readonly pendingSteerRefusals?: ReturnType<typeof pendingSteerRefusals>;
   readonly awaitAvailable: (lane: EffectLane) => Effect.Effect<void>;
   /** Wakes up to `count` idle workers in each given lane (every lane by default). */
   readonly notifyAvailable: (
@@ -238,6 +241,7 @@ export interface EffectOutboxV2Shape {
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
+  readonly listSteerDiscards: ReturnType<typeof makeDiscardedSteerBatchStore>["list"];
   /** Retained ordered delivery attempts, including every member of a batch. */
   readonly listSteersByMessageIds: (
     threadId: ThreadId,
@@ -307,6 +311,8 @@ export interface EffectOutboxV2Shape {
     readonly hasWitness: (claim: OrchestrationEffectV2) => boolean;
     readonly begin: (claim: OrchestrationEffectV2) => Effect.Effect<boolean, EffectOutboxError>;
   };
+  /** Jones: cancels a steer no worker has claimed. False when one has, or it already settled. */
+  readonly retireUnclaimedSteer: (effectId: string) => Effect.Effect<boolean, EffectOutboxError>;
   readonly markSteerBatchRestoration: (
     claim: OrchestrationEffectV2,
   ) => Effect.Effect<boolean, EffectOutboxError>;
@@ -675,11 +681,11 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               candidate.effect_type = 'delegated-tasks.stop'
               AND active.effect_type = 'checkpoint.capture'
             )
-            -- A provider can hold a steer for minutes (Cursor while subagents run); Stop must
-            -- not wait for it. A steer the interrupt overtakes is requeued as unread.
+            -- Neither Stop waits for a provider holding a steer or for receipt persistence.
+            -- Leave the steer claimed so only its original worker can finish the write.
             AND NOT (
-              candidate.effect_type = 'provider-turn.interrupt'
-              AND active.effect_type = 'provider-turn.steer'
+              candidate.effect_type IN ('provider-turn.interrupt', 'provider-turn.interrupt-owned')
+              AND active.effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
             )
         )
       `;
@@ -722,6 +728,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       prepareOutboxWrites(sql, effects);
 
     const service: EffectOutboxV2Shape = {
+      pendingSteerRefusals: pendingSteerRefusals(),
       enqueue: (effects) =>
         enqueueEffects(effects).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
       prepareEnqueue,
@@ -855,6 +862,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "list", cause }),
           ),
         ),
+      listSteerDiscards: discardedSteerBatches.list,
       listSteersByMessageIds: (threadId, messageIds, restorationEvidence) =>
         sql<EffectRow>`
           WITH messages AS MATERIALIZED (SELECT value AS id FROM json_each(${JSON.stringify(messageIds)}))
@@ -863,9 +871,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               ? sql``
               : sql`, evidence AS MATERIALIZED (
             SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
-            WHERE thread_id = ${threadId} AND status = 'cancelled' AND attempt_count = 0
+            WHERE thread_id = ${threadId} AND status IN ('pending', 'cancelled') AND attempt_count = 0
               AND effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
-              AND last_error = ${processLossCancellation}
             UNION
             SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId} AND ${recordedSteerBatchRestoration(sql)}
@@ -1562,6 +1569,33 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "succeed", effectId, cause }),
+            ),
+          ),
+      ),
+      retireUnclaimedSteer: Effect.fn("EffectOutbox.retireUnclaimedSteer")(
+        function* (effectId) {
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const rows = yield* guardedRows(
+            sql`orchestration_v2_effect_outbox.thread_id`,
+            (allowed) => sql<{ readonly effect_id: string }>`
+              UPDATE orchestration_v2_effect_outbox
+              SET status = 'cancelled', completed_at = ${now}, updated_at = ${now},
+                last_error = ${endedTurnCancellation}
+              WHERE effect_id = ${effectId} AND effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+                AND status = 'pending' AND attempt_count = 0 AND lease_owner IS NULL
+                AND ${allowed}
+              RETURNING effect_id
+            `,
+          );
+          if (rows.length === 0) return false;
+          yield* PubSub.publish(completionChanges, undefined);
+          yield* service.signalCancellations([effectId]);
+          return true;
+        },
+        (effect, effectId) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "retire-steer", effectId, cause }),
             ),
           ),
       ),

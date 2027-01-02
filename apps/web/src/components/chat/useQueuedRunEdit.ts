@@ -5,8 +5,11 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
   makeQueuedRunsAtom,
+  movedQueuedEditSelection,
+  queuedEditBasedOn,
   queuedRunEditBlockedReason,
   withoutRemovedScreenshots,
+  type QueuedEditBase,
 } from "@t3tools/client-runtime/queued-run-edit";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -105,6 +108,22 @@ interface QueuedRunEditContent {
   readonly replyTo?: ResponseContextRecord | null;
 }
 
+/** The edited message as the server shows it now, and the version a save of this edit is based on. */
+const queuedVersion = (environmentId: EnvironmentId, edit: EditingQueuedRun) => {
+  const projection = appAtomRegistry.get(
+    environmentThreadDetails.quietThreadAtom({ environmentId, threadId: edit.threadId }),
+  )?.projection;
+  const message = projection?.messages.find((message) => message.id === edit.messageId);
+  const basedOnUpdatedAt = queuedEditBasedOn(
+    { ...edit, modelSelection: edit.originalModelSelection },
+    {
+      message,
+      modelSelection: projection?.runs.find((run) => run.id === edit.runId)?.modelSelection,
+    },
+  );
+  return { message, basedOnUpdatedAt };
+};
+
 /** The edit draft holds these, so one that is no longer in it was removed by the user. */
 const isOwnedByEditDraft = (
   record: ComposerContextRecord,
@@ -134,7 +153,10 @@ async function submitQueuedRunEdit(input: {
   readonly modelSelection?: ModelSelection;
   readonly editQueuedRun: ReturnType<typeof useEditQueuedRunCommand>;
   readonly draftChanged: () => boolean;
-}): Promise<string | null> {
+}): Promise<
+  | { readonly error: string; readonly review?: QueuedEditBase }
+  | { readonly error: null; readonly saved?: QueuedEditBase }
+> {
   const m = await getMessages();
   const { environmentId, draftTarget, editing, content } = input;
   const editText = trimMessageText(content.prompt);
@@ -174,7 +196,9 @@ async function submitQueuedRunEdit(input: {
       uploadFiles,
     });
     if (input.draftChanged())
-      return m(msg("Draft changed while preparing this message. Review it and save again."));
+      return {
+        error: m(msg("Draft changed while preparing this message. Review it and save again.")),
+      };
     const keptRecords = (editing.context?.records ?? []).filter(
       (record) =>
         !isOwnedByEditDraft(record, editing.originalReplyContextId) &&
@@ -206,13 +230,20 @@ async function submitQueuedRunEdit(input: {
         ? original
         : { ...original, screenshotContextId: known.screenshotContextId };
     });
+    const { basedOnUpdatedAt, message } = queuedVersion(environmentId, editing);
+    const text = restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0);
     const result = await input.editQueuedRun({
       environmentId,
       input: {
         threadId: editing.threadId,
         runId: editing.runId,
-        text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
+        text,
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+        // Picking an account for a message that follows the thread is a choice; the rest is unknown.
+        ...(input.modelSelection && (!editing.followsThreadSelection || editing.accountPicked)
+          ? { modelSelectionExplicit: editing.accountPicked }
+          : {}),
+        basedOnUpdatedAt,
         edit: {
           messageId: editing.messageId,
           attachments: uploads,
@@ -229,9 +260,35 @@ async function submitQueuedRunEdit(input: {
         },
       },
     });
-    return result._tag === "Failure" ? m(msg("Could not save the edited queued message.")) : null;
+    if (result._tag !== "Failure") {
+      // Dispatch acknowledges a sequence, not a timestamp. Match our submitted content
+      // against the projection whether it arrived before the acknowledgement or follows it.
+      const updatedAt = basedOnUpdatedAt ?? message?.updatedAt;
+      return updatedAt === undefined || result.value?.attachments === undefined
+        ? { error: null }
+        : {
+            error: null,
+            saved: {
+              text,
+              attachments: result.value.attachments,
+              context: result.value.context,
+              updatedAt,
+            },
+          };
+    }
+    const latest = queuedVersion(environmentId, editing);
+    return latest.message && latest.basedOnUpdatedAt !== latest.message.updatedAt
+      ? {
+          error: m(
+            msg("This message changed while you were editing it. Review it and save again."),
+          ),
+          review: latest.message,
+        }
+      : { error: m(msg("Could not save the edited queued message.")) };
   } catch (error) {
-    return thrownErrorMessage(error, m) ?? m(msg("Could not save the edited queued message."));
+    return {
+      error: thrownErrorMessage(error, m) ?? m(msg("Could not save the edited queued message.")),
+    };
   }
 }
 
@@ -413,6 +470,8 @@ export function useQueuedRunEdit(input: {
         originalText,
         followsThreadSelection,
         ...(originalModelSelection ? { originalModelSelection } : {}),
+        ...(resume ? {} : { accountPicked: false }),
+        ...(resume || message === undefined ? {} : { base: message }),
         originalAttachments: request.attachments,
         existingAttachments,
         context,
@@ -431,6 +490,24 @@ export function useQueuedRunEdit(input: {
               get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
           ),
         }),
+        // The server moved the message to another account; the draft goes along unless one was picked.
+        onRunQueued: (threadKey, edit, run) => {
+          if (edit.followsThreadSelection || run.modelSelection === undefined) return;
+          const store = useComposerDraftStore.getState();
+          const draft = store.getComposerDraft(target);
+          const moved = movedQueuedEditSelection({
+            accountPicked: edit.accountPicked,
+            original: edit.originalModelSelection,
+            drafted: draft?.activeProvider
+              ? draft.modelSelectionByProvider[draft.activeProvider]
+              : undefined,
+            current: run.modelSelection,
+          });
+          if (moved === null) return;
+          store.setModelSelection(target, moved, { explicit: true, replaceOptions: true });
+          const originalModelSelection = run.modelSelection;
+          queuedRunEdits.update(threadKey, (current) => ({ ...current, originalModelSelection }));
+        },
         // The run started or was cancelled from another client. A changed
         // edit moves into the thread's own draft when that draft is empty;
         // otherwise it is dropped. Edits outlive navigation, so the toast is
@@ -594,6 +671,19 @@ export function useQueuedRunEdit(input: {
     });
   });
 
+  /**
+   * The person picked an account for the open edit. `shown` is the selection when they picked the one
+   * it already had; a message that only followed the thread then saves it as its own.
+   */
+  const markAccountPicked = useStableCallback((shown?: ModelSelection) => {
+    if (queuedRunEdits.get(editKey) === null) return;
+    queuedRunEdits.update(editKey, (edit) => ({ ...edit, accountPicked: true }));
+    if (shown !== undefined)
+      useComposerDraftStore
+        .getState()
+        .setModelSelection(draftTarget, shown, { explicit: true, replaceOptions: true });
+  });
+
   // The same move as the queued row's "Send now" while a turn runs.
   const steerSavedRun = async (edited: EditingQueuedRun) => {
     const projection = appAtomRegistry.get(
@@ -659,17 +749,20 @@ export function useQueuedRunEdit(input: {
         draftBeforeSave,
         useComposerDraftStore.getState().getComposerDraft(draftTarget),
       );
-    const error = await submitQueuedRunEdit({
+    const submittedSelection =
+      !editing.followsThreadSelection || draftBeforeSave?.modelSelectionExplicit
+        ? content.modelSelection
+        : undefined;
+    const result = await submitQueuedRunEdit({
       environmentId,
       draftTarget,
       editing,
       content,
-      ...(!editing.followsThreadSelection || draftBeforeSave?.modelSelectionExplicit
-        ? { modelSelection: content.modelSelection }
-        : {}),
+      ...(submittedSelection ? { modelSelection: submittedSelection } : {}),
       editQueuedRun: editQueuedRunCommand,
       draftChanged,
     });
+    const { error } = result;
     const changedAfterSave = error === null && draftChanged();
     const current = finishSave(error === null && !changedAfterSave);
     const activeEdit = appAtomRegistry.get(queuedRunEdits.atom)[editKey];
@@ -705,8 +798,29 @@ export function useQueuedRunEdit(input: {
       }
       return;
     }
-    if (error !== null) return;
-    if (changedAfterSave) return;
+    if (error !== null) {
+      // Rebase only on the version we asked the person to review.
+      const base = result.review;
+      if (base) queuedRunEdits.update(editKey, (edit) => ({ ...edit, base }));
+      return;
+    }
+    if (changedAfterSave) {
+      const base = result.saved;
+      if (base) {
+        queuedRunEdits.update(editKey, (edit) => {
+          const saved = {
+            ...edit,
+            base,
+            ...(submittedSelection
+              ? { originalModelSelection: submittedSelection, followsThreadSelection: false }
+              : {}),
+          };
+          const { basedOnUpdatedAt } = queuedVersion(environmentId, saved);
+          return { ...saved, base: { ...base, updatedAt: basedOnUpdatedAt ?? base.updatedAt } };
+        });
+      }
+      return;
+    }
     releaseDraftAttachments(newAttachments);
     clearEditDraft(editing.runId);
     if (currentRouteThreadKeyRef.current === editKey) {
@@ -725,6 +839,7 @@ export function useQueuedRunEdit(input: {
     isEditing: editing !== null,
     isSaving,
     draftTarget,
+    markAccountPicked,
     editingAttachments,
     removedEditingAttachments,
     beginEdit,

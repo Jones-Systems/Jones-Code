@@ -18,6 +18,10 @@ import type {
 } from "../../orchestration-v2/ProjectionStore.ts";
 import { isHandoffResume } from "../orchestration/WorkspaceInterrupt.ts";
 
+/** Recovery already told the user that this cut start is not confirmed. */
+export const isUnconfirmedPrompt = (item: OrchestrationV2TurnItem) =>
+  item.status === "cancelled" && item.title === UNCONFIRMED_PROMPT_TITLE;
+
 /** A prompt somebody wrote. Notifications, results and the server's own messages stay hidden. */
 const isWrittenPrompt = (message: OrchestrationV2ConversationMessage) =>
   message.createdBy !== "system" &&

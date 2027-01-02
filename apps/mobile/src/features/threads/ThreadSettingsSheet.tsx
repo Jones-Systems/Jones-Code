@@ -1475,10 +1475,10 @@ export function ExistingThreadSettingsRouteScreen({
     lockedProviderInstanceId,
     selectedThread.projectId,
   );
-  const updateModelSelection = (selection: ModelSelection) =>
+  const updateModelSelection = (selection: ModelSelection, accountPicked = false) =>
     route.params.orchestrator
       ? updateComposerDraftSettings(draftKey, { modelSelection: selection })
-      : selectThreadModel(route.params, selection, m);
+      : selectThreadModel(route.params, selection, m, { accountPicked });
   const runtimeDraftKey = route.params.orchestrator ? draftKey : threadKey;
 
   return (
@@ -1495,7 +1495,7 @@ export function ExistingThreadSettingsRouteScreen({
       reportedModelSelection={reportedModelSelection}
       onSelectModel={({ selection }) => {
         rememberModelOptions(selection);
-        updateModelSelection(selection);
+        updateModelSelection(selection, true);
       }}
       // Rows built after a pick on another model carry no options for the thread's own model.
       restoreSelection={(pick) =>

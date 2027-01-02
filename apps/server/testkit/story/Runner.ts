@@ -53,6 +53,7 @@ export interface StoryOptions extends Pick<
   | "responseStreamingMode"
   | "wrapProjectionStore"
   | "startRefusalProbeLayer"
+  | "restartPreparationLayer"
   | "useProductionThreadManagement"
 > {
   /** Stop at this event's durable receipt, before claiming its outbox effects. */

@@ -18,13 +18,13 @@ export const makeDatabaseFile = Effect.fn("test.makeDatabaseFile")(function* () 
 
 /** Refuses matching reads, as a busy reader pool does, until `remaining` reaches zero. */
 export const makeSqlFault = Effect.fn("test.makeSqlFault")(function* (
-  matches: (query: string) => boolean,
+  matches: (query: string, parameters: ReadonlyArray<unknown>) => boolean,
 ) {
   const failed = yield* Queue.unbounded<void>();
   const state = { remaining: 0, failed };
   const transform: Statement.Transformer = (statement) =>
     Effect.suspend(() => {
-      if (state.remaining <= 0 || !matches(statement.compile()[0]))
+      if (state.remaining <= 0 || !matches(...statement.compile()))
         return Effect.succeed(statement);
       state.remaining--;
       const refusal = new SqliteReaderAdmissionError({ reason: "queue-timeout" });

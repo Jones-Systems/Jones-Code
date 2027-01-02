@@ -985,6 +985,8 @@ export type ProviderAdapterSteerOutcomeCallback = (
 ) => Effect.Effect<void>;
 
 export interface ProviderAdapterSteerInput {
+  /** Positive evidence from the adapter that preparation failed before the provider could receive input. */
+  readonly onPreparationFailure?: () => void;
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -994,8 +996,6 @@ export interface ProviderAdapterSteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes. The adapter sends notes the agent has not seen yet. */
   readonly appContext?: ProviderAdapterTurnInput["appContext"];
-  /** Records authoritative refusal of the one native offer carrying a queued batch. */
-  readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
   /** Reports native evidence for this exact offer, including after the caller returns. */
   readonly onNativeSteerOutcome?: ProviderAdapterSteerOutcomeCallback;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
@@ -1005,7 +1005,39 @@ export interface ProviderAdapterSteerInput {
    * that could not be submitted as `cancelled`, and tell nobody to resend one dropped unread.
    */
   readonly requeuedIfUnread?: boolean;
+  /** An earlier attempt at this offer ended without a saved outcome and may have been sent. */
+  readonly retry?: boolean;
+  /**
+   * Called on proof that the provider refused this offer, before `steerTurn` fails or the turn ends.
+   * The caller saves the refusal and never offers the steer again, so leave it `pending`: the end of
+   * the turn restores it, unless the provider still reports that the agent read it.
+   */
+  readonly onRefused?: (nativeOfferId: string) => Effect.Effect<void>;
+  /**
+   * Called when nobody can tell whether the provider took this offer: it answered with an error, or
+   * its turn failed or was stopped first. True means the caller saved this, so leave the steer
+   * `pending`: a later read or refusal still counts, and the end of the turn tells the user.
+   */
+  readonly onUnconfirmed?: Effect.Effect<boolean>;
 }
+
+/**
+ * A steer whose turn cannot take it, found before anything was sent. The caller queues a declined
+ * steer as the next turn. A retry proves nothing about the attempt before it, so that one stays
+ * unconfirmed: queueing it could send the message twice.
+ */
+export const inactiveSteerError = (
+  driver: ProviderDriverKind,
+  input: ProviderAdapterSteerInput,
+  detail: string,
+) =>
+  input.retry === true
+    ? new ProviderAdapterProtocolError({ driver, detail })
+    : new ProviderAdapterSteerDeclinedError({
+        driver,
+        providerThreadId: input.providerThread.id,
+        providerTurnId: input.providerTurnId,
+      });
 
 export interface ProviderAdapterInterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -1437,7 +1469,10 @@ export interface ProviderAdapterSessionRuntime {
   readonly prefersMessageReferences?: boolean;
   /** Whether the running provider can confirm which restart prompt it recorded. */
   readonly supportsRestartSteerReceipts?: () => boolean;
-  /** Native steers stay pending from submission until this session reports a receipt. */
+  /**
+   * Native steers stay pending until a receipt. Report an explicit decline when
+   * validation prevents dispatch. A generic error leaves delivery unknown.
+   */
   readonly reportsSteerAcceptance?: boolean;
   /** Like `reportsSteerAcceptance`, but only for steers sent with `requeuedIfUnread`. */
   readonly reportsLaunchNoticeReads?: boolean;

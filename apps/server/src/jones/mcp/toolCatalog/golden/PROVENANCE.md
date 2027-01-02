@@ -23,9 +23,17 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`9193b6d6b2` into `908c6057d8`. Only `t3_queue` differs from `main`, retaining
+the optional `basedOnUpdatedAt` input for queued edits.
+
 Regenerated in write mode on 2027-01-02 EST on `main` at `93bfafca19`. The
 catalog contains 205 tools. `t3_errors_list` and `t3_errors_report` let agents
 read and report recorded errors. All other entries are unchanged.
+
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`52dbdbd3fc` into `6c812602a7`. Only `t3_queue` differs from `main`, retaining
+the optional `basedOnUpdatedAt` input for queued edits.
 
 Regenerated in write mode on 2027-01-01 EST while merging `main` at
 `bc96fe2c3d` into checklist subtasks. Only `t3_thread_checklist_update`
@@ -52,6 +60,10 @@ other catalog entry matches `main`.
 Regenerated in write mode on 2026-12-27 EST from `1dd72e7be2` plus sidebar
 profile icons. Only `t3_profile_create` and `t3_profile_update` changed their
 input schemas. Both accept a Lucide icon, an emoji, or an explicit null.
+
+Regenerated in write mode on 2026-12-27 EST while merging `fdf55a2a3e` into
+`5aed147572`. All 203 tools remain. Only `t3_queue` differs from `main`,
+retaining the optional `basedOnUpdatedAt` input for queued edits.
 
 Regenerated in write mode on 2026-12-27 EST after merging `941755bae5` into
 `c441b7dbec`. The 203 tools include both timer tools and retain the five
@@ -136,6 +148,10 @@ of `targetN` and `ceilingC` say exactly what they limit. No other tool changed.
 On 2026-12-25 EST, write mode on `work/browser-handoff-broker-cli` based on
 `main` at `42c5cfee38` added `preview_select_tab` and extended the inputs of
 `preview_snapshot` and `preview_wait_for` for diagnostics and handoff checks.
+
+On 2026-12-25 EST, write mode on `work/keep-queued-account-choice` at
+`e444022bd268` with the queued edit changes added the optional
+`basedOnUpdatedAt` input to `t3_queue`. No other tool changed.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

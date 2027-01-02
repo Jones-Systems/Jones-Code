@@ -157,6 +157,8 @@ import {
 import { makeClassifyManagedWorktreePath } from "../worktreesDirectory.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import {
@@ -732,6 +734,8 @@ export const layer: Layer.Layer<
   never,
   | BackgroundCompactionService.BackgroundCompactions
   | DelegateLaunches.DelegateLaunches
+  | CommandReceiptStoreV2
+  | EffectOutbox.EffectOutboxV2
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
   | IdAllocator.IdAllocatorV2
@@ -756,6 +760,8 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const codexAuto = yield* CodexAuto.make;
+    const commandReceipts = yield* CommandReceiptStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -3926,6 +3932,10 @@ export const layer: Layer.Layer<
                 : item,
             );
       const { promptText, promptAttachments, carriedSteerMessageIds } = yield* restartSteerPrompt({
+        commandReceipts,
+        eventSink,
+        run,
+        outbox,
         attempt,
         attempts: projection.attempts,
         providerMessage: promptMessage,

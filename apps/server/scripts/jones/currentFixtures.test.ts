@@ -318,6 +318,8 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 225, name: "ErrorDesk" },
           { id: 226, name: "ErrorDeskFixes" },
           { id: 227, name: "ErrorDeskFixers" },
+          { id: 228, name: "CodexGoalRestarts" },
+          { id: 229, name: "MessageAccountChoices" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

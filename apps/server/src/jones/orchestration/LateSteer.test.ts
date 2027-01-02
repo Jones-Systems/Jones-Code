@@ -17,6 +17,7 @@ import {
   SteerOutcomeUnknown,
   verifyCodexProcessExit,
 } from "./LateSteer.ts";
+import { decideSteerDelivery, leavesReadUnknown } from "./SteerRecovery.ts";
 
 const binding: ControlAdmission.ControlDispatchBinding = {
   instanceId: "codex-a",
@@ -251,4 +252,125 @@ describe("captured child exit proof", () => {
       yield* Fiber.join(readback);
     }).pipe(Effect.scoped),
   );
+});
+
+describe("steer delivery at turn end", () => {
+  const endings = [
+    "completed",
+    "failed",
+    "continued",
+    "deferred",
+    "stopped",
+    "exited",
+    "restart",
+  ] as const;
+  it.each([
+    ["unclaimed", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["not-offered", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["declined", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["unknown", ["warn", "warn", "warn", "warn", "warn", "warn", "warn"]],
+    ["unread", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["read", ["read", "read", "read", "read", "read", "read", "read"]],
+  ] as const)("accounts for %s input across every terminal path", (evidence, outcomes) => {
+    assert.deepEqual(
+      endings.map((end) => decideSteerDelivery(evidence, end)),
+      [...outcomes],
+    );
+  });
+});
+
+describe("whether Codex said what it read before a turn ended", () => {
+  type Args = Parameters<typeof leavesReadUnknown>;
+  const unknown = (
+    status: string,
+    proof: "native" | "different turn" | "different attempt" | "local" | "legacy",
+    offer = "offer",
+  ) =>
+    leavesReadUnknown(
+      { attemptCount: 1, request: { type: "provider-turn.steer" } } as Args[0],
+      offer,
+      {
+        id: "turn",
+        runAttemptId: "attempt",
+        status,
+        nativeTurnRef: { driver: "codex" },
+      } as unknown as Args[2],
+      proof === "local"
+        ? null
+        : proof === "legacy"
+          ? undefined
+          : ({
+              runAttemptId: proof === "different attempt" ? "other" : "attempt",
+              providerTurnId: proof === "different turn" ? "other" : "turn",
+              status,
+            } as unknown as Args[3]),
+    );
+
+  it.each(["completed", "failed"])(
+    "only a matching native %s terminal permits replay",
+    (status) => {
+      assert.isFalse(unknown(status, "native"));
+      assert.isTrue(unknown(status, "different turn"));
+      assert.isTrue(unknown(status, "different attempt"));
+      assert.isTrue(unknown(status, "legacy"));
+      assert.isTrue(unknown(status, "local"));
+    },
+  );
+
+  it("keeps an interrupted native turn open for a late read even after a refusal", () => {
+    assert.isTrue(unknown("interrupted", "native"));
+    assert.isTrue(unknown("interrupted", "different turn"));
+    assert.isTrue(unknown("interrupted", "different attempt"));
+    assert.isTrue(unknown("interrupted", "legacy"));
+    assert.isTrue(unknown("interrupted", "local"));
+  });
+
+  it.each([
+    ["codex", false, true],
+    ["claude", false, true],
+    ["copilot", false, true],
+    ["opencode", true, true],
+    ["acp", true, true],
+    ["pi", false, true],
+    ["pi", true, false],
+  ] as const)(
+    "checks the source of a pending %s item (started completed: %s)",
+    (driver, optimistic, unknownRead) => {
+      const effect = {
+        attemptCount: 1,
+        status: "succeeded",
+        request: { type: "provider-turn.steer", ...(optimistic ? { noReadReceipt: true } : {}) },
+      } as Args[0];
+      for (const status of ["completed", "failed", "interrupted"]) {
+        const turn = {
+          id: "turn",
+          runAttemptId: "attempt",
+          status,
+          nativeTurnRef: { driver },
+        } as unknown as Args[2];
+        const receipt = {
+          runAttemptId: "attempt",
+          providerTurnId: "turn",
+          status,
+        } as unknown as Args[3];
+        assert.equal(leavesReadUnknown(effect, undefined, turn, receipt), unknownRead);
+      }
+    },
+  );
+
+  it("leaves an OOM-killed process without native settlement unknown regardless of its diagnostic code", () => {
+    assert.isTrue(leavesReadUnknown({ attemptCount: 1 } as Args[0], "offer", undefined, null));
+    assert.isTrue(unknown("failed", "local"));
+    assert.isTrue(unknown("running", "local"));
+    assert.isTrue(unknown("cancelled", "native"));
+  });
+
+  it("never applies to a steer that was not offered", () => {
+    assert.isFalse(unknown("failed", "local", "not-offered"));
+  });
+
+  it.each(["unconfirmed", "unreported"])("always applies to an offer saved as %s", (offer) => {
+    assert.isTrue(unknown("completed", "native", offer));
+    assert.isTrue(unknown("failed", "native", offer));
+  });
 });

@@ -109,6 +109,7 @@ import { withInlineContext } from "../../orchestration-v2/ContextHandoffDelivery
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
+import { CommandReceiptStoreV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as CheckpointRollbackService from "../../orchestration-v2/CheckpointRollbackService.ts";
@@ -397,6 +398,8 @@ function startWithMissingWorktree(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.mock(CommandReceiptStoreV2)({}),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({}),
         ThreadViewers.layer,
         BackgroundCompactionService.layer,
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
@@ -2138,6 +2141,8 @@ function makeLocalCommandHarness(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.mock(CommandReceiptStoreV2)({}),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({}),
         ThreadViewers.layer,
         BackgroundCompactionService.layer,
         Layer.mock(ProviderSwitchService.ProviderSwitchServiceV2)({

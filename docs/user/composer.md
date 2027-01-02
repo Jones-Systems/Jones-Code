@@ -37,6 +37,10 @@ Drag queued messages to reorder them. On supported servers, **Steer all** sends 
 
 On the web and desktop, a sent message stays on this device until its server confirms it, even if the app reloads. **Waiting for confirmation** means it may have arrived: open its thread to check, then **Retry**, **Copy** or **Dismiss** it. Retry sends the same message, never a second one.
 
+If the agent refuses your steer, or its turn fails before reading it, the message returns to the queue and is sent once. If it is unclear whether the agent got it, such as after a provider error, a Stop or a restart, the thread shows "Steer delivery not confirmed" with the text. You decide whether to send it again. **Steer all** shows one notice for each message.
+
+When Codex automatically continues a thread on another account, waiting messages move with it and show the new account. A message sent to an account you picked stays there. To choose the account of a waiting message, edit it and pick a model under that account, even one already selected. Changing only the text or an option leaves the account choice as it was. If the message changed elsewhere while you were editing, saving asks you to review it first. An older app that cannot make this check may not save over an earlier edit.
+
 After a stop or restart, choose **Resume** in an empty composer to release paused messages. Mobile queues offline and resumes uploads on reconnect. If another device deleted the thread in the meantime, the unsent message stays in the thread list as a draft.
 
 ## Review external voice prompts
@@ -88,6 +92,7 @@ With Codex, Claude, and OpenCode 2.2.5+, send `/goal <criteria>` (for example, `
 
 - `/goal` shows the current goal; `/goal clear` removes it.
 - Codex and OpenCode support `/goal pause` and `/goal resume` (stopping pauses the goal).
+- If a usage limit stops a Codex goal, the goal continues when the thread automatically moves to another account or resumes after the reset. A goal you paused, replaced or changed in the meantime stays as you left it. If Jones Code cannot confirm the goal is unchanged, it leaves it stopped and says so in the thread. Send `/goal resume` to continue.
 - On Claude, stopping ends the current turn but keeps the goal active for your next message.
 - Sending a new goal or `/goal resume` while working interrupts the current turn unless queued; `/goal clear` and `/goal pause` interrupt only when the agent is actively working on the goal.
 

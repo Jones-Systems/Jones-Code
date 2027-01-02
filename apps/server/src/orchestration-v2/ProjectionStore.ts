@@ -13,6 +13,8 @@ import { linksPullRequestNumber } from "../jones/pullRequestSweep/linkedNumbers.
 import {
   makeDiscardedSteerBatchStore,
   processLossCancellation,
+  endedTurnCancellation,
+  failedSteerCancellation,
   recordedSteerBatchRestoration,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
@@ -8406,7 +8408,8 @@ export const layer = Layer.effect(
                 SELECT thread_id FROM orchestration_v2_effect_outbox
                 WHERE effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
                   AND status = 'cancelled' AND attempt_count = 0
-                  AND last_error = ${processLossCancellation}
+                  AND (last_error IN (${processLossCancellation}, ${endedTurnCancellation})
+                    OR last_error GLOB ${failedSteerCancellation("*")})
                 UNION
                 SELECT thread_id FROM orchestration_v2_effect_outbox
                 WHERE ${recordedSteerBatchRestoration(sql)}

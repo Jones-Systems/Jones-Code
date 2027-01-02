@@ -4478,10 +4478,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 context.finalized ||
                 context.providerTurnId !== turnInput.providerTurnId
               ) {
-                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CursorAgentSdk.CURSOR_PROVIDER,
-                  detail: `Grok Build provider turn ${turnInput.providerTurnId} is not active.`,
-                });
+                return yield* ProviderAdapter.inactiveSteerError(
+                  CursorAgentSdk.CURSOR_PROVIDER,
+                  turnInput,
+                  `Grok Build provider turn ${turnInput.providerTurnId} is not active.`,
+                );
               }
               // The live run already has the runtime instructions from startTurn.
               const text = yield* providerMessageTextWithAttachmentPaths({

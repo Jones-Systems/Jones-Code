@@ -3811,6 +3811,7 @@ export default function ChatView(props: ChatViewProps) {
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
     scheduleComposerFocus: scheduleComposerFocusStable,
+    onAccountPicked: queuedRunEdit.markAccountPicked,
   });
   const { onResume, isResuming } = useComposerResume({
     isImportedHistory: importedHistoryContinuationEligible(serverProjection),

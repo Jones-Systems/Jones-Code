@@ -406,6 +406,39 @@ it.effect.each(["edited", "archived", "another provider", "stopped", "goal"] as 
     }).pipe(Effect.scoped),
 );
 
+it.effect.each(["moved", "edited, then moved"] as const)(
+  "an account move is not an edit, and an edit before it still ends the wait: %s",
+  (changed) =>
+    Effect.gen(function* () {
+      const { queue, starts, waits, parked, reason } = yield* parkedQueue("subagents");
+      if (changed !== "moved") queue.messageUpdatedAt = 2;
+      yield* waits.keepThroughMove(
+        threadId,
+        Effect.sync(() => void (queue.messageUpdatedAt = 3)),
+      );
+      yield* TestClock.adjust("2 minutes");
+      assert.equal(reason(), changed === "moved" ? "start_wait:subagents" : "start_held:subagents");
+      queue.clear = true;
+      yield* TestClock.adjust("2 minutes");
+      assert.deepEqual(starts, changed === "moved" ? [[parked]] : []);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("an edit after an account move ends the wait", () =>
+  Effect.gen(function* () {
+    const { queue, starts, waits, reason } = yield* parkedQueue("subagents");
+    yield* waits.keepThroughMove(
+      threadId,
+      Effect.sync(() => void (queue.messageUpdatedAt = 2)),
+    );
+    queue.messageUpdatedAt = 3;
+    queue.clear = true;
+    yield* TestClock.adjust("2 minutes");
+    assert.deepEqual(starts, []);
+    assert.equal(reason(), "start_held:subagents");
+  }).pipe(Effect.scoped),
+);
+
 it.effect.each(["stop", "restart", "provider_failure"] as const)(
   "a cleared start takes only what was sent behind it, never work held by: %s",
   (earlier) =>

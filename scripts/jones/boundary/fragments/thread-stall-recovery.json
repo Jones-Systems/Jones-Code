@@ -6,6 +6,18 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/RunExecutionService.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/restartSteerPrompt.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
       "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
     },

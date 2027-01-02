@@ -882,14 +882,14 @@ function ModelPickerContent() {
     setRuntimeMode: () => {},
   });
   useLayoutEffect(() => {
-    const applySelection = (next: ModelSelection) => {
+    const applySelection = (next: ModelSelection, accountPicked = false) => {
       if (target === null) return;
       if (isDraftTarget(target)) {
         appAtomRegistry.set(targetAtom, { ...target, selection: next });
         target.onSelectModel(next);
       } else {
         rememberModelPick(target.threadId, next);
-        selectComposerModel(target, next);
+        selectComposerModel(target, next, accountPicked);
       }
     };
     const restoreOptions = ({ selection: pick, driver, capabilities }: ModelOption) => {
@@ -912,7 +912,7 @@ function ModelPickerContent() {
         if (!option || target === null) return;
         if (!isDraftTarget(target) && isQueuedRunEditSaving(target)) return;
         if (key !== current?.key) {
-          applySelection(restoreOptions(option));
+          applySelection(restoreOptions(option), true);
         }
         uikit().dismissSheet();
       },

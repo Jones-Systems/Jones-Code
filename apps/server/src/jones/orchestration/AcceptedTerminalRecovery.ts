@@ -17,6 +17,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -81,6 +82,18 @@ export function isTransientLocalStorageFailure(value: unknown): boolean {
     } catch {
       // Opaque wrappers and message text are never retry authority.
     }
+  }
+  return false;
+}
+
+/** The database failed the work, which says nothing about whether the work is valid. */
+export function isStorageFailure(cause: Cause.Cause<unknown>): boolean {
+  if (isTransientLocalStorageFailure(cause)) return true;
+  let error = Cause.squash(cause);
+  for (let depth = 0; depth < 16; depth++) {
+    if (SqlError.isSqlError(error)) return true;
+    if (!Predicate.hasProperty(error, "cause")) return false;
+    error = error.cause;
   }
   return false;
 }

@@ -136,6 +136,7 @@ class CodexFailoverStore extends Context.Service<
     }) => Result<boolean>;
     readonly listInheritedQueuedRuns: (
       id?: ThreadId,
+      runId?: RunId,
     ) => Result<ReadonlyArray<CodexFailoverQueuedRun>>;
     readonly setQueuedOverride: (input: CodexFailoverQueuedOverride) => Result<boolean>;
     readonly getQueuedOverride: (id: RunId) => Result<ModelSelection | null>;
@@ -367,7 +368,9 @@ export const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
   const listInheritedQueuedRuns = Effect.fn("CodexFailoverStore.listInheritedQueuedRuns")(
-    function* (id?: ThreadId) {
+    function* (id?: ThreadId, runId?: RunId) {
+      if (id !== undefined && runId !== undefined)
+        return yield* readQueued("WHERE thread_id = ? AND run_id = ?", [id, runId]);
       return yield* readQueued(
         id === undefined ? "" : "WHERE thread_id = ?",
         id === undefined ? [] : [id],

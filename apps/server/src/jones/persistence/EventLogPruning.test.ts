@@ -35,6 +35,14 @@ interface Reader {
 }
 const readers: ReadonlyArray<Reader> = [
   {
+    file: "orchestration/SteerRecovery.ts",
+    classification: "tolerate",
+    after:
+      "A receipt alone cannot prove batch membership or prior restoration. An optimistic completion without the pending-to-completed history cannot prove a read. Missing proof warns instead of resending.",
+    proof:
+      "orchestration/QueuedSteerBatch.integration.test.ts (pending event pruned, first promotion event pruned, missing prior restoration evidence)",
+  },
+  {
     file: "orchestration/PreparedCheckout.ts",
     classification: "tolerate",
     after:

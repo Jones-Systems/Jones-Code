@@ -1,3 +1,4 @@
+import { failedSteerCancellation } from "../jones/orchestration/SteerRecovery.ts";
 import { refusedStart } from "../jones/provider/RefusedStarts.ts";
 import {
   CurrentStartThread,
@@ -1632,7 +1633,7 @@ export const layer: Layer.Layer<
               ? {
                   cancelUnsettledEffects: {
                     effectTypes: ["provider-turn.steer" as const],
-                    reason: `Run ${input.run.id} failed during steer delivery.`,
+                    reason: failedSteerCancellation(input.run.id),
                   },
                 }
               : {}),

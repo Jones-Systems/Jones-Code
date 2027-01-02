@@ -375,9 +375,9 @@ vi.mock("./threads.ts", () => ({
 }));
 
 const runId = RunId.make("queued");
-const detail = Atom.make({ projection: { runs: [{ id: runId, status: "queued" }] } }).pipe(
-  Atom.keepAlive,
-);
+const detail = Atom.make({
+  projection: { messages: [], runs: [{ id: runId, status: "queued" }] },
+}).pipe(Atom.keepAlive);
 
 // Loading these inside a test would count their whole module graph against its timeout.
 const { appAtomRegistry } = await import("./registry.ts");
@@ -408,10 +408,13 @@ it("keeps a queued message's existing mention when the run starts during the edi
     context: { version: 1, records: [record] },
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     followsThreadSelection: true,
+    base: undefined,
   });
   const revised = `${text} and summarize`;
   setComposerDraftText(composerDraftKey(target), revised);
-  appAtomRegistry.set(detail, { projection: { runs: [{ id: runId, status: "running" }] } });
+  appAtomRegistry.set(detail, {
+    projection: { messages: [], runs: [{ id: runId, status: "running" }] },
+  });
 
   expect(composerDraftKey(target)).toBe(threadKey);
   expect(readComposerDraft(threadKey).text).toBe(revised);
@@ -465,7 +468,9 @@ it("moves the unsent review note with the draft to the other machine", async () 
 const threadModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const pickedModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
 const beginModelEdit = (threadId: string) => {
-  appAtomRegistry.set(detail, { projection: { runs: [{ id: runId, status: "queued" }] } });
+  appAtomRegistry.set(detail, {
+    projection: { messages: [], runs: [{ id: runId, status: "queued" }] },
+  });
   const target = { environmentId: ref.environmentId, threadId: ThreadId.make(threadId) };
   beginQueuedRunEdit(target, {
     runId,
@@ -474,6 +479,7 @@ const beginModelEdit = (threadId: string) => {
     existingAttachments: [],
     modelSelection: threadModel,
     followsThreadSelection: true,
+    base: undefined,
   });
   return target;
 };
@@ -490,6 +496,7 @@ it("keeps a changed edit when another queued message asks to be edited", () => {
     existingAttachments: [],
     modelSelection: threadModel,
     followsThreadSelection: true,
+    base: undefined,
   });
 
   expect(composerDraftKey(target)).toBe(draftKey);
@@ -513,6 +520,8 @@ it("returns the picked model with the edit's text when the run starts", () => {
   selectComposerModel(target, pickedModel);
   setComposerDraftText(composerDraftKey(target), "changed");
 
-  appAtomRegistry.set(detail, { projection: { runs: [{ id: runId, status: "running" }] } });
+  appAtomRegistry.set(detail, {
+    projection: { messages: [], runs: [{ id: runId, status: "running" }] },
+  });
   expect(setComposerModelSelection).toHaveBeenCalledWith(target, pickedModel);
 });
