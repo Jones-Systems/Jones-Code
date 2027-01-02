@@ -1,6 +1,4 @@
 import { RpcPermissionGuard } from "../rpc/client.ts";
-import { vi } from "vite-plus/test";
-import { AuthSourceControlWriteScope, type AuthSessionState } from "@t3tools/contracts/auth";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { PullRequestOperationError } from "@t3tools/contracts/pullRequest";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -12,7 +10,6 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
@@ -258,24 +255,6 @@ it.effect.each(
           }
         }
       }
-    }),
-  ),
-);
-
-vi.mock("../state/session.ts", () => ({
-  createEnvironmentSessionAtoms: () => ({ sessionStateAtom: grantedSessions }),
-}));
-const grantedSessions = Atom.family((_id: EnvironmentId) =>
-  Atom.make<AsyncResult.AsyncResult<AuthSessionState>>(
-    AsyncResult.success({
-      authenticated: true,
-      auth: {
-        policy: "remote-reachable" as const,
-        bootstrapMethods: [],
-        sessionMethods: [],
-        sessionCookieName: "test",
-      },
-      scopes: [AuthSourceControlWriteScope],
     }),
   ),
 );

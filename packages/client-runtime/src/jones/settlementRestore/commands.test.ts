@@ -6,26 +6,31 @@ import {
   type SettlementRestoreInspectQuery,
 } from "@t3tools/contracts/jones/settlementRestore";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { RelayConnectionTarget, type PreparedConnection } from "../../connection/model.ts";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  RelayConnectionTarget,
+  type PreparedConnection,
+} from "../../connection/model.ts";
 import * as EnvironmentSupervisor from "../../connection/supervisor.ts";
 import type { ManagedRelayDpopSigner } from "../../relay/managedRelay.ts";
+import { RpcPermissionGuard } from "../../rpc/client.ts";
 import { layerRemoteHttpClient } from "../../rpc/http.ts";
-
-const mocks = vi.hoisted(() => ({ config: vi.fn(), request: vi.fn() }));
-vi.mock(
-  import("../../rpc/client.ts"),
-  () => ({ getInitialServerConfig: mocks.config, request: mocks.request }) as never,
-);
+import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
+import type { RpcSession } from "../../rpc/session.ts";
 import { dispatchSettlementRestore, inspectSettlementRestores } from "./commands.ts";
 
 const env = EnvironmentId.make("restore-env");
+const target = new RelayConnectionTarget({ environmentId: env, label: "Synthetic" });
 const prepared: PreparedConnection = {
   environmentId: env,
   label: "Synthetic restore environment",
-  target: new RelayConnectionTarget({ environmentId: env, label: "Synthetic" }),
+  target,
   httpBaseUrl: "https://restore.example.test",
   socketUrl: "wss://restore.example.test/ws",
   httpAuthorization: { _tag: "Bearer", token: "synthetic-token" },
@@ -43,20 +48,50 @@ const row = {
   record: null,
 };
 
-beforeEach(() => {
-  mocks.request.mockReset().mockReturnValue(Effect.succeed({ sequence: 3 }));
-  mocks.config.mockReset().mockReturnValue(
-    Effect.succeed({
-      environment: { capabilities: { settlementRestore: SETTLEMENT_RESTORE_CAPABILITY } },
-    }),
-  );
-});
+let currentConfig: ServerConfig;
+const dispatchCommand = vi.fn();
 
-// The RPC client is mocked, so dispatch never uses the supervisor.
-const withSupervisor = Effect.provideService(
-  EnvironmentSupervisor.EnvironmentSupervisor,
-  {} as EnvironmentSupervisor.EnvironmentSupervisor["Service"],
+const rpcSession: RpcSession = {
+  client: {
+    [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (payload: unknown) =>
+      Effect.sync(() => dispatchCommand(payload)).pipe(Effect.as({ sequence: 3 })),
+  } as unknown as WsRpcProtocolClient,
+  initialConfig: Effect.sync(() => currentConfig),
+  subscribeServerConfig: () => {
+    throw new Error("unused");
+  },
+  ready: Effect.void,
+  probe: Effect.void,
+  socketOpened: Effect.void,
+  inboundFrames: Effect.succeed(0),
+  awaitingReply: Effect.succeed(false),
+  closed: Effect.never,
+};
+
+const supervisorLayer = Layer.mergeAll(
+  Layer.effect(
+    EnvironmentSupervisor.EnvironmentSupervisor,
+    Effect.gen(function* () {
+      return EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target,
+        state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+        session: yield* SubscriptionRef.make(Option.some(rpcSession)),
+        prepared: yield* SubscriptionRef.make(Option.some(prepared)),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+    }),
+  ),
+  Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
 );
+
+beforeEach(() => {
+  dispatchCommand.mockReset();
+  currentConfig = {
+    environment: { capabilities: { settlementRestore: SETTLEMENT_RESTORE_CAPABILITY } },
+  } as ServerConfig;
+});
 
 describe("restore dispatch", () => {
   const command = {
@@ -68,22 +103,22 @@ describe("restore dispatch", () => {
   it.effect("sends the restore command with the caller's IDs", () =>
     Effect.gen(function* () {
       yield* dispatchSettlementRestore(command);
-      expect(mocks.request).toHaveBeenCalledExactlyOnceWith(
-        ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
-        { ...command, type: "thread.settlement.restore" },
-      );
-    }).pipe(withSupervisor),
+      expect(dispatchCommand).toHaveBeenCalledExactlyOnceWith({
+        ...command,
+        type: "thread.settlement.restore",
+      });
+    }).pipe(Effect.provide(supervisorLayer)),
   );
 
   it.effect("never sends it to an older or differently versioned server", () =>
     Effect.gen(function* () {
       for (const capabilities of [{}, { settlementRestore: { schemaVersion: "other" } }]) {
-        mocks.config.mockReturnValue(Effect.succeed({ environment: { capabilities } }));
+        currentConfig = { environment: { capabilities } } as ServerConfig;
         const exit = yield* Effect.exit(dispatchSettlementRestore(command));
         expect(exit).toMatchObject({ _tag: "Failure" });
       }
-      expect(mocks.request).not.toHaveBeenCalled();
-    }).pipe(withSupervisor),
+      expect(dispatchCommand).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(supervisorLayer)),
   );
 });
 
