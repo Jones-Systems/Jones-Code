@@ -1,9 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Executes the generated remote launcher in an isolated shell with fake commands and clock.
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeURL from "node:url";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { build as buildVite } from "vite-plus";
 import { launchOrReuseRemoteServer, type RemoteT3RunnerOptions } from "./tunnel.ts";
 
 // Capture exactly the script sent over SSH, then run it with fake remote commands.
@@ -66,43 +68,164 @@ function holdLock(path: string, held = true) {
   return { [Symbol.dispose]: () => db.close() };
 }
 
-export function runLauncher(
-  script: string,
-  options: {
-    readonly marker?: unknown;
-    readonly archive?: boolean;
-    readonly clearMarkerOnReady?: boolean;
-    readonly recordedKind?: "managed" | "external";
-    readonly clockJump?: number;
-    readonly readyAt?: number;
-    readonly initialPort?: number;
-    // How ps reports the recorded server: exited but unreaped, or run by another account.
-    readonly recordedServer?: {
-      readonly stat?: string;
-      readonly uid?: number;
-      readonly ruid?: number;
-    };
-    // BusyBox ps rejects -p.
-    readonly psWithoutPid?: boolean;
-    // A boot service between two servers holds the home with no runtime record yet.
-    readonly serviceServing?: boolean;
-    // A server holds the home; `machine` is the claim file it left or still holds.
-    readonly serverOwner?: { readonly machine: string; readonly held: boolean };
-    readonly allowFailure?: boolean;
-    // The desktop publishes runtime and removes the marker right after the first runtime read.
-    readonly publishAfterFirstRuntimeRead?: boolean;
-    // Writing a lock owner fails after the file is created (a full disk) until this clock time.
-    readonly lockWritesFailUntil?: number;
-    // Pre-existing launch locks to test recovery lock handling.
-    readonly launchLocks?: {
-      readonly lock?: string;
-      readonly breakLock?: string;
-      readonly releaseAt?: number;
-    };
-  },
-) {
-  const root = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
-  const home = NodeFS.mkdtempSync(NodePath.join(root, "packages/ssh/.ssh-launcher-test-"));
+const repoRoot = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
+const sshHelperEntryPath = NodePath.join(repoRoot, "apps/server/src/cli/sshHelper.ts");
+const virtualHelperEntryId = NodePath.join(
+  repoRoot,
+  "packages/ssh/src/__sshHelperBundleEntry.virtual.ts",
+);
+
+let archiveHelperBundleDir: string | undefined;
+let archiveHelperBundlePromise: Promise<string> | undefined;
+let exitCleanupRegistered = false;
+
+/** Removes the cached bundled sshHelper artifact created for archive launcher tests. */
+export function disposeArchiveHelperBundle(): void {
+  const dir = archiveHelperBundleDir;
+  archiveHelperBundleDir = undefined;
+  archiveHelperBundlePromise = undefined;
+  if (dir !== undefined) {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Compile apps/server/src/cli/sshHelper.ts + Effect once per suite into a single
+// self-contained plain JS entry so every shell poll tick runs the real sshHelperCommand
+// without cold TypeScript stripping and multi-file Effect module loading.
+function ensureArchiveHelperBundle(): Promise<string> {
+  if (archiveHelperBundlePromise !== undefined) return archiveHelperBundlePromise;
+  const entrySource = `
+import * as Effect from "effect/Effect";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Command from "effect/cli/Command";
+import { sshHelperCommand } from ${JSON.stringify(sshHelperEntryPath)};
+await Effect.runPromise(
+  Command.runWith(sshHelperCommand, { version: "1.2.3" })(process.argv.slice(2)).pipe(
+    Effect.provide(NodeServices.layer),
+  ),
+);
+`;
+  archiveHelperBundlePromise = (async () => {
+    const out = await buildVite({
+      configFile: false,
+      logLevel: "silent",
+      root: NodePath.join(repoRoot, "packages/ssh"),
+      plugins: [
+        {
+          name: "ssh-helper-virtual-entry",
+          resolveId(id) {
+            return id === virtualHelperEntryId ? virtualHelperEntryId : null;
+          },
+          load(id) {
+            return id === virtualHelperEntryId ? entrySource : null;
+          },
+        },
+      ],
+      ssr: { noExternal: true, target: "node" },
+      build: {
+        ssr: virtualHelperEntryId,
+        write: false,
+        minify: true,
+        sourcemap: false,
+        rolldownOptions: { output: { codeSplitting: false } },
+      },
+    });
+    const outputs = (Array.isArray(out) ? out : [out]).flatMap((item) =>
+      "output" in item ? item.output : [],
+    );
+    const chunks = outputs.filter((item) => item.type === "chunk");
+    const entryChunk = chunks.length === 1 && chunks[0]?.isEntry ? chunks[0] : undefined;
+    if (!entryChunk) {
+      throw new Error(
+        `Failed to bundle sshHelperCommand into a single entry chunk (got ${chunks.length} chunks)`,
+      );
+    }
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-helper-bundle-"));
+    const bundlePath = NodePath.join(dir, "helper.mjs");
+    try {
+      NodeFS.writeFileSync(bundlePath, entryChunk.code);
+    } catch (error) {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
+    archiveHelperBundleDir = dir;
+    if (!exitCleanupRegistered) {
+      exitCleanupRegistered = true;
+      process.once("exit", disposeArchiveHelperBundle);
+    }
+    return bundlePath;
+  })().catch((error) => {
+    archiveHelperBundlePromise = undefined;
+    throw error;
+  });
+  return archiveHelperBundlePromise;
+}
+
+function execLauncherShell(
+  input: string,
+  options: NodeChildProcess.ExecFileOptionsWithStringEncoding,
+): Promise<{
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error;
+}> {
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.execFile(
+      "/bin/sh",
+      ["-s", "--", "test-target"],
+      options,
+      (error, stdout, stderr) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        resolve({
+          status: error ? (typeof code === "number" ? code : null) : 0,
+          stdout: String(stdout),
+          stderr: String(stderr),
+          ...(error && typeof code !== "number" ? { error } : {}),
+        });
+      },
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+}
+
+export interface RunLauncherOptions {
+  readonly marker?: unknown;
+  readonly archive?: boolean;
+  readonly clearMarkerOnReady?: boolean;
+  readonly recordedKind?: "managed" | "external";
+  readonly clockJump?: number;
+  readonly readyAt?: number;
+  readonly initialPort?: number;
+  // How ps reports the recorded server: exited but unreaped, or run by another account.
+  readonly recordedServer?: {
+    readonly stat?: string;
+    readonly uid?: number;
+    readonly ruid?: number;
+  };
+  // BusyBox ps rejects -p.
+  readonly psWithoutPid?: boolean;
+  // A boot service between two servers holds the home with no runtime record yet.
+  readonly serviceServing?: boolean;
+  // A server holds the home; `machine` is the claim file it left or still holds.
+  readonly serverOwner?: { readonly machine: string; readonly held: boolean };
+  readonly allowFailure?: boolean;
+  // The desktop publishes runtime and removes the marker right after the first runtime read.
+  readonly publishAfterFirstRuntimeRead?: boolean;
+  // Writing a lock owner fails after the file is created (a full disk) until this clock time.
+  readonly lockWritesFailUntil?: number;
+  // Pre-existing launch locks to test recovery lock handling.
+  readonly launchLocks?: {
+    readonly lock?: string;
+    readonly breakLock?: string;
+    readonly releaseAt?: number;
+  };
+}
+
+async function runLauncherAsync(script: string, options: RunLauncherOptions) {
+  const helperBundlePath = options.archive ? await ensureArchiveHelperBundle() : undefined;
+  const home = NodeFS.mkdtempSync(NodePath.join(repoRoot, "packages/ssh/.ssh-launcher-test-"));
   try {
     const bin = NodePath.join(home, "bin");
     const runtime = NodePath.join(home, ".t3/runtime");
@@ -230,24 +353,14 @@ PATH=/usr/bin:/bin exec ps "$@"`,
       NodeFS.mkdirSync(version, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(version, ".install-complete"), "1.2.3");
       NodeFS.writeFileSync(
-        NodePath.join(home, "helper.ts"),
-        `
-import * as Effect from "effect/Effect";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as Command from "effect/cli/Command";
-import { sshHelperCommand } from ${JSON.stringify(NodePath.join(root, "apps/server/src/cli/sshHelper.ts"))};
-await Effect.runPromise(Command.runWith(sshHelperCommand, { version: "1.2.3" })(process.argv.slice(2)).pipe(Effect.provide(NodeServices.layer)));
-`,
-      );
-      NodeFS.writeFileSync(
         NodePath.join(version, "t3"),
         `#!/bin/sh
 set -eu
 if [ "$1" = --version ]; then printf 1.2.3; exit; fi
 [ "$1" = __ssh-helper ]
 case "$2" in
-  update-remaining) printf 'marker %s\\n' "$(cat "$HOME/clock")" >> "$HOME/events"; exec "$TEST_REAL_NODE" --require "$HOME/clock.cjs" "$HOME/helper.ts" "$2" "$3" ;;
-  home-owned | owner-elsewhere) exec "$TEST_REAL_NODE" "$HOME/helper.ts" "$2" "$3" ;;
+  update-remaining) printf 'marker %s\\n' "$(cat "$HOME/clock")" >> "$HOME/events"; exec "$TEST_REAL_NODE" --require "$HOME/clock.cjs" "$TEST_SSH_HELPER_BUNDLE" "$2" "$3" ;;
+  home-owned | owner-elsewhere) exec "$TEST_REAL_NODE" "$TEST_SSH_HELPER_BUNDLE" "$2" "$3" ;;
   runtime-port | pick-port | wait-ready) exec "$HOME/bin/test-node" - "$3" ;;
   *) exit 1 ;;
 esac
@@ -267,8 +380,8 @@ esac
     using _machine = options.serverOwner
       ? holdLock(NodePath.join(machines, options.serverOwner.machine), options.serverOwner.held)
       : undefined;
-    const result = NodeChildProcess.spawnSync("/bin/sh", ["-s", "--", "test-target"], {
-      input: `kill() {
+    const result = await execLauncherShell(
+      `kill() {
   if [ "$1" = -0 ]; then command kill "$@"; else
     printf 'kill %s\\n' "$*" >> "$HOME/events"
     return 1
@@ -281,32 +394,38 @@ printf() {
   command printf "$@"
 }
 ${script}`,
-      encoding: "utf8",
-      // Archive polls start the real helper CLI in a fresh process. Budget for
-      // that work separately from the fake clock that the tests assert.
-      timeout: options.archive ? 50_000 : 30_000,
-      env: {
-        ...process.env,
-        HOME: home,
-        PATH: `${bin}:/usr/bin:/bin`,
-        TEST_REAL_NODE: process.execPath,
-        TEST_CLEAR_MARKER: options.clearMarkerOnReady ? "1" : "0",
-        TEST_CLOCK_JUMP: options.clockJump === undefined ? "" : String(options.clockJump),
-        TEST_SERVER_PID: String(process.pid),
-        TEST_READY_AT: String(options.readyAt ?? 1_000_000),
-        TEST_INITIAL_PORT: options.initialPort === undefined ? "" : String(options.initialPort),
-        TEST_SERVER_STAT: options.recordedServer?.stat ?? "",
-        TEST_PS_WITHOUT_PID: options.psWithoutPid ? "1" : "0",
-        TEST_SERVER_UID:
-          options.recordedServer?.uid === undefined ? "" : String(options.recordedServer.uid),
-        TEST_SERVER_RUID:
-          options.recordedServer?.ruid === undefined ? "" : String(options.recordedServer.ruid),
-        TEST_PUBLISH_AFTER_FIRST_READ: options.publishAfterFirstRuntimeRead ? "1" : "0",
-        TEST_LOCK_WRITES_FAIL_UNTIL: String(options.lockWritesFailUntil ?? 0),
-        TEST_RELEASE_LOCKS_AT:
-          options.launchLocks?.releaseAt === undefined ? "" : String(options.launchLocks.releaseAt),
+      {
+        encoding: "utf8",
+        // Archive polls start the real helper CLI in a fresh process. Budget for
+        // that work separately from the fake clock that the tests assert.
+        timeout: options.archive ? 50_000 : 30_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: {
+          ...process.env,
+          HOME: home,
+          PATH: `${bin}:/usr/bin:/bin`,
+          TEST_REAL_NODE: process.execPath,
+          TEST_SSH_HELPER_BUNDLE: helperBundlePath ?? "",
+          TEST_CLEAR_MARKER: options.clearMarkerOnReady ? "1" : "0",
+          TEST_CLOCK_JUMP: options.clockJump === undefined ? "" : String(options.clockJump),
+          TEST_SERVER_PID: String(process.pid),
+          TEST_READY_AT: String(options.readyAt ?? 1_000_000),
+          TEST_INITIAL_PORT: options.initialPort === undefined ? "" : String(options.initialPort),
+          TEST_SERVER_STAT: options.recordedServer?.stat ?? "",
+          TEST_PS_WITHOUT_PID: options.psWithoutPid ? "1" : "0",
+          TEST_SERVER_UID:
+            options.recordedServer?.uid === undefined ? "" : String(options.recordedServer.uid),
+          TEST_SERVER_RUID:
+            options.recordedServer?.ruid === undefined ? "" : String(options.recordedServer.ruid),
+          TEST_PUBLISH_AFTER_FIRST_READ: options.publishAfterFirstRuntimeRead ? "1" : "0",
+          TEST_LOCK_WRITES_FAIL_UNTIL: String(options.lockWritesFailUntil ?? 0),
+          TEST_RELEASE_LOCKS_AT:
+            options.launchLocks?.releaseAt === undefined
+              ? ""
+              : String(options.launchLocks.releaseAt),
+        },
       },
-    });
+    );
     if (result.error || (result.status !== 0 && !options.allowFailure))
       throw new Error(
         `launcher failed: ${result.error ?? result.status}\n${result.stderr}\n${result.stdout}\n${NodeFS.readFileSync(NodePath.join(home, "events"), "utf8")}`,
@@ -323,4 +442,8 @@ ${script}`,
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
   }
+}
+
+export function runLauncher(script: string, options: RunLauncherOptions) {
+  return Effect.promise(() => runLauncherAsync(script, options));
 }

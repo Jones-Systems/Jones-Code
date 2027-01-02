@@ -6,7 +6,7 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { DATABASE_MIGRATION_PROGRESS_MESSAGE } from "@t3tools/shared/databaseMigrationLog";
@@ -35,7 +35,12 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { captureLauncher, captureLauncherFor, runLauncher } from "./launcherTestHarness.ts";
+import {
+  captureLauncher,
+  captureLauncherFor,
+  disposeArchiveHelperBundle,
+  runLauncher,
+} from "./launcherTestHarness.ts";
 import * as SshAuth from "./auth.ts";
 import { remoteStateKey } from "./command.ts";
 import { SshCommandError, SshPasswordPromptError, SshReadinessError } from "./errors.ts";
@@ -1537,7 +1542,7 @@ describe("client tunnel lifetime", () => {
   );
 });
 
-describe("launch script", () => {
+describe.concurrent("launch script", () => {
   const windowsHost = HostProcess.Platform.defaultValue() === "win32";
   const FAKE_SERVER = `const fs = require("node:fs");
 const http = require("node:http");
@@ -1577,7 +1582,8 @@ server.listen(Number(flag("--port")), "127.0.0.1", () => {
     }
   };
 
-  const freeLoopbackPort = Effect.callback<number>((resume) => {
+  const reservedPorts = new Set<number>();
+  const probeFreeLoopbackPort = Effect.callback<number>((resume) => {
     const server = NodeNet.createServer();
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
@@ -1585,6 +1591,25 @@ server.listen(Number(flag("--port")), "127.0.0.1", () => {
         resume(Effect.succeed(typeof address === "object" && address ? address.port : 0)),
       );
     });
+  });
+  const freeLoopbackPort = Effect.gen(function* () {
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      const port = yield* probeFreeLoopbackPort;
+      if (port > 0 && ![...reservedPorts].some((used) => Math.abs(used - port) < 10)) {
+        reservedPorts.add(port);
+        return port;
+      }
+    }
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const port = yield* probeFreeLoopbackPort;
+      if (port > 0 && !reservedPorts.has(port)) {
+        reservedPorts.add(port);
+        return port;
+      }
+    }
+    const port = yield* probeFreeLoopbackPort;
+    reservedPorts.add(port);
+    return port;
   });
 
   const isListening = (port: number) =>
@@ -2185,7 +2210,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
 // Reuse decisions live in generated shell, so drive the real launch script in
 // a temporary HOME. Each archive version gets a pre-installed fake runtime
 // whose server writes the default runtime file the way `t3 serve` does.
-describe("archive launch script", () => {
+describe.concurrent("archive launch script", () => {
   const windowsHost = HostProcess.Platform.defaultValue() === "win32";
   const FAKE_T3 = `const fs = require("node:fs");
 const http = require("node:http");
@@ -2278,7 +2303,8 @@ const canBind = (port) =>
     }
   };
 
-  const freeLoopbackPort = Effect.callback<number>((resume) => {
+  const reservedPorts = new Set<number>();
+  const probeFreeLoopbackPort = Effect.callback<number>((resume) => {
     const server = NodeNet.createServer();
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
@@ -2286,6 +2312,25 @@ const canBind = (port) =>
         resume(Effect.succeed(typeof address === "object" && address ? address.port : 0)),
       );
     });
+  });
+  const freeLoopbackPort = Effect.gen(function* () {
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      const port = yield* probeFreeLoopbackPort;
+      if (port > 0 && ![...reservedPorts].some((used) => Math.abs(used - port) < 10)) {
+        reservedPorts.add(port);
+        return port;
+      }
+    }
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const port = yield* probeFreeLoopbackPort;
+      if (port > 0 && !reservedPorts.has(port)) {
+        reservedPorts.add(port);
+        return port;
+      }
+    }
+    const port = yield* probeFreeLoopbackPort;
+    reservedPorts.add(port);
+    return port;
   });
 
   const runScript = (home: string, args: ReadonlyArray<string>) =>
@@ -2421,11 +2466,15 @@ const canBind = (port) =>
   );
 });
 
-describe("SSH launch during desktop update", () => {
+describe.concurrent("SSH launch during desktop update", () => {
+  afterAll(() => {
+    disposeArchiveHelperBundle();
+  });
+
   it.effect("archive launcher reuses the replacement without host Node", () =>
     Effect.gen(function* () {
       const script = yield* captureLauncherFor({ archiveVersion: "1.2.3" });
-      const result = runLauncher(script, {
+      const result = yield* runLauncher(script, {
         archive: true,
         marker: { startedAt: 0, expiresAt: 60_000 },
         readyAt: 2_000,
@@ -2438,7 +2487,7 @@ describe("SSH launch during desktop update", () => {
 
   it.effect("reuses a recorded managed server without runtime metadata or an update wait", () =>
     Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
+      const result = yield* runLauncher(yield* captureLauncher, {
         marker: { startedAt: 0, expiresAt: 60_000 },
         recordedKind: "managed",
       });
@@ -2453,7 +2502,7 @@ describe("SSH launch during desktop update", () => {
   // cannot attach to it, but a readiness gap never grants a second server beside the owner.
   it.effect("keeps a live recorded external owner instead of starting a server beside it", () =>
     Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
+      const result = yield* runLauncher(yield* captureLauncher, {
         recordedKind: "external",
         allowFailure: true,
       });
@@ -2465,7 +2514,7 @@ describe("SSH launch during desktop update", () => {
 
   it.effect("probes a managed server its runtime record names only once on reconnect", () =>
     Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
+      const result = yield* runLauncher(yield* captureLauncher, {
         recordedKind: "managed",
         initialPort: 5999,
       });
@@ -2483,7 +2532,7 @@ describe("SSH launch during desktop update", () => {
       Effect.gen(function* () {
         // No runtime record names the port and its recorded owner is gone, so whatever answers
         // there may be another account's.
-        const result = runLauncher(yield* captureLauncher, {
+        const result = yield* runLauncher(yield* captureLauncher, {
           recordedKind: "external",
           recordedServer: { stat: "Z" },
         });
@@ -2500,7 +2549,7 @@ describe("SSH launch during desktop update", () => {
     "starts a server instead of trusting a runtime record whose server is %s",
     ([, recordedServer]) =>
       Effect.gen(function* () {
-        const result = runLauncher(yield* captureLauncher, {
+        const result = yield* runLauncher(yield* captureLauncher, {
           recordedKind: "external",
           initialPort: 5999,
           recordedServer,
@@ -2519,7 +2568,7 @@ describe("SSH launch during desktop update", () => {
     "starts a server instead of trusting a managed record whose PID another account %s",
     ([, recordedServer]) =>
       Effect.gen(function* () {
-        const result = runLauncher(yield* captureLauncher, {
+        const result = yield* runLauncher(yield* captureLauncher, {
           recordedKind: "managed",
           recordedServer,
         });
@@ -2532,7 +2581,7 @@ describe("SSH launch during desktop update", () => {
     "checks a runtime record's server through /proc where ps has no -p",
     () =>
       Effect.gen(function* () {
-        const result = runLauncher(yield* captureLauncher, {
+        const result = yield* runLauncher(yield* captureLauncher, {
           recordedKind: "external",
           initialPort: 5999,
           psWithoutPid: true,
@@ -2544,7 +2593,7 @@ describe("SSH launch during desktop update", () => {
 
   it.effect("keeps a recorded external port while the runtime record names it", () =>
     Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
+      const result = yield* runLauncher(yield* captureLauncher, {
         recordedKind: "external",
         initialPort: 5999,
       });
@@ -2559,7 +2608,7 @@ describe("SSH launch during desktop update", () => {
       // Stop inside the last conditional so even an incremental shell reports a syntax error.
       const end = script.lastIndexOf("\nfi\n");
       assert.isAbove(end, 0);
-      const result = runLauncher(script.slice(0, end), {
+      const result = yield* runLauncher(script.slice(0, end), {
         launchLocks: { lock: `${process.pid}\n`, releaseAt: 1_000 },
         allowFailure: true,
       });
@@ -2571,7 +2620,9 @@ describe("SSH launch during desktop update", () => {
   it.effect("exits after reporting readiness without reading another command from SSH", () =>
     Effect.gen(function* () {
       // A sentinel after the script makes an extra read fail without a wall-clock timeout.
-      const result = runLauncher(`${yield* captureLauncher}\nexit 86\n`, { allowFailure: true });
+      const result = yield* runLauncher(`${yield* captureLauncher}\nexit 86\n`, {
+        allowFailure: true,
+      });
       assert.equal(result.status, 0);
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
     }),
@@ -2579,7 +2630,7 @@ describe("SSH launch during desktop update", () => {
 
   it.effect("recovers once a full disk that broke the launch lock's owner writes frees up", () =>
     Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
+      const result = yield* runLauncher(yield* captureLauncher, {
         lockWritesFailUntil: 5_000,
         allowFailure: true,
       });
@@ -2601,17 +2652,22 @@ describe("SSH launch during desktop update", () => {
     "names the other machine whose server holds a shared home instead of waiting",
     () =>
       Effect.gen(function* () {
-        for (const { archive, script } of yield* bothLaunchers) {
-          const result = runLauncher(script, {
-            archive,
-            serverOwner: { machine: "another-boot-pid1@host-a.sqlite", held: true },
-            allowFailure: true,
-          });
-          assert.equal(result.status, 1);
-          assert.include(result.stderr, "runs on host-a, which shares this home directory");
-          assert.equal(result.now, 0);
-          assert.isFalse(result.events.some((event) => event.startsWith("start ")));
-        }
+        yield* Effect.forEach(
+          yield* bothLaunchers,
+          ({ archive, script }) =>
+            Effect.gen(function* () {
+              const result = yield* runLauncher(script, {
+                archive,
+                serverOwner: { machine: "another-boot-pid1@host-a.sqlite", held: true },
+                allowFailure: true,
+              });
+              assert.equal(result.status, 1);
+              assert.include(result.stderr, "runs on host-a, which shares this home directory");
+              assert.equal(result.now, 0);
+              assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+            }),
+          { concurrency: "unbounded" },
+        );
       }),
   );
 
@@ -2619,15 +2675,20 @@ describe("SSH launch during desktop update", () => {
     "waits for a local server beside the claim a crashed machine left in a shared home",
     () =>
       Effect.gen(function* () {
-        for (const { archive, script } of yield* bothLaunchers) {
-          const result = runLauncher(script, {
-            archive,
-            serverOwner: { machine: "another-boot-pid1@host-a.sqlite", held: false },
-            readyAt: 3_000,
-          });
-          assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
-          assert.equal(result.now, 3_000);
-        }
+        yield* Effect.forEach(
+          yield* bothLaunchers,
+          ({ archive, script }) =>
+            Effect.gen(function* () {
+              const result = yield* runLauncher(script, {
+                archive,
+                serverOwner: { machine: "another-boot-pid1@host-a.sqlite", held: false },
+                readyAt: 3_000,
+              });
+              assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
+              assert.equal(result.now, 3_000);
+            }),
+          { concurrency: "unbounded" },
+        );
       }),
   );
 
@@ -2640,21 +2701,26 @@ describe("SSH launch during desktop update", () => {
             /[^a-z0-9-]/gi,
             "",
           );
-        for (const { archive, script } of yield* bothLaunchers) {
-          const result = runLauncher(script, {
-            archive,
-            serverOwner: { machine: `${machine}@earlier-name.sqlite`, held: true },
-            readyAt: 3_000,
-          });
-          assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
-          assert.equal(result.now, 3_000);
-        }
+        yield* Effect.forEach(
+          yield* bothLaunchers,
+          ({ archive, script }) =>
+            Effect.gen(function* () {
+              const result = yield* runLauncher(script, {
+                archive,
+                serverOwner: { machine: `${machine}@earlier-name.sqlite`, held: true },
+                readyAt: 3_000,
+              });
+              assert.deepEqual(result.output, { remotePort: 4888, serverKind: "external" });
+              assert.equal(result.now, 3_000);
+            }),
+          { concurrency: "unbounded" },
+        );
       }),
   );
 
   it.effect("starts immediately without a marker", () =>
     Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {});
+      const result = yield* runLauncher(yield* captureLauncher, {});
       assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
       assert.equal(result.now, 0);
       assert.equal(result.events.filter((event) => event.startsWith("start ")).length, 1);
@@ -2670,7 +2736,7 @@ describe("SSH launch during desktop update", () => {
     "launches without deleting an abandoned recovery lock (%s)",
     ([, breakLock, expectedNow]) =>
       Effect.gen(function* () {
-        const result = runLauncher(yield* captureLauncher, {
+        const result = yield* runLauncher(yield* captureLauncher, {
           launchLocks: { lock: "99999999\n", breakLock },
         });
         assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
@@ -2681,7 +2747,7 @@ describe("SSH launch during desktop update", () => {
 
   it.effect("waits for a live recovery lock instead of failing fast", () =>
     Effect.gen(function* () {
-      const result = runLauncher(yield* captureLauncher, {
+      const result = yield* runLauncher(yield* captureLauncher, {
         launchLocks: { lock: "99999999\n", breakLock: `${process.pid}\n`, releaseAt: 2_000 },
       });
       assert.equal(result.now, 2_000);
