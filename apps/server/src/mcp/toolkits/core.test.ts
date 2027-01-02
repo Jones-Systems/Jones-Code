@@ -1,3 +1,4 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -29,10 +30,14 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
@@ -41,6 +46,8 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import { makeTestAnalytics } from "../../../testkit/AnalyticsFixtures.ts";
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
@@ -73,7 +80,10 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
+import * as McpSessionRegistry from "../McpSessionRegistry.ts";
+import * as McpToolAccess from "../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
+import * as McpToolExposure from "../McpToolExposure.ts";
 import { dispatchFailure } from "../threadAccess.ts";
 import * as ToolFailures from "../ToolFailures.ts";
 import * as AttachmentHandlers from "./attachment/handlers.ts";
@@ -1727,3 +1737,321 @@ it.effect("replays an attachment send after the client loses the reply", () => {
     ),
   );
 });
+
+it.effect(
+  "suppresses no-op notifications/tools/list_changed announcements when deferred tools do not change",
+  () =>
+    Effect.gen(function* () {
+      let announcements = 0;
+      const tools: ReadonlyArray<McpToolExposure.SearchableTool> = [
+        {
+          name: "delegate_task",
+          description: "Delegates a task.",
+          inputSchema: { type: "object" },
+        },
+        {
+          name: "preview_open",
+          description: "Opens a browser preview.",
+          inputSchema: { type: "object" },
+        },
+        {
+          name: "schedule_task",
+          description: "Schedules a browser check task.",
+          inputSchema: { type: "object" },
+        },
+        {
+          name: "disabled_browser_tool",
+          description: "Disabled browser tool.",
+          inputSchema: { type: "object" },
+          isEnabled: () => false,
+        },
+      ];
+      const exposure = McpToolExposure.make(
+        () => tools,
+        () =>
+          Effect.sync(() => {
+            announcements += 1;
+          }),
+      );
+
+      // Direct tools are already listed in deferred mode, so searching for them must not announce.
+      expect(yield* exposure.search("session-a", "delegate_task", { mode: "deferred" })).toEqual({
+        tools: [{ name: "delegate_task", description: "Delegates a task." }],
+      });
+      expect(announcements).toBe(0);
+
+      // Omitted options default to deferred mode and deduplicate repeat searches.
+      expect(yield* exposure.search("session-default", "preview_open")).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
+      expect(exposure.isListed("session-default", "preview_open", "deferred")).toBe(true);
+      expect(announcements).toBe(1);
+      expect(yield* exposure.search("session-default", "preview_open")).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
+      expect(announcements).toBe(1);
+
+      // No matches and disabled-only matches must not announce.
+      expect(yield* exposure.search("session-a", "nonexistent", { mode: "deferred" })).toEqual({
+        tools: [],
+      });
+      expect(
+        yield* exposure.search("session-a", "disabled_browser_tool", { mode: "deferred" }),
+      ).toEqual({
+        tools: [],
+      });
+      expect(announcements).toBe(1);
+
+      // First discovery of an unlisted deferred tool announces once and adds it to tools/list.
+      expect(yield* exposure.search("session-a", "preview_open", { mode: "deferred" })).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
+      expect(exposure.isListed("session-a", "preview_open", "deferred")).toBe(true);
+      expect(announcements).toBe(2);
+
+      // Repeating the same search (or an already-loaded subset) must not bust the cache again.
+      expect(yield* exposure.search("session-a", "preview_open", { mode: "deferred" })).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
+      expect(announcements).toBe(2);
+
+      // Searching a mix of already-loaded and newly discovered tools announces once for the addition.
+      expect(yield* exposure.search("session-a", "browser", { mode: "deferred" })).toEqual({
+        tools: [
+          { name: "preview_open", description: "Opens a browser preview." },
+          { name: "schedule_task", description: "Schedules a browser check task." },
+        ],
+      });
+      expect(exposure.isListed("session-a", "schedule_task", "deferred")).toBe(true);
+      expect(announcements).toBe(3);
+
+      // Repeating the mixed search after both tools are listed emits zero notifications.
+      expect(yield* exposure.search("session-a", "browser", { mode: "deferred" })).toEqual({
+        tools: [
+          { name: "preview_open", description: "Opens a browser preview." },
+          { name: "schedule_task", description: "Schedules a browser check task." },
+        ],
+      });
+      expect(announcements).toBe(3);
+
+      // A separate deferred session still receives its own announcement when its list grows.
+      expect(yield* exposure.search("session-b", "preview_open", { mode: "deferred" })).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
+      expect(announcements).toBe(4);
+      expect(yield* exposure.search("session-b", "preview_open", { mode: "deferred" })).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
+      expect(announcements).toBe(4);
+
+      // Full-listing and proxy modes never mutate deferred session state or announce list_changed.
+      expect(yield* exposure.search("session-full", "preview_open", { mode: "full" })).toEqual({
+        tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+      });
+      expect(exposure.isListed("session-full", "preview_open", "deferred")).toBe(false);
+      expect(
+        yield* exposure.search("session-proxy", "preview_open", { mode: "deferred-proxy" }),
+      ).toEqual({
+        tools: [
+          {
+            name: "preview_open",
+            description: "Opens a browser preview.",
+            inputSchema: { type: "object" },
+          },
+        ],
+      });
+      expect(announcements).toBe(4);
+
+      // Cache-hit searches refresh LRU recency, direct-only searches never allocate LRU slots,
+      // and an evicted session re-announces if it later reloads the tool.
+      // Currently loaded: [session-default, session-a, session-b] (3 sessions). Adding 253 fills MAX_SESSIONS (256).
+      for (let index = 0; index < 253; index += 1) {
+        yield* exposure.search(`session-lru-${index}`, "preview_open", { mode: "deferred" });
+      }
+      // A fresh session searching only a direct tool must not allocate a slot or evict session-default.
+      const beforeDirectOnly = announcements;
+      yield* exposure.search("session-direct-only", "delegate_task", { mode: "deferred" });
+      expect(announcements).toBe(beforeDirectOnly);
+      expect(exposure.isListed("session-default", "preview_open", "deferred")).toBe(true);
+      // Refresh session-default and session-a so session-b becomes the oldest entry.
+      yield* exposure.search("session-default", "preview_open", { mode: "deferred" });
+      yield* exposure.search("session-a", "preview_open", { mode: "deferred" });
+      expect(announcements).toBe(beforeDirectOnly);
+      yield* exposure.search("session-lru-253", "preview_open", { mode: "deferred" });
+      expect(exposure.isListed("session-default", "preview_open", "deferred")).toBe(true);
+      expect(exposure.isListed("session-a", "preview_open", "deferred")).toBe(true);
+      expect(exposure.isListed("session-b", "preview_open", "deferred")).toBe(false);
+      const beforeReload = announcements;
+      yield* exposure.search("session-b", "preview_open", { mode: "deferred" });
+      expect(exposure.isListed("session-b", "preview_open", "deferred")).toBe(true);
+      expect(announcements).toBe(beforeReload + 1);
+    }),
+);
+
+it.effect(
+  "HTTP MCP transport emits notifications/tools/list_changed only when deferred tools/list grows",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const support = layerCoreSupport({ prefix: "t3-mcp-exposure-http-" });
+        const registryLayer = McpSessionRegistry.layer.pipe(Layer.provide(support));
+        const registryContext = yield* Layer.build(registryLayer);
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const issueToken = (name: string) =>
+          registry
+            .issue({
+              threadId: ThreadId.make(`thread-exposure-${name}`),
+              providerInstanceId: ProviderInstanceId.make("copilot"),
+              capabilities: new Set(["orchestration"]),
+            })
+            .pipe(
+              Effect.map((issued) => issued.config.authorizationHeader.slice("Bearer ".length)),
+            );
+
+        const deferredTokenA = yield* issueToken("deferred-a");
+        const deferredTokenB = yield* issueToken("deferred-b");
+        const proxyToken = yield* issueToken("proxy");
+        const fullToken = yield* issueToken("full");
+
+        const sampleTool = (name: string, description: string) =>
+          Tool.make(name, {
+            description,
+            parameters: Tool.EmptyParams,
+            success: Schema.Struct({ ok: Schema.Boolean }),
+            failure: OrchestratorMcpFailure,
+            failureMode: "return",
+          });
+        const SampleToolkit = Toolkit.make(
+          sampleTool("delegate_task", "Delegates a task."),
+          sampleTool("preview_open", "Opens a browser preview."),
+        );
+        const reads = McpToolAccess.reads(() => Effect.succeed({ ok: true }));
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.toolkitRegistration(
+              SampleToolkit,
+              McpToolAccess.toLayer(SampleToolkit, {
+                delegate_task: reads,
+                preview_open: reads,
+              }),
+            ),
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(Layer.provide(support), Layer.provide(Layer.succeedContext(registryContext)));
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+
+        const httpClient = yield* HttpClient.HttpClient;
+        const openSession = (token: string, exposure?: "deferred" | "deferred-proxy") =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
+            };
+            const initialized = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const rpcRaw = (method: string, params: object) =>
+              httpClient
+                .post("/mcp", {
+                  headers: {
+                    ...headers,
+                    "mcp-session-id": initialized.headers["mcp-session-id"]!,
+                    "mcp-protocol-version": "2025-06-18",
+                  },
+                  body: HttpBody.text(
+                    JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                    "application/json",
+                  ),
+                })
+                .pipe(Effect.flatMap((response) => response.text));
+            const parseReply = (raw: string) =>
+              raw
+                .split("\n")
+                .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                .map((line) => JSON.parse(line.replace(/^data: /u, "")) as { id?: number })
+                .find((message) => message.id === 2) as {
+                readonly result?: {
+                  readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                  readonly structuredContent?: unknown;
+                };
+              };
+            return {
+              listed: rpcRaw("tools/list", {}).pipe(
+                Effect.map((raw) =>
+                  (parseReply(raw).result?.tools ?? []).map((t) => t.name).sort(),
+                ),
+              ),
+              search: (query: string) =>
+                rpcRaw("tools/call", { name: "tool_search", arguments: { query } }).pipe(
+                  Effect.map((raw) => ({
+                    raw,
+                    structuredContent: parseReply(raw).result?.structuredContent,
+                  })),
+                ),
+            };
+          });
+
+        const deferredA = yield* openSession(deferredTokenA, "deferred");
+        const deferredB = yield* openSession(deferredTokenB, "deferred");
+        const proxy = yield* openSession(proxyToken, "deferred-proxy");
+        const full = yield* openSession(fullToken);
+
+        // 1. Direct-tool search in deferred mode emits no list_changed notification.
+        const directSearch = yield* deferredA.search("delegate_task");
+        expect(directSearch.raw).not.toContain("notifications/tools/list_changed");
+        expect(yield* deferredA.listed).toEqual(["delegate_task", "tool_search"]);
+
+        // 2. First discovery of preview_open in deferred mode emits list_changed and updates tools/list.
+        const firstDiscovery = yield* deferredA.search("preview_open");
+        expect(firstDiscovery.raw).toContain("notifications/tools/list_changed");
+        expect(firstDiscovery.structuredContent).toEqual({
+          tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+        });
+        expect(yield* deferredA.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
+
+        // 3. Repeating preview_open in the same deferred session emits no list_changed notification.
+        const repeatDiscovery = yield* deferredA.search("preview_open");
+        expect(repeatDiscovery.raw).not.toContain("notifications/tools/list_changed");
+        expect(repeatDiscovery.structuredContent).toEqual({
+          tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+        });
+        expect(yield* deferredA.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
+
+        // 4. A second deferred session still gets list_changed on its own first discovery, not on repeat.
+        const secondSessionFirst = yield* deferredB.search("preview_open");
+        expect(secondSessionFirst.raw).toContain("notifications/tools/list_changed");
+        expect(yield* deferredB.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
+        expect((yield* deferredB.search("preview_open")).raw).not.toContain(
+          "notifications/tools/list_changed",
+        );
+
+        // 5. Full-listing caller (no t3-tool-exposure header) never receives list_changed.
+        const fullSearch = yield* full.search("preview_open");
+        expect(fullSearch.raw).not.toContain("notifications/tools/list_changed");
+        expect(fullSearch.structuredContent).toEqual({
+          tools: [{ name: "preview_open", description: "Opens a browser preview." }],
+        });
+
+        // 6. Proxy deferred caller returns inputSchema and never receives list_changed.
+        const proxySearch = yield* proxy.search("preview_open");
+        expect(proxySearch.raw).not.toContain("notifications/tools/list_changed");
+        expect(proxySearch.structuredContent).toEqual({
+          tools: [
+            {
+              name: "preview_open",
+              description: "Opens a browser preview.",
+              inputSchema: expect.objectContaining({ type: "object" }),
+            },
+          ],
+        });
+        expect(yield* proxy.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
