@@ -451,12 +451,24 @@ describe("PiAdapter", () => {
       );
       const { fake, thread } = yield* openPi();
       yield* thread.startTurn("Hello pi", {
-        attachments: [png.attachment, mislabelled.attachment, fileImage.attachment],
+        attachments: [
+          { ...png.attachment, pictureNumber: 1 },
+          { ...mislabelled.attachment, pictureNumber: 3 },
+          fileImage.attachment,
+        ] as ReadonlyArray<ChatAttachment>,
       });
       const prompt = yield* fake.takeRequest("prompt");
       assert.include(String(prompt["message"]), png.filePath);
       assert.include(String(prompt["message"]), mislabelled.filePath);
       assert.include(String(prompt["message"]), fileImage.filePath);
+      assert.include(
+        String(prompt["message"]),
+        `"screenshot.jpg" (picture 3) is saved at: ${mislabelled.filePath}`,
+      );
+      assert.include(
+        String(prompt["message"]),
+        "Image data is in this order: picture 1, picture 3.",
+      );
       assert.deepEqual(prompt["images"], [
         { type: "image", data: "AQID", mimeType: "image/png" },
         { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },

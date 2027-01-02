@@ -142,7 +142,7 @@ describe("async attachment references", () => {
     expect(store.getComposerDraft(targetA)?.prompt).toBe(
       ensureInlineContextReferences("Draft A original updated", [imageContextReference(image)]),
     );
-    expect(store.getComposerDraft(targetA)?.images).toEqual([image]);
+    expect(store.getComposerDraft(targetA)?.images).toMatchObject([image]);
     expect(store.getComposerDraft(targetB)?.prompt).toBe("Draft B original");
     expect(store.getComposerDraft(targetB)?.images).toEqual([]);
     expect(promptRef.current).toBe("Draft B original");

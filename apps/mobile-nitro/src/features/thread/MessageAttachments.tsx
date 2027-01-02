@@ -12,6 +12,7 @@ import { Image, Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { PictureNumberBadge } from "../../jones/pictureNumbers/PictureNumberBadge.tsx";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrlState } from "../../state/assets.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
@@ -212,6 +213,7 @@ export function UserMessageMedia(props: {
           cornerRadius={0}
           background={imageBackground}
         />
+        <PictureNumberBadge picture={attachment} offset={8} />
       </View>
     );
     const rows: ChatAttachment[][] = [];
@@ -263,6 +265,7 @@ export function UserMessageMedia(props: {
               cornerRadius={MEDIA_RADIUS}
               background={imageBackground}
             />
+            <PictureNumberBadge picture={attachment} offset={8} />
             <MediaBorder radius={MEDIA_RADIUS} />
           </View>
         ) : (

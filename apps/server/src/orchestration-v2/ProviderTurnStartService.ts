@@ -73,6 +73,7 @@ import {
 import { isWorkModeKeepWarm, workModeProviderPrompt } from "../jones/provider/workModePrompt.ts";
 import { IngressProvenanceService } from "../jones/ingressProvenance/IngressProvenanceService.ts";
 import { continuationPrompt } from "../jones/updates/continuationPrompt.ts";
+import { withoutPictureNumbers } from "@t3tools/shared/jones/pictureNumbers";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as NativeProvider from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
 import type { NativeCreationWholeOperationEvidence } from "../jones/nativeCreation/NativeCreationExecutionTypes.ts";
@@ -6498,7 +6499,10 @@ export const layer: Layer.Layer<
                 : {
                     message: {
                       ...startInput.message,
-                      attachments: [...missedAttachments, ...turnInput.message.attachments],
+                      attachments: [
+                        ...withoutPictureNumbers(missedAttachments),
+                        ...turnInput.message.attachments,
+                      ],
                     },
                   }),
               ...(bareCommand === undefined ? {} : { bareCommand }),

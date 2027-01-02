@@ -332,6 +332,7 @@ it.layer(configLayer)("V2 compatibility command intake", (it) => {
         mimeType: "image/png",
         sizeBytes: 6,
         dataUrl: "data:image/png;base64,cGl4ZWxz",
+        pictureNumber: 3,
       };
       yield* f.bridge
         .dispatch({ ...command, message: { ...command.message, messageId, attachments: [upload] } })
@@ -351,6 +352,7 @@ it.layer(configLayer)("V2 compatibility command intake", (it) => {
       const accepted =
         f.received[0]!.type === "message.dispatch" ? f.received[0]!.attachments[0]! : undefined;
       assert.isDefined(accepted);
+      assert.propertyVal(accepted, "pictureNumber", 3);
       const file = resolveAttachmentPath({
         attachmentsDir: config.attachmentsDir,
         attachment: accepted!,

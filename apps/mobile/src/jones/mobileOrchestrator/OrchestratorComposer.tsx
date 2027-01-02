@@ -92,6 +92,7 @@ import {
   useThreadOutboxMessages,
 } from "../../state/use-thread-outbox";
 import { isQuickModelOption, QuickModelOption } from "../modelOptions/QuickModelOptions";
+import { sentDraftContext } from "../pictureNumbers/draftPictureNumbers";
 import {
   composerKeyboardLift,
   openOrchestratorAttachments,
@@ -455,12 +456,14 @@ export function OrchestratorComposer(props: {
       return;
     }
     const messageId = MessageId.make(metadata.messageId);
+    const context = sentDraftContext(snapshot);
     await storeOrchestratorRequest(key, snapshot.text, {
       ...dispatcherRef,
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text: request,
       attachments: snapshot.attachments,
+      ...(context ? { context } : {}),
       fromOrchestrator: true,
       ...(!manual &&
       props.dispatcherSlotRequest &&

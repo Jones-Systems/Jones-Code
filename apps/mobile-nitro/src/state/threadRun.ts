@@ -1,4 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  queuedEditLastPictureNumber,
+  startQueuedEditPictureNumbers,
+} from "@t3tools/client-runtime/jones/picture-numbers";
+import { lastPictureNumberOf, withLastPictureNumber } from "@t3tools/shared/jones/pictureNumbers";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import {
   makeQueuedRunEditStore,
@@ -69,6 +74,7 @@ import {
   moveComposerDraft,
   queuedEditDraftKey,
   readComposerDraft,
+  setLastPictureNumber,
   restoreComposerDraft,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
@@ -506,6 +512,14 @@ export function beginQueuedRunEdit(ref: ThreadRef, edit: QueuedRunEdit) {
       (record) => !("attachmentId" in record) && referenced.has(record.contextId),
     ),
   );
+  const editKey = queuedEditDraftKey(key, edit.runId);
+  const lastPictureNumber = lastPictureNumberOf({
+    attachments: edit.existingAttachments,
+    context: edit.context,
+  });
+  startQueuedEditPictureNumbers(editKey, lastPictureNumber);
+  // Kept with the draft too, so text that moves to the thread's own draft takes it along.
+  if (lastPictureNumber > 0) setLastPictureNumber(editKey, lastPictureNumber);
   queuedRunEdits.begin(key, edit, {
     runs: makeQueuedRunsAtom({
       threadId: ref.threadId,
@@ -597,8 +611,20 @@ export async function saveQueuedRunEdit(
       "attachmentId" in record &&
       attachments.some((attachment) => attachment.id === record.attachmentId),
   );
-  const recordsChanged =
-    addedRecords.length > 0 || keptRecords.length !== (edit.context?.records.length ?? 0);
+  const editKey = queuedEditDraftKey(key, edit.runId);
+  const { lastPictureNumber } =
+    withLastPictureNumber(
+      undefined,
+      Math.max(
+        queuedEditLastPictureNumber(editKey),
+        readComposerDraft(editKey).lastPictureNumber ?? 0,
+      ),
+      attachments,
+    ) ?? {};
+  const contextChanged =
+    lastPictureNumber !== edit.context?.lastPictureNumber ||
+    addedRecords.length > 0 ||
+    keptRecords.length !== (edit.context?.records.length ?? 0);
   const modelSelection = pinnedQueuedEditModel(edit);
   const result = await runAtomCommand(appAtomRegistry, threadEnvironment.editQueuedRun, {
     environmentId: ref.environmentId,
@@ -610,10 +636,11 @@ export async function saveQueuedRunEdit(
       edit: {
         messageId: edit.messageId,
         attachments,
-        ...(recordsChanged
+        ...(contextChanged
           ? {
               context: {
                 version: 1,
+                ...(lastPictureNumber === undefined ? {} : { lastPictureNumber }),
                 records: withoutRemovedScreenshots([
                   ...new Map(
                     [...keptRecords, ...addedRecords].map(

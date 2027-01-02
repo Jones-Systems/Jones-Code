@@ -151,7 +151,7 @@ beforeEach(() => {
 it("removes a deleted thread's draft from the phone without uploading its files again", async () => {
   const app = await launchWithSavedDraft();
   app.connect();
-  expect(app.readDraftAttachments(key)).toEqual([photo]);
+  expect(app.readDraftAttachments(key)).toMatchObject([photo]);
 
   app.answer(["another-thread"]);
 
@@ -169,7 +169,7 @@ it("uploads a restored draft's files once its thread is known to exist", async (
   app.answer(["thread"]);
 
   await vi.waitFor(() => expect(uploaded).toEqual(["photo.png"]));
-  expect(app.readDraftAttachments(key)).toEqual([photo]);
+  expect(app.readDraftAttachments(key)).toMatchObject([photo]);
   expect(app.readComposerDraft(key).text).toBe("What is wrong here?");
   expect(disk.removed).toEqual([]);
 });
@@ -181,7 +181,7 @@ it("drops the draft of a thread deleted while the app runs, and keeps an archive
   app.restoreDraftAttachments(key, environmentId, [photo]);
 
   registry.set(computer.removedAt, new Map([[ThreadId.make("thread"), 1]]));
-  expect(app.readDraftAttachments(key)).toEqual([photo]);
+  expect(app.readDraftAttachments(key)).toMatchObject([photo]);
 
   app.answer([]);
   expect(app.readDraftAttachments(key)).toEqual([]);
@@ -195,6 +195,6 @@ it("keeps what was added to a chat that has not reached its computer yet", async
 
   app.answer([]);
 
-  expect(app.readDraftAttachments(key)).toEqual([photo]);
+  expect(app.readDraftAttachments(key)).toMatchObject([photo]);
   expect(app.readComposerDraft(key).text).toBe("What is wrong here?");
 });

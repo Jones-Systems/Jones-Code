@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { LastPictureNumberFields } from "./jones/pictureNumbers.ts";
 import { ThreadReferenceExcerpt } from "./jones/threadReferenceExcerpt.ts";
 import { PersonalWorkstreamId } from "./jones/workstreamsPersonal.ts";
 import {
@@ -352,6 +353,7 @@ export const OrchestrationMessageContext = Schema.Struct({
   checkoutRecovery: Schema.optional(CheckoutRecoveryAnswer),
   ownerAnswer: Schema.optional(OwnerQuestionAnswer),
   guest: Schema.optional(GuestMessageAttribution),
+  ...LastPictureNumberFields,
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

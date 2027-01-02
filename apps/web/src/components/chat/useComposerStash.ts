@@ -34,6 +34,8 @@ import { type PendingUserInput } from "../../session-logic";
 import { type ReviewCommentContext } from "../../reviewCommentContext";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
 import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
+import { laterPictureNumber } from "../../jones/composer/pictureNumbers";
 import { collectComposerPromptInlineTokens } from "@t3tools/client-runtime/composer-editor/mentions";
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { compressImageForStash } from "../../lib/imageCompression";
@@ -173,6 +175,7 @@ export function useComposerStash(input: {
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
   const addComposerDraftImages = useComposerDraftStore((store) => store.addImages);
+  const raiseLastPictureNumber = useComposerDraftStore((store) => store.raiseLastPictureNumber);
   const addComposerDraftFiles = useComposerDraftStore((store) => store.addFiles);
   const removeComposerDraftPreviewAnnotation = useComposerDraftStore(
     (store) => store.removePreviewAnnotation,
@@ -569,6 +572,8 @@ export function useComposerStash(input: {
       }
     }
 
+    raiseLastPictureNumber(composerDraftTarget, entry.lastPictureNumber);
+
     const missingImageReasons: string[] = [];
     if (entry.droppedImageNames.length > 0) {
       missingImageReasons.push(
@@ -667,7 +672,8 @@ export function useComposerStash(input: {
       });
       return;
     }
-    const replyTo = getComposerDraft(composerDraftTarget)?.replyTo;
+    const stashedDraft = getComposerDraft(composerDraftTarget) ?? undefined;
+    const replyTo = stashedDraft?.replyTo;
     // Leading whitespace can be code indentation, so only trailing whitespace is dropped.
     const trimmedPrompt = promptRef.current.trimEnd();
     // A trailing chip only parses with whitespace after it, so keep one space to restore it.
@@ -779,6 +785,7 @@ export function useComposerStash(input: {
         droppedImageNames: [],
         unreadableImageNames: [],
         pendingImageCount: images.length,
+        ...laterPictureNumber(stashedDraft, undefined),
         ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
       });
 
@@ -882,6 +889,7 @@ export function useComposerStash(input: {
           mimeType: result.image.mimeType,
           sizeBytes: result.image.sizeBytes,
           dataUrl: result.image.dataUrl,
+          ...pictureNumberField(image),
           ...(image.source
             ? { source: resizeSnapShotSource(image.source, result.image.imageSize) }
             : {}),

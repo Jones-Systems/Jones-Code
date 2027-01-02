@@ -109,7 +109,7 @@ describe("discardComposerDraft", () => {
     useComposerDraftStore.getState().clearComposerContent(threadRef);
     await undoNotice().undo();
     expect(useThreadUndoNotice.getState().notice).toBeNull();
-    expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.images).toEqual([
+    expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.images).toMatchObject([
       oldPreview.image,
     ]);
   });
@@ -128,7 +128,7 @@ describe("discardComposerDraftContent", () => {
     const after = useComposerDraftStore.getState();
     expect(after.getComposerDraft(draftId)?.images ?? []).toEqual([]);
     expect(after.getDraftSession(draftId)).toEqual(session);
-    expect(releaseDraftAttachments).toHaveBeenCalledWith([preview.image]);
+    expect(releaseDraftAttachments).toHaveBeenCalledWith([expect.objectContaining(preview.image)]);
     expect(useThreadUndoNotice.getState().notice).toBeNull();
     await expect(fetch(preview.image.previewUrl)).rejects.toThrow();
   });

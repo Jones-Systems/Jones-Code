@@ -243,6 +243,7 @@ vi.mock("./use-composer-drafts", async () => {
     composerDraftsLoadedAtom: Atom.make(false),
     composerContextImportsAtom: Atom.make({}),
     getComposerDraftSnapshot: () => state.draft,
+    raiseLastPictureNumber: () => {},
     sameComposerDraftState: (current: unknown, captured: unknown) => current === captured,
     isFreshSessionPending: () => state.freshPending,
     setFreshSessionPending: state.setFreshPending,

@@ -33,6 +33,7 @@ import {
   toComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import { restoreTrailingTokenSpace } from "@t3tools/shared/composerInlineTokens";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
 import * as Equal from "effect/Equal";
 import {
   composerDraftHasUserContent,
@@ -463,6 +464,7 @@ export async function prepareQueuedEditAttachments(input: {
       mimeType: image.mimeType,
       sizeBytes: image.sizeBytes,
       dataUrl: await input.readImage(image.file),
+      ...pictureNumberField(image),
       ...(image.source ? { source: image.source } : {}),
     })),
   );

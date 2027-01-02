@@ -132,6 +132,12 @@ import {
   type ArchivedOutboxRow,
 } from "../jones/accountRouting/cloudOutboxFence";
 import { AnswerReplyDraftSchema, type AnswerReply } from "../jones/mobileOrchestrator/draft";
+import { onWaitingPicturesReady } from "@t3tools/client-runtime/jones/picture-numbers";
+import { LastPictureNumberFields } from "@t3tools/contracts/jones/pictureNumbers";
+import {
+  numberChangedDrafts,
+  numberWaitingDrafts,
+} from "../jones/pictureNumbers/draftPictureNumbers";
 import { SubmittedDraft, submittedDrafts } from "../jones/outboxDurability/submittedDrafts";
 
 export { cloudOutboxArchiveFencesAtom } from "../jones/accountRouting/cloudOutboxFence";
@@ -583,6 +589,8 @@ export interface ComposerDraft {
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+  /** The highest number given to a picture of this draft, including removed ones. */
+  readonly lastPictureNumber?: number | undefined;
   readonly importedShareIds?: ReadonlyArray<string>;
   readonly modelSelection?: ModelSelection;
   /** Model and options for an explicitly selected fresh-launch automatic account. */
@@ -607,6 +615,8 @@ export interface ComposerDraftContent {
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+  /** Numbers the content's pictures have used. Its context says so when this is absent. */
+  readonly lastPictureNumber?: number | undefined;
   readonly sourceShareId?: string;
 }
 
@@ -687,6 +697,7 @@ const ComposerDraftSchema = Schema.Struct({
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
+  ...LastPictureNumberFields,
   importedShareIds: Schema.optional(Schema.Array(Schema.String)),
   modelSelection: Schema.optional(ModelSelectionSchema),
   automaticAccountModel: Schema.optional(ModelSelectionSchema),
@@ -1572,10 +1583,10 @@ export function ensureComposerDraftsLoaded(): void {
     }
     if (Object.keys(persisted.drafts).length > 0) {
       const current = appAtomRegistry.get(composerDraftsAtom);
-      appAtomRegistry.set(composerDraftsAtom, {
-        ...persisted.drafts,
-        ...current,
-      });
+      appAtomRegistry.set(
+        composerDraftsAtom,
+        numberChangedDrafts(current, { ...persisted.drafts, ...current }),
+      );
     }
     if (
       persisted.stickyModelSelection !== null &&
@@ -1967,12 +1978,23 @@ export function updateComposerDrafts(
   update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
 ): void {
   const current = appAtomRegistry.get(composerDraftsAtom);
-  const next = update(current);
+  const next = numberChangedDrafts(current, update(current));
   if (next === current) {
     return;
   }
   appAtomRegistry.set(composerDraftsAtom, next);
   schedulePersistComposerState();
+}
+
+onWaitingPicturesReady(() => updateComposerDrafts(numberWaitingDrafts));
+
+/** Counts on from `last`, the highest number content put back into this draft has used. */
+export function raiseLastPictureNumber(draftKey: string, last: number | undefined): void {
+  updateComposerDrafts((current) => {
+    const draft = current[draftKey];
+    if (!draft || !last || last <= (draft.lastPictureNumber ?? 0)) return current;
+    return { ...current, [draftKey]: { ...draft, lastPictureNumber: last } };
+  });
 }
 
 export function setStickyComposerModelSelection(modelSelection: ModelSelection): void {
@@ -1998,7 +2020,12 @@ export function assignOrchestratorDraft(from: string, to: string): void {
     return withComposerDraft(
       withComposerDraft(current, from, { ...source, text: "", attachments: [] }),
       to,
-      { ...target, text: source.text, attachments: source.attachments },
+      {
+        ...target,
+        text: source.text,
+        attachments: source.attachments,
+        lastPictureNumber: source.lastPictureNumber,
+      },
     );
   });
 }
@@ -2532,6 +2559,7 @@ export function moveComposerDraftContent(from: string, to: string): void {
       ...destination,
       text: source.text,
       attachments: source.attachments,
+      lastPictureNumber: source.lastPictureNumber,
       ...(source.context === undefined ? {} : { context: source.context }),
     });
     return clearComposerDraftContentState(moved, from);
@@ -2553,6 +2581,7 @@ export function clearComposerDraftContentState(
   const {
     importedShareIds: _importedShareIds,
     context: _context,
+    lastPictureNumber: _lastPictureNumber,
     modelSelection,
     automaticAccountModel,
     workspaceSelection,
@@ -2675,6 +2704,10 @@ export function mergeComposerDraftContentState(
         text,
         attachments,
         context,
+        lastPictureNumber: Math.max(
+          existing.lastPictureNumber ?? 0,
+          content.lastPictureNumber ?? content.context?.lastPictureNumber ?? 0,
+        ),
         ...(importedShareIds ? { importedShareIds } : {}),
       },
       content.sourceShareId ? attachments.slice(existing.attachments.length) : [],
@@ -2701,11 +2734,9 @@ export async function mergeComposerDraftContent(
     persistTimer = null;
   }
   const current = appAtomRegistry.get(composerDraftsAtom);
-  const next = mergeComposerDraftContentState(
+  const next = numberChangedDrafts(
     current,
-    draftKey,
-    content,
-    options?.restoreAttachments,
+    mergeComposerDraftContentState(current, draftKey, content, options?.restoreAttachments),
   );
   const currentAttachmentIds = new Set(
     normalizeDraft(current[draftKey]).attachments.map((attachment) => attachment.id),

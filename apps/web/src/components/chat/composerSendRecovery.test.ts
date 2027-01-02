@@ -243,7 +243,7 @@ describe("composer send recovery ownership", () => {
     expect(restoreFailedComposerSend(input)).toBe(true);
     const draft = store.getComposerDraft(a)!;
     expect(draft.prompt).toContain("original A");
-    expect(draft.images).toEqual([{ ...snapshot.images[0], previewUrl: "blob:retry" }]);
+    expect(draft.images).toMatchObject([{ ...snapshot.images[0], previewUrl: "blob:retry" }]);
     expect(draft.files).toEqual(snapshot.files);
     expect(draft.terminalContexts).toEqual(snapshot.terminalContexts);
     expect(draft.previewAnnotations).toEqual(snapshot.previewAnnotations);

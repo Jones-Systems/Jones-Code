@@ -33,6 +33,7 @@ import {
   DraftId,
 } from "../../composerDraftStore";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
 import { createModelSelection } from "@t3tools/shared/model";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { getComposerPromptInjectionState, getComposerProviderState } from "./composerProviderState";
@@ -328,6 +329,7 @@ export async function rewindToMessage(input: {
         const image = {
           ...attachment,
           type: "image" as const,
+          ...pictureNumberField(original),
           previewUrl: URL.createObjectURL(file),
         };
         images.push(image);
@@ -434,6 +436,7 @@ export async function rewindToMessage(input: {
       store.setReplyTo(draftTarget, reply);
     }
     store.addImages(draftTarget, images, { allowDuplicates: true });
+    store.raiseLastPictureNumber(draftTarget, message.context?.lastPictureNumber);
     store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
     return { error: null, prompt: nextPrompt };
   } catch (error) {
@@ -470,6 +473,7 @@ export function restoreComposerDraft(
   );
   store.setReplyTo(draftTarget, current?.replyTo ?? snapshot.replyTo);
   restoreDraftAttachments(draftTarget, images, snapshot.files);
+  store.raiseLastPictureNumber(draftTarget, snapshot.lastPictureNumber);
   store.setTerminalContexts(
     draftTarget,
     withRestored(current?.terminalContexts, snapshot.terminalContexts, (context) => context.id),
@@ -605,6 +609,7 @@ export function prepareTurnAttachments(input: {
         mimeType: attachment.mimeType,
         sizeBytes: attachment.sizeBytes,
         dataUrl: await readFileAsDataUrl(attachment.file),
+        ...pictureNumberField(attachment),
         ...(attachment.source ? { source: attachment.source } : {}),
       };
     }),

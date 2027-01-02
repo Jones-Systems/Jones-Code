@@ -415,6 +415,18 @@ export interface AttachmentAddition {
 // Holds only additions still preparing, so it is empty whenever nothing is.
 const openAdditions: AttachmentAddition[] = [];
 let additionsBegun = 0;
+// Jones: a picture's number waits for the pictures added before it.
+const additionEndListeners = new Set<() => void>();
+
+/** True while an addition that began before this attachment's is still preparing. */
+export function waitsForEarlierAddition(attachmentId: string): boolean {
+  return openAdditions.some(({ later }) => later.has(attachmentId));
+}
+
+export function addAttachmentAdditionEndListener(listener: () => void): () => void {
+  additionEndListeners.add(listener);
+  return () => additionEndListeners.delete(listener);
+}
 
 /** Call when the user adds something, before the first await; pair with {@linkcode endAttachmentAddition}. */
 export function beginAttachmentAddition(): AttachmentAddition {
@@ -426,7 +438,9 @@ export function beginAttachmentAddition(): AttachmentAddition {
 
 export function endAttachmentAddition(addition: AttachmentAddition): void {
   const index = openAdditions.indexOf(addition);
-  if (index !== -1) openAdditions.splice(index, 1);
+  if (index === -1) return;
+  openAdditions.splice(index, 1);
+  if (addition.later.size > 0) for (const listener of additionEndListeners) listener();
 }
 
 /** Where `addition`'s attachments belong in `held`: ahead of the first one added after it began. */

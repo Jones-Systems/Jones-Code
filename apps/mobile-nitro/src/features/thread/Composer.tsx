@@ -54,6 +54,7 @@ import type {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2PromptSuggestion } from "@t3tools/contracts/orchestrationV2";
+import { withLastPictureNumber } from "@t3tools/shared/jones/pictureNumbers";
 import {
   collectAssistantCitations,
   serializeAssistantCitation,
@@ -111,6 +112,7 @@ import { openModelPicker, useModelSummary, useThreadPicks } from "../modelPicker
 import { isModelSelectionUnavailable } from "../modelPicker/modelOptions.ts";
 import { ProviderInstanceIcon } from "../modelPicker/ProviderIcon.tsx";
 import type { DetailRoutes } from "../../routes.ts";
+import { raiseLastPictureNumber } from "../../jones/pictureNumbers/draftPictureNumbers.ts";
 import {
   addPastedImages,
   addPastedTextAttachment,
@@ -908,12 +910,14 @@ export const Composer = memo(function Composer(props: {
     attachmentsToRestore: ReadonlyArray<DraftAttachment> = [],
     restoreReviewComments?: () => void,
     unanswered?: UnansweredSend,
+    lastPictureNumber?: number,
   ) => {
     Atom.batch(() => {
       restoreComposerDraft(draftKey, text, records, unanswered);
       if (attachmentsToRestore.length > 0) {
         restoreDraftAttachments(draftKey, environmentId, attachmentsToRestore);
       }
+      raiseLastPictureNumber(draftKey, lastPictureNumber);
       restoreReviewComments?.();
     });
     replaceDraft(readComposerDraft(draftKey).text);
@@ -1425,6 +1429,7 @@ export const Composer = memo(function Composer(props: {
     }
     // Read before the upload, while the draft still is what is being sent.
     let { unanswered } = readComposerDraft(draftKey);
+    const { lastPictureNumber } = readComposerDraft(draftKey);
     let references: ReadonlyArray<ChatAttachment> = [];
     if (sending.length > 0 && props.onSend === undefined) {
       setUploading(true);
@@ -1447,6 +1452,7 @@ export const Composer = memo(function Composer(props: {
       records,
       props.onSend ? [] : sending,
       unanswered,
+      lastPictureNumber,
     );
     const release = () => {
       messageAnswered();
@@ -1464,7 +1470,7 @@ export const Composer = memo(function Composer(props: {
         return;
       }
       setError(failure);
-      restoreDraft(text, records, sending, restoreReviewComments, unanswered);
+      restoreDraft(text, records, sending, restoreReviewComments, unanswered, lastPictureNumber);
     };
     const refreshReloadedSkills = (sentText: string) => {
       const refresh = skillReloadRefresh({
@@ -1482,8 +1488,15 @@ export const Composer = memo(function Composer(props: {
         reportFailure: false,
       });
     };
-    const context: OrchestrationMessageContext | undefined =
-      records.length > 0 ? { version: 1, records } : undefined;
+    const contextOf = (
+      sent: ReadonlyArray<ComposerContextRecord>,
+    ): OrchestrationMessageContext | undefined =>
+      withLastPictureNumber(
+        sent.length > 0 ? { version: 1, records: sent } : undefined,
+        lastPictureNumber,
+        sending,
+      );
+    const context = contextOf(records);
     if (props.onSend) {
       // The text stays until the receiver leaves this screen; the thread's composer reads the
       // stored draft, so only that clears. Held until it answers, so a running upload finishes.
@@ -1526,7 +1539,14 @@ export const Composer = memo(function Composer(props: {
       if (reviewComments.context !== undefined) {
         const sideText = `/side ${reviewComments.text}`;
         messageAnswered();
-        messageAnswered = keepUnsentMessage(draftKey, sideText, sideRecords, sending);
+        messageAnswered = keepUnsentMessage(
+          draftKey,
+          sideText,
+          sideRecords,
+          sending,
+          undefined,
+          lastPictureNumber,
+        );
       }
       if (!(await flushComposerDrafts())) {
         settle(MESSAGE_NOT_SAVED);
@@ -1539,7 +1559,7 @@ export const Composer = memo(function Composer(props: {
         prompt: restoreAttachmentOnlyBootstrapPrompt(reviewComments.text, references.length > 0),
         attachments: references,
         draftAttachments: sending,
-        context: sideRecords.length > 0 ? { version: 1, records: sideRecords } : undefined,
+        context: contextOf(sideRecords),
         modelSelection: picks.selection,
         runtimeMode: picks.runtimeMode,
       });
@@ -1570,7 +1590,7 @@ export const Composer = memo(function Composer(props: {
       }
       if (!declined) {
         release();
-        restoreDraft(text, records, sending, undefined, unanswered);
+        restoreDraft(text, records, sending, undefined, unanswered, lastPictureNumber);
         return;
       }
     }
@@ -1596,12 +1616,11 @@ export const Composer = memo(function Composer(props: {
       followUp === undefined &&
       compaction.compactsOnSend(reviewComments.text, keptFullHistory);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
+    const mergedContext = contextOf(mergedRecords);
     const message = {
       text: reviewComments.text,
       attachments: references,
-      ...(mergedRecords.length > 0
-        ? { context: { version: 1 as const, records: mergedRecords } }
-        : {}),
+      ...(mergedContext ? { context: mergedContext } : {}),
     };
     messageAnswered();
     const sent = await sendKeptMessage(

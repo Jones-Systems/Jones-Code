@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PastedTextAttachmentSource } from "@t3tools/contracts/chatAttachment";
+import { PictureNumberFields } from "@t3tools/contracts/jones/pictureNumbers";
 
 export const DraftComposerImageAttachmentSchema = Schema.Struct({
   id: Schema.String,
@@ -9,6 +10,7 @@ export const DraftComposerImageAttachmentSchema = Schema.Struct({
   name: Schema.String,
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
+  ...PictureNumberFields,
   fileUri: Schema.optional(Schema.String.check(Schema.isNonEmpty())),
   dataUrl: Schema.optional(Schema.String.check(Schema.isNonEmpty())),
   contentDigest: Schema.optional(Schema.String),
@@ -29,6 +31,7 @@ export const DraftComposerFileAttachmentSchema = Schema.Struct({
   name: Schema.String,
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
+  ...PictureNumberFields,
   fileUri: Schema.String,
   source: Schema.optional(PastedTextAttachmentSource),
   uploadedAttachmentId: Schema.optional(Schema.String),

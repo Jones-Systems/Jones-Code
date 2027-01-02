@@ -26,6 +26,7 @@ import {
 } from "../lib/composerImages";
 import { resolveOwnedComposerAttachmentFileUri } from "../lib/composerAttachmentFiles";
 import { rememberDraftImage } from "../lib/sentImageHandoff";
+import { DraftPictureNumberBadge } from "../jones/pictureNumbers/PictureNumberBadge";
 import { VideoAttachmentTile } from "./VideoAttachmentTile";
 import { type MediaActionsSource } from "../lib/mediaActionsSource";
 import { PresentationSource } from "./ui/NativePresentation";
@@ -87,6 +88,11 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
       ) : (
         <ComposerAttachmentContent {...props} />
       )}
+      <DraftPictureNumberBadge
+        environmentId={props.environmentId}
+        picture={attachment}
+        compact={props.compact}
+      />
       {upload?.status === "failed" ? (
         <View
           pointerEvents="none"

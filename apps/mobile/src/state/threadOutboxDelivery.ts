@@ -150,6 +150,7 @@ import {
 } from "./threads";
 import {
   appendComposerDraftAttachments,
+  raiseLastPictureNumber,
   clearComposerDraft,
   cloudOutboxArchiveFencesAtom,
   composerDraftsAtom,
@@ -507,6 +508,8 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
           text: kept.text,
           context: kept.context,
           attachments: [],
+          // Raised below, once the pictures with lower numbers are back.
+          lastPictureNumber: 0,
         }),
       );
       if (isEditingQueuedMessage(kept.messageId)) return "edited" as const;
@@ -519,6 +522,7 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
         kept.attachments.filter((attachment) => !existingAttachmentIds.has(attachment.id)),
         { restore: true },
       );
+      raiseLastPictureNumber(draftKey, kept.context?.lastPictureNumber);
       const currentDraft = getComposerDraftSnapshot(draftKey);
       updateComposerDraftSettings(draftKey, {
         ...outboxSelectionRestoreSettings(kept, draftKey, originalDraft, currentDraft),

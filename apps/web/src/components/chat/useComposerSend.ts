@@ -846,6 +846,8 @@ export function useComposerSend(input: ComposerSendInput) {
         prompt,
         sendableTerminalContexts,
         replyTo,
+        lastPictureNumber: useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
+          ?.lastPictureNumber,
       });
       const capabilities = liveAttachmentCapabilities(environmentId, snapshot.files, m);
       if (capabilities.fileBlockReason !== null) {
@@ -1064,8 +1066,8 @@ export function useComposerSend(input: ComposerSendInput) {
           previewAnnotationContextReference(directAnnotation.annotation),
         ])
       : promptAtSend;
-    const replyTo =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+    const { replyTo = null, lastPictureNumber } =
+      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget) ?? {};
     // The reply leads the message, so its card sits above the text it is about. Text that
     // already points at that response, from a pasted card, keeps its one reference.
     const promptForSend =
@@ -1270,6 +1272,7 @@ export function useComposerSend(input: ComposerSendInput) {
       workstreamContexts: composerWorkstreamContexts,
       environmentContexts: composerEnvironmentContexts,
       replyTo,
+      lastPictureNumber,
     });
     const {
       files: composerFilesSnapshot,
@@ -1446,6 +1449,7 @@ export function useComposerSend(input: ComposerSendInput) {
         workstreamContexts: composerWorkstreamContextsSnapshot,
         environmentContexts: composerEnvironmentContextsSnapshot,
         replyTo,
+        lastPictureNumber,
         attachments: composerAttachmentsSnapshot.map((attachment, index) => ({
           attachment,
           attachmentId: attachmentIds[index] ?? attachment.id,
@@ -1988,6 +1992,7 @@ export function useComposerSend(input: ComposerSendInput) {
             snapshot: {
               prompt: messageTextForSend,
               images: sendSnapshot.images,
+              lastPictureNumber,
               files: composerFilesSnapshot,
               terminalContexts: composerTerminalContextsSnapshot,
               previewAnnotations: composerPreviewAnnotationsSnapshot,

@@ -15,6 +15,8 @@ import {
   restoreTrailingTokenSpace,
 } from "@t3tools/shared/composerInlineTokens";
 import { markdownMathRanges } from "@t3tools/shared/markdownMath";
+import { startQueuedEditPictureNumbers } from "@t3tools/client-runtime/jones/picture-numbers";
+import { lastPictureNumberOf, withLastPictureNumber } from "@t3tools/shared/jones/pictureNumbers";
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import {
   makeQueuedRunEditStore,
@@ -36,6 +38,7 @@ import {
   clearComposerDraft,
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
+  raiseLastPictureNumber,
   removeComposerDraftAttachment,
   setComposerDraftContext,
   setComposerDraftText,
@@ -144,6 +147,7 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
     mergeComposerDraftContent(threadKey, {
       text: recoveredText,
       attachments: editDraft.attachments,
+      lastPictureNumber: editDraft.lastPictureNumber,
       ...(editDraft.context ? { context: editDraft.context } : {}),
     }).catch((error: unknown) => {
       console.warn("[queued-run-edit] could not persist the recovered edit", error);
@@ -189,6 +193,13 @@ export function beginQueuedRunEdit(
       ? edit.context
       : referencedComposerContext(originalText, edit.context),
   );
+  const lastPictureNumber = lastPictureNumberOf({
+    attachments: edit.existingAttachments,
+    context: edit.context,
+  });
+  startQueuedEditPictureNumbers(draftKey, lastPictureNumber);
+  // Kept with the draft too, so text that moves to the thread's own draft takes it along.
+  raiseLastPictureNumber(draftKey, lastPictureNumber);
   queuedRunEdits.begin(
     threadKey,
     { ...edit, originalText },
@@ -264,6 +275,7 @@ export function resolveQueuedEditPayload(input: {
   readonly draftContext: OrchestrationMessageContext | undefined;
   readonly draftAttachments: ReadonlyArray<{ readonly id: string }>;
   readonly uploaded: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
+  readonly lastPictureNumber?: number | undefined;
 }): {
   readonly attachments: ReadonlyArray<ChatAttachment | UploadChatAttachment>;
   readonly context: OrchestrationMessageContext | undefined;
@@ -291,6 +303,10 @@ export function resolveQueuedEditPayload(input: {
   const clearsRecords = records.length === 0 && (input.edit.context?.records.length ?? 0) > 0;
   return {
     attachments,
-    context: records.length > 0 || clearsRecords ? { version: 1, records } : undefined,
+    context: withLastPictureNumber(
+      records.length > 0 || clearsRecords ? { version: 1, records } : undefined,
+      input.lastPictureNumber,
+      attachments,
+    ),
   };
 }

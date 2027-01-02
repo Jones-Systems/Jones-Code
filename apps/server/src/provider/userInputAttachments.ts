@@ -2,6 +2,7 @@ import type {
   ProviderUserInputAnswers,
   UserInputAttachments,
 } from "@t3tools/contracts/providerPolicy";
+import { pictureNumberOf } from "@t3tools/shared/jones/pictureNumbers";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -52,8 +53,9 @@ export const appendUserInputAttachmentPaths = Effect.fn("appendUserInputAttachme
           });
         }
         const extracted = yield* documents.ensure(path);
+        const number = pictureNumberOf(attachment);
         references.push(
-          `Attached ${attachment.type} ${quoteReference(attachment.name)}: ${quoteReference(path)}${extracted ? ` (text extracted to: ${quoteReference(extracted)})` : ""}`,
+          `Attached ${attachment.type} ${number === undefined ? "" : `(picture ${number}) `}${quoteReference(attachment.name)}: ${quoteReference(path)}${extracted ? ` (text extracted to: ${quoteReference(extracted)})` : ""}`,
         );
       }
       const answer = answers.get(questionId);

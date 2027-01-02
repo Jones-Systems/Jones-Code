@@ -1,5 +1,10 @@
 import { getMessages, useMessages, msg } from "gt-react";
 import { trimMessageText } from "@t3tools/shared/model";
+import { lastPictureNumberOf, withLastPictureNumber } from "@t3tools/shared/jones/pictureNumbers";
+import {
+  queuedEditLastPictureNumber,
+  startQueuedEditPictureNumbers,
+} from "@t3tools/client-runtime/jones/picture-numbers";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
@@ -36,6 +41,7 @@ import { useEffect, type RefObject } from "react";
 import { useAssetUrls } from "../../assets/assetUrls";
 import {
   composerDraftHasUserContent,
+  composerTargetKey,
   queuedRunEditDraftId,
   useComposerDraftStore,
   type ComposerFileAttachment,
@@ -216,16 +222,24 @@ async function submitQueuedRunEdit(input: {
         edit: {
           messageId: editing.messageId,
           attachments: uploads,
-          context: {
-            version: 1,
-            records: withoutRemovedScreenshots([
-              ...new Map(
-                [...keptRecords, ...newRecords].map(
-                  (record) => [record.contextId, record] as const,
-                ),
-              ).values(),
-            ]),
-          },
+          context: withLastPictureNumber(
+            {
+              version: 1,
+              records: withoutRemovedScreenshots([
+                ...new Map(
+                  [...keptRecords, ...newRecords].map(
+                    (record) => [record.contextId, record] as const,
+                  ),
+                ).values(),
+              ]),
+            },
+            Math.max(
+              queuedEditLastPictureNumber(composerTargetKey(draftTarget)),
+              useComposerDraftStore.getState().getComposerDraft(draftTarget)?.lastPictureNumber ??
+                0,
+            ),
+            uploads,
+          ),
         },
       },
     });
@@ -404,6 +418,10 @@ export function useQueuedRunEdit(input: {
             return chips.length === 0 || chips.some((contextId) => savedChipIds.has(contextId));
           });
     const threadRef = { environmentId, threadId: activeThreadId };
+    const lastPictureNumber = lastPictureNumberOf({ attachments: request.attachments, context });
+    startQueuedEditPictureNumbers(composerTargetKey(target), lastPictureNumber);
+    // Kept with the draft too, so text that moves to the thread's own draft takes it along.
+    useComposerDraftStore.getState().raiseLastPictureNumber(target, lastPictureNumber);
     queuedRunEdits.begin(
       editKey,
       {

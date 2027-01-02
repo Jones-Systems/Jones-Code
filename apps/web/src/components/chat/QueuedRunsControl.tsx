@@ -1,5 +1,6 @@
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { derivePendingUserInputs } from "../../session-logic";
+import { PictureNumberBadge } from "../../jones/composer/PictureNumberBadge";
 import { pendingQuestionBlocksSteering } from "../../jones/questionAnswer/questionAnswerCard";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
@@ -968,7 +969,7 @@ function QueuedMessage(props: {
                     type="button"
                     aria-label={gt`Preview ${{ name: thumbnail.name }}`}
                     disabled={!thumbnail.previewUrl}
-                    className="size-8 overflow-hidden rounded-md border border-border/70 bg-background enabled:cursor-zoom-in"
+                    className="relative size-8 overflow-hidden rounded-md border border-border/70 bg-background enabled:cursor-zoom-in"
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => {
                       const preview = buildExpandedImagePreview(props.thumbnails, thumbnail.id);
@@ -984,6 +985,7 @@ function QueuedMessage(props: {
                     ) : (
                       <span aria-label={thumbnail.name} className="block size-full bg-muted/60" />
                     )}
+                    <PictureNumberBadge picture={thumbnail} size="small" />
                   </button>
                 ))}
               </span>

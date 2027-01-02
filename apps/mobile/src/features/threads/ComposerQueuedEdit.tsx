@@ -10,6 +10,7 @@ import { Pressable, ScrollView, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAssetUrl } from "../../state/assets";
+import { PictureNumberBadge } from "../../jones/pictureNumbers/PictureNumberBadge";
 import { assetImageSource } from "../../lib/assetImageSource";
 
 export function ComposerQueuedEditBanner(props: {
@@ -97,13 +98,16 @@ function QueuedEditAttachmentChip(props: {
           voiceDuration={duration}
         />
       ) : isImage && url !== null ? (
-        <Image
-          source={assetImageSource(props.environmentId, resource, url)}
-          cachePolicy="memory-disk"
-          contentFit="cover"
-          style={{ width: 24, height: 24, borderRadius: 6 }}
-          accessibilityIgnoresInvertColors
-        />
+        <View>
+          <Image
+            source={assetImageSource(props.environmentId, resource, url)}
+            cachePolicy="memory-disk"
+            contentFit="cover"
+            style={{ width: 24, height: 24, borderRadius: 6 }}
+            accessibilityIgnoresInvertColors
+          />
+          <PictureNumberBadge picture={attachment} size="small" />
+        </View>
       ) : (
         <View className="h-6 w-6 items-center justify-center rounded-md bg-subtle">
           <SymbolView

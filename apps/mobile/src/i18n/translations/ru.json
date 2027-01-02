@@ -9372,6 +9372,7 @@
   "c8d0e2b10bf45a20": "Desktop/Web",
   "ed2f674f0ae10473": "Sending again…",
   "c9090565457ffa97": ["More ", ["option"], " options"],
+  "b5949d9079210d14": ["Изображение ", ["number"]],
   "ca5f984275170cd3": "Observe automatic account launch",
   "caa6f6807e86192c": [["count", "plural", { "one": ["Tried to request settlement for ", ["count"], " thread"], "other": ["Tried to request settlement for ", ["count"], " threads"] }]],
   "caefd6bbfd4c0de2": "Dispatcher needs reset",

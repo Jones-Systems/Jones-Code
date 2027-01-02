@@ -3521,6 +3521,39 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  // Jones: a picture keeps the number its sender saw.
+  it.effect("tells Codex which number is which picture", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const attachmentsDir = yield* fs.makeTempDirectoryScoped();
+      const attachments = [1, 3].map((pictureNumber) => ({
+        type: "image" as const,
+        id: `picture-${pictureNumber}`,
+        name: "image.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+        pictureNumber,
+      }));
+      for (const attachment of attachments) {
+        yield* fs.writeFile(
+          resolveAttachmentPath({ attachmentsDir, attachment })!,
+          new Uint8Array([1, 2, 3]),
+        );
+      }
+      const { thread, controller } = yield* openCodexHarness({
+        scenario: "codex-picture-numbers",
+        attachmentsDir,
+      });
+      yield* thread.turn("Use screenshot 3", { attachments });
+      const turnStart = controller.requests().find((request) => request.method === "turn/start")
+        ?.params as { readonly input?: ReadonlyArray<{ readonly text?: string }> };
+      const text = (turnStart?.input ?? []).flatMap((item) => item.text ?? []).join("\n");
+      assert.match(text, /\(picture 1\) is saved at: \S+picture-1\.png\]/);
+      assert.match(text, /\(picture 3\) is saved at: \S+picture-3\.png\]/);
+      assert.include(text, "Image data is in this order: picture 1, picture 3.");
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("checks 64-bit ISO box sizes in M4A audio files", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

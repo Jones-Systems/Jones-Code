@@ -203,6 +203,9 @@ const make = Effect.gen(function* () {
               mimeType: parsed.mimeType.toLowerCase(),
               sizeBytes: bytes.byteLength,
               ...(attachment.source === undefined ? {} : { source: attachment.source }),
+              ...(attachment.pictureNumber === undefined
+                ? {}
+                : { pictureNumber: attachment.pictureNumber }),
             };
             const file = resolveAttachmentPath({
               attachmentsDir: config.attachmentsDir,

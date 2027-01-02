@@ -1,4 +1,5 @@
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
+import { sentDraftContext } from "../../jones/pictureNumbers/draftPictureNumbers";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -956,7 +957,7 @@ export function NewTaskFlowProvider(
       commandId: CommandId.make(metadata.commandId),
       text,
       attachments: draft.attachments,
-      context: draft.context,
+      context: sentDraftContext(draft),
       modelSelection: draftModelSelection,
       ...(draft.automaticAccountModel === undefined ? {} : { accountRouting: { mode: "auto" } }),
       runtimeMode: resolveNewThreadRuntimeMode(

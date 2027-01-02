@@ -2,6 +2,7 @@ import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-i
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
 import { mSource, getMessages, msg, plural, part } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import type { AssetCreateUrlInput, AssetCreateUrlResult } from "@t3tools/contracts/assets";
@@ -1517,6 +1518,7 @@ export interface ComposerSendContents {
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
   /** The response the message replies to. `prompt` already leads with its reference. */
   readonly replyTo: ResponseContextRecord | null;
+  readonly lastPictureNumber?: number | undefined;
 }
 
 /**
@@ -1548,6 +1550,9 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     workstreamContexts: [...(contents.workstreamContexts ?? [])],
     environmentContexts: [...contents.environmentContexts],
     replyTo: contents.replyTo,
+    ...(contents.lastPictureNumber === undefined
+      ? {}
+      : { lastPictureNumber: contents.lastPictureNumber }),
     messageText,
     /** What a failed send puts back in the composer: the reply returns above it, not in the text. */
     draftText: contents.replyTo
@@ -1668,6 +1673,7 @@ export function optimisticMessageAttachments(
           mimeType: attachment.mimeType,
           sizeBytes: attachment.sizeBytes,
           previewUrl: attachment.previewUrl,
+          ...pictureNumberField(attachment),
           ...(attachment.source ? { source: attachment.source } : {}),
         }
       : {

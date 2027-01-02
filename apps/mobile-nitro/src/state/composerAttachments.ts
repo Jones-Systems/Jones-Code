@@ -59,6 +59,9 @@ import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 
+import { onWaitingPicturesReady } from "@t3tools/client-runtime/jones/picture-numbers";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
+import { numberDraftFiles } from "../jones/pictureNumbers/draftPictureNumbers.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
 import { type MessageResolver, m as mNow } from "../i18n/messages.ts";
@@ -92,6 +95,8 @@ export type DraftAttachment = PickedAttachment & {
   readonly id: string;
   readonly kind: "image" | "video" | "file";
   readonly source?: PastedTextAttachmentSource;
+  /** A picture's number, which the message and the agent show too. */
+  readonly pictureNumber?: number | undefined;
 };
 
 type Draft = {
@@ -276,7 +281,12 @@ function attachmentReference(
 ): ChatImageAttachment | ChatFileAttachment {
   const fields = { id, name: attachment.name, sizeBytes: attachment.sizeBytes };
   return attachment.kind === "image"
-    ? { type: "image", ...fields, mimeType: imageMimeType(attachment) }
+    ? {
+        type: "image",
+        ...fields,
+        mimeType: imageMimeType(attachment),
+        ...pictureNumberField(attachment),
+      }
     : {
         type: "file",
         ...fields,
@@ -472,25 +482,39 @@ export function retryAttachmentUpload(environmentId: EnvironmentId, attachmentId
   uploads().retry(uploadKey(environmentId, attachmentId));
 }
 
+/** Returns what the draft now holds: `attachments`, with its new pictures numbered. */
 function setLiveDraft(
   key: string,
   environmentId: EnvironmentId,
-  attachments: ReadonlyArray<DraftAttachment>,
-) {
+  changed: ReadonlyArray<DraftAttachment>,
+  held = readDraftAttachments(key),
+): ReadonlyArray<DraftAttachment> {
   uploads();
+  const attachments = numberDraftFiles(key, changed, held);
   const { [key]: _previous, ...rest } = appAtomRegistry.get(draftsAtom);
   appAtomRegistry.set(
     draftsAtom,
     attachments.length === 0 ? rest : { ...rest, [key]: { environmentId, attachments } },
   );
+  return attachments;
 }
+
+onWaitingPicturesReady(() => {
+  for (const [key, { environmentId, attachments }] of Object.entries(
+    appAtomRegistry.get(draftsAtom),
+  )) {
+    if (attachments.some((file) => file.kind === "image" && file.pictureNumber === undefined))
+      setDraft(key, environmentId, attachments);
+  }
+});
 
 function setDraft(
   key: string,
   environmentId: EnvironmentId,
-  attachments: ReadonlyArray<DraftAttachment>,
+  changed: ReadonlyArray<DraftAttachment>,
+  held?: ReadonlyArray<DraftAttachment>,
 ) {
-  setLiveDraft(key, environmentId, attachments);
+  const attachments = setLiveDraft(key, environmentId, changed, held);
   // An unsent new chat saves its files with its picks, including imports that finish after it closed.
   const { newChat, newChatPicks } = readComposerDraft(key);
   if (newChat && newChatPicks) setNewChatTarget(newChat, { ...newChatPicks, attachments });
@@ -530,7 +554,14 @@ export function moveDraftAttachments(from: string, to: string, environmentId: En
   moveDraftImports(from, to, environmentId);
   const attachments = readDraftAttachments(from);
   if (attachments.length === 0) return;
-  setDraft(to, environmentId, [...readDraftAttachments(to), ...attachments]);
+  const existing = readDraftAttachments(to);
+  // The text moved first, and with it the numbers these pictures already have.
+  setDraft(
+    to,
+    environmentId,
+    [...existing, ...attachments],
+    existing.length > 0 ? existing : attachments,
+  );
   setDraft(from, environmentId, EMPTY);
 }
 
@@ -541,10 +572,13 @@ export function restoreDraftAttachments(
   attachments: ReadonlyArray<DraftAttachment>,
 ): void {
   const ids = new Set(attachments.map((attachment) => attachment.id));
-  setDraft(key, environmentId, [
-    ...attachments,
-    ...readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id)),
-  ]);
+  const existing = readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id));
+  setDraft(
+    key,
+    environmentId,
+    [...attachments, ...existing],
+    existing.length > 0 ? existing : attachments,
+  );
 }
 
 /**

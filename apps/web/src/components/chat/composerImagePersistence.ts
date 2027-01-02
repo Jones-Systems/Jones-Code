@@ -2,6 +2,7 @@ import type {
   ComposerImageAttachment,
   PersistedComposerImageAttachment,
 } from "../../composerDraftStore";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
 import { readFileAsDataUrl } from "../../lib/imageCompression";
 
 export async function serializeComposerImages(
@@ -22,6 +23,7 @@ export async function serializeComposerImages(
           mimeType: image.mimeType,
           sizeBytes: image.sizeBytes,
           dataUrl,
+          ...pictureNumberField(image),
           ...(image.source ? { source: image.source } : {}),
         };
       } catch {

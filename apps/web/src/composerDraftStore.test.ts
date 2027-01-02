@@ -870,7 +870,7 @@ describe("composerDraftStore context persistence", () => {
 
       const [pictureKey] = pictureWrites()[0]!;
       const reloaded = (await openStore()).getState();
-      expect(reloaded.getComposerDraft(threadRef)?.persistedAttachments).toEqual([image]);
+      expect(reloaded.getComposerDraft(threadRef)?.persistedAttachments).toMatchObject([image]);
       reloaded.clearComposerContent(threadRef);
       await vi.advanceTimersByTimeAsync(300);
       expect(sharedStorage.getItem(pictureKey)).toBeNull();
@@ -992,9 +992,9 @@ describe("composerDraftStore context persistence", () => {
       expect(draft()?.nonPersistedImageIds).toEqual([image.id]);
       window.dispatchEvent(new Event("beforeunload"));
       expect(draft()?.nonPersistedImageIds).toEqual([]);
-      expect(readSavedDrafts(sharedStorage)[scopedThreadKey(threadRef)]?.attachments).toEqual([
-        attachment,
-      ]);
+      expect(readSavedDrafts(sharedStorage)[scopedThreadKey(threadRef)]?.attachments).toMatchObject(
+        [attachment],
+      );
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();

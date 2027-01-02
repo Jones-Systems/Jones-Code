@@ -2,6 +2,8 @@ import { uploadedComposerContext } from "../lib/composerContext";
 import { waitingStart } from "@t3tools/client-runtime/jones/run-start-hold";
 import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import { queueThreadDraft } from "../jones/outboxDurability/draftHandoff";
+import { queuedEditLastPictureNumber } from "@t3tools/client-runtime/jones/picture-numbers";
+import { sentDraftContext } from "../jones/pictureNumbers/draftPictureNumbers";
 import { captureFollowUpModelSelection } from "../jones/threadConfiguration/modelSelection";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
@@ -103,6 +105,7 @@ import {
 } from "./composer-attachment-uploads";
 import {
   appendComposerDraftAttachments,
+  raiseLastPictureNumber,
   insertComposerDraftContext,
   clearComposerDraft,
   clearComposerDraftContent,
@@ -670,6 +673,10 @@ export function useThreadComposerState(input: {
       draftContext: draft.context,
       draftAttachments: draft.attachments,
       uploaded: prepared.value.attachments,
+      lastPictureNumber: Math.max(
+        queuedEditLastPictureNumber(draftKey),
+        draft.lastPictureNumber ?? 0,
+      ),
     });
     const result = await editQueuedRun({
       environmentId: thread.environmentId,
@@ -836,7 +843,7 @@ export function useThreadComposerState(input: {
                   sideChatCommand.prompt,
                   prepared.attachments.length > 0,
                 ),
-                uploadedComposerContext(draft.context, attachments, prepared.attachments),
+                uploadedComposerContext(sentDraftContext(draft), attachments, prepared.attachments),
               ),
               attachments: prepared.attachments,
               draftAttachments: attachments,
@@ -865,6 +872,7 @@ export function useThreadComposerState(input: {
             attachments: [],
           }).catch(() => undefined);
           appendComposerDraftAttachments(threadKey, attachments, { restore: true });
+          raiseLastPictureNumber(threadKey, draft.lastPictureNumber);
           if (AsyncResult.isFailure(started)) {
             const error = squashAtomCommandFailure(started);
             const m = await getMessages();
@@ -1029,7 +1037,7 @@ export function useThreadComposerState(input: {
         );
         if (preparedAttachments.status !== "ready" || !unchanged()) return null;
         const context = uploadedComposerContext(
-          draft.context,
+          sentDraftContext(draft),
           attachments,
           preparedAttachments.attachments,
         );
@@ -1113,7 +1121,7 @@ export function useThreadComposerState(input: {
       commandId: CommandId.make(metadata.commandId),
       text,
       attachments,
-      context: draft.context,
+      context: sentDraftContext(draft),
       modelSelection,
       modelSelectionExplicit,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
@@ -1146,6 +1154,7 @@ export function useThreadComposerState(input: {
           attachments: [],
         });
         appendComposerDraftAttachments(threadKey, attachments, { restore: true });
+        raiseLastPictureNumber(threadKey, draft.lastPictureNumber);
         if (freshContext) setFreshSessionPending(threadKey, true);
         setThreadComposerError(
           threadKey,

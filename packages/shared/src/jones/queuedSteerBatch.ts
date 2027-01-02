@@ -7,6 +7,7 @@ import type { OrchestrationMessageContext } from "@t3tools/contracts/composerCon
 import { QUEUED_STEER_BATCH_LIMITS } from "@t3tools/contracts/jones/queuedSteerBatch";
 import { parseGoalCommand } from "@t3tools/contracts/orchestrationV2";
 import { projectComposerContextForProvider } from "../composerContextReferences.ts";
+import { joinNumberedAttachments } from "./pictureNumbers.ts";
 
 export interface QueuedSteerBatchMessage {
   readonly text: string;
@@ -42,6 +43,9 @@ export function blocksQueuedSteerIntoRun(
 }
 
 export function formatQueuedSteerBatch(messages: ReadonlyArray<QueuedSteerBatchMessage>) {
+  const { attachments, notes } = joinNumberedAttachments(
+    messages.map((message) => message.attachments),
+  );
   const text = messages
     .map((message, index) => {
       const projected = projectComposerContextForProvider({
@@ -56,10 +60,10 @@ export function formatQueuedSteerBatch(messages: ReadonlyArray<QueuedSteerBatchM
           : `thread ${message.senderThreadId}`;
       const body =
         message.originNote === undefined ? projected : `${message.originNote}\n\n${projected}`;
-      return `[Queued message ${index + 1}/${messages.length}; sender: ${sender}; source: ${message.creationSource}]\n${body}`;
+      return `[Queued message ${index + 1}/${messages.length}; sender: ${sender}; source: ${message.creationSource}]\n${body}${notes[index] ? `\n\n${notes[index]}` : ""}`;
     })
     .join("\n\n");
-  return { text, attachments: messages.flatMap((message) => message.attachments) };
+  return { text, attachments };
 }
 
 export function planQueuedSteerBatch(

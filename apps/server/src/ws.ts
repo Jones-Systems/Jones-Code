@@ -1178,6 +1178,7 @@ const persistChatAttachments = Effect.fn("ws.assets.persistChatAttachments")(fun
     readonly mimeType: string;
     readonly sizeBytes: number;
     readonly dataUrl: string;
+    readonly pictureNumber?: number | undefined;
   }>;
 }) {
   const config = yield* ServerConfig.ServerConfig;
@@ -1221,6 +1222,9 @@ const persistChatAttachments = Effect.fn("ws.assets.persistChatAttachments")(fun
         name: attachment.name,
         mimeType: attachment.mimeType,
         sizeBytes: attachment.sizeBytes,
+        ...(attachment.pictureNumber === undefined
+          ? {}
+          : { pictureNumber: attachment.pictureNumber }),
       };
       yield* fileSystem
         .writeFile(path.join(config.attachmentsDir, attachmentRelativePath(persisted)!), bytes)

@@ -59,6 +59,20 @@ import {
 } from "@t3tools/contracts/ipc";
 import { AccountRouting } from "@t3tools/contracts/jones/accountRouting";
 import {
+  LastPictureNumberFields,
+  PictureNumberFields,
+} from "@t3tools/contracts/jones/pictureNumbers";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
+import { onWaitingPicturesReady } from "@t3tools/client-runtime/jones/picture-numbers";
+import {
+  laterPictureNumber,
+  numberDraftPictures,
+  numberSavedPictures,
+  numberWaitingPictures,
+  savedPictureNumber,
+  withDraftPictureNumbers,
+} from "./jones/composer/pictureNumbers";
+import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
   ProviderOptionSelection,
@@ -272,7 +286,11 @@ function mergeComposerDraftStates(
         persistedComposerDraftHasUserContent(previous) &&
         persistedComposerDraftHasUserContent(draft) &&
         Equal.equals(draft.attachments, previous.attachments)
-          ? { ...draft, attachments: saved?.attachments ?? [] }
+          ? {
+              ...draft,
+              attachments: saved?.attachments ?? [],
+              ...laterPictureNumber(draft, saved),
+            }
           : draft,
     ),
     draftThreadsByThreadKey,
@@ -429,6 +447,7 @@ export const PersistedComposerImageAttachment = Schema.Struct({
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
   source: Schema.optional(SnapShotSource),
+  ...PictureNumberFields,
   dataUrl: Schema.String,
   autoLaunchRecovery: Schema.optionalKey(AutoLaunchImageRecovery),
 });
@@ -532,6 +551,7 @@ type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 const PersistedComposerThreadDraftState = Schema.Struct({
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
+  ...LastPictureNumberFields,
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
   terminalContexts: Schema.optionalKey(Schema.Array(PersistedTerminalContextDraft)),
   previewAnnotations: Schema.optionalKey(Schema.Array(PreviewAnnotationPayloadSchema)),
@@ -665,6 +685,8 @@ const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler
 export interface ComposerThreadDraftState {
   prompt: string;
   images: ComposerImageAttachment[];
+  /** The highest number given to a picture of this draft, including removed ones. */
+  lastPictureNumber?: number | undefined;
   files: ComposerFileAttachment[];
   nonPersistedImageIds: string[];
   persistedAttachments: PersistedComposerImageAttachment[];
@@ -927,6 +949,8 @@ interface ComposerDraftStoreState {
       addition?: AttachmentAddition;
     },
   ) => string[];
+  /** Counts on from `last`, the highest number content put back into this draft has used. */
+  raiseLastPictureNumber: (threadRef: ComposerThreadTarget, last: number | undefined) => void;
   removeImage: (threadRef: ComposerThreadTarget, imageId: string) => void;
   /** Swaps an image's bytes in place, keeping its id so references and position hold. */
   replaceImageFile: (threadRef: ComposerThreadTarget, imageId: string, file: File) => boolean;
@@ -1195,6 +1219,7 @@ function createEmptyThreadDraft(): ComposerThreadDraftState {
   return {
     prompt: "",
     images: EMPTY_IMAGES,
+    lastPictureNumber: undefined,
     files: EMPTY_FILES,
     nonPersistedImageIds: EMPTY_IDS,
     persistedAttachments: EMPTY_PERSISTED_ATTACHMENTS,
@@ -1770,6 +1795,7 @@ function normalizePersistedAttachment(value: unknown): PersistedComposerImageAtt
     mimeType,
     sizeBytes,
     dataUrl,
+    ...pictureNumberField({ pictureNumber: savedPictureNumber(candidate.pictureNumber) }),
     ...(autoLaunchRecovery ? { autoLaunchRecovery } : {}),
     ...(isSnapShotSource(candidate.source) ? { source: candidate.source } : {}),
   };
@@ -2686,7 +2712,7 @@ function normalizePersistedDraftsByThreadId(
             })();
     nextDraftsByThreadKey[normalizedThreadKey] = {
       prompt,
-      attachments,
+      ...numberSavedPictures(attachments, draftCandidate.lastPictureNumber),
       ...(files.length > 0 ? { files } : {}),
       ...(terminalContexts.length > 0 ? { terminalContexts } : {}),
       ...(previewAnnotations.length > 0 ? { previewAnnotations } : {}),
@@ -2798,9 +2824,10 @@ function serializeComposerThreadDraft(
   }
   const persistedDraft: Types.DeepMutable<PersistedComposerThreadDraftState> = {
     prompt: draft.prompt,
-    attachments: attachments.map((attachment) =>
+    attachments: withDraftPictureNumbers(attachments, draft.images).map((attachment) =>
       attachment.autoLaunchRecovery ? { ...attachment, dataUrl: "" } : attachment,
     ),
+    ...laterPictureNumber(draft, undefined),
     ...(draft.files.length > 0
       ? {
           files: draft.files.map((file) => ({
@@ -3195,6 +3222,7 @@ export function hydrateImagesFromPersisted(
         sizeBytes: attachment.sizeBytes,
         previewUrl: attachment.dataUrl,
         file,
+        ...pictureNumberField(attachment),
         ...(attachment.source ? { source: attachment.source } : {}),
       } satisfies ComposerImageAttachment,
     ];
@@ -3234,6 +3262,7 @@ function toHydratedThreadDraft(
       ...files.map(fileContextReference),
     ]),
     images,
+    ...laterPictureNumber(persistedDraft, undefined),
     files,
     nonPersistedImageIds: [],
     // Jones: an Auto launch recovery placeholder hydrates its bytes later from IndexedDB.
@@ -4271,15 +4300,32 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return {
               draftsByThreadKey: {
                 ...state.draftsByThreadKey,
-                [threadKey]: {
-                  ...existing,
-                  images: insertInAddedOrder(existing.images, dedupedIncoming, options?.addition),
-                },
+                [threadKey]: numberDraftPictures(
+                  threadKey,
+                  {
+                    ...existing,
+                    images: insertInAddedOrder(existing.images, dedupedIncoming, options?.addition),
+                  },
+                  composerDraftHasUserContent(existing) ? existing : undefined,
+                ),
               },
             };
           });
           capacityRejections.forEach((image) => options?.onCapacityExceeded?.(image));
           return acceptedIds;
+        },
+        raiseLastPictureNumber: (threadRef, last) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          set((state) => {
+            const draft = state.draftsByThreadKey[threadKey];
+            if (!draft || !last || last <= (draft.lastPictureNumber ?? 0)) return state;
+            return {
+              draftsByThreadKey: {
+                ...state.draftsByThreadKey,
+                [threadKey]: { ...draft, lastPictureNumber: last },
+              },
+            };
+          });
         },
         removeImage: (threadRef, imageId) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
@@ -4311,6 +4357,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 (attachment) => attachment.id !== imageId,
               ),
             };
+            // An empty box counts as cleared, so its next picture is number 1 again.
+            if (!composerDraftHasUserContent(nextDraft)) nextDraft.lastPictureNumber = undefined;
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
               delete nextDraftsByThreadKey[threadKey];
@@ -5224,9 +5272,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         appendPersistedAttachments: async (threadRef, images, attachments) => {
           const current = get().getComposerDraft(threadRef);
           if (!current || attachments.length === 0) return true;
-          const ownedImages = new Set(current.images);
+          // By file: numbering a picture replaces its entry, and only an edit replaces its file.
+          const ownedFiles = new Map(current.images.map(({ id, file }) => [id, file]));
           const ownedIds = new Set(
-            images.filter((image) => ownedImages.has(image)).map(({ id }) => id),
+            images.filter(({ id, file }) => ownedFiles.get(id) === file).map(({ id }) => id),
           );
           const ownedRecords = attachments.filter(({ id }) => ownedIds.has(id));
           if (ownedRecords.length === 0) return true;
@@ -5305,6 +5354,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 ...current.previewAnnotations.map(previewAnnotationContextReference),
               ]),
               images: [],
+              lastPictureNumber: undefined,
               files: [],
               nonPersistedImageIds: [],
               persistedAttachments: [],
@@ -5402,6 +5452,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
       },
     },
   ),
+);
+
+onWaitingPicturesReady(() =>
+  composerDraftStore.setState((state) => {
+    const draftsByThreadKey = numberWaitingPictures(state.draftsByThreadKey);
+    return draftsByThreadKey === state.draftsByThreadKey ? state : { draftsByThreadKey };
+  }),
 );
 
 composerDraftLoadedState = partializeComposerDraftStoreState(composerDraftStore.getState());

@@ -7,6 +7,10 @@ import { Image, ScrollView, ScrollViewContent, Text, View } from "nitro-ui-rende
 import { ImageLoader } from "nitro-ui-renderer/hybrids";
 
 import { useMessages } from "../../i18n/messages.ts";
+import {
+  DraftPictureNumberBadge,
+  PictureNumberBadge,
+} from "../../jones/pictureNumbers/PictureNumberBadge.tsx";
 import { t3Platform } from "../../platform/native.ts";
 import { useAssetUrlState } from "../../state/assets.ts";
 import {
@@ -359,6 +363,7 @@ export function AttachmentStrip(props: {
             <Pressable onPress={() => props.onPreviewQueued(attachment)}>
               <QueuedTile environmentId={props.environmentId} attachment={attachment} />
             </Pressable>
+            <PictureNumberBadge picture={attachment} />
             {props.enabled ? (
               <RemoveButton
                 name={attachment.name}
@@ -372,6 +377,7 @@ export function AttachmentStrip(props: {
             <Pressable onPress={() => props.onPreview(attachment.id)}>
               <DraftTile environmentId={props.environmentId} attachment={attachment} />
             </Pressable>
+            <DraftPictureNumberBadge environmentId={props.environmentId} picture={attachment} />
             <UploadBadge environmentId={props.environmentId} attachment={attachment} />
             {props.enabled ? (
               <RemoveButton name={attachment.name} onPress={() => props.onRemove(attachment.id)} />
@@ -461,6 +467,11 @@ export function CompactAttachments(props: {
               )}
             </Pressable>
             <CompactUploadBadge environmentId={props.environmentId} attachment={attachment} />
+            <DraftPictureNumberBadge
+              environmentId={props.environmentId}
+              picture={attachment}
+              size="small"
+            />
             {props.onRemove === undefined ? null : (
               <Pressable
                 onPress={() => props.onRemove?.(attachment.id)}

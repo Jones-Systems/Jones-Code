@@ -931,7 +931,7 @@ describe("thread outbox recovery rollback", () => {
         composerDrafts.stageOrchestratorSubmission(key, message.messageId, "", [submitted.id]),
       ).toBe(true);
       // The staged image keeps its draft owner until the outbox row exists.
-      expect(composerDrafts.getComposerDraftSnapshot(key).attachments).toEqual([submitted]);
+      expect(composerDrafts.getComposerDraftSnapshot(key).attachments).toMatchObject([submitted]);
       composerDrafts.appendComposerDraftAttachments(key, [pastedLater]);
       composerDrafts.setComposerDraftText(key, "Next request");
       await composerDrafts.flushComposerDrafts();
@@ -945,7 +945,7 @@ describe("thread outbox recovery rollback", () => {
       const saved = composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument())
         .drafts[key];
       expect(saved?.orchestratorSubmission).toBeUndefined();
-      expect(saved?.attachments).toEqual(queued ? [pastedLater] : [submitted, pastedLater]);
+      expect(saved?.attachments).toMatchObject(queued ? [pastedLater] : [submitted, pastedLater]);
       expect(saved?.text).toBe("Next request");
       expect(remainingMessages()).toEqual(queued ? [expect.objectContaining(message)] : []);
     },
@@ -986,7 +986,7 @@ describe("thread outbox recovery rollback", () => {
       expect(yield* restoreRejectedQueuedMessage(current, "rejected")).toBe("restored");
       const recovered = composerDrafts.getComposerDraftSnapshot(draftKey);
       expect(recovered.text).toBe("Route this screenshot.\n\nNext request");
-      expect(recovered.attachments).toEqual([drafted, sent]);
+      expect(recovered.attachments).toMatchObject([drafted, sent]);
       expect(remainingMessages()).toEqual([]);
       composerDrafts.dismissOrchestratorFailure(draftKey, MessageId.make("stale"), true);
       expect(composerDrafts.getComposerDraftSnapshot(draftKey)).toEqual(recovered);
@@ -1009,7 +1009,7 @@ describe("thread outbox recovery rollback", () => {
     });
     composerDrafts.assignOrchestratorDraft(from, to);
     expect(composerDrafts.getComposerDraftSnapshot(from).attachments).toEqual([]);
-    expect(composerDrafts.getComposerDraftSnapshot(to).attachments).toEqual([image]);
+    expect(composerDrafts.getComposerDraftSnapshot(to).attachments).toMatchObject([image]);
 
     // A dispatcher that already holds a draft keeps it.
     appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
@@ -1144,7 +1144,9 @@ describe("thread outbox recovery rollback", () => {
       expect(composerDrafts.getComposerDraftSnapshot(draftKey).text).toBe(
         "typed offline\n\nqueued text",
       );
-      expect(composerDrafts.getComposerDraftSnapshot(draftKey).attachments).toEqual([attachment]);
+      expect(composerDrafts.getComposerDraftSnapshot(draftKey).attachments).toMatchObject([
+        attachment,
+      ]);
       expect(remainingMessages()).toEqual([]);
       expect(harness.removePersistedFile).not.toHaveBeenCalled();
       expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.message).toBe("too large");

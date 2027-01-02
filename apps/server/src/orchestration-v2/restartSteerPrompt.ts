@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { joinNumberedAttachments } from "@t3tools/shared/jones/pictureNumbers";
 import * as Effect from "effect/Effect";
 
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
@@ -85,18 +86,19 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
+    const { attachments: promptAttachments, notes } = joinNumberedAttachments(
+      promptMessages.map((part) => part.attachments),
+    );
     const promptParts: Array<string> = [];
     for (let index = 0; index < promptMessages.length; index += 1) {
-      promptParts.push(
-        yield* promptPartText(
-          promptMessages[index]!,
-          promptMessages[index - 1]?.createdBy,
-          input.ingressProvenance,
-        ),
+      const text = yield* promptPartText(
+        promptMessages[index]!,
+        promptMessages[index - 1]?.createdBy,
+        input.ingressProvenance,
       );
+      promptParts.push(notes[index] ? `${text}\n\n${notes[index]}` : text);
     }
     const promptText = promptParts.join("\n\n");
-    const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,
       promptAttachments,

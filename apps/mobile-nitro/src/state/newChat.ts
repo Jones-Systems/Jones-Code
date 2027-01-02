@@ -531,7 +531,9 @@ export async function startNewChat(input: {
     messageId: MessageId.make(randomUUID()),
     commandId: CommandId.make(randomUUID()),
     text: chips.text,
-    ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
+    ...(input.mentions || records.length > 0
+      ? { context: { version: 1 as const, ...input.mentions, records } }
+      : {}),
     ...(workspaceMode === "worktree" && draft.pullRequestReference
       ? { pullRequestReference: draft.pullRequestReference }
       : {}),

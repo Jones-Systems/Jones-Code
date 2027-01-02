@@ -21,6 +21,7 @@ type SendSnapshot = Pick<
   | "environmentContexts"
 > & {
   workstreamContexts?: ComposerThreadDraftState["workstreamContexts"];
+  lastPictureNumber?: number | undefined;
 };
 type SendOwner = {
   routeThreadKey: string;
@@ -130,6 +131,7 @@ export function restoreFailedComposerSend(
   }
   store.setPrompt(input.composerDraftTarget, snapshot.prompt);
   store.addImages(input.composerDraftTarget, images);
+  store.raiseLastPictureNumber(input.composerDraftTarget, snapshot.lastPictureNumber);
   store.addFiles(input.composerDraftTarget, snapshot.files);
   store.setTerminalContexts(input.composerDraftTarget, snapshot.terminalContexts);
   store.setPreviewAnnotations(input.composerDraftTarget, snapshot.previewAnnotations);
