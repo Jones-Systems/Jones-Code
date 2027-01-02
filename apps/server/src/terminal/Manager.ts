@@ -563,6 +563,7 @@ type DrainProcessEventAction =
       threadId: string;
       terminalId: string;
       sequence: number;
+      sessionGeneration: string;
       history: BoundedTerminalHistory | null;
       data: string;
     }
@@ -3805,6 +3806,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             threadId: session.threadId,
             terminalId: session.terminalId,
             sequence: eventStamp.sequence,
+            sessionGeneration: session.sessionGeneration,
             history: sanitized.visibleText.length > 0 ? session.history : null,
             data: nextEvent.data,
           } as const;
@@ -3862,9 +3864,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             sequence: action.sequence,
             data: action.data,
           },
-          // Jones: only a replacement process makes this output stale. A process stopped while
-          // its output fans out (a setup terminal closed at completion) still reaches every listener.
-          () => session.process === process || session.process === null,
+          // Jones: only a replacement process or a reset session generation (such as clear) makes
+          // this output stale. A process stopped while its output fans out (a setup terminal
+          // closed at completion) still reaches every listener.
+          () =>
+            (session.process === process || session.process === null) &&
+            session.sessionGeneration === action.sessionGeneration,
         );
         continue;
       }
