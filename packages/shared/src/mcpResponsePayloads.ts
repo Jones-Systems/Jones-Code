@@ -22,15 +22,19 @@ function sseEventData(rawEvent: string): string {
     .join("\n");
 }
 
-async function* sseDataLines(
+async function* ssePayloads(
   reader: ReadableStreamDefaultReader<Uint8Array>,
-): AsyncGenerator<string> {
+  state: { done: boolean },
+): AsyncGenerator<unknown> {
   const decoder = new TextDecoder();
   let eventParts: string[] = [];
   let unscanned = "";
   while (true) {
     const { done, value } = await reader.read();
-    if (done) return;
+    if (done) {
+      state.done = true;
+      return;
+    }
     let text = unscanned + decoder.decode(value, { stream: true });
     let separator = SSE_EVENT_SEPARATOR.exec(text);
     while (separator !== null) {
@@ -38,7 +42,7 @@ async function* sseDataLines(
       const data = sseEventData(eventParts.join(""));
       eventParts = [];
       text = text.slice(separator.index + separator[0].length);
-      if (data.length > 0) yield data;
+      if (data.length > 0) yield JSON.parse(data) as unknown;
       separator = SSE_EVENT_SEPARATOR.exec(text);
     }
     const scannedLength = Math.max(0, text.length - SEPARATOR_OVERLAP);
@@ -47,12 +51,18 @@ async function* sseDataLines(
   }
 }
 
-async function readText(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+async function readText(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  state: { done: boolean },
+): Promise<string> {
   const decoder = new TextDecoder();
   let text = "";
   while (true) {
     const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
+    if (done) {
+      state.done = true;
+      return text + decoder.decode();
+    }
     text += decoder.decode(value, { stream: true });
   }
 }
@@ -61,14 +71,16 @@ async function readText(reader: ReadableStreamDefaultReader<Uint8Array>): Promis
 // from a finalizer instead; that settles the read and closes the body.
 const scopedReader = (body: ReadableStream<Uint8Array>) =>
   Effect.acquireRelease(
-    Effect.sync(() => body.getReader()),
-    (reader) =>
-      Effect.promise(() =>
-        reader
-          .cancel()
-          .catch(() => undefined)
-          .then(() => reader.releaseLock()),
-      ),
+    Effect.sync(() => ({ reader: body.getReader(), done: false })),
+    (state) =>
+      state.done
+        ? Effect.sync(() => state.reader.releaseLock())
+        : Effect.promise(() =>
+            state.reader
+              .cancel()
+              .catch(() => undefined)
+              .then(() => state.reader.releaseLock()),
+          ),
   );
 
 export const responseMediaType = (response: Response): string =>
@@ -123,14 +135,14 @@ export function responsePayloads<E>(
   if (responseMediaType(response) === "text/event-stream") {
     return Stream.unwrap(
       scopedReader(body).pipe(
-        Effect.map((reader) => Stream.fromAsyncIterable(sseDataLines(reader), onError)),
+        Effect.map((state) => Stream.fromAsyncIterable(ssePayloads(state.reader, state), onError)),
       ),
-    ).pipe(Stream.mapEffect((data) => Effect.try({ try: () => JSON.parse(data), catch: onError })));
+    );
   }
   return Stream.unwrap(
     scopedReader(body).pipe(
-      Effect.flatMap((reader) =>
-        Effect.tryPromise({ try: () => readText(reader), catch: onError }),
+      Effect.flatMap((state) =>
+        Effect.tryPromise({ try: () => readText(state.reader, state), catch: onError }),
       ),
       Effect.flatMap((text) =>
         text.trim().length === 0
