@@ -63,6 +63,7 @@ import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { ScopedTaskStop } from "../remoteDelegation/StopScope.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
+import { makeSqlFault } from "../testing/SqlFaults.testkit.ts";
 
 useReplayWorkspaceCopies();
 
@@ -2147,6 +2148,91 @@ it.effect("warns the user when Pi clears a queued steer at Stop", () => {
     }),
   );
 });
+
+/** Pi takes the steer, and its turn can still end before the agent reads it. */
+const piKeepsSteer = (thread: ReturnType<typeof Thread.ref>, text: string) => [
+  Story.when(Thread.steer(thread, text)),
+  Story.call(Provider.steerTurn, { threadId: thread, text }),
+  Story.succeed(Provider.steerTurn),
+  Story.emit(Provider.steerUpdated(thread, { status: "pending" })),
+];
+
+it.effect.each([
+  { case: "one failed read", failures: 1 },
+  { case: "a run ending that has to be repeated", failures: 3 },
+])("requeues every steer Pi left unread once, in order, despite $case", ({ failures }) =>
+  Effect.gen(function* () {
+    // Only the second steer's requeue fails, so the first is settled when the ending repeats.
+    let first: string | undefined;
+    const fault = yield* makeSqlFault((_query, parameters) => {
+      const requeue = parameters.find(
+        (value) => typeof value === "string" && value.startsWith("command:unread-steer:"),
+      );
+      if (typeof requeue !== "string") return false;
+      first ??= requeue;
+      return requeue !== first;
+    });
+    fault.state.remaining = failures;
+    const thread = Thread.ref("pi-requeue-read");
+    const pi = Story.make({ name: `pi-requeue-read-${failures}`, providers: { pi: {} } });
+    yield* pi(
+      Story.runningTurn(thread, "first"),
+      piKeepsSteer(thread, "check the invoice"),
+      piKeepsSteer(thread, "then the receipt"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.advance("1 second"),
+      Story.turnStarts(thread, "check the invoice"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.turnStarts(thread, "then the receipt"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.projection(thread, (projection) => {
+        assert.equal(fault.state.remaining, 0);
+        assert.deepEqual(
+          projection.runs.map((run) => run.status),
+          ["completed", "completed", "completed"],
+        );
+        assert.isFalse(projection.turnItems.some((item) => item.type === "system_notice"));
+      }),
+    ).pipe(Effect.provide(fault.layer));
+  }),
+);
+
+it.effect("starts an unread steer before a later message when an older run's retry is first", () =>
+  Effect.gen(function* () {
+    const fault = yield* makeSqlFault(
+      (_query, parameters) =>
+        parameters.includes('["user_message","notification"]') &&
+        parameters.includes('["pending","completed","cancelled"]'),
+    );
+    const thread = Thread.ref("pi-retry-order");
+    // A run ending reads its steers three times before it leaves the rest to its retry.
+    const failNextEnding = Story.projection(thread, () => {
+      assert.equal(fault.state.remaining, 0);
+      fault.state.remaining = 3;
+    });
+    const pi = Story.make({ name: "pi-retry-order", providers: { pi: {} } });
+    yield* pi(
+      Story.runningTurn(thread, "older"),
+      failNextEnding,
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.when(Thread.send(thread, "newer")),
+      Story.turnStarts(thread, "newer"),
+      piKeepsSteer(thread, "check the invoice"),
+      Story.when(Thread.queue(thread, "later")),
+      // Each retry waits up to a second, so the older run's comes first.
+      Story.advance("500 millis"),
+      failNextEnding,
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.advance("600 millis"),
+      Story.turnStarts(thread, "check the invoice"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.turnStarts(thread, "later"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.advance("2 seconds"),
+      Story.runs(thread, ["completed", "completed", "completed", "completed"]),
+    ).pipe(Effect.provide(fault.layer));
+  }),
+);
 
 it.effect(
   "holds the queue but never replays an accepted steer when the Codex stream ends without a terminal",

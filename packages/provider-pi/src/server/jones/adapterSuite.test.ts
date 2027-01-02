@@ -6216,8 +6216,13 @@ describe("PiAdapter", () => {
       } satisfies ProviderAdapter.ProviderAdapterSteerInput;
       const late = yield* runtime.steerTurn(steer).pipe(Effect.flip);
       assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
-      const retried = yield* runtime.steerTurn({ ...steer, retry: true }).pipe(Effect.flip);
-      assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+      // A delegated result's offer also carries a callback, which proves nothing about an earlier send.
+      for (const tracked of [{}, { onNativeSteerOutcome: () => Effect.void }]) {
+        const retried = yield* runtime
+          .steerTurn({ ...steer, ...tracked, retry: true })
+          .pipe(Effect.flip);
+        assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+      }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
