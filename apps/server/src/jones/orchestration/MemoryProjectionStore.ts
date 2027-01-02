@@ -2045,6 +2045,26 @@ export const makeMemoryLayer = (
                 ) {
                   return false;
                 }
+                if (filter?.subagentRemoteResult !== undefined) {
+                  const remote = filter.subagentRemoteResult;
+                  if (
+                    row.remoteResultRunId !== remote.runId ||
+                    row.remoteChild?.environmentId !== remote.environmentId ||
+                    row.remoteChild?.threadId !== remote.threadId
+                  ) {
+                    return false;
+                  }
+                  if (remote.shared) {
+                    if (row.completionDelivery?.sharedRemoteResult !== true) {
+                      return false;
+                    }
+                  } else if (
+                    row.completionDelivery?.sharedRemoteResult != null ||
+                    row.completionDelivery?.state === "disposed"
+                  ) {
+                    return false;
+                  }
+                }
                 if (
                   filter?.subagentRunIds !== undefined &&
                   (row.runId === null || !filter.subagentRunIds.includes(row.runId))

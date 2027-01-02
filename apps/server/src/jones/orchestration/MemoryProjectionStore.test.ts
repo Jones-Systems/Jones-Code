@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   EventId,
   MessageId,
   ThreadId,
@@ -935,6 +936,254 @@ it.effect.each(cases)(
           NodeId.make("sub:6-active-run"),
           NodeId.make("sub:1-open"),
         ],
+      );
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(cases)(
+  "$backend: getThreadRecords honors subagentRemoteResult filters with SQLite parity",
+  ({ layer }) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const driver = ProviderDriverKind.make("codex");
+      const t0 = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
+      const t1 = DateTime.makeUnsafe("2026-01-01T00:01:00Z");
+      const t2 = DateTime.makeUnsafe("2026-01-01T00:02:00Z");
+      const thread = makeThread(ThreadId.make("memory-remote-result-parent"), t0);
+      const runId = RunId.make("memory-remote-result-parent-run");
+
+      yield* store.apply({
+        id: EventId.make("rr:thread"),
+        type: "thread.created",
+        threadId: thread.id,
+        occurredAt: t0,
+        payload: thread,
+      });
+      yield* store.apply({
+        id: EventId.make("rr:run"),
+        type: "run.created",
+        threadId: thread.id,
+        runId,
+        occurredAt: t0,
+        payload: {
+          id: runId,
+          threadId: thread.id,
+          ordinal: 1,
+          status: "completed",
+          providerInstanceId,
+          modelSelection,
+          providerThreadId: null,
+          userMessageId: MessageId.make("rr:msg"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          requestedAt: t0,
+          startedAt: t0,
+          completedAt: t1,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+
+      const remoteEnvA = EnvironmentId.make("env:peer-a");
+      const remoteEnvB = EnvironmentId.make("env:peer-b");
+      const remoteThreadA = ThreadId.make("thread:remote-a");
+      const remoteThreadB = ThreadId.make("thread:remote-b");
+      const remoteRunA = RunId.make("run:remote-a");
+      const remoteRunB = RunId.make("run:remote-b");
+      const parentNodeId = NodeId.make("node:rr-parent");
+
+      const baseSubagent = {
+        threadId: thread.id,
+        runId,
+        parentNodeId,
+        origin: "app_owned" as const,
+        createdBy: "agent" as const,
+        driver,
+        providerInstanceId,
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        title: null,
+        model: null,
+        status: "completed" as const,
+        result: "remote answer",
+        completedAt: t2,
+        updatedAt: t2,
+      };
+
+      const subagents: ReadonlyArray<
+        Extract<Parameters<typeof store.apply>[0], { readonly type: "subagent.updated" }>["payload"]
+      > = [
+        // Task A (owner without completionDelivery yet): included by unshared, excluded by shared.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:a-owner-no-delivery"),
+          prompt: "owner without delivery",
+          startedAt: t0,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadA, label: "Peer A" },
+          remoteResultRunId: remoteRunA,
+        },
+        // Task A (owner with pending unshared delivery): included by unshared, excluded by shared.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:a-owner-pending"),
+          prompt: "owner pending",
+          startedAt: t1,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadA, label: "Peer A" },
+          remoteResultRunId: remoteRunA,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        },
+        // Matching remote result but disposed (unshared): excluded by both unshared and shared.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:a-disposed-unshared"),
+          prompt: "disposed unshared",
+          startedAt: t1,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadA, label: "Peer A" },
+          remoteResultRunId: remoteRunA,
+          completionDelivery: { state: "disposed", observedByRunId: null },
+        },
+        // Matching remote result with sharedRemoteResult=true (pending): excluded by unshared, included by shared.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:a-shared-pending"),
+          prompt: "shared pending",
+          startedAt: t0,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadA, label: "Peer A" },
+          remoteResultRunId: remoteRunA,
+          completionDelivery: {
+            state: "pending",
+            observedByRunId: null,
+            sharedRemoteResult: true,
+          },
+        },
+        // Matching remote result with sharedRemoteResult=true and state="disposed": excluded by unshared,
+        // INCLUDED by shared (SQLite does not filter completion_delivery_state when shared is true).
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:a-shared-disposed"),
+          prompt: "shared disposed",
+          startedAt: t1,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadA, label: "Peer A" },
+          remoteResultRunId: remoteRunA,
+          completionDelivery: {
+            state: "disposed",
+            observedByRunId: null,
+            sharedRemoteResult: true,
+          },
+        },
+        // Task B: different remoteResultRunId on the same parent thread.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:b-other-run"),
+          prompt: "other run",
+          startedAt: t0,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadA, label: "Peer A" },
+          remoteResultRunId: remoteRunB,
+          completionDelivery: { state: "pending", observedByRunId: null },
+        },
+        // Task B: different remoteChild.threadId.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:b-other-thread"),
+          prompt: "other thread",
+          startedAt: t0,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadB, label: "Peer A" },
+          remoteResultRunId: remoteRunA,
+        },
+        // Task B: different remoteChild.environmentId.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:b-other-env"),
+          prompt: "other env",
+          startedAt: t0,
+          remoteChild: { environmentId: remoteEnvB, threadId: remoteThreadA, label: "Peer B" },
+          remoteResultRunId: remoteRunA,
+        },
+        // Task B: missing remoteChild.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:b-no-remote-child"),
+          prompt: "no remote child",
+          startedAt: t0,
+          remoteResultRunId: remoteRunA,
+        },
+        // Task B: missing remoteResultRunId.
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:b-no-result-run"),
+          prompt: "no result run",
+          startedAt: t0,
+          remoteChild: { environmentId: remoteEnvA, threadId: remoteThreadA, label: "Peer A" },
+        },
+        // Task B: purely local unclaimed subagent (no remote fields).
+        {
+          ...baseSubagent,
+          id: NodeId.make("sub:b-local-unclaimed"),
+          prompt: "local unclaimed",
+          startedAt: t0,
+        },
+      ];
+
+      for (const subagent of subagents) {
+        yield* store.apply({
+          id: EventId.make(`rr:sub:${subagent.id}`),
+          type: "subagent.updated",
+          threadId: thread.id,
+          runId,
+          nodeId: subagent.id,
+          occurredAt: t1,
+          payload: subagent,
+        });
+      }
+
+      // Unshared lookup for Task A's (envA, threadA, runA) returns only matching non-shared, non-disposed rows.
+      assert.deepEqual(
+        (yield* store.getThreadRecords(thread.id, ["subagents"], {
+          subagentRemoteResult: {
+            environmentId: remoteEnvA,
+            threadId: remoteThreadA,
+            runId: remoteRunA,
+          },
+        })).subagents.map((row) => row.id),
+        [NodeId.make("sub:a-owner-no-delivery"), NodeId.make("sub:a-owner-pending")],
+      );
+
+      // Shared lookup for Task A's (envA, threadA, runA) returns only matching sharedRemoteResult=true rows,
+      // including disposed ones.
+      assert.deepEqual(
+        (yield* store.getThreadRecords(thread.id, ["subagents"], {
+          subagentRemoteResult: {
+            environmentId: remoteEnvA,
+            threadId: remoteThreadA,
+            runId: remoteRunA,
+            shared: true,
+          },
+        })).subagents.map((row) => row.id),
+        [NodeId.make("sub:a-shared-pending"), NodeId.make("sub:a-shared-disposed")],
+      );
+
+      // Unshared lookup for Task B's (envA, threadA, runB) isolates Task B from Task A.
+      assert.deepEqual(
+        (yield* store.getThreadRecords(thread.id, ["subagents"], {
+          subagentRemoteResult: {
+            environmentId: remoteEnvA,
+            threadId: remoteThreadA,
+            runId: remoteRunB,
+          },
+        })).subagents.map((row) => row.id),
+        [NodeId.make("sub:b-other-run")],
+      );
+      assert.deepEqual(
+        (yield* store.getThreadRecords(thread.id, ["subagents"], {
+          subagentRemoteResult: {
+            environmentId: remoteEnvA,
+            threadId: remoteThreadA,
+            runId: remoteRunB,
+            shared: true,
+          },
+        })).subagents,
+        [],
       );
     }).pipe(Effect.provide(layer)),
 );
