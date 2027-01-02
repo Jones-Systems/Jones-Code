@@ -7,7 +7,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 
 import {
@@ -33,11 +33,13 @@ const NOW = Date.parse("2026-10-02T12:00:00Z");
 const sha256 = (value: Buffer | string) =>
   NodeCrypto.createHash("sha256").update(value).digest("hex");
 const roots: string[] = [];
-afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    await NodeFSP.rm(root, { recursive: true, force: true });
-    await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
-  }
+afterAll(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+      await expect(NodeFSP.lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
+    }),
+  );
 });
 async function cache() {
   const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-actions-test-"));
@@ -270,7 +272,7 @@ async function available(
   return result.candidate;
 }
 
-describe("Jones Actions qualification", () => {
+describe("Jones Actions qualification", { concurrent: false }, () => {
   it("lists only packages that pass the existing artifact qualification", async () => {
     const input = { installedSource: OLD, platform: "linux", architecture: "x64" } as const;
     const current = fixture();
@@ -652,7 +654,7 @@ describe("Jones Actions qualification", () => {
   });
 });
 
-describe("Jones Actions bounded event discovery", () => {
+describe.concurrent("Jones Actions bounded event discovery", () => {
   async function discoveryFixture() {
     const f = fixture({ platform: "darwin" });
     const baseRun = (await f.transport.api(`${ROOT}/actions/runs/101`)) as Record<string, unknown>;
@@ -1056,7 +1058,7 @@ describe("Jones Actions bounded event discovery", () => {
   });
 });
 
-describe("Jones Actions check observations", () => {
+describe.concurrent("Jones Actions check observations", () => {
   const input = { installedSource: OLD, platform: "linux", architecture: "x64" } as const;
   const macInput = { ...input, platform: "darwin", architecture: "arm64" } as const;
   const unavailable = { state: "blocked", reason: "unavailable", retryAfterMs: 240000 } as const;
@@ -2352,7 +2354,7 @@ describe("Jones Actions check observations", () => {
   });
 });
 
-describe("Jones Actions ancestry memo", () => {
+describe.concurrent("Jones Actions ancestry memo", () => {
   const compareOf = (calls: readonly string[]) =>
     calls.filter((call) => call.includes("/compare/"));
 
@@ -2507,7 +2509,7 @@ describe("Jones Actions ancestry memo", () => {
   });
 });
 
-describe("Jones desktop producer events", () => {
+describe.concurrent("Jones desktop producer events", () => {
   it.each(["push", "schedule", "workflow_dispatch"])(
     "discovers, stages and reuses an authenticated %s desktop build",
     async (event) => {
@@ -2703,7 +2705,7 @@ describe("Jones desktop producer events", () => {
   });
 });
 
-describe("Jones Actions staging", () => {
+describe.concurrent("Jones Actions staging", () => {
   it("stages without extraction/activation, retains exact receipt and reuses verified cache", async () => {
     const { client } = fixture();
     const candidate = await available(client);
@@ -2866,7 +2868,7 @@ describe("Jones Actions staging", () => {
   });
 });
 
-describe("Jones artifact metadata envelope", () => {
+describe.concurrent("Jones artifact metadata envelope", () => {
   const metadata = JSON.stringify({ schema: 1, source: CURRENT, padding: "x".repeat(512) });
   // A case variant is a distinct entry; only the exact name is selected.
   const companions: ZipFixtureEntry[] = [
@@ -2969,7 +2971,7 @@ describe("Jones artifact metadata envelope", () => {
   });
 });
 
-describe("gh archive downloads from a loopback server", () => {
+describe("gh archive downloads from a loopback server", { concurrent: false }, () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -3168,7 +3170,7 @@ describe("gh archive downloads from a loopback server", () => {
   });
 });
 
-describe("gh transport shutdown", () => {
+describe("gh transport shutdown", { concurrent: false }, () => {
   const endpoint = `${ROOT}/commits/main`;
   afterEach(() => {
     vi.useRealTimers();
@@ -3292,7 +3294,7 @@ describe("gh transport shutdown", () => {
   });
 });
 
-describe("JonesActionsClient.relation", () => {
+describe.concurrent("JonesActionsClient.relation", () => {
   const BASE = "1".repeat(40),
     HEAD = "2".repeat(40),
     MERGE = "3".repeat(40);
@@ -3403,7 +3405,7 @@ describe("JonesActionsClient.relation", () => {
   });
 });
 
-describe("additive check classification", () => {
+describe.concurrent("additive check classification", () => {
   it("publishes bounded discovery separately from unchanged legacy phases without private witnesses", async () => {
     const cases = [
       fixture(),
@@ -3448,7 +3450,7 @@ describe("additive check classification", () => {
   });
 });
 
-describe("production desktop workflow selection", () => {
+describe.concurrent("production desktop workflow selection", () => {
   const input = {
     installedSource: OLD,
     platform: "darwin",

@@ -403,7 +403,7 @@ export const pinSmallWal = Effect.fn("sqliteWriterAdmission.pinSmallWal")(functi
       yield* sql.unsafe("PRAGMA journal_size_limit = 1").unprepared;
       yield* sql.unsafe(`
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1200)
-        INSERT INTO pages(payload) SELECT randomblob(4000) FROM n
+        INSERT INTO pages(payload) SELECT zeroblob(4000) FROM n
       `).unprepared;
     }),
   );
