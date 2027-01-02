@@ -6,8 +6,12 @@ import {
 import { useSyncExternalStore } from "react";
 import { receiverAttention } from "./attentionPersistence";
 
+export type ReviewCapabilitiesProbeState = "pending" | "failed" | null;
+
 const controllers = new Map<EnvironmentId, ReturnType<typeof createReviewController>>();
 const unsupportedReceivers = new Map<EnvironmentId, "held" | "legacy">();
+const capabilityProbes = new Map<EnvironmentId, Exclude<ReviewCapabilitiesProbeState, null>>();
+const capabilityRetries = new Map<EnvironmentId, number>();
 const listeners = new Set<() => void>();
 let revision = 0;
 const subscribe = (listener: () => void) => {
@@ -28,6 +32,8 @@ export function installReviewClient(receiver: EnvironmentId, client: ReviewClien
   const controller = createReviewController(client);
   controller.setAttentionPersistence(receiverAttention(receiver));
   controllers.set(receiver, controller);
+  capabilityProbes.delete(receiver);
+  unsupportedReceivers.delete(receiver);
   publish();
 }
 export const retainedReviewControllerFor = (receiver: EnvironmentId) =>
@@ -42,21 +48,64 @@ export const useReviewSupportKnownMissing = (receiver: EnvironmentId) =>
     () => reviewSupportKnownMissing(receiver),
     () => false,
   );
+export const reviewCapabilitiesProbeState = (
+  receiver: EnvironmentId,
+): ReviewCapabilitiesProbeState => capabilityProbes.get(receiver) ?? null;
+export const useReviewCapabilitiesProbeState = (
+  receiver: EnvironmentId,
+): ReviewCapabilitiesProbeState =>
+  useSyncExternalStore(
+    subscribe,
+    () => reviewCapabilitiesProbeState(receiver),
+    () => null,
+  );
+export function setReviewCapabilitiesProbeState(
+  receiver: EnvironmentId,
+  state: ReviewCapabilitiesProbeState,
+) {
+  if (state === null) {
+    if (capabilityProbes.delete(receiver)) publish();
+    return;
+  }
+  if (capabilityProbes.get(receiver) !== state) {
+    capabilityProbes.set(receiver, state);
+    publish();
+  }
+}
+export const reviewCapabilitiesRetry = (receiver: EnvironmentId) =>
+  capabilityRetries.get(receiver) ?? 0;
+export const useReviewCapabilitiesRetry = (receiver: EnvironmentId) =>
+  useSyncExternalStore(
+    subscribe,
+    () => reviewCapabilitiesRetry(receiver),
+    () => 0,
+  );
+export function retryReviewCapabilities(receiver: EnvironmentId) {
+  capabilityRetries.set(receiver, (capabilityRetries.get(receiver) ?? 0) + 1);
+  publish();
+}
 
 export function restoreReviewSupport(receiver: EnvironmentId) {
-  if (unsupportedReceivers.delete(receiver)) publish();
+  const restored = unsupportedReceivers.delete(receiver);
+  const cleared = capabilityProbes.delete(receiver);
+  if (restored || cleared) publish();
 }
 
 export function fallBackToLegacyReview(receiver: EnvironmentId): boolean {
+  const probeCleared = capabilityProbes.delete(receiver);
   const controller = reviewControllerFor(receiver);
-  if (!controller) return false;
+  if (!controller) {
+    const marked = unsupportedReceivers.get(receiver) !== "legacy";
+    if (marked) unsupportedReceivers.set(receiver, "legacy");
+    if (probeCleared || marked) publish();
+    return false;
+  }
   const { pending, uncertain, policyBarrier } = controller.getSnapshot();
   // Retain the protocol and its readback controls while an effect is unsettled.
   if (pending.size || uncertain.size || policyBarrier) {
-    if (unsupportedReceivers.get(receiver) !== "held") {
-      unsupportedReceivers.set(receiver, "held");
-      publish();
-    }
+    const held = unsupportedReceivers.get(receiver) !== "held";
+    if (held) unsupportedReceivers.set(receiver, "held");
+    if (probeCleared || held) publish();
     return false;
   }
   controller.invalidateConnection();

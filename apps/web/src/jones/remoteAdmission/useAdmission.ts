@@ -64,6 +64,7 @@ export function useAdmission(environmentId: EnvironmentId) {
 export function useAdmissionOverview() {
   const registryRevision = useReviewRegistry();
   const environmentIds = useEnvironmentIds();
+  const environmentKey = JSON.stringify(environmentIds);
   const entries = environmentIds.map(admissionStoreFor);
   const reviews = reviewControllersFor(environmentIds, registryRevision);
   const overview = {
@@ -94,23 +95,24 @@ export function useAdmissionOverview() {
       }
       return `${held}:${unknown}:${capped ? 1 : 0}`;
     },
-    watch: () => {
-      const stops = entries.map((store, index) => {
-        const review = reviews[index];
-        if (review) {
-          void review.load();
-          return () => {};
-        }
-        return watch(store);
-      });
-      return () => {
-        for (const stop of stops) stop();
-      };
-    },
   };
   const value = useSyncExternalStore(overview.subscribe, overview.getSnapshot);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own admission watchers for the current environment overview and release them when the catalog changes.
-  useEffect(() => overview.watch(), [overview]);
+  useEffect(() => {
+    const ids = JSON.parse(environmentKey) as readonly EnvironmentId[];
+    const controllers = reviewControllersFor(ids, registryRevision);
+    const stops = ids.map((environmentId, index) => {
+      const review = controllers[index];
+      if (review) {
+        void review.load();
+        return () => {};
+      }
+      return watch(admissionStoreFor(environmentId));
+    });
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [environmentKey, registryRevision]);
   const [held, unknown, capped] = value.split(":").map(Number);
   return { held: held ?? 0, unknown: unknown ?? 0, capped: capped === 1 };
 }

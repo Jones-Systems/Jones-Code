@@ -2,8 +2,14 @@
 import { act, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ReviewClient } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { EnvironmentRequests, RequestsPage } from "./RequestsPage";
+import {
+  fallBackToLegacyReview,
+  installReviewClient,
+  reviewCapabilitiesRetry,
+} from "./reviewRuntime";
 import { renderRequestsRouter } from "./requestsRouterTestHarness";
 import { admissionFixture, admissionSnapshot, contextAdmissionFixture } from "./testFixtures";
 import { RemoteAdmissionCount } from "./RemoteAdmissionAttention";
@@ -264,6 +270,94 @@ it("keeps owner-only receivers out of unknown attention and restores counts afte
     request.mockRejectedValue({ _tag: "RemoteEnvironmentAuthFetchError" });
     await act(async () => refresh().click());
     expect(attention.textContent).toBe("1?");
+  } finally {
+    overviewIds = [];
+  }
+});
+
+it("triggers V2 capability retry on legacy Refresh only when support is not known missing", async () => {
+  const retryableId = EnvironmentId.make("requests-legacy-retry-v2");
+  const legacyOnlyId = EnvironmentId.make("requests-legacy-known-missing");
+  fallBackToLegacyReview(legacyOnlyId);
+  request.mockReset().mockResolvedValue(admissionSnapshot([]));
+  await using screen = await render(
+    <TooltipProvider>
+      <EnvironmentRequests environmentId={retryableId} label="Retryable receiver" />
+      <EnvironmentRequests environmentId={legacyOnlyId} label="Legacy receiver" />
+    </TooltipProvider>,
+  );
+  const retryableBefore = reviewCapabilitiesRetry(retryableId);
+  const legacyBefore = reviewCapabilitiesRetry(legacyOnlyId);
+  const retryableRefresh = [
+    ...screen.container
+      .querySelector('[aria-label="Requests on Retryable receiver"]')!
+      .querySelectorAll("button"),
+  ].find((button) => button.textContent === "Refresh")!;
+  const legacyRefresh = [
+    ...screen.container
+      .querySelector('[aria-label="Requests on Legacy receiver"]')!
+      .querySelectorAll("button"),
+  ].find((button) => button.textContent === "Refresh")!;
+
+  await act(async () => retryableRefresh.click());
+  await act(async () => legacyRefresh.click());
+  expect(reviewCapabilitiesRetry(retryableId)).toBe(retryableBefore + 1);
+  expect(reviewCapabilitiesRetry(legacyOnlyId)).toBe(legacyBefore);
+});
+
+it("keeps useAdmissionOverview stable across parent rerenders without reloading V2 controllers", async () => {
+  const environmentId = EnvironmentId.make("requests-overview-stable");
+  overviewIds = [environmentId];
+  const capabilities = vi.fn<ReviewClient["capabilities"]>().mockResolvedValue({
+    canDecide: true,
+    features: new Set(["reviewV2"]),
+  });
+  const page = vi.fn<ReviewClient["page"]>().mockResolvedValue({
+    revision: "rev-1",
+    policyRevision: "policy-1",
+    records: [],
+    access: [],
+    recordCount: 0,
+    nextCursor: null,
+    counts: {
+      currentHeldAdmissions: 2,
+      blockedHeldAdmissions: 0,
+      heldAdmissions: 2,
+      inFlightAdmissions: 0,
+      failedAdmissions: 0,
+      unresolvedAdmissions: 0,
+      activeAccessScopes: 0,
+      activeThreads: 0,
+    },
+  });
+  installReviewClient(environmentId, {
+    capabilities,
+    page,
+    head: vi.fn(),
+    changes: vi.fn(),
+    lookup: vi.fn(),
+    lookupAccess: vi.fn(),
+    mutate: vi.fn(),
+  });
+  try {
+    await using screen = await render(
+      <div data-render="1">
+        <RemoteAdmissionCount />
+      </div>,
+    );
+    await vi.waitFor(() => expect(screen.container.textContent).toBe("2"));
+    const loadsAfterMount = page.mock.calls.length;
+    await screen.rerender(
+      <div data-render="2">
+        <RemoteAdmissionCount />
+      </div>,
+    );
+    await screen.rerender(
+      <div data-render="3">
+        <RemoteAdmissionCount />
+      </div>,
+    );
+    expect(page.mock.calls.length).toBe(loadsAfterMount);
   } finally {
     overviewIds = [];
   }

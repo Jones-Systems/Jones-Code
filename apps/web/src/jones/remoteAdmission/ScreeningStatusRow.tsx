@@ -4,7 +4,7 @@ import type { ReviewState } from "@t3tools/client-runtime/jones/remoteAdmission/
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { Badge } from "../../components/ui/badge";
 import { SettingsRow } from "../../components/settings/settingsLayout";
-import type { reviewControllerFor } from "./reviewRuntime";
+import type { ReviewCapabilitiesProbeState, reviewControllerFor } from "./reviewRuntime";
 import { hasTerminalLoadFailure, type AdmissionState } from "./store";
 
 export type ScreeningStatus = "on" | "off" | "checking" | "offline" | "unread" | "unreported";
@@ -17,6 +17,7 @@ export function screeningStatus(
   phase: EnvironmentConnectionPhase | undefined,
   review: Pick<ReviewState, "capabilities" | "loadFailed" | "loading"> | null,
   legacy: Pick<AdmissionState, "loadFailure"> | null,
+  probeState: ReviewCapabilitiesProbeState = null,
 ): ScreeningStatus {
   if (phase === "connecting") return "checking";
   if (phase !== "connected") return "offline";
@@ -26,6 +27,8 @@ export function screeningStatus(
       : review.loadFailed && !review.loading
         ? "unread"
         : "checking";
+  if (probeState === "pending") return "checking";
+  if (probeState === "failed") return "unread";
   if (!legacy?.loadFailure) return "checking";
   return hasTerminalLoadFailure(legacy) ? "unreported" : "unread";
 }

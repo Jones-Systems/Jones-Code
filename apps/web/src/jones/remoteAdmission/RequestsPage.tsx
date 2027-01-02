@@ -1,5 +1,10 @@
 import { ReviewPage } from "./ReviewPage";
-import { useReviewController } from "./reviewRuntime";
+import {
+  retryReviewCapabilities,
+  reviewSupportKnownMissing,
+  useReviewCapabilitiesProbeState,
+  useReviewController,
+} from "./reviewRuntime";
 import { LAPTOP_RECEIVER, type RequestsSearch } from "./navigation";
 import { Link } from "@tanstack/react-router";
 import { LaptopIcon, SlidersHorizontalIcon } from "lucide-react";
@@ -116,6 +121,7 @@ function LegacyEnvironmentRequests({
   search?: RequestsSearch | undefined;
 }) {
   const state = useAdmission(environmentId);
+  const probing = useReviewCapabilitiesProbeState(environmentId) === "pending";
   const { snapshot, store, loadFailed, loadFailure, loading, error } = state;
   const terminal = hasTerminalLoadFailure(state);
   const records = snapshot?.pending ?? [];
@@ -155,7 +161,7 @@ function LegacyEnvironmentRequests({
           reason={
             state.busy
               ? "A decision or settings change is in progress."
-              : loading
+              : loading || probing
                 ? "Loading requests…"
                 : null
           }
@@ -163,8 +169,11 @@ function LegacyEnvironmentRequests({
           <Button
             size="sm"
             variant="outline"
-            disabled={loading || state.busy}
+            disabled={loading || probing || state.busy}
             onClick={() => {
+              if (!reviewSupportKnownMissing(environmentId)) {
+                retryReviewCapabilities(environmentId);
+              }
               void store.refresh();
             }}
           >

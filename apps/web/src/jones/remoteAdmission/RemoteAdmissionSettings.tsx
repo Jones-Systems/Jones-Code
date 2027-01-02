@@ -1,4 +1,5 @@
 import { useOptionalReviewState } from "./reviewHooks";
+import { useReviewCapabilitiesProbeState } from "./reviewRuntime";
 import { useState } from "react";
 import { T } from "gt-react";
 import { Link } from "@tanstack/react-router";
@@ -96,6 +97,7 @@ interface ReceiverProps {
 /** A receiver that reports its own status is not polled for owner settings it will refuse. */
 function Receiver({ environmentId, manages }: ReceiverProps) {
   const { controller, state: review } = useOptionalReviewState(environmentId);
+  const probeState = useReviewCapabilitiesProbeState(environmentId);
   const environment = useEnvironment(environmentId);
   return controller && review && !manages ? (
     <ReportedScreening
@@ -103,6 +105,11 @@ function Receiver({ environmentId, manages }: ReceiverProps) {
       controller={controller}
       phase={environment?.connection.phase}
       review={review}
+    />
+  ) : !controller && !manages && probeState !== null ? (
+    <ScreeningStatusRow
+      computer={environment?.label ?? environmentId}
+      status={screeningStatus(environment?.connection.phase, null, null, probeState)}
     />
   ) : (
     <EvaluatorConfiguration environmentId={environmentId} manages={manages} />
@@ -145,6 +152,7 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
     store,
   } = useAdmission(environmentId);
   const { controller, state: review } = useOptionalReviewState(environmentId);
+  const probeState = useReviewCapabilitiesProbeState(environmentId);
   const reviewBlocked = review?.uncertain.size
     ? "Resolve unconfirmed request or access actions in Requests before changing evaluation settings."
     : review?.pending.size
@@ -192,7 +200,7 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
   const dirty = Boolean(
     selected &&
     ((draft !== null && !sameSelection(draft, savedSelection)) ||
-      (snapshot && savedSelection === null)),
+      (snapshot && savedSelection === null && available)),
   );
   const configuredProviders = providerData ?? EMPTY_SERVER_PROVIDERS;
   const configuredModelOptions = getCustomModelOptionsByInstance(settings, configuredProviders);
@@ -229,7 +237,7 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
     return (
       <ScreeningStatusRow
         computer={receiver}
-        status={screeningStatus(environment?.connection.phase, review, { loadFailure })}
+        status={screeningStatus(environment?.connection.phase, review, { loadFailure }, probeState)}
       />
     );
   }
@@ -248,6 +256,14 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
             : !available
               ? "Choose an available evaluator model first."
               : null);
+  const unavailableModelMessage =
+    selected && !available
+      ? draft !== null && !sameSelection(draft, savedSelection)
+        ? `Selected model ${draft.instanceId} / ${draft.model} is unavailable.`
+        : savedSelection !== null
+          ? `Saved model ${selected.instanceId} / ${selected.model} is unavailable. No fallback will be saved.`
+          : "Choose an available evaluator model first."
+      : null;
   // Compact inline status; empty when the controls already say everything.
   const statusText =
     reviewBlocked ??
@@ -261,20 +277,25 @@ function EvaluatorConfiguration({ environmentId, manages }: ReceiverProps) {
             ? `Checking… Last known: ${snapshot.policy.enabled ? "enabled" : "disabled"}.`
             : !providersKnown
               ? "Provider availability is unknown."
-              : selected && !available
-                ? `Saved model ${selected.instanceId} / ${selected.model} is unavailable. No fallback will be saved.`
-                : null);
+              : unavailableModelMessage);
   const statusId = `evaluator-status-${environmentId}`;
   const save = async (enabled: boolean) => {
     if (!snapshot || !policyKnown || busy || (enabled && !available)) return;
-    const write = () =>
-      store.savePolicy({
+    const saved = selected;
+    let ran = false;
+    const write = async () => {
+      ran = true;
+      await store.savePolicy({
         enabled,
         expectedRevision: snapshot.policy.revision,
-        modelSelection: selected,
+        modelSelection: saved,
       });
+    };
     if (controller) await controller.withPolicyBarrier(write);
     else await write();
+    if (ran && store.getSnapshot().error === null) {
+      setDraft((current) => (sameSelection(current, saved) ? null : current));
+    }
   };
 
   const controlsDisabled = busy || !policyKnown || !providersKnown;

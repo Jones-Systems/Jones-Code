@@ -9,7 +9,11 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import type { ReviewClient } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
-import { installReviewClient } from "./reviewRuntime";
+import {
+  installReviewClient,
+  reviewCapabilitiesRetry,
+  setReviewCapabilitiesProbeState,
+} from "./reviewRuntime";
 import { admissionSnapshot } from "./testFixtures";
 import { RemoteAdmissionSettings } from "./RemoteAdmissionSettings";
 import { TooltipProvider } from "../../components/ui/tooltip";
@@ -599,4 +603,129 @@ it("lists only rejected instances with their first snapshot-supported reason onc
   await fixture.poll();
   expect(list()).toBeNull();
   expect(screen.container.textContent).not.toContain("providers unavailable");
+});
+
+it("shows retryable unavailable status on a transient V2 capability probe failure and recovers on Refresh", async () => {
+  using _fixture = setup("settings-probe-recovery");
+  const linked = environmentId;
+  request.mockRejectedValue({
+    _tag: "RemoteEnvironmentAuthUndeclaredStatusError",
+    status: 403,
+  });
+  setReviewCapabilitiesProbeState(linked, "failed");
+  try {
+    await using screen = await render(<RemoteAdmissionSettings environmentIds={[linked]} />);
+    expect(badge(screen.container)).toBe("Unavailable");
+    expect(screen.container.textContent).toContain(
+      "Couldn't check screening on Synthetic receiver. Refresh to try again.",
+    );
+    expect(screen.container.textContent).not.toContain("didn't report its screening status");
+    expect(request).not.toHaveBeenCalled();
+
+    const retriesBefore = reviewCapabilitiesRetry(linked);
+    await act(async () => button(screen.container, "Refresh").click());
+    expect(reviewCapabilitiesRetry(linked)).toBe(retriesBefore + 1);
+    expect(request).not.toHaveBeenCalled();
+
+    await act(() => setReviewCapabilitiesProbeState(linked, "pending"));
+    expect(badge(screen.container)).toBe("Checking…");
+    expect(button(screen.container, "Refresh").disabled).toBe(true);
+
+    const refused = async () => {
+      throw new Error("Owner-only read");
+    };
+    await act(() =>
+      installReviewClient(linked, {
+        capabilities: async () => ({
+          canDecide: false,
+          features: new Set(["reviewV2"]),
+          screening: "on",
+        }),
+        page: refused,
+        lookup: refused,
+        lookupAccess: refused,
+        mutate: refused,
+        head: refused,
+        changes: refused,
+      }),
+    );
+    await vi.waitFor(() => expect(badge(screen.container)).toBe("On"));
+    expect(screen.container.textContent).toContain("Incoming requests are screened.");
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    setReviewCapabilitiesProbeState(linked, null);
+  }
+});
+
+it("does not claim a saved model is unavailable or offer Save when policy.modelSelection is null and only an unready provider exists", async () => {
+  using fixture = setup("settings-unsaved-unready-provider");
+  providers = [
+    {
+      ...provider,
+      status: "warning",
+      auth: { status: "unauthenticated" },
+      message: "Sign in with ChatGPT to use Codex.",
+    },
+  ];
+  request.mockResolvedValue({
+    ...fixture.snapshot,
+    policy: { ...fixture.snapshot.policy, enabled: false, modelSelection: null },
+  });
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
+  expect(screen.container.textContent).toContain("Choose an available evaluator model first.");
+  expect(screen.container.textContent).not.toContain("Saved model");
+  expect(screen.container.textContent).not.toContain("No fallback will be saved.");
+  expect(saveButton(screen.container)).toBeUndefined();
+
+  await act(async () => button(screen.container, "gpt-6.1-sol (Unavailable)").click());
+  expect(screen.container.textContent).toContain(
+    `Selected model ${instanceId} / gpt-6.1-sol is unavailable.`,
+  );
+  expect(screen.container.textContent).not.toContain("Saved model");
+  expect(button(screen.container, "Save model").getAttribute("aria-disabled")).toBe("true");
+});
+
+it("clears draft state after a successful save so external policy updates are shown", async () => {
+  using fixture = setup("settings-clear-draft-on-save");
+  const updatedProvider: ServerProvider = {
+    ...provider,
+    models: [
+      ...provider.models,
+      { slug: "gpt-6.2-luna", name: "Luna", isCustom: false, capabilities: {}, isDefault: false },
+    ],
+  };
+  providers = [updatedProvider];
+  const savedSnapshot = {
+    ...fixture.snapshot,
+    policy: { enabled: true, revision: "synthetic-policy-2", modelSelection: mediumSelection },
+  };
+  const externalSnapshot = {
+    ...fixture.snapshot,
+    policy: {
+      enabled: true,
+      revision: "synthetic-policy-3",
+      modelSelection: { instanceId, model: "gpt-6.2-luna" },
+    },
+  };
+  request.mockImplementation(async (_envId, input) => {
+    if (input.action === "policy") return savedSnapshot;
+    return fixture.snapshot;
+  });
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
+  await act(async () => effort(screen.container).click());
+  expect(saveButton(screen.container)).toBeDefined();
+
+  request.mockImplementation(async (_envId, input) =>
+    input.action === "policy" ? savedSnapshot : savedSnapshot,
+  );
+  await act(async () => button(screen.container, "Save model").click());
+  expect(saveButton(screen.container)).toBeUndefined();
+
+  request.mockResolvedValue(externalSnapshot);
+  await fixture.poll();
+  expect(
+    screen.container.querySelector<HTMLButtonElement>('[aria-label="Evaluator model"]')
+      ?.textContent,
+  ).toBe("gpt-6.2-luna");
+  expect(saveButton(screen.container)).toBeUndefined();
 });
