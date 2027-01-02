@@ -3357,6 +3357,7 @@ export class Launcher {
       privateStageProtocol: 1,
       startupGateProtocol: 1,
       updateSettlementProtocol: 1,
+      signedMacBuildProtocol: 1,
       childPid: child.process.pid,
       childVersion: child.version,
       ...(pointer === undefined

@@ -10,6 +10,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as HostService from "./HostService.ts";
 import * as HostServiceConfig from "./HostServiceConfig.ts";
+import type { SignedBuildReport } from "./signedBuild.ts";
 
 import { historyMirrorCommand } from "../historyMirror/cli.ts";
 import { installDoctorCommand } from "../updates/installDoctorCli.ts";
@@ -278,13 +279,90 @@ const routeRemove = Command.make("route-remove", { ...baseFlags, dryRun }).pipe(
   ),
 );
 
+const describeSignedBuild = (report: SignedBuildReport) =>
+  [
+    `Jones host: ${report.baseDir}`,
+    `Server: ${report.activeVersion} · ${report.activeBuild} build · source ${report.activeSource}`,
+    ...(report.signature === undefined ? [] : [`Signature: ${report.signature}`]),
+    report.launcher === "unavailable"
+      ? "Launcher: not reported"
+      : `Launcher: ${report.launcher.version} · ${report.launcher.build} build · PID ${report.launcher.processId} · ${report.launcher.acceptsSignedBuild ? "accepts" : "does not accept"} the signed build`,
+    typeof report.service === "string"
+      ? `Service: ${report.service}`
+      : `Service: ${report.service.label} · next start ${report.service.startsActiveBuild ? "opens the active build" : "does not open the active build"}`,
+    `Approval: ${report.approval}${report.approvedSource === undefined ? "" : ` for ${report.approvedSource}`}`,
+    `Next: ${report.next}`,
+  ].join("\n");
+const signedBuildStatus = Command.make("status", {
+  ...baseFlags,
+  json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
+}).pipe(
+  Command.withDescription(
+    "Read which build this Mac's server and launcher run, and the next step of the move.",
+  ),
+  Command.withHandler((input) =>
+    Effect.gen(function* () {
+      const service = yield* HostService.HostService;
+      const report = yield* service.signedBuildStatus({ baseDir: input.baseDir });
+      yield* Console.log(
+        input.json ? yield* encodeStatusJson(report) : describeSignedBuild(report),
+      );
+    }),
+  ),
+);
+const signedBuildApprove = Command.make("approve", {
+  ...baseFlags,
+  sourceCommit: Flag.String("source-commit").pipe(
+    Flag.withDescription("The full commit SHA of the signed build to move to."),
+  ),
+  dryRun,
+}).pipe(
+  Command.withDescription(
+    "Let this Mac leave ad-hoc builds for the signed build of one source. Lasts two hours and one install attempt; installs nothing.",
+  ),
+  Command.withHandler((input) =>
+    Effect.gen(function* () {
+      const service = yield* HostService.HostService;
+      const { report, approval } = yield* service.approveSignedBuild(input);
+      yield* Console.log(
+        approval === undefined
+          ? `dry-run: would approve the signed build of ${input.sourceCommit} for ${report.activeVersion}. Nothing was written.`
+          : `Approved the signed build of ${approval.targetSourceSha} until ${approval.expiresAt}, for one install attempt. Now check, download and install it.`,
+      );
+    }),
+  ),
+);
+const signedBuildRestart = Command.make("restart-launcher", { ...baseFlags, dryRun }).pipe(
+  Command.withDescription(
+    "Restart this Mac's service so its launcher runs the active build. Ends running work on this Mac.",
+  ),
+  Command.withHandler((input) =>
+    Effect.gen(function* () {
+      const service = yield* HostService.HostService;
+      const { state, label, report } = yield* service.restartLauncher(input);
+      yield* Console.log(
+        {
+          current: `The launcher already runs ${report.activeVersion}. Nothing was restarted.`,
+          "dry-run": `dry-run: would restart ${label} so its launcher runs ${report.activeVersion}. Nothing was changed.`,
+          queued: `Queued a restart of ${label}. Run status again once this Mac is back.`,
+          restarted: `Restarted ${label}.\n${describeSignedBuild(report)}`,
+        }[state],
+      );
+    }),
+  ),
+);
+const signedBuild = Command.make("signed-build").pipe(
+  Command.withDescription("Move a Mac service host to the Developer ID signed build."),
+  Command.withSubcommands([signedBuildStatus, signedBuildApprove, signedBuildRestart]),
+);
+
 export const jonesCommand = Command.make("jones").pipe(
   Command.withSubcommands([
     installRecoveryCommand,
     installDoctorCommand,
     historyMirrorCommand,
     Command.make("host").pipe(
-      Command.withSubcommands([stage, setup, adopt, adoptSystem, status, routeRemove]),
+      Command.withSubcommands([stage, setup, adopt, adoptSystem, signedBuild, status, routeRemove]),
     ),
   ]),
 );

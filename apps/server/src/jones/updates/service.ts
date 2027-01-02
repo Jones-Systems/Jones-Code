@@ -119,6 +119,7 @@ import {
   preparedVerificationOptions,
 } from "./preparation/supervisor.ts";
 import { adoptPreparedStage, adoptVerifiedStage } from "./preparation/rebind.ts";
+import { selectMacBuild } from "./macBuildSelection.ts";
 import * as UpdateAdmissionFence from "./UpdateAdmissionFence.ts";
 import {
   makeDesktopUnattended,
@@ -1200,6 +1201,7 @@ export const layer = Layer.effect(
       },
       platform: platform === "darwin" ? "darwin" : "linux",
       architecture: architecture === "arm64" ? "arm64" : "x64",
+      macBuild: (targetSource) => selectMacBuild(config.baseDir, version, targetSource),
       installedSource: async () =>
         runtimeReceipt?.sourceSha ??
         (

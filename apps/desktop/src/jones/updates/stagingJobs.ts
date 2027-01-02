@@ -251,7 +251,11 @@ function validateServerReference(value: unknown, file: string, updatesRoot: stri
   const workflows =
     receipt.platform === "linux"
       ? [".github/workflows/artifact-cli-linux.yml"]
-      : [".github/workflows/artifact-desktop-mac.yml", ".github/workflows/artifact-cli-mac.yml"];
+      : [
+          ".github/workflows/artifact-desktop-mac.yml",
+          ".github/workflows/jones-desktop-signing.yml",
+          ".github/workflows/artifact-cli-mac.yml",
+        ];
   if (
     NodePath.join(binding.baseDir, "runtime", "jones-updates") !== updatesRoot ||
     NodePath.basename(file) !== `${key}.json` ||

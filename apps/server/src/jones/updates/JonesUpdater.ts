@@ -16,6 +16,7 @@ import {
   type JonesUpdateInstallInput,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
+import type { MacBuildSelection } from "./macBuildSelection.ts";
 import type { PreparationJoin } from "./preparation/supervisor.ts";
 import { JonesActionsClient, type JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";
@@ -76,6 +77,8 @@ export interface JonesUpdaterHost {
   readonly installedSource: () => Promise<string>;
   readonly platform: "linux" | "darwin";
   readonly architecture: "x64" | "arm64";
+  /** A Mac host's choice between the ad-hoc and the signed build; absent means ad-hoc. */
+  readonly macBuild?: (targetSource: string | undefined) => Promise<MacBuildSelection>;
   readonly newInstallOperationId?: () => string;
   /**
    * Downloads, verifies and stages exactly `candidate`. The host runs this off the serving
@@ -675,11 +678,14 @@ export class JonesUpdater {
       this.publish({ phase: "checking", message: "Checking qualified main builds…" });
     try {
       const installedSource = await this.host.installedSource();
+      const macBuild =
+        this.host.platform === "darwin" ? await this.host.macBuild?.(targetSource) : undefined;
       const result = await this.actions.check({
         installedSource,
         platform: this.host.platform,
         architecture: this.host.architecture,
         ...(targetSource === undefined ? {} : { targetSource }),
+        ...macBuild,
       });
       const checkedAt = new Date().toISOString();
       const classified =
