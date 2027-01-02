@@ -13,7 +13,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 
 export const TaskListTool = Tool.make("task_list", {
   description:
-    "List delegated tasks owned by THIS parent thread with liveness state, latest evidence timestamp, and summary counts (active, starting, needsInput, unknown, completed, failed, cancelled, totalLaunches). Completely read-only and side-effect-free: never acknowledges completion deliveries or mutates task state. Optional `status` filters returned rows (counts always cover all tasks owned by this thread); `limit` caps returned rows (default 50, max 200).",
+    "List delegated tasks owned by THIS parent thread with liveness, lastEvidenceAt, and summary counts (active, starting, needsInput, unknown, completed, failed, cancelled, totalLaunches). Read-only and side-effect-free: never acknowledges deliveries or mutates state. Default omits terminal rows (terminalOmitted; pass status=`terminal` or completed/failed/cancelled) and false/null fields. `limit` caps rows (default 50, max 200); counts cover all tasks.",
   parameters: OrchestratorMcpTaskListInput,
   success: OrchestratorMcpTaskListResult,
   failure: OrchestratorMcpFailure,

@@ -530,29 +530,280 @@ describe("OrchestratorMcpService task_list and unknown liveness", () => {
         });
 
         const byId = new Map(roster.tasks.map((task) => [task.taskId, task]));
+        // Default unfiltered call omits terminal rows and reports how many were left out.
+        assert.equal(roster.terminalOmitted, 3);
+        assert.equal(roster.tasks.length, 7);
         assert.isFalse(byId.has(nativeSubagent.id));
+        assert.isFalse(byId.has(unackedCompletedTask.id));
+        assert.isFalse(byId.has(failedTask.id));
+        assert.isFalse(byId.has(cancelledTask.id));
         assert.equal(byId.get(missingRunTask.id)?.liveness, "unknown");
         assert.isNull(byId.get(missingRunTask.id)?.lastEvidenceAt);
+        assert.isUndefined(byId.get(missingRunTask.id)?.hasPendingQuestion);
+        assert.isUndefined(byId.get(missingRunTask.id)?.pendingApproval);
         assert.equal(byId.get(deletedChildTask.id)?.liveness, "unknown");
         assert.isNull(byId.get(deletedChildTask.id)?.lastEvidenceAt);
         assert.equal(byId.get(remoteOfflineTask.id)?.liveness, "unknown");
         assert.equal(byId.get(remoteOfflineTask.id)?.lastEvidenceAt, DateTime.formatIso(t0));
+        assert.isUndefined(byId.get(remoteOfflineTask.id)?.childThreadId);
         assert.equal(byId.get(remoteOnlineTask.id)?.liveness, "active");
+        assert.isUndefined(byId.get(remoteOnlineTask.id)?.childThreadId);
         assert.equal(byId.get(questionTask.id)?.liveness, "needs_input");
         assert.isTrue(byId.get(questionTask.id)?.hasPendingQuestion);
-        assert.equal(byId.get(unackedCompletedTask.id)?.liveness, "terminal");
-        assert.equal(byId.get(unackedCompletedTask.id)?.status, "completed");
+
+        // Explicit terminal filter returns all terminal tasks without terminalOmitted and still mutates nothing.
+        const terminalOnly = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.listTasks(scope, { status: "terminal" });
+        }).pipe(Effect.provide(layer));
+        assert.isUndefined(terminalOnly.terminalOmitted);
+        assert.equal(terminalOnly.tasks.length, 3);
+        assert.equal(terminalOnly.counts.totalLaunches, 10);
+        const terminalById = new Map(terminalOnly.tasks.map((task) => [task.taskId, task]));
+        assert.equal(terminalById.get(unackedCompletedTask.id)?.liveness, "terminal");
+        assert.equal(terminalById.get(unackedCompletedTask.id)?.status, "completed");
+        assert.isUndefined(terminalById.get(unackedCompletedTask.id)?.hasPendingQuestion);
+        assert.isUndefined(terminalById.get(unackedCompletedTask.id)?.pendingApproval);
+        assert.equal(terminalById.get(failedTask.id)?.status, "failed");
+        assert.equal(terminalById.get(cancelledTask.id)?.status, "interrupted");
+
+        // Explicit status="open" returns open rows without terminalOmitted.
+        const openOnly = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.listTasks(scope, { status: "open" });
+        }).pipe(Effect.provide(layer));
+        assert.isUndefined(openOnly.terminalOmitted);
+        assert.equal(openOnly.tasks.length, 7);
 
         // Also verify filtering by status="unknown" keeps full counts.
         const unknownOnly = yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.listTasks(scope, { status: "unknown" });
         }).pipe(Effect.provide(layer));
+        assert.isUndefined(unknownOnly.terminalOmitted);
         assert.equal(unknownOnly.tasks.length, 3);
         assert.equal(unknownOnly.counts.totalLaunches, 10);
         assert.equal(dispatchCalls, 0);
       }),
   );
+
+  it("slims default task_list payloads for a realistic 50-task campaign roster and preserves opt-in terminal rows", () => {
+    const realisticTaskId = (slug: string) =>
+      NodeId.make(
+        `command:mcp:thread%3Amcp%3Alaunch%3A6691856cd6dfef023b97a2b2b065e34d378861633b990709f93229e6fbeab73c:delegate-task:${slug}`,
+      );
+    const realisticChildId = (slug: string) =>
+      ThreadId.make(
+        `thread:delegated-task:command%3Amcp%3Athread%253Amcp%253Alaunch%253A6691856cd6dfef023b97a2b2b065e34d378861633b990709f93229e6fbeab73c%3Adelegate-task%3A${slug}`,
+      );
+    const realisticLink = (title: string, childThreadId: ThreadId) =>
+      `[${title}](t3-thread://v1/${encodeURIComponent(localEnvId)}/${encodeURIComponent(childThreadId)})`;
+    const approval = {
+      requestId: RuntimeRequestId.make("req:approval-1"),
+      kind: "command" as const,
+      runId: RunId.make("run:approval-1"),
+    };
+
+    const openItems: ReadonlyArray<OrchestratorMcpTaskListItem> = [
+      {
+        taskId: realisticTaskId("open-question-01"),
+        title: "Investigate flaky shard 3",
+        status: "running",
+        workState: "working",
+        liveness: "needs_input",
+        childThreadId: realisticChildId("open-question-01"),
+        link: realisticLink("Investigate flaky shard 3", realisticChildId("open-question-01")),
+        providerInstanceId,
+        model: "gemini-4-neon",
+        lastEvidenceAt: DateTime.formatIso(t2),
+        hasPendingQuestion: true,
+        pendingApproval: null,
+      },
+      {
+        taskId: realisticTaskId("open-approval-02"),
+        title: "Apply schema migration fix",
+        status: "running",
+        workState: "working",
+        liveness: "needs_input",
+        childThreadId: realisticChildId("open-approval-02"),
+        link: realisticLink("Apply schema migration fix", realisticChildId("open-approval-02")),
+        providerInstanceId,
+        model: "gemini-4-neon",
+        lastEvidenceAt: DateTime.formatIso(t2),
+        hasPendingQuestion: false,
+        pendingApproval: approval,
+      },
+      {
+        taskId: realisticTaskId("open-unknown-03"),
+        title: null,
+        status: "running",
+        workState: "working",
+        liveness: "unknown",
+        childThreadId: realisticChildId("open-unknown-03"),
+        providerInstanceId,
+        model: null,
+        lastEvidenceAt: null,
+        hasPendingQuestion: false,
+        pendingApproval: null,
+      },
+      {
+        taskId: realisticTaskId("open-active-04"),
+        title: "Slim MCP roster payloads",
+        status: "running",
+        workState: "working",
+        liveness: "active",
+        childThreadId: realisticChildId("open-active-04"),
+        link: realisticLink("Slim MCP roster payloads", realisticChildId("open-active-04")),
+        providerInstanceId,
+        model: "gemini-4-neon",
+        lastEvidenceAt: DateTime.formatIso(t1),
+        hasPendingQuestion: false,
+        pendingApproval: null,
+      },
+      {
+        taskId: realisticTaskId("open-remote-05"),
+        title: "Remote macOS verification",
+        status: "starting",
+        workState: "working",
+        liveness: "starting",
+        childThreadId: null,
+        remoteChild: {
+          environmentId: remoteEnvId,
+          threadId: ThreadId.make("thread:remote-verify-05"),
+          label: "Mac Mini",
+        },
+        link: `[Remote macOS verification](t3-thread://v1/${encodeURIComponent(remoteEnvId)}/thread%3Aremote-verify-05)`,
+        providerInstanceId,
+        model: "gemini-4-neon",
+        lastEvidenceAt: DateTime.formatIso(t1),
+        hasPendingQuestion: false,
+        pendingApproval: null,
+      },
+    ];
+
+    const terminalItems: ReadonlyArray<OrchestratorMcpTaskListItem> = Array.from(
+      { length: 45 },
+      (_, index) => {
+        const num = String(index + 1).padStart(2, "0");
+        const slug = `settled-lane-${num}`;
+        const childThreadId = realisticChildId(slug);
+        const title = `Completed burn-down lane ${num}`;
+        const status = index < 40 ? "completed" : index < 43 ? "failed" : "cancelled";
+        return {
+          taskId: realisticTaskId(slug),
+          title,
+          status,
+          workState: "result_available" as const,
+          liveness: "terminal" as const,
+          childThreadId,
+          link: realisticLink(title, childThreadId),
+          providerInstanceId,
+          model: "gemini-4-neon",
+          lastEvidenceAt: DateTime.formatIso(t0),
+          hasPendingQuestion: false,
+          pendingApproval: null,
+        };
+      },
+    );
+
+    const allItems = [...openItems, ...terminalItems];
+    // Legacy unfiltered response included all 50 rows with every default null/false field.
+    const legacyFullPayload = {
+      parentThreadId: parentId,
+      tasks: allItems,
+      counts: countTaskRoster(allItems),
+      truncated: false,
+    };
+    const slimDefault = buildTaskListResult({
+      parentThreadId: parentId,
+      items: allItems,
+      query: {},
+    });
+    const terminalOptIn = buildTaskListResult({
+      parentThreadId: parentId,
+      items: allItems,
+      query: { status: "terminal" },
+    });
+    const noTerminalRoster = buildTaskListResult({
+      parentThreadId: parentId,
+      items: openItems,
+      query: {},
+    });
+
+    assert.equal(slimDefault.tasks.length, 5);
+    assert.equal(slimDefault.terminalOmitted, 45);
+    assert.equal(slimDefault.truncated, false);
+    assert.deepEqual(slimDefault.counts, {
+      active: 1,
+      starting: 1,
+      needsInput: 2,
+      unknown: 1,
+      completed: 40,
+      failed: 3,
+      cancelled: 2,
+      totalLaunches: 50,
+    });
+
+    // Verify exact field slimming on open rows (preserves active signals and explicit null lastEvidenceAt).
+    const slimById = new Map(slimDefault.tasks.map((task) => [task.taskId, task]));
+    const questionRow = slimById.get(realisticTaskId("open-question-01"))!;
+    assert.isTrue(questionRow.hasPendingQuestion);
+    assert.isFalse("pendingApproval" in questionRow);
+    const approvalRow = slimById.get(realisticTaskId("open-approval-02"))!;
+    assert.deepEqual(approvalRow.pendingApproval, approval);
+    assert.isFalse("hasPendingQuestion" in approvalRow);
+    const unknownRow = slimById.get(realisticTaskId("open-unknown-03"))!;
+    assert.isNull(unknownRow.lastEvidenceAt);
+    assert.isFalse("title" in unknownRow);
+    assert.isFalse("model" in unknownRow);
+    assert.isFalse("hasPendingQuestion" in unknownRow);
+    assert.isFalse("pendingApproval" in unknownRow);
+    const remoteRow = slimById.get(realisticTaskId("open-remote-05"))!;
+    assert.isFalse("childThreadId" in remoteRow);
+    assert.equal(remoteRow.remoteChild?.label, "Mac Mini");
+
+    // Opt-in terminal queries return requested terminal rows (also row-slimmed) with no terminalOmitted.
+    assert.equal(terminalOptIn.tasks.length, 45);
+    assert.isFalse("terminalOmitted" in terminalOptIn);
+    assert.isFalse("hasPendingQuestion" in terminalOptIn.tasks[0]!);
+    assert.isFalse("pendingApproval" in terminalOptIn.tasks[0]!);
+
+    const completedOptIn = buildTaskListResult({
+      parentThreadId: parentId,
+      items: allItems,
+      query: { status: "completed" },
+    });
+    assert.equal(completedOptIn.tasks.length, 40);
+    assert.isFalse("terminalOmitted" in completedOptIn);
+
+    // Default limit applies to kept open rows while terminalOmitted still reports omitted terminal rows.
+    const limitedDefault = buildTaskListResult({
+      parentThreadId: parentId,
+      items: allItems,
+      query: { limit: 2 },
+    });
+    assert.equal(limitedDefault.tasks.length, 2);
+    assert.equal(limitedDefault.truncated, true);
+    assert.equal(limitedDefault.terminalOmitted, 45);
+    assert.equal(limitedDefault.counts.totalLaunches, 50);
+
+    // When no terminal tasks exist, terminalOmitted is omitted.
+    assert.isFalse("terminalOmitted" in noTerminalRoster);
+
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+    const legacyOpenOnlyPayload = {
+      parentThreadId: parentId,
+      tasks: openItems,
+      counts: countTaskRoster(openItems),
+      truncated: false,
+    };
+    const beforeBytes = bytes(legacyFullPayload);
+    const afterBytes = bytes(slimDefault);
+    // Exact byte reduction for the 50-task campaign roster (5 open + 45 settled): 91.3% smaller.
+    assert.deepEqual({ before: beforeBytes, after: afterBytes }, { before: 42_402, after: 3_710 });
+    // Even with zero terminal tasks, row-level slimming still reduces payload size.
+    assert.isBelow(bytes(noTerminalRoster), bytes(legacyOpenOnlyPayload));
+  });
 
   it.effect(
     "task_status surfaces liveness: 'unknown' for missing local runs and unverified remote tasks without breaking status",
@@ -677,6 +928,85 @@ describe("OrchestratorMcpService task_list and unknown liveness", () => {
         },
         truncated: false,
       });
+
+      // Also verify real MCP wire serialization omits default false/null fields and terminal rows.
+      const populatedActiveChildId = ThreadId.make("thread:mcp-wire-active");
+      const populatedParentProjection: OrchestrationV2ThreadProjection = {
+        ...idleThreadProjection(liveThreadShell(parentId)),
+        subagents: [
+          makeSubagent("task:mcp-wire-active", {
+            childThreadId: populatedActiveChildId,
+          }),
+          makeSubagent("task:mcp-wire-remote", {
+            title: null,
+            model: null,
+            remoteChild: {
+              environmentId: remoteEnvId,
+              threadId: ThreadId.make("thread:mcp-wire-remote"),
+              runId: RunId.make("run:mcp-wire-remote"),
+              label: "Mac Mini",
+            },
+            updatedAt: t1,
+          }),
+          makeSubagent("task:mcp-wire-done", {
+            childThreadId: ThreadId.make("thread:mcp-wire-done"),
+            status: "completed",
+            result: "Done",
+            completedAt: t2,
+            updatedAt: t2,
+          }),
+        ],
+      };
+      const populatedChildProjection: OrchestrationV2ThreadProjection = {
+        ...idleThreadProjection(liveThreadShell(populatedActiveChildId)),
+        runs: [makeRun("run:mcp-wire-active", populatedActiveChildId, "running")],
+      };
+      const populatedMcpLayer = McpHttpServer.toolkitRegistration(
+        TaskListOnlyToolkit,
+        taskListLayer,
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(
+          makeServiceLayer({
+            getThreadRecords: (threadId) =>
+              Effect.succeed(
+                threadId === parentId ? populatedParentProjection : populatedChildProjection,
+              ),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
+            getThreadRecords: () => Effect.succeed(populatedParentProjection),
+          }),
+        ),
+      );
+      const wireResponse = yield* McpServer.McpServer.pipe(
+        Effect.flatMap((server) => server.callTool({ name: "task_list", arguments: {} })),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, client),
+        Effect.provide(populatedMcpLayer),
+      );
+      assert.isFalse(wireResponse.isError);
+      const wireResult = wireResponse.structuredContent as Record<string, unknown>;
+      assert.equal(wireResult.terminalOmitted, 1);
+      const wireTasks = wireResult.tasks as ReadonlyArray<Record<string, unknown>>;
+      assert.equal(wireTasks.length, 2);
+      const wireById = new Map(wireTasks.map((task) => [task.taskId, task]));
+      const wireActive = wireById.get("task:mcp-wire-active")!;
+      assert.isFalse("hasPendingQuestion" in wireActive);
+      assert.isFalse("pendingApproval" in wireActive);
+      const wireRemote = wireById.get("task:mcp-wire-remote")!;
+      assert.isFalse("childThreadId" in wireRemote);
+      assert.isFalse("title" in wireRemote);
+      assert.isFalse("model" in wireRemote);
+      assert.isFalse("hasPendingQuestion" in wireRemote);
+      assert.isFalse("pendingApproval" in wireRemote);
+      const wireText = wireResponse.content[0];
+      assert.equal(wireText?.type, "text");
+      if (wireText?.type === "text") {
+        assert.deepEqual(JSON.parse(wireText.text), wireResult);
+      }
     }),
   );
 });

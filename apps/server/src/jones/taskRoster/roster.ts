@@ -110,23 +110,48 @@ export function isOwnedDelegatedTask(
   );
 }
 
+/**
+ * Strips default `false` and `null` noise fields from a roster row while preserving
+ * explicit `lastEvidenceAt: null` (absent liveness evidence) and every active flag.
+ */
+export function slimTaskListItem(item: OrchestratorMcpTaskListItem): OrchestratorMcpTaskListItem {
+  return {
+    taskId: item.taskId,
+    ...(item.title != null ? { title: item.title } : {}),
+    status: item.status,
+    workState: item.workState,
+    liveness: item.liveness,
+    ...(item.childThreadId != null ? { childThreadId: item.childThreadId } : {}),
+    ...(item.remoteChild !== undefined ? { remoteChild: item.remoteChild } : {}),
+    ...(item.link !== undefined ? { link: item.link } : {}),
+    providerInstanceId: item.providerInstanceId,
+    ...(item.model != null ? { model: item.model } : {}),
+    lastEvidenceAt: item.lastEvidenceAt,
+    ...(item.hasPendingQuestion === true ? { hasPendingQuestion: true } : {}),
+    ...(item.pendingApproval != null ? { pendingApproval: item.pendingApproval } : {}),
+    ...(item.waitReason !== undefined ? { waitReason: item.waitReason } : {}),
+  };
+}
+
 export function buildTaskListResult(input: {
   readonly parentThreadId: ThreadId;
   readonly items: ReadonlyArray<OrchestratorMcpTaskListItem>;
   readonly query: OrchestratorMcpTaskListInput;
 }): OrchestratorMcpTaskListResult {
   const counts = countTaskRoster(input.items);
-  const filtered =
-    input.query.status === undefined
-      ? input.items
-      : input.items.filter((item) => matchesTaskListStatusFilter(item, input.query.status!));
+  const defaultUnfiltered = input.query.status === undefined;
+  const filtered = defaultUnfiltered
+    ? input.items.filter((item) => item.liveness !== "terminal")
+    : input.items.filter((item) => matchesTaskListStatusFilter(item, input.query.status!));
+  const terminalOmitted = defaultUnfiltered ? input.items.length - filtered.length : 0;
   const sorted = sortTaskRoster(filtered);
   const limit = input.query.limit ?? ORCHESTRATOR_MCP_TASK_LIST_DEFAULT_LIMIT;
-  const tasks = sorted.slice(0, limit);
+  const tasks = sorted.slice(0, limit).map(slimTaskListItem);
   return {
     parentThreadId: input.parentThreadId,
     tasks,
     counts,
     truncated: sorted.length > tasks.length,
+    ...(terminalOmitted > 0 ? { terminalOmitted } : {}),
   };
 }
