@@ -18,26 +18,39 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
+import { PreviewTabId } from "@t3tools/contracts/preview";
+import {
+  PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+  type PreviewAutomationRequest,
+} from "@t3tools/contracts/previewAutomation";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
+import { createPendingAttachmentId } from "../../attachmentStore.ts";
 import * as Config from "../../config.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import * as Http from "../../mcp/McpHttpServer.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Mcp from "../../mcp/OrchestratorMcpService.ts";
+import * as PreviewAutomationBroker from "../../mcp/PreviewAutomationBroker.ts";
+import * as PreviewHandlers from "../../mcp/toolkits/preview/handlers.ts";
+import { PreviewStandardToolkit } from "../../mcp/toolkits/preview/tools.ts";
+import * as PreviewControlsHandlers from "../../mcp/toolkits/previewControls/handlers.ts";
+import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
@@ -56,6 +69,8 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Remote from "../../peer/RemoteDelegation.ts";
 import * as HandoffTestkit from "./handoffUnused.testkit.ts";
 import * as GuardStore from "../destructiveGuardHold/store.ts";
+import * as Preview from "../../preview/Manager.ts";
+import { saveDownloadToThread } from "../previewDownloads/saveDownload.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -154,20 +169,26 @@ const call = (name: string, args: Record<string, unknown> = {}) =>
     Effect.provideService(McpSchema.McpServerClient, client),
   );
 
-const callJson = (
+const callText = (
   name: string,
   callerScope: Invocation.McpInvocationScope,
   args: Record<string, unknown>,
 ) =>
   McpServer.McpServer.pipe(
     Effect.flatMap((mcp) => mcp.callTool({ name, arguments: args })),
-    Effect.map(({ content }) => {
-      const text = content.map((part) => (part.type === "text" ? part.text : "")).join("");
-      assert.match(text, /^\s*\{/, `${name} returned ${text}`);
-      return JSON.parse(text) as Record<string, unknown>;
-    }),
+    Effect.map(({ content }) =>
+      content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    ),
     Effect.provideService(Invocation.McpInvocationContext, callerScope),
     Effect.provideService(McpSchema.McpServerClient, client),
+  );
+
+const callJson = (...call: Parameters<typeof callText>) =>
+  callText(...call).pipe(
+    Effect.map((text) => {
+      assert.match(text, /^\s*\{/, `${call[0]} returned ${text}`);
+      return JSON.parse(text) as Record<string, unknown>;
+    }),
   );
 
 type Services =
@@ -792,6 +813,176 @@ it.effect(
       { git },
     );
   },
+);
+
+it.effect("an unattached conversation can use a page, but not upload this computer's files", () =>
+  scenario(({ cwd }) =>
+    Effect.gen(function* () {
+      yield* startParent(null);
+      const threadId = scope.thread!.threadId;
+      const policy = yield* Conversation.ConversationPolicy;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const config = yield* Config.ServerConfig;
+      const binding = yield* policy.allocate({
+        threadId,
+        projectId: f.parent.thread.projectId,
+        projectRoot: cwd,
+      });
+      const caller = { ...scope, capabilities: new Set(["preview"] as const) };
+      const tabId = PreviewTabId.make("page-tab");
+      const url = "http://127.0.0.1:4173/form";
+      const status = { available: true, visible: false, tabId, url, title: "Form", loading: false };
+
+      const recordingId = createPendingAttachmentId(".webm");
+      yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(config.attachmentsDir, `${recordingId}.webm`),
+        "synthetic video",
+      );
+      const downloadsRoot = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const tabDir = path.join(downloadsRoot, "page-tab");
+      yield* fs.makeDirectory(tabDir);
+      yield* fs.writeFileString(path.join(tabDir, "report.txt"), "synthetic report");
+
+      // Answers as a browser host would. A saved download uses the real copy.
+      const answerFor = (request: PreviewAutomationRequest): Effect.Effect<unknown> => {
+        switch (request.operation) {
+          case "evaluate":
+            return Effect.succeed("Form");
+          case "recordingStart":
+            return Effect.succeed({ tabId, recording: true, startedAt: null });
+          case "recordingStop":
+            return Effect.succeed({
+              id: "host-recording",
+              tabId,
+              path: "/host/recording.webm",
+              mimeType: "video/webm",
+              sizeBytes: 15,
+              createdAt: "2026-12-31T00:00:00.000Z",
+              uploadedAttachmentId: recordingId,
+            });
+          case "resize":
+            return Effect.succeed({
+              tabId,
+              setting: { _tag: "fill" },
+              viewport: { width: 800, height: 600 },
+            });
+          case "setColorScheme":
+            return Effect.succeed({ tabId, colorScheme: "dark" });
+          case "saveDownload":
+            return Effect.promise(() =>
+              saveDownloadToThread({
+                attachmentsDir: config.attachmentsDir,
+                downloadsRoot,
+                tabDir,
+                threadId: request.threadId,
+                download: {
+                  id: "1b0e1c52-6f0c-4f0e-9a55-3f1f3a1f0c11",
+                  fileName: "report.txt",
+                  path: path.join(tabDir, "report.txt"),
+                  sizeBytes: 16,
+                },
+              }),
+            );
+          default:
+            return Effect.succeed(status);
+        }
+      };
+      const requests: Array<PreviewAutomationRequest> = [];
+      const pages = Layer.mergeAll(
+        PreviewAutomationBroker.layer,
+        Layer.effect(Preview.PreviewManager, Preview.make),
+      );
+      const server = Layer.mergeAll(
+        Http.toolkitRegistration(PreviewStandardToolkit, PreviewHandlers.layerStandard),
+        Http.toolkitRegistration(PreviewControlsToolkit, PreviewControlsHandlers.layer),
+      ).pipe(Layer.provideMerge(Layer.merge(Http.layerInProcessMcpServer, pages)));
+
+      yield* Effect.gen(function* () {
+        const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+        const connected = yield* Deferred.make<void>();
+        const events = yield* broker.connect({
+          clientId: "page-host",
+          environmentId: scope.environmentId,
+          supportedOperations: [...PREVIEW_AUTOMATION_SERVER_OPERATIONS],
+        });
+        yield* Stream.runForEach(events, (event) => {
+          if (event.type === "connected") return Deferred.succeed(connected, undefined);
+          requests.push(event.request);
+          return answerFor(event.request).pipe(
+            Effect.flatMap((result) =>
+              broker.respond({
+                clientId: "page-host",
+                connectionId: event.connectionId,
+                requestId: event.request.requestId,
+                ok: true,
+                result,
+              }),
+            ),
+          );
+        }).pipe(Effect.forkScoped);
+        yield* Deferred.await(connected);
+
+        const invoke = (name: string, args: Record<string, unknown>) =>
+          callJson(name, caller, args);
+        const ref = { locator: "aria-ref=e1" };
+        for (const [name, args] of [
+          ["preview_open", { url, open: false }],
+          ["preview_navigate", { url }],
+          ["preview_select_tab", { tabId }],
+          ["preview_dialog", { accept: false }],
+          ["preview_resize", { mode: "fill" }],
+          ["preview_set_appearance", { colorScheme: "dark" }],
+          ["preview_act", { action: "click", ...ref }],
+          ["preview_act", { action: "type", text: "Synthetic", ...ref }],
+          ["preview_act", { action: "upload", paths: [] }],
+          ["preview_evaluate", { expression: "document.title" }],
+          ["preview_recording_start", {}],
+          ["preview_private_sign_in", { tabId }],
+        ] as const) {
+          const result = yield* invoke(name, args);
+          assert.isUndefined(result.code, `${name}: ${JSON.stringify(result)}`);
+        }
+
+        // Files the page hands over land in the thread's attachments, not its working folder.
+        for (const [name, args, content] of [
+          ["preview_recording_stop", {}, "synthetic video"],
+          ["preview_save_download", { downloadId: "synthetic" }, "synthetic report"],
+        ] as const) {
+          const saved = yield* invoke(name, args);
+          assert.isString(saved.path, `${name}: ${JSON.stringify(saved)}`);
+          assert.equal(path.dirname(String(saved.path)), config.attachmentsDir);
+          assert.equal(yield* fs.readFileString(String(saved.path)), content);
+        }
+        assert.isEmpty(yield* fs.readDirectory(binding.path));
+
+        const manager = yield* Preview.PreviewManager;
+        const opened = yield* manager.open({ threadId, url });
+        assert.deepEqual(yield* invoke("t3_preview_close", { tabId: opened.tabId }), {});
+        assert.isEmpty((yield* manager.list({ threadId })).sessions);
+
+        // Upload reads files from this computer, so it still needs the checkout.
+        const upload = { action: "upload", paths: [path.join(cwd, "notes.txt")], ...ref };
+        const before = requests.length;
+        assert.match(
+          yield* callText("preview_act", caller, upload),
+          /^attach_required: call t3_worktree_handoff/,
+        );
+        assert.lengthOf(requests, before);
+
+        // Nothing else about the caller is relaxed.
+        assert.notMatch(yield* callText("preview_open", scope, { url }), /^\s*\{/);
+        assert.lengthOf(requests, before);
+        assert.equal((yield* policy.lookup(threadId))?.state, "conversation");
+
+        yield* policy.markAttached(threadId);
+        const uploaded = yield* invoke("preview_act", upload);
+        assert.isUndefined(uploaded.code, JSON.stringify(uploaded));
+        assert.equal(requests[before]?.operation, "upload");
+      }).pipe(Effect.scoped, Effect.provide(server));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  ),
 );
 
 it.effect("task_status exposes captured attempt provenance after the provider row changes", () =>
