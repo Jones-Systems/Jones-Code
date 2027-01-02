@@ -21,7 +21,7 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
       "3e4940eb8652477940d8e129a79fac9b561169083d559d6098f5d46ad2e29b5f",
     "scripts/build-desktop-artifact.ts":
-      "8d06eab2db794209d3bb1f1b6e02d3f12d105b132b72bfd407ee75bf089c9289",
+      "1ad592d731779266b6bcf0d84247a909ead09c90559f15cf7b79b68fe3b7f2ad",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":

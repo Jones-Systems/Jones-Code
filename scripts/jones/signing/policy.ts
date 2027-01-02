@@ -18,6 +18,20 @@ export function productionSigning(env: Environment): boolean {
   return true;
 }
 
+/**
+ * The hardened runtime denies what these entitlements do not claim, with no prompt: JIT for
+ * Electron and Node, native modules signed elsewhere, and the Apple Events, camera and microphone
+ * access that terminals and coding agents inherit. Nested helpers need the same set, because each
+ * process is checked against its own signature. A passkey build replaces only the app's own file.
+ */
+export function productionEntitlements(repoRoot: string): {
+  readonly entitlements: string;
+  readonly entitlementsInherit: string;
+} {
+  const file = NodePath.join(repoRoot, "scripts/jones/signing/hardened-runtime.entitlements.plist");
+  return { entitlements: file, entitlementsInherit: file };
+}
+
 export function desktopAppId(env: Environment, developmentId: string): string {
   return productionSigning(env) ? JONES_MACOS_APP_ID : developmentId;
 }

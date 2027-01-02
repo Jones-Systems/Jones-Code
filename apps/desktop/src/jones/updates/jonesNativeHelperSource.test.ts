@@ -977,7 +977,209 @@ else:
 print(json.dumps({'case': manual_fault, 'passed': True}))
 `;
 
+// The legacy app runs as PIDs 123 (main) and 124 (backend) until the helper stops both.
+const identityBootstrapSetup = String.raw`
+from types import SimpleNamespace
+bootstrap_case = sys.argv[3]
+shutil.rmtree(tx)
+def package(app, identifier, source, tree):
+    (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': identifier,
+        'CFBundleExecutable': 'Jones', 'CFBundleShortVersionString': expected['version']}))
+    metadata = json.dumps({'version': expected['version'], 'startupGateProtocol': 1,
+        'jonesSource': {'repository': 'Jones-Systems/Jones-Code', 'sha': source, 'tree': tree}}).encode()
+    header = json.dumps({'files': {'package.json': {'offset': '0', 'size': len(metadata)}}}).encode()
+    (app / 'Contents/Resources/app.asar').write_bytes(
+        struct.pack('<IIII', 4, len(header) + 8, len(header) + 4, len(header)) + header + metadata)
+    return app_digest(app)
+expected = dict(expected, bundleIdentifier=LEGACY_BUNDLE_ID,
+                appDigest=package(previous_app, LEGACY_BUNDLE_ID, expected['sourceSha'], expected['sourceTree']))
+durable(manifest_path, expected)
+signed_digest = package(candidate_app, PRODUCTION_BUNDLE_ID, staged['sourceSha'], staged['sourceTree'])
+proofs = [{'pid': pid, 'startSec': 100, 'startUsec': 0, 'executable': expected['executablePath']} for pid in (123, 124)]
+plan = {'protocol': 1, 'restart': 'ordinary', 'expectedManifestSha256': digest(manifest_path), 'installed': expected,
+        'identityBootstrap': {'from': LEGACY_BUNDLE_ID, 'to': PRODUCTION_BUNDLE_ID},
+        'candidate': dict({key: staged[key] for key in ('version', 'sourceSha', 'sourceTree', 'appPath', 'executablePath')},
+                          bundleIdentifier=PRODUCTION_BUNDLE_ID, appDigest=signed_digest),
+        'artifact': {'path': str(payload), 'sha256': digest(payload)}, 'processes': proofs}
+def written_plan(value, name='bootstrap-plan.json'):
+    path = root / name
+    durable(path, value, True)
+    return path, digest(path)
+plan_path, plan_hash = written_plan(plan)
+fixture_run = subprocess.run
+def native_command(argv, **kwargs):
+    if argv[0] == '/usr/sbin/lsof':
+        assert argv[argv.index('-p') + 1] == '124'
+        return SimpleNamespace(returncode=0, stdout='p124\nf20\nn*:4001\nf21\nn127.0.0.1:3777\nf22\nn127.0.0.1:80\n', stderr='')
+    if argv[0] in ('/usr/bin/codesign', '/usr/bin/xcrun', '/usr/sbin/spctl'):
+        return SimpleNamespace(returncode=int(bootstrap_case == 'unsigned' and '/candidate.app' in argv[-1]), stdout='', stderr='')
+    return fixture_run(argv, **kwargs)
+subprocess.run = native_command
+old_app_stopped = lambda: 'stop:2' in events
+sampled_identity = kernel_process_identity
+def tracked_identity(pid):
+    if pid not in (123, 124): return sampled_identity(pid)
+    if old_app_stopped(): raise KernelProcessError('process-exited', 'proc_pidinfo', 3)
+    return dict(proofs[pid - 123])
+kernel_process_identity = tracked_identity
+def discover_installed_processes(active):
+    if old_app_stopped(): return {'status': 'desktop-down', 'processes': []}
+    return {'status': 'running', 'processes': [dict(proofs[0], role='main', ppid=1), dict(proofs[1], role='backend', ppid=123)]}
+warm_root = manifest_path.parent / 'jones-updates' / 'transactions'
+aside_root = manifest_path.parent / 'jones-identity-bootstrap'
+# The synthetic launch, stop and authority probes above follow the transaction the bootstrap creates.
+native_bootstrap_intent = bootstrap_intent
+def observed_bootstrap_intent(*args):
+    global intent, staged, tx, transaction_id
+    intent = native_bootstrap_intent(*args)
+    staged, transaction_id = intent['staged'], intent['transactionId']
+    tx = warm_root / transaction_id
+    return intent
+bootstrap_intent = observed_bootstrap_intent
+def database_value(path=database):
+    with sqlite3.connect(path) as db: return db.execute('SELECT value FROM identity').fetchone()[0]
+def refuses(message, action):
+    try: action()
+    except RuntimeError as error: assert message in str(error), str(error)
+    else: raise AssertionError('Accepted: ' + message)
+def assert_previous_app(record):
+    assert read(manifest_path) == expected
+    assert app_digest(previous_app) == expected['appDigest']
+    assert not existing_previous_bundles(expected)
+    assert not previous_app.with_name(previous_app.name + '.jones-incoming-' + record.name).exists()
+    assert database_value() == 'previous-state'
+    assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
+    assert record.parent == aside_root and read(record / 'journal.json')['phase'] == 'rolled-back'
+    assert list(warm_root.iterdir()) == []
+`;
+
 describe("Jones native helper", { concurrent: true }, () => {
+  it.each([
+    ["launched", "success"],
+    ["refused", "success"],
+    ["unsigned", "success"],
+    ["rolled-back", "trial-mismatch"],
+    ["not-started", "storage-refused"],
+    ["owner-stop", "success"],
+    ["held", "untracked-launch"],
+    ["held-unstaged", "untracked-launch"],
+    ["crashed-swap", "success"],
+  ])("switches once from the legacy to the signed app identity: %s", async (outcome, fault) => {
+    const f = await fixture();
+    try {
+      const runtime = activationScenario.split("\nif fault in ('interrupted-trial'")[0];
+      const scenario = String.raw`
+apply = lambda: manual_install(plan_path, plan_hash, apply=True, bootstrap=True)
+run_here = lambda control=None: identity_bootstrap(plan, plan_path, plan_hash, expected, False, control)
+if bootstrap_case == 'refused':
+    # The flag and the plan must agree, and an ordinary install still refuses the change.
+    ordinary = {key: value for key, value in plan.items() if key != 'identityBootstrap'}
+    ordinary_path, ordinary_hash = written_plan(ordinary, 'ordinary-plan.json')
+    refuses('must match --allow-identity-bootstrap', lambda: manual_install(plan_path, plan_hash))
+    refuses('must match --allow-identity-bootstrap', lambda: manual_install(ordinary_path, ordinary_hash, bootstrap=True))
+    refuses('bundle identity differs', lambda: manual_install(ordinary_path, ordinary_hash))
+    drifted_path, drifted_hash = written_plan(dict(plan, installed=dict(expected, sourceSha='9' * 40)), 'drifted-plan.json')
+    refuses('', lambda: manual_install(drifted_path, drifted_hash, bootstrap=True))
+    assert list(warm_root.iterdir()) == [] and read(manifest_path) == expected
+    # A failure after the transaction exists is never reported as a refusal.
+    def activate(*args, **kwargs): raise RuntimeError('Synthetic lost outcome')
+    lost = apply()
+    record, = warm_root.iterdir()
+    assert lost['status'] == 'held' and lost['transactionId'] == record.name, lost
+elif bootstrap_case == 'unsigned':
+    refuses('', lambda: manual_install(plan_path, plan_hash, bootstrap=True))
+    refuses('', apply)
+    assert list(warm_root.iterdir()) == [] and read(manifest_path) == expected
+    assert app_digest(previous_app) == expected['appDigest']
+elif bootstrap_case == 'launched':
+    inspected = manual_install(plan_path, plan_hash, bootstrap=True)
+    assert inspected['status'] == 'ready' and inspected['identityBootstrap'] == plan['identityBootstrap']
+    assert list(warm_root.iterdir()) == []
+    result = apply()
+    assert result['status'] == 'launched' and result['sourceSha'] == plan['candidate']['sourceSha'], result
+    record, = warm_root.iterdir()
+    journal = read(record / 'journal.json')
+    assert journal['phase'] == 'resumed' and journal['intent']['listener'] == 'http://127.0.0.1:3777'
+    assert warm_intent_shape(journal['intent']) and not (record / 'continuation.json').exists()
+    active = read(manifest_path)
+    assert active['bundleIdentifier'] == PRODUCTION_BUNDLE_ID and active['appDigest'] == signed_digest
+    for key in ('home', 'databasePath', 'profile', 'environmentId', 'appPath'): assert active[key] == expected[key]
+    assert app_digest(previous_app) == signed_digest and database_value() == 'advanced-state'
+    # The previous app and database stay together as the recovery pair.
+    assert app_digest(result['previousBundle']) == expected['appDigest']
+    assert database_value(pathlib.Path(result['pairedState']) / 'state.sqlite') == 'previous-state'
+    refuses('was committed', lambda: restore_identity_bootstrap(record.name))
+    # Cleanup accounts for this record, but for no other update without its preparation.
+    assert set(warm_retention_inventory()[1]) == {record.name}
+    (record / 'prepare-intent.json').write_text('{}')
+    refuses('Incomplete or unknown warm recovery records', warm_retention_inventory)
+    (record / 'prepare-intent.json').unlink()
+    ordinary = dict(journal['intent'], staged=dict(journal['intent']['staged'], bundleIdentifier=LEGACY_BUNDLE_ID))
+    durable(record / 'intent.json', ordinary); durable(record / 'journal.json', dict(journal, intent=ordinary))
+    refuses('Incomplete or unknown warm recovery records', warm_retention_inventory)
+elif bootstrap_case in ('rolled-back', 'not-started'):
+    result = apply()
+    assert result['status'] == 'rolled-back', result
+    assert result['relaunch'] == ('started' if bootstrap_case == 'rolled-back' else 'not-needed'), result
+    record = pathlib.Path(result['recordPath'])
+    assert_previous_app(record)
+    if bootstrap_case == 'rolled-back':
+        assert database_value(record / 'advanced-state' / 'state.sqlite') == 'advanced-state'
+    # The same verified plan can be tried again.
+    assert manual_install(plan_path, plan_hash, bootstrap=True)['status'] == 'ready'
+elif bootstrap_case == 'owner-stop':
+    result = run_here({'stopped': True})
+    assert result['status'] == 'rolled-back' and result['relaunch'] == 'started', result
+    assert 'Owner requested migration stop' in result['message']
+    assert 'candidate-launch' not in events and events.count('restart-previous') == 1
+    assert_previous_app(pathlib.Path(result['recordPath']))
+elif bootstrap_case in ('held', 'held-unstaged'):
+    result = run_here()
+    assert result['status'] == 'held' and result['phase'] == 'trial', result
+    assert 'restart-previous' not in events and read(manifest_path) == expected
+    assert app_digest(previous_app) == signed_digest and database_value() == 'advanced-state'
+    down = discover_installed_processes
+    discover_installed_processes = lambda active: {'status': 'running', 'processes': []}
+    refuses('Quit Jones Code', lambda: restore_identity_bootstrap(transaction_id))
+    discover_installed_processes = down
+    if bootstrap_case == 'held-unstaged':
+        shutil.rmtree(candidate_app)
+        incoming = previous_app.with_name(previous_app.name + '.jones-incoming-' + transaction_id)
+        staged = dict(staged, appPath=str(incoming), executablePath=str(incoming / 'Contents/MacOS/Jones'))
+    restored = restore_identity_bootstrap(transaction_id)
+    assert restored['status'] == 'restored' and restored['relaunch'] == 'started', restored
+    assert_previous_app(pathlib.Path(restored['recordPath']))
+    assert database_value(aside_root / transaction_id / 'advanced-state' / 'state.sqlite') == 'advanced-state'
+else:
+    fixture_rename = os.rename
+    def crash_before_install(source, target):
+        if '.jones-incoming-' in pathlib.Path(source).name: os._exit(9)
+        return fixture_rename(source, target)
+    child = os.fork()
+    if child == 0:
+        os.rename = crash_before_install
+        try: run_here()
+        finally: os._exit(1)
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 9
+    record, = warm_root.iterdir()
+    crashed = read(record / 'journal.json')
+    assert crashed['phase'] == 'swap-intent' and not previous_app.exists()
+    shutil.rmtree(MigrationTrial(crashed['intent'], 1).directory)
+    events.append('stop:2')
+    restored = restore_identity_bootstrap(record.name)
+    assert restored['status'] == 'restored' and 'authority-fence' not in events, restored
+    assert_previous_app(pathlib.Path(restored['recordPath']))
+`;
+      await runPython(
+        [helperDefinitions, runtime, identityBootstrapSetup, scenario].join("\n"),
+        [f.directory, fault, outcome],
+        { encoding: "utf8", timeout: 20_000, maxBuffer: 1024 * 1024 },
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it.each(["root-link", "wrapper-link", "marker-link", "shared-root", "cross-volume"])(
     "refuses an unsafe rollback destination before staging for %s",
     async (fault) => {
