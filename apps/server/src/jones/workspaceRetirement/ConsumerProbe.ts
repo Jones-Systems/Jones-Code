@@ -6,6 +6,7 @@ import * as DateTime from "effect/DateTime";
 import {
   infrastructureBasis,
   INFRASTRUCTURE_POLICY,
+  readProcText,
   type InfrastructureResult,
   type LinuxProcessAnchor,
   type InfrastructureReason,
@@ -157,22 +158,6 @@ function argvUses(bytes: string, target: string) {
   }
   return false;
 }
-async function procText(path: string, limit: number) {
-  const file = await NodeFSP.open(path, "r");
-  try {
-    const bytes = Buffer.alloc(limit + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const read = await file.read(bytes, offset, bytes.length - offset, null);
-      if (!read.bytesRead) break;
-      offset += read.bytesRead;
-    }
-    if (offset > limit) throw new Error("bound_exceeded");
-    return bytes.subarray(0, offset).toString();
-  } finally {
-    await file.close();
-  }
-}
 export interface ProcessProbeIO {
   now?: () => number;
   capture?: (pid: string) => Promise<LinuxProcessAnchor>;
@@ -199,7 +184,7 @@ export const nativeProcessIO: ProcessProbeIO = {
   uid: () => process.getuid?.(),
   statUid: async (path) => (await NodeFSP.stat(path)).uid,
   readlink: (path) => NodeFSP.readlink(path),
-  read: procText,
+  read: readProcText,
 };
 type ProcessStage =
   | "scan"
