@@ -1,13 +1,18 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, NodeId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, NodeId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { StartBlocker } from "@t3tools/contracts/jones/queuedRunHold";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import { sweepHeldQueue } from "../orchestration/HeldQueueExpiry.ts";
+import * as ParkedStart from "../orchestration/ParkedStart.ts";
+import type { QueueHoldReason } from "../orchestration/QueueHold.ts";
 import { makeQueueHoldStore } from "../orchestration/QueueHoldStore.ts";
 import {
   complete,
@@ -275,4 +280,159 @@ it.live("neither a restart nor the queue expiry drops a waiting wake", () =>
     yield* store.record([{ runId: wake.id, threadId, reason: "stop", heldAt }]);
     assert.lengthOf((yield* sweepHeldQueue({ expiryMs: 0 })).cancelled, 1);
   }).pipe(Effect.provide(layer)),
+);
+
+it.live("a server restart leaves a refused start for the user, and keeps why it waits", () =>
+  Effect.gen(function* () {
+    yield* seedThread;
+    const { id } = yield* send("wake");
+    const store = yield* holds;
+    const heldAt = yield* DateTime.now;
+    yield* store.record([{ runId: id, threadId, reason: "start_wait:writer", heldAt }]);
+    yield* store.record([{ runId: id, threadId, reason: "restart", heldAt }]);
+    assert.equal(yield* holdReason(id), "start_wait:writer");
+    yield* store.endStartWaits();
+    assert.equal(yield* holdReason(id), "start_held:writer");
+  }).pipe(Effect.provide(layer)),
+);
+
+/** A queue the waits read, with one parked run and whatever a case puts beside it. */
+const parkedQueue = Effect.fn("parkedQueue")(function* (blocker: StartBlocker) {
+  const parked = RunId.make("parked");
+  const entry = (id: RunId, ordinal: number, queueHeld = true) =>
+    ({
+      id,
+      threadId,
+      ordinal,
+      status: "queued",
+      queueHeld,
+      providerInstanceId: instanceId,
+    }) as OrchestrationV2Run;
+  const heldAt = yield* DateTime.now;
+  const queue = {
+    thread: {
+      archivedAt: null,
+      deletedAt: null,
+      modelSelection: { instanceId, model: "synthetic" },
+    } as ParkedStart.ParkedQueue["thread"],
+    runs: [entry(parked, 1)],
+    holds: new Map([[parked, { reason: `start_wait:${blocker}` as QueueHoldReason, heldAt }]]),
+    messageUpdatedAt: 1,
+    clear: false,
+  };
+  const starts: Array<ReadonlyArray<RunId>> = [];
+  const waits: ParkedStart.StartWaits = yield* ParkedStart.makeStartWaits({
+    withLock: (_threadId, work) => work,
+    read: () => Effect.sync(() => ({ ...queue, holds: new Map(queue.holds) })),
+    hold: (runs, reason) =>
+      Effect.map(DateTime.now, (now) => {
+        for (const run of runs) queue.holds.set(run.id, { reason, heldAt: now });
+      }),
+    cleared: () => Effect.sync(() => queue.clear),
+    // The blocker refuses each start until the case clears it, and the run is parked again.
+    start: (runs) =>
+      Effect.suspend(() => {
+        starts.push(runs.map((run) => run.id));
+        if (!queue.clear) return waits.begin(threadId, parked);
+        queue.runs = queue.runs.map((run) =>
+          runs.includes(run) ? { ...run, status: "completed", queueHeld: false } : run,
+        );
+        return Effect.void;
+      }),
+  });
+  const reason = () => queue.holds.get(parked)?.reason;
+  yield* waits.begin(threadId, parked);
+  return { queue, starts, waits, parked, entry, reason };
+});
+
+it.effect("a refused start is tried for 30 minutes, then stays held for the user", () =>
+  Effect.gen(function* () {
+    const { queue, starts, reason } = yield* parkedQueue("writer");
+    yield* TestClock.adjust("29 minutes");
+    const tried = starts.length;
+    assert.isAbove(tried, 5);
+    assert.isBelow(tried, 40);
+    assert.equal(reason(), "start_wait:writer");
+    yield* TestClock.adjust("2 minutes");
+    assert.equal(reason(), "start_held:writer");
+    const last = starts.length;
+    queue.clear = true;
+    yield* TestClock.adjust("1 hour");
+    assert.lengthOf(starts, last);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("a blocker the server can read starts nothing until it clears", () =>
+  Effect.gen(function* () {
+    const { queue, starts, waits, parked } = yield* parkedQueue("subagents");
+    yield* TestClock.adjust("10 minutes");
+    assert.deepEqual(starts, []);
+    queue.clear = true;
+    waits.recheck(threadId, ["writer"]);
+    yield* TestClock.adjust("1 second");
+    assert.deepEqual(starts, []);
+    waits.recheck(threadId, ["subagents"]);
+    yield* TestClock.adjust("1 second");
+    assert.deepEqual(starts, [[parked]]);
+    yield* TestClock.adjust("1 hour");
+    assert.lengthOf(starts, 1);
+  }).pipe(Effect.scoped),
+);
+
+it.effect.each(["edited", "archived", "another provider", "stopped", "goal"] as const)(
+  "nothing starts by itself after the wait ends: %s",
+  (ended) =>
+    Effect.gen(function* () {
+      const { queue, starts, waits, parked, reason } = yield* parkedQueue("subagents");
+      const now = yield* DateTime.now;
+      const expected =
+        ended === "stopped" ? "stop" : `start_held:${ended === "goal" ? ended : "subagents"}`;
+      if (ended === "edited") queue.messageUpdatedAt = 2;
+      if (ended === "archived") queue.thread = { ...queue.thread, archivedAt: now };
+      if (ended === "another provider")
+        queue.thread = {
+          ...queue.thread,
+          modelSelection: { instanceId: ProviderInstanceId.make("other"), model: "synthetic" },
+        };
+      if (ended === "stopped") queue.holds.set(parked, { reason: "stop", heldAt: now });
+      if (ended === "goal") {
+        queue.holds.set(parked, { reason: "start_held:goal", heldAt: now });
+        yield* waits.begin(threadId, parked);
+      }
+      queue.clear = true;
+      yield* TestClock.adjust("1 hour");
+      assert.deepEqual(starts, []);
+      assert.equal(reason(), expected);
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each(["stop", "restart", "provider_failure"] as const)(
+  "a cleared start takes only what was sent behind it, never work held by: %s",
+  (earlier) =>
+    Effect.gen(function* () {
+      const { queue, starts, parked, entry } = yield* parkedQueue("subagents");
+      const behind = RunId.make("behind");
+      const sentLater = RunId.make("sent-later");
+      queue.runs = [...queue.runs, entry(behind, 2), entry(sentLater, 3)];
+      const now = yield* DateTime.now;
+      queue.holds.set(behind, { reason: earlier, heldAt: now });
+      queue.holds.set(sentLater, { reason: "inherited", heldAt: now });
+      queue.clear = true;
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(starts, [[parked]]);
+      assert.equal(queue.holds.get(behind)?.reason, earlier);
+    }).pipe(Effect.scoped),
+);
+
+it.effect("messages sent during the wait follow the parked one, in order", () =>
+  Effect.gen(function* () {
+    const { queue, starts, parked, entry } = yield* parkedQueue("subagents");
+    const [second, third] = [RunId.make("second"), RunId.make("third")];
+    queue.runs = [...queue.runs, entry(second, 2), entry(third, 3)];
+    const now = yield* DateTime.now;
+    for (const id of [second, third]) queue.holds.set(id, { reason: "inherited", heldAt: now });
+    queue.clear = true;
+    yield* TestClock.adjust("1 minute");
+    assert.deepEqual(starts, [[parked, second, third]]);
+  }).pipe(Effect.scoped),
 );

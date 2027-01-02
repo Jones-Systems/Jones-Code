@@ -1705,6 +1705,7 @@ function ThreadRouteContent(
         onDismissFeedback={composer.dismissFeedback}
         pendingCreationMessage={selectedThreadCreation?.message ?? null}
         activityRun={composer.selectedThreadActivityRun}
+        waitingRun={composer.selectedThreadWaitingRun}
         activeWorkStartedAt={
           creationState?.kind === "preparing" ||
           (worktreeSetup !== null && setupTurnStartedAt === null)

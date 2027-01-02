@@ -1,4 +1,5 @@
-import type { QueuedRunHold } from "@t3tools/contracts/jones/queuedRunHold";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import { parseStartHold, type QueuedRunHold } from "@t3tools/contracts/jones/queuedRunHold";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -22,3 +23,14 @@ export const readQueuedRunHold = Effect.fn("QueuedRunHoldReport.read")(function*
   };
   return report;
 });
+
+/** Why a refused start waits. Undefined for any other run, or when the hold cannot be read. */
+export const readStartHold = Effect.fn("QueuedRunHoldReport.readStartHold")(
+  function* (sql: SqlClient.SqlClient, runId: RunId) {
+    const holds = yield* makeQueueHoldStore(sql, makeJonesTablePresence(sql)).get([runId]);
+    return parseStartHold(holds.get(runId)?.reason);
+  },
+  Effect.catch((cause) =>
+    Effect.logWarning("Could not read why a start waits", { cause }).pipe(Effect.as(undefined)),
+  ),
+);

@@ -3,10 +3,11 @@ import type {
   HostStartAdmissionSnapshot,
   HostStartAdmissionStatus,
 } from "@t3tools/contracts/jones/hostStartAdmission";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { presentRunStartHold, startHoldRunId } from "./runStartHold.ts";
+import { presentRunStartHold, startHoldRunId, waitingStart } from "./runStartHold.ts";
 import { hasThreadProviderActivity, threadActivityLabel } from "./threadActivityLabel.ts";
 import { ProviderTurnId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -109,11 +110,23 @@ describe("why a starting run has not started", () => {
     const supported = { runStartHold: true };
     expect(startHoldRunId({ runId, status: "starting" }, supported)).toBe(runId);
     expect(startHoldRunId({ runId, status: "preparing" }, supported)).toBe(runId);
+    expect(startHoldRunId({ runId, status: "queued" }, supported)).toBe(runId);
     for (const status of ["running", "interrupted", "cancelled", "completed"] as const) {
       expect(startHoldRunId({ runId, status }, supported)).toBeNull();
     }
     expect(startHoldRunId(null, supported)).toBeNull();
     expect(startHoldRunId({ runId, status: "starting" }, {})).toBeNull();
+  });
+
+  it("asks about the first held message once nothing is running", () => {
+    const queued = (id: string, queueHeld: boolean) =>
+      ({ id: RunId.make(id), status: "queued", queueHeld }) as OrchestrationV2Run;
+    const runs = [queued("free", false), queued("parked", true), queued("behind", true)];
+    const completed = { runId, status: "completed" } as const;
+    expect(waitingStart(completed, runs)?.runId).toBe("parked");
+    expect(waitingStart(completed, runs.slice(0, 1))).toBe(completed);
+    const running = { runId, status: "running" } as const;
+    expect(waitingStart(running, runs)).toBe(running);
   });
 
   it("never infers a run's hold from the host-wide state or a failed read", () => {
@@ -133,6 +146,20 @@ describe("why a starting run has not started", () => {
     [{}, "Waiting for its turn to start"],
     [{ reason: "macos_swap_hold" }, "Waiting for host memory swapping to settle"],
     [{ reason: "reserved_capacity" }, "Waiting for other agents to finish starting"],
+    [
+      { startHold: { blocker: "subagents", waits: true } },
+      "Waiting for the previous agent's background work to finish",
+    ],
+    [{ startHold: { blocker: "exit", waits: true } }, "Waiting for the previous agent to finish"],
+    [
+      { startHold: { blocker: "shared_folder", waits: true } },
+      "Waiting for another agent working in this folder",
+    ],
+    [
+      { startHold: { blocker: "writer", waits: false } },
+      "Not sent yet. Choose Resume to try again",
+    ],
+    [{ startHold: { blocker: "a later reason", waits: true } }, "Waiting for its turn to start"],
   ])("names the hold %j", (hold, label) => {
     expect(presentRunStartHold(answer({ runHold: { ...batch, ...hold } }))).toBe(label);
   });
