@@ -7,6 +7,7 @@ import {
   DISPATCHER_SLOT_VERSION,
   DispatcherDegradation,
   DispatcherFailoverOrder,
+  DispatcherHistoryEntry,
   DispatcherSlotState,
 } from "./dispatcher.ts";
 
@@ -19,6 +20,7 @@ const {
   recovery: _recovery,
   heldRequests: _heldRequests,
   recoveredRequests: _recoveredRequests,
+  history: _history,
   ...olderSlot
 } = DispatcherSlotState.fields;
 const decodeOlderSlot = Schema.decodeUnknownSync(Schema.Struct(olderSlot));
@@ -115,10 +117,47 @@ describe("Dispatcher failure recovery wire", () => {
           messageId: "sent-again",
         },
       ],
+      history: [
+        {
+          threadId: "retired-2",
+          threadCreatedAt: "2026-12-20T22:00:00.000Z",
+          title: "Dispatcher-12/20 (2)",
+          retiredAt: at,
+        },
+        {
+          threadId: "retired-1",
+          threadCreatedAt: "2026-12-20T20:00:00.000Z",
+        },
+      ],
     };
     expect(decodeOlderSlot(state)).toEqual(known);
     const decode = Schema.decodeUnknownSync(DispatcherSlotState);
     expect(decode(state)).toEqual(state);
     expect(decode(known)).toEqual(known);
+    expect(decode(known)).not.toHaveProperty("history");
+
+    const decodeEntry = Schema.decodeUnknownSync(DispatcherHistoryEntry);
+    expect(
+      decodeEntry({
+        threadId: "retired-1",
+        threadCreatedAt: "2026-12-20T20:00:00.000Z",
+      }),
+    ).toEqual({
+      threadId: "retired-1",
+      threadCreatedAt: "2026-12-20T20:00:00.000Z",
+    });
+    expect(
+      decodeEntry({
+        threadId: "retired-2",
+        threadCreatedAt: "2026-12-20T22:00:00.000Z",
+        title: "Dispatcher-12/20",
+        retiredAt: at,
+      }),
+    ).toEqual({
+      threadId: "retired-2",
+      threadCreatedAt: "2026-12-20T22:00:00.000Z",
+      title: "Dispatcher-12/20",
+      retiredAt: at,
+    });
   });
 });

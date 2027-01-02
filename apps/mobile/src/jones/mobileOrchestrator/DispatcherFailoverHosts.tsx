@@ -1,11 +1,15 @@
 import { useGT, useMessages, msg, type Msg } from "gt-react-native";
+import { useState } from "react";
 import { View } from "react-native";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { DispatcherHostReadiness } from "@t3tools/shared/dispatcherFailoverOrder";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import type { DispatcherHistorySession } from "./dispatcherHistory";
+import { DispatcherHistoryList } from "./DispatcherHistoryList";
 import { retryDispatcherSlot } from "./dispatcherSync";
 
 const readinessText = {
@@ -28,16 +32,24 @@ export interface FailoverHostRow {
   readonly label: string;
   readonly readiness: DispatcherHostReadiness;
   readonly threadTitle?: string | undefined;
+  readonly history?: readonly DispatcherHistorySession[] | undefined;
 }
 
 export function DispatcherFailoverHosts(props: {
   readonly hosts: readonly FailoverHostRow[];
+  readonly selectedHostId?: EnvironmentId | null | undefined;
   readonly saving: boolean;
   readonly onConnect: (id: EnvironmentId) => void;
   readonly onOrderChange: (ids: readonly EnvironmentId[]) => void;
+  readonly onOpenHistoryThread?: ((ref: ScopedThreadRef) => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const [chosenHistoryHostId, setChosenHistoryHostId] = useState<EnvironmentId | null>(null);
+  const selectedHistoryHost =
+    props.hosts.find((host) => host.id === chosenHistoryHostId) ??
+    props.hosts.find((host) => host.id === props.selectedHostId) ??
+    props.hosts[0];
   return (
     <ScreenScrollView className="flex-1 px-4">
       {props.hosts.map(({ id, label, readiness, threadTitle }, index) => (
@@ -90,6 +102,23 @@ export function DispatcherFailoverHosts(props: {
           )}
         </View>
       ))}
+      {props.onOpenHistoryThread && selectedHistoryHost ? (
+        <View className="py-4">
+          <DispatcherHistoryList
+            hostLabel={selectedHistoryHost.label}
+            hostOptions={props.hosts.map((host) => ({
+              id: host.id,
+              label: host.label,
+              count: host.history?.length ?? 0,
+            }))}
+            selectedHostId={selectedHistoryHost.id}
+            onSelectHost={setChosenHistoryHostId}
+            sessions={selectedHistoryHost.history ?? []}
+            disabled={props.saving}
+            onOpenSession={props.onOpenHistoryThread}
+          />
+        </View>
+      ) : null}
     </ScreenScrollView>
   );
 }

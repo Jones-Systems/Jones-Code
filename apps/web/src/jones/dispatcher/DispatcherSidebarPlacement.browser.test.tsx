@@ -19,12 +19,18 @@ import { useDispatcherHosts } from "./useDispatcherHosts";
 const environmentId = EnvironmentId.make("dispatcher-fixture");
 const miniEnvironmentId = EnvironmentId.make("dispatcher-mini");
 const threadId = ThreadId.make("dispatcher-thread");
+const olderRetiredThreadId = ThreadId.make("older-retired-dispatcher-thread");
 const miniThreadId = ThreadId.make("mini-dispatcher-thread");
 const rotatedThreadId = ThreadId.make("rotated-dispatcher-thread");
 const dispatcherFixture = makeThreadFixture({
   environmentId,
   id: threadId,
   title: "Dispatcher-12/15",
+});
+const olderRetiredFixture = makeThreadFixture({
+  environmentId,
+  id: olderRetiredThreadId,
+  title: "Dispatcher-12/14",
 });
 const standbyFixture = makeThreadFixture({
   environmentId: miniEnvironmentId,
@@ -48,7 +54,7 @@ vi.mock(import("../../state/workstreamsPersonal"), async (original) => ({
 }));
 vi.mock(import("../navigation/steadySidebar"), async (original) => ({
   ...(await original()),
-  useSteadySidebarThreads: () => [dispatcherFixture, standbyFixture, fixture],
+  useSteadySidebarThreads: () => [dispatcherFixture, olderRetiredFixture, standbyFixture, fixture],
   sidebarRowsAreHeld: () => false,
 }));
 vi.mock("../../components/sidebar/SidebarChrome", () => ({
@@ -170,7 +176,9 @@ it.each([true, false])(
       params: { environmentId, threadId },
     });
 
-    // Rotating to a different backing thread surfaces the previous backing thread in the list.
+    // Rotating to a different backing thread keeps retired Dispatcher threads hidden from regular
+    // sidebar lists (both via `slot.history` and via `previousThreadId` fallback) while keeping
+    // them discoverable through sidebar search.
     vi.mocked(useDispatcherHosts).mockReturnValue({
       hosts: [
         {
@@ -191,6 +199,20 @@ it.each([true, false])(
               updatedAt: dispatcherFixture.updatedAt,
               threadTitle: "Dispatcher-12/16",
             },
+            history: [
+              {
+                threadId,
+                threadCreatedAt: dispatcherFixture.createdAt,
+                title: dispatcherFixture.title,
+                retiredAt: dispatcherFixture.updatedAt,
+              },
+              {
+                threadId: olderRetiredThreadId,
+                threadCreatedAt: olderRetiredFixture.createdAt,
+                title: olderRetiredFixture.title,
+                retiredAt: dispatcherFixture.createdAt,
+              },
+            ],
           },
         } satisfies DispatcherHost,
         {
@@ -225,9 +247,27 @@ it.each([true, false])(
     if (enabled && expandUnassigned.elements().length > 0) {
       await userEvent.click(expandUnassigned);
     }
-    await expect.element(screen.getByText("Dispatcher-12/15", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByText("Dispatcher-12/15", { exact: true }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("Dispatcher-12/14", { exact: true }))
+      .not.toBeInTheDocument();
     await expect
       .element(screen.getByText("Dispatcher-12/10", { exact: true }))
       .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Normal active thread", { exact: true })).toBeVisible();
+
+    // Searching in the sidebar still finds retired Dispatcher threads and opens them on click.
+    const searchInput = screen.getByRole("combobox", { name: "Search threads" });
+    await userEvent.fill(searchInput, "Dispatcher-12/15");
+    const retiredMatch = screen.getByText("Dispatcher-12/15", { exact: true });
+    await expect.element(retiredMatch).toBeVisible();
+    navigate.mockClear();
+    await userEvent.click(retiredMatch);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId, threadId },
+    });
   },
 );

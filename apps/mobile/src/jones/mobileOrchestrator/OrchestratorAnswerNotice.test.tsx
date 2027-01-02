@@ -14,10 +14,12 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   DISPATCHER_SLOT_VERSION,
   type DispatcherSlotState,
 } from "@t3tools/contracts/jones/dispatcher";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type {
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadProjection,
@@ -41,6 +43,12 @@ import { makeRawThreadShell } from "../../test-fixtures";
 import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
+import { DispatcherFailoverHosts } from "./DispatcherFailoverHosts";
+import { DispatcherHistoryDivider, useActiveDispatcherHistory } from "./DispatcherHistoryDivider";
+import {
+  resolveDispatcherHistorySessions,
+  type DispatcherHistorySession,
+} from "./dispatcherHistory";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import { useBoundDispatcherThreadKeys } from "./dispatcherSync";
 import { orchestratorRequest } from "./draft";
@@ -80,6 +88,7 @@ const mocks = vi.hoisted(() => ({
     modelSummary: null,
   } satisfies DispatcherSlotState,
   pushers: new Map<string, (slot: DispatcherSlotState) => void>(),
+  shellTitles: new Map<string, { readonly title: string }>(),
   serverConfigsAtom: undefined as
     | Atom.Writable<
         ReadonlyMap<
@@ -110,6 +119,8 @@ vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: () => {} }) },
   Keyboard: { dismiss: vi.fn() },
   Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM ?? "ios" },
+  ScrollView: Host,
+  StyleSheet: { hairlineWidth: 1, create: (styles: unknown) => styles },
   Modal: ({
     children,
     presentationStyle,
@@ -246,8 +257,16 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button aria-label={label} onClick={onPress}>
+  Button: ({
+    label,
+    accessibilityLabel,
+    onPress,
+  }: {
+    label: string;
+    accessibilityLabel?: string;
+    onPress: () => void;
+  }) => (
+    <button aria-label={accessibilityLabel ?? label} onClick={onPress}>
       {label}
     </button>
   ),
@@ -388,6 +407,7 @@ vi.mock("../../state/server", async () => {
   return { environmentServerConfigsAtom };
 });
 vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => true,
   useEnvironmentsWithScope: (
     environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
   ) => new Set(environments.map((entry) => entry.environmentId)),
@@ -414,6 +434,11 @@ vi.mock("../../state/threads", async () => {
   return {
     steadyNavigationThreadShellsAtom,
     steadyShellsHoldingAtom,
+    environmentThreadShells: {
+      threadShellAtom: Atom.family((ref: ScopedThreadRef) =>
+        Atom.make(() => mocks.shellTitles.get(`${ref.environmentId}:${ref.threadId}`) ?? null),
+      ),
+    },
     environmentThreadDetails: { stateAtom: vi.fn() },
     threadEnvironment: { prepareTurn: load, dispatchPreparedTurn: load, loadEarlierHistory: load },
     useEnvironmentThread: (environmentId: string | null, threadId: string | null) => {
@@ -1421,6 +1446,398 @@ describe("useBoundDispatcherThreadKeys", () => {
       });
     });
     expect(observedKeys!.size).toBe(0);
+  });
+
+  it("collects active binding, history entries, and previousThreadId fallback keys scoped by host", async () => {
+    const miniId = EnvironmentId.make("mini");
+    const retiredFromHistory = ThreadId.make("dispatcher-history-1");
+    const retiredLegacyPrev = ThreadId.make("dispatcher-legacy-prev");
+    registry.set(
+      mocks.serverConfigsAtom!,
+      new Map([
+        [
+          envId,
+          { environment: { capabilities: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } } },
+        ],
+        [
+          miniId,
+          { environment: { capabilities: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } } },
+        ],
+      ]),
+    );
+    let observedKeys: ReadonlySet<string> | undefined;
+    const recordKeys = (keys: ReadonlySet<string>) => {
+      observedKeys = keys;
+    };
+
+    function Probe({
+      environments,
+      onRender,
+    }: {
+      readonly environments: Parameters<typeof useBoundDispatcherThreadKeys>[0];
+      readonly onRender: (keys: ReadonlySet<string>) => void;
+    }) {
+      onRender(useBoundDispatcherThreadKeys(environments));
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe
+            environments={[
+              { environmentId: envId, connectionState: "connected" },
+              { environmentId: miniId, connectionState: "connected" },
+            ]}
+            onRender={recordKeys}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+    await expect.poll(() => observedKeys?.has(scopedThreadKey(envId, initialThreadId))).toBe(true);
+
+    const pushVps = mocks.pushers.get(envId)!;
+    const pushMini = mocks.pushers.get(miniId)!;
+    await act(async () => {
+      pushVps({
+        ...initialSlot,
+        revision: 5,
+        binding: { ...initialSlot.binding!, threadId: rotatedThreadId },
+        previousThreadId: initialThreadId,
+        history: [
+          {
+            threadId: initialThreadId,
+            threadCreatedAt: "2026-12-24T00:00:00Z",
+            title: "Previous VPS Dispatcher",
+          },
+          {
+            threadId: retiredFromHistory,
+            threadCreatedAt: "2026-12-23T00:00:00Z",
+            title: "Older VPS Dispatcher",
+          },
+        ],
+      });
+      pushMini({
+        ...initialSlot,
+        revision: 2,
+        binding: { ...initialSlot.binding!, threadId: ThreadId.make("mini-active") },
+        previousThreadId: retiredLegacyPrev,
+      });
+    });
+
+    await expect
+      .poll(() => observedKeys?.has(scopedThreadKey(envId, retiredFromHistory)))
+      .toBe(true);
+    expect(observedKeys!.has(scopedThreadKey(envId, rotatedThreadId))).toBe(true);
+    expect(observedKeys!.has(scopedThreadKey(envId, initialThreadId))).toBe(true);
+    expect(observedKeys!.has(scopedThreadKey(miniId, ThreadId.make("mini-active")))).toBe(true);
+    expect(observedKeys!.has(scopedThreadKey(miniId, retiredLegacyPrev))).toBe(true);
+    // Host scoping: VPS retired history never hides a thread with the same ID on Mac mini.
+    expect(observedKeys!.has(scopedThreadKey(miniId, retiredFromHistory))).toBe(false);
+    expect(observedKeys!.has(scopedThreadKey(envId, retiredLegacyPrev))).toBe(false);
+  });
+});
+
+describe("Dispatcher history presentation and host scoping", () => {
+  const laptopId = EnvironmentId.make("laptop-history");
+  const miniId = EnvironmentId.make("mini-history");
+  const supportedServerConfig = {
+    environment: { capabilities: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } },
+  } as unknown as ServerConfig;
+
+  function buttonByLabel(label: string): HTMLButtonElement | null {
+    return container.querySelector(`button[aria-label="${CSS.escape(label)}"]`);
+  }
+
+  beforeEach(() => {
+    mocks.persisted = null;
+    mocks.storageFails = false;
+    mocks.pushers.clear();
+    mocks.shellTitles.clear();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    container = document.createElement("div");
+    document.body.append(container);
+    mount();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    registry.dispose();
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders a context-reset divider with one-tap previous session open, expandable list, and empty-thread variant", async () => {
+    const opened = vi.fn<(ref: ScopedThreadRef) => void>();
+    const sessions: readonly DispatcherHistorySession[] = [
+      {
+        environmentId: miniId,
+        threadId: ThreadId.make("mini-prev-1"),
+        title: "Morning planning",
+        threadCreatedAt: "2026-12-24T08:00:00Z",
+        retiredAt: "2026-12-25T09:00:00Z",
+      },
+      {
+        environmentId: miniId,
+        threadId: ThreadId.make("mini-prev-2"),
+        title: "Yesterday triage",
+        threadCreatedAt: "2026-12-23T08:00:00Z",
+        retiredAt: "2026-12-24T08:00:00Z",
+      },
+    ];
+
+    await act(async () => {
+      root.render(<DispatcherHistoryDivider sessions={sessions} onOpenSession={opened} />);
+    });
+
+    expect(container.textContent).toContain("Context reset");
+    expect(container.textContent).toContain(
+      "Earlier messages are from “Morning planning” and are not in active context.",
+    );
+
+    await act(async () => buttonByLabel("Open previous session: Morning planning")!.click());
+    expect(opened).toHaveBeenCalledExactlyOnceWith({
+      environmentId: miniId,
+      threadId: ThreadId.make("mini-prev-1"),
+    });
+
+    await act(async () => buttonByLabel("Earlier sessions (2)")!.click());
+    expect(container.textContent).toContain("Yesterday triage");
+    await act(async () =>
+      buttonByLabel("Open earlier Dispatcher session: Yesterday triage")!.click(),
+    );
+    expect(opened).toHaveBeenLastCalledWith({
+      environmentId: miniId,
+      threadId: ThreadId.make("mini-prev-2"),
+    });
+
+    // Empty-thread variant and previousThreadId-only fallback without title.
+    const legacyOpened = vi.fn<(ref: ScopedThreadRef) => void>();
+    await act(async () => {
+      root.render(
+        <DispatcherHistoryDivider
+          variant="empty"
+          sessions={[
+            {
+              environmentId: laptopId,
+              threadId: ThreadId.make("laptop-legacy-prev"),
+              title: null,
+              threadCreatedAt: null,
+              retiredAt: null,
+            },
+          ]}
+          onOpenSession={legacyOpened}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("New Dispatcher session");
+    expect(container.textContent).toContain(
+      "Earlier messages are from the previous Dispatcher session and are not in active context.",
+    );
+    await act(async () => buttonByLabel("Open previous session")!.click());
+    expect(legacyOpened).toHaveBeenCalledExactlyOnceWith({
+      environmentId: laptopId,
+      threadId: ThreadId.make("laptop-legacy-prev"),
+    });
+
+    // Empty sessions renders nothing.
+    await act(async () => {
+      root.render(<DispatcherHistoryDivider sessions={[]} onOpenSession={vi.fn()} />);
+    });
+    expect(container.textContent).toBe("");
+  });
+
+  it("scopes DispatcherFailoverHosts earlier sessions strictly to the selected host", async () => {
+    const opened = vi.fn<(ref: ScopedThreadRef) => void>();
+    const vpsId = EnvironmentId.make("vps-empty");
+    const laptopHistory = resolveDispatcherHistorySessions(laptopId, {
+      ...mocks.initialSlot,
+      binding: { ...mocks.initialSlot.binding!, threadId: ThreadId.make("laptop-active") },
+      previousThreadId: ThreadId.make("laptop-old-1"),
+      history: [
+        {
+          threadId: ThreadId.make("laptop-old-1"),
+          threadCreatedAt: "2026-12-24T10:00:00Z",
+          title: "Laptop exclusive session",
+          retiredAt: "2026-12-25T09:00:00Z",
+        },
+      ],
+    });
+    const miniLegacyHistory = resolveDispatcherHistorySessions(miniId, {
+      ...mocks.initialSlot,
+      binding: { ...mocks.initialSlot.binding!, threadId: ThreadId.make("mini-active") },
+      previousThreadId: ThreadId.make("mini-legacy-prev"),
+    });
+
+    await act(async () => {
+      root.render(
+        <DispatcherFailoverHosts
+          hosts={[
+            {
+              id: miniId,
+              label: "Mac mini",
+              readiness: "ready",
+              threadTitle: "Mini active",
+              history: miniLegacyHistory,
+            },
+            {
+              id: laptopId,
+              label: "Laptop",
+              readiness: "ready",
+              threadTitle: "Laptop active",
+              history: laptopHistory,
+            },
+            {
+              id: vpsId,
+              label: "VPS",
+              readiness: "ready",
+              threadTitle: "VPS active",
+              history: [],
+            },
+          ]}
+          selectedHostId={miniId}
+          saving={false}
+          onConnect={vi.fn()}
+          onOrderChange={vi.fn()}
+          onOpenHistoryThread={opened}
+        />,
+      );
+    });
+
+    // Mac mini shows its previousThreadId fallback; Laptop history must never bleed into Mac mini.
+    expect(container.textContent).toContain("Previous Dispatcher session");
+    expect(container.textContent).not.toContain("Laptop exclusive session");
+    await act(async () =>
+      buttonByLabel("Open earlier Dispatcher session: Previous Dispatcher session")!.click(),
+    );
+    expect(opened).toHaveBeenCalledExactlyOnceWith({
+      environmentId: miniId,
+      threadId: ThreadId.make("mini-legacy-prev"),
+    });
+
+    // Switch to Laptop: shows only Laptop's session.
+    await act(async () => buttonByLabel("Show earlier sessions on Laptop")!.click());
+    expect(container.textContent).toContain("Laptop exclusive session");
+    await act(async () =>
+      buttonByLabel("Open earlier Dispatcher session: Laptop exclusive session")!.click(),
+    );
+    expect(opened).toHaveBeenLastCalledWith({
+      environmentId: laptopId,
+      threadId: ThreadId.make("laptop-old-1"),
+    });
+
+    // Switch to VPS (no history): shows empty state without other hosts' entries.
+    await act(async () => buttonByLabel("Show earlier sessions on VPS")!.click());
+    expect(container.textContent).toContain("No earlier Dispatcher sessions on VPS.");
+    expect(container.textContent).not.toContain("Laptop exclusive session");
+  });
+
+  it("exposes active Dispatcher history via useActiveDispatcherHistory only for the bound thread on its own host", async () => {
+    const miniActive = ThreadId.make("mini-active");
+    const miniPrev = ThreadId.make("mini-prev");
+    const laptopActive = ThreadId.make("laptop-active");
+    const laptopPrev = ThreadId.make("laptop-prev");
+    mocks.shellTitles.set(`${miniId}:${miniPrev}`, { title: "Mini shell title" });
+
+    let observed: readonly DispatcherHistorySession[] = [];
+    const recordHistory = (sessions: readonly DispatcherHistorySession[]) => {
+      observed = sessions;
+    };
+
+    function Probe({
+      threadRef,
+      onRender,
+    }: {
+      readonly threadRef: ScopedThreadRef;
+      readonly onRender: (sessions: readonly DispatcherHistorySession[]) => void;
+    }) {
+      onRender(useActiveDispatcherHistory(threadRef, supportedServerConfig));
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe
+            threadRef={{ environmentId: miniId, threadId: miniActive }}
+            onRender={recordHistory}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+    const pushMini = mocks.pushers.get(miniId)!;
+    await act(async () => {
+      pushMini({
+        ...mocks.initialSlot,
+        revision: 3,
+        binding: { ...mocks.initialSlot.binding!, threadId: miniActive },
+        previousThreadId: miniPrev,
+      });
+    });
+
+    await expect
+      .poll(() => observed)
+      .toEqual([
+        {
+          environmentId: miniId,
+          threadId: miniPrev,
+          title: "Mini shell title",
+          threadCreatedAt: null,
+          retiredAt: null,
+        },
+      ]);
+
+    // Retired thread itself gets no context-reset divider.
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe
+            threadRef={{ environmentId: miniId, threadId: miniPrev }}
+            onRender={recordHistory}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+    expect(observed).toEqual([]);
+
+    // Switching to Laptop's active bound thread only returns Laptop's history.
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <Probe
+            threadRef={{ environmentId: laptopId, threadId: laptopActive }}
+            onRender={recordHistory}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+    const pushLaptop = mocks.pushers.get(laptopId)!;
+    await act(async () => {
+      pushLaptop({
+        ...mocks.initialSlot,
+        revision: 4,
+        binding: { ...mocks.initialSlot.binding!, threadId: laptopActive },
+        previousThreadId: laptopPrev,
+        history: [
+          {
+            threadId: laptopPrev,
+            threadCreatedAt: "2026-12-24T08:00:00Z",
+            title: "Laptop previous",
+          },
+        ],
+      });
+    });
+    await expect
+      .poll(() => observed)
+      .toEqual([
+        {
+          environmentId: laptopId,
+          threadId: laptopPrev,
+          title: "Laptop previous",
+          threadCreatedAt: "2026-12-24T08:00:00Z",
+          retiredAt: null,
+        },
+      ]);
   });
 });
 

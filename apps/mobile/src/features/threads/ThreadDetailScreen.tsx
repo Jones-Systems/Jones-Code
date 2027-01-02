@@ -208,6 +208,7 @@ import {
 import {
   environmentThreadDetails,
   environmentThreadShells,
+  startOpeningEnvironmentThread,
   threadActiveAgentCountAtom,
   threadEnvironment,
 } from "../../state/threads";
@@ -281,6 +282,10 @@ import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ThreadChecklistRow } from "../../jones/threadChecklist/ThreadChecklistRow";
 import { useThreadMessageOrigins } from "../../jones/messageOrigins/useThreadMessageOrigins";
+import {
+  DispatcherHistoryDivider,
+  useActiveDispatcherHistory,
+} from "../../jones/mobileOrchestrator/DispatcherHistoryDivider";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
@@ -717,6 +722,19 @@ function ThreadDetailBody(
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
   const messageOrigins = useThreadMessageOrigins(props.selectedThreadDetailRef);
+  const dispatcherHistory = useActiveDispatcherHistory(
+    props.draftMode
+      ? null
+      : { environmentId: props.environmentId, threadId: props.selectedThread.id },
+    props.serverConfig,
+  );
+  const handleOpenDispatcherHistory = (ref: ScopedThreadRef) => {
+    startOpeningEnvironmentThread(ref.environmentId, ref.threadId);
+    openLinkedThread({
+      environmentId: String(ref.environmentId),
+      threadId: String(ref.threadId),
+    });
+  };
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   const activeAgentCount = useAtomValue(threadActiveAgentCountAtom(props.selectedThreadDetailRef));
   const agentsSegment = hasSubagents
@@ -1964,6 +1982,21 @@ function ThreadDetailBody(
         }
       : undefined,
     statusLines,
+    header:
+      dispatcherHistory.length > 0 ? (
+        <DispatcherHistoryDivider
+          sessions={dispatcherHistory}
+          onOpenSession={handleOpenDispatcherHistory}
+        />
+      ) : null,
+    emptyState:
+      dispatcherHistory.length > 0 ? (
+        <DispatcherHistoryDivider
+          variant="empty"
+          sessions={dispatcherHistory}
+          onOpenSession={handleOpenDispatcherHistory}
+        />
+      ) : null,
     footer: props.missingWorkspace ? (
       <MissingWorkspaceCard thread={props.selectedThread} workspace={props.missingWorkspace} />
     ) : null,

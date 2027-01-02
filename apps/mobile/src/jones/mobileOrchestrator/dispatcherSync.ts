@@ -3,10 +3,12 @@ import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   DISPATCHER_SLOT_VERSION,
   DISPATCHER_FAILOVER_SYNC_VERSION,
 } from "@t3tools/contracts/jones/dispatcher";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import {
@@ -26,7 +28,8 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentServerConfigsAtom } from "../../state/server";
-import { useEnvironmentsWithScope } from "../../state/session";
+import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { WorkspaceEnvironment } from "../../state/workspaceModel";
 import {
@@ -34,6 +37,12 @@ import {
   resolveDispatcherHost,
   type DispatcherHost,
 } from "./dispatcherFailover";
+import {
+  collectDispatcherSlotThreadIds,
+  isActiveBoundDispatcherThread,
+  resolveDispatcherHistorySessions,
+  type DispatcherHistorySession,
+} from "./dispatcherHistory";
 
 const subscribe = createLiveEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
   label: "mobile:dispatcher-slot",
@@ -93,7 +102,24 @@ export const boundDispatcherThreadIdAtom = Atom.family((environmentId: Environme
   ).pipe(Atom.setIdleTTL(0)),
 );
 
+/**
+ * Primitive signature of every Dispatcher thread ID (active binding, retired `history`, and
+ * `previousThreadId`) for an environment. Isolates list filtering from `ready <-> routing`
+ * status flips while keeping retired Dispatcher threads out of ordinary lists.
+ */
+export const dispatcherHiddenThreadIdsSignatureAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): string => {
+    const ids = collectDispatcherSlotThreadIds(
+      get(dispatcherSlotObservationAtom(environmentId))?.slot,
+    );
+    if (ids.length === 0) return "";
+    const ordered = ids.length > 1 ? [...ids].sort() : ids;
+    return JSON.stringify(ordered);
+  }).pipe(Atom.setIdleTTL(0)),
+);
+
 const EMPTY_BOUND_DISPATCHER_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_DISPATCHER_HISTORY: readonly DispatcherHistorySession[] = [];
 
 export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
   return appAtomRegistry.get(observedDispatcherSlotAtom(environmentId));
@@ -143,9 +169,11 @@ export function useBoundDispatcherThreadKeys(
           if (config?.environment.capabilities.dispatcherSlotVersion !== DISPATCHER_SLOT_VERSION) {
             continue;
           }
-          const threadId = get(boundDispatcherThreadIdAtom(environmentId));
-          if (threadId !== undefined) {
-            keys.add(scopedThreadKey(environmentId, threadId));
+          const hiddenSignature = get(dispatcherHiddenThreadIdsSignatureAtom(environmentId));
+          if (hiddenSignature !== "") {
+            for (const threadId of JSON.parse(hiddenSignature) as ThreadId[]) {
+              keys.add(scopedThreadKey(environmentId, threadId));
+            }
           }
         }
         if (keys.size === 0) return "";
@@ -160,6 +188,53 @@ export function useBoundDispatcherThreadKeys(
       signature === ""
         ? EMPTY_BOUND_DISPATCHER_KEYS
         : new Set<string>(JSON.parse(signature) as string[]),
+    [signature],
+  );
+}
+
+/**
+ * Returns the retired Dispatcher sessions for `ref.environmentId` when `ref` is the currently
+ * active bound Dispatcher thread on that host. Strictly scoped to `ref.environmentId` and
+ * returns a stable empty array for ordinary threads or hosts without history.
+ */
+export function useActiveDispatcherHistory(
+  ref: ScopedThreadRef | null,
+  serverConfig: ServerConfig | null,
+): readonly DispatcherHistorySession[] {
+  const canRead = useEnvironmentScope(ref?.environmentId ?? null, AuthOrchestrationReadScope);
+  const environmentId = ref?.environmentId ?? null;
+  const threadId = ref?.threadId ?? null;
+  const serverSupportsSlots =
+    serverConfig === null
+      ? undefined
+      : serverConfig.environment.capabilities.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION;
+  const historySignatureAtom = useMemo(
+    () =>
+      Atom.make((get): string => {
+        if (environmentId === null || threadId === null || !canRead) return "";
+        if (!get(dispatcherSlotsEnabledAtom)) return "";
+        const supported =
+          serverSupportsSlots ??
+          get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+            .dispatcherSlotVersion === DISPATCHER_SLOT_VERSION;
+        if (!supported) return "";
+        const slot = get(observedDispatcherSlotAtom(environmentId));
+        if (!isActiveBoundDispatcherThread(slot, threadId)) return "";
+        const sessions = resolveDispatcherHistorySessions(
+          environmentId,
+          slot,
+          (historyRef) => get(environmentThreadShells.threadShellAtom(historyRef))?.title,
+        );
+        return sessions.length === 0 ? "" : JSON.stringify(sessions);
+      }),
+    [environmentId, threadId, canRead, serverSupportsSlots],
+  );
+  const signature = useAtomValue(historySignatureAtom);
+  return useMemo(
+    () =>
+      signature === ""
+        ? EMPTY_DISPATCHER_HISTORY
+        : (JSON.parse(signature) as readonly DispatcherHistorySession[]),
     [signature],
   );
 }

@@ -72,6 +72,7 @@ import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { restingFooterClearance } from "./composeLayout";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
+import { resolveDispatcherHistorySessions } from "./dispatcherHistory";
 import { useDispatcherSlots } from "./dispatcherSync";
 import { useDispatcherSelection } from "./useDispatcherSelection";
 import { isManualPicker, RoutingThreadPicker, type RoutingPickerPage } from "./RoutingThreadPicker";
@@ -709,11 +710,33 @@ export function MobileOrchestratorScreen() {
               label: dispatcherHostLabel(id),
               readiness: host?.readiness ?? "not_connected",
               threadTitle: host?.slot?.binding?.threadTitle,
+              history: resolveDispatcherHistorySessions(
+                id,
+                host?.slot,
+                (historyRef) =>
+                  threads.find(
+                    (thread) =>
+                      thread.environmentId === historyRef.environmentId &&
+                      thread.id === historyRef.threadId,
+                  )?.title,
+              ),
             };
           })}
           onConnectHost={(id) => {
             setPicker(null);
             navigation.navigate("ConnectionsNew", { routeFor: id });
+          }}
+          onOpenHistoryThread={(ref) => {
+            setPicker(null);
+            startOpeningEnvironmentThread(ref.environmentId, ref.threadId);
+            navigation.dispatch(
+              StackActions.push(
+                Platform.OS === "ios"
+                  ? ORCHESTRATOR_DIRECT_THREAD_ROUTE
+                  : "ThreadInspectorFullscreen",
+                ref,
+              ),
+            );
           }}
           onOrderChange={(ids) => void selection.setHostOrder(ids)}
           onNew={() => setPicker(manualPicker ? "manual-project" : "dispatcher-project")}

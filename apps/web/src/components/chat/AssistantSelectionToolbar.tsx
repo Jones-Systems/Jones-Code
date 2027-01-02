@@ -3,7 +3,7 @@ import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   type AssistantCitation,
 } from "@t3tools/contracts/assistantCitations";
-import { MessageId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   type MouseEvent,
@@ -183,11 +183,18 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
+      const sourceEnvironmentId = captured.source.dataset.assistantCitationEnvironment
+        ? EnvironmentId.make(captured.source.dataset.assistantCitationEnvironment)
+        : threadRef.environmentId;
+      const sourceThreadId = captured.source.dataset.assistantCitationThread
+        ? ThreadId.make(captured.source.dataset.assistantCitationThread)
+        : threadRef.threadId;
       setSelection({
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
           version: 1,
-          ...threadRef,
+          environmentId: sourceEnvironmentId,
+          threadId: sourceThreadId,
           messageId: MessageId.make(messageId),
           ...captured.selector,
         },

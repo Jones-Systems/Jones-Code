@@ -519,6 +519,10 @@ export interface ThreadFeedProps {
   readonly mergeBackPending?: boolean;
   /** Thread states that close the feed: background work, then snooze or settle. */
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
+  /** Rendered at the top of a non-empty feed once no earlier thread history remains. */
+  readonly header?: ReactNode;
+  /** Replaces the default empty placeholder when the thread has no messages yet. */
+  readonly emptyState?: ReactNode;
   readonly footer?: ReactNode;
   readonly contentPresentation: ThreadContentPresentation;
   readonly latestRun: ThreadFeedLatestRun | null;
@@ -5693,6 +5697,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 {props.historyControls ? (
                   <ThreadFeedLoadEarlierControl {...props.historyControls} />
                 ) : null}
+                {presentedFeed.length > 0 && !props.historyControls?.hasMoreHistory
+                  ? props.header
+                  : null}
               </>
             }
             ListFooterComponent={
@@ -5728,18 +5735,39 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         !props.worktreeSetup &&
         props.activeWorkStartedAt === null &&
         props.contentPresentation.kind === "ready" ? (
-          <View
-            pointerEvents="none"
-            style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
-          >
-            <ThreadFeedPlaceholder
-              title={gt`No conversation yet`}
-              detail={gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`}
-              topInset={topContentInset}
-              bottomInset={bottomContentInset}
-              horizontalPadding={horizontalPadding}
-            />
-          </View>
+          props.emptyState ? (
+            <View
+              pointerEvents="box-none"
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  left: contentLeftInset,
+                  right: contentRightInset,
+                  paddingTop: topContentInset,
+                  paddingBottom: bottomContentInset,
+                  paddingHorizontal: horizontalPadding + 16,
+                },
+              ]}
+            >
+              {props.emptyState}
+            </View>
+          ) : (
+            <View
+              pointerEvents="none"
+              style={[
+                StyleSheet.absoluteFill,
+                { left: contentLeftInset, right: contentRightInset },
+              ]}
+            >
+              <ThreadFeedPlaceholder
+                title={gt`No conversation yet`}
+                detail={gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`}
+                topInset={topContentInset}
+                bottomInset={bottomContentInset}
+                horizontalPadding={horizontalPadding}
+              />
+            </View>
+          )
         ) : null}
         <VideoPreviewModal
           source={expandedVideo}

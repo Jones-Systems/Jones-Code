@@ -156,6 +156,10 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
       "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/DispatcherHistoryDivider.tsx"
     }
   ]
 }
