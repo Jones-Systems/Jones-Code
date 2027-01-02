@@ -18,11 +18,16 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as GitWorkflow from "../../../git/GitWorkflowService.ts";
 import * as ServerConfig from "../../../config.ts";
@@ -51,8 +56,10 @@ import * as TerminalManager from "../../../terminal/Manager.ts";
 import * as CheckpointStore from "../../../checkpointing/CheckpointStore.ts";
 import * as TextGeneration from "../../../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { makeGitVcsDriverCore } from "../../../vcs/GitVcsDriverCore.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import {
+  registeredDelegatedWorktree,
   resolveDelegatedTaskProject,
   resolveExplicitDelegatedTaskWorkspace,
 } from "./DelegatedTaskWorkspace.ts";
@@ -66,6 +73,7 @@ const project = { id: projectId, workspaceRoot: "/repo" };
 describe("explicit delegated task workspace", () => {
   const unusedGit = {
     listWorktreePaths: () => Effect.die("worktree listing is not expected"),
+    findWorktreePath: () => Effect.die("worktree lookup is not expected"),
   };
   const unusedLaunches = {
     checkWorktreeBase: () => Effect.die("base lookup is not expected"),
@@ -106,7 +114,11 @@ describe("explicit delegated task workspace", () => {
       const refused = yield* resolveExplicitDelegatedTaskWorkspace({
         request: { workspaceStrategy: { type: "existing_worktree", worktreePath: "/gone" } },
         project: Effect.succeed(project),
-        git: { listWorktreePaths: () => Effect.succeed(["/repo"]) },
+        git: {
+          ...unusedGit,
+          listWorktreePaths: () => Effect.succeed([]),
+          findWorktreePath: () => Effect.succeed(null),
+        },
         launches: unusedLaunches,
       }).pipe(Effect.flip);
       assert.equal(refused.code, "invalid_request");
@@ -116,11 +128,15 @@ describe("explicit delegated task workspace", () => {
 
   it.effect("admits only the project's git worktrees and fails closed when listing fails", () =>
     Effect.gen(function* () {
-      const listWorktreePaths = vi.fn((cwd: string) =>
+      const findWorktreePath = vi.fn((cwd: string, worktreePath: string) =>
         cwd === "/repo"
-          ? Effect.succeed(["/repo", "/repo-worktrees/lane"])
-          : Effect.die(`unexpected listing cwd ${cwd}`),
+          ? Effect.succeed(worktreePath === "/repo-worktrees/lane" ? worktreePath : null)
+          : Effect.die(`unexpected lookup cwd ${cwd}`),
       );
+      const git = {
+        listWorktreePaths: () => Effect.succeed([]),
+        findWorktreePath,
+      };
       const admitted = yield* resolveExplicitDelegatedTaskWorkspace({
         request: {
           workspaceStrategy: {
@@ -130,7 +146,7 @@ describe("explicit delegated task workspace", () => {
           },
         },
         project: Effect.succeed(project),
-        git: { listWorktreePaths },
+        git,
         launches: unusedLaunches,
       });
       assert.deepEqual(admitted, {
@@ -138,10 +154,11 @@ describe("explicit delegated task workspace", () => {
         worktreePath: "/repo-worktrees/lane",
         branch: "work/lane",
       });
+      assert.deepEqual(findWorktreePath.mock.calls, [["/repo", "/repo-worktrees/lane"]]);
       const foreign = yield* resolveExplicitDelegatedTaskWorkspace({
         request: { workspaceStrategy: { type: "existing_worktree", worktreePath: "/other/repo" } },
         project: Effect.succeed(project),
-        git: { listWorktreePaths },
+        git,
         launches: unusedLaunches,
       }).pipe(Effect.flip);
       assert.equal(foreign.code, "invalid_request");
@@ -152,7 +169,8 @@ describe("explicit delegated task workspace", () => {
         },
         project: Effect.succeed(project),
         git: {
-          listWorktreePaths: () =>
+          ...unusedGit,
+          findWorktreePath: () =>
             Effect.fail(
               new GitCommandError({
                 operation: "listWorktreePaths",
@@ -171,6 +189,38 @@ describe("explicit delegated task workspace", () => {
       assert.include(unlisted.message, "No task was created");
       assert.notInclude(unlisted.message, "must be one of the git worktrees");
     }),
+  );
+
+  it.effect("refuses a lookup result that resolves to a different checkout", () =>
+    Effect.gen(function* () {
+      const refused = yield* registeredDelegatedWorktree(
+        { ...unusedGit, findWorktreePath: () => Effect.succeed("/repo-worktrees/other") },
+        project,
+        "/repo-worktrees/lane",
+      ).pipe(Effect.flip);
+      assert.equal(refused.code, "invalid_request");
+      assert.include(refused.message, "must be one of the git worktrees");
+    }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("canonicalizes the spelling returned by Git", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "jones-delegated-worktree-alias-" });
+      const checkout = path.join(root, "checkout");
+      const alias = path.join(root, "alias");
+      yield* fs.makeDirectory(checkout);
+      yield* fs.symlink(checkout, alias);
+      const physical = yield* fs.realPath(checkout);
+
+      const resolved = yield* registeredDelegatedWorktree(
+        { ...unusedGit, findWorktreePath: () => Effect.succeed(alias) },
+        project,
+        physical,
+      );
+      assert.equal(resolved, physical);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("checks a named base against the parent's project before accepting it", () =>
@@ -247,6 +297,142 @@ describe("explicit delegated task workspace", () => {
         'Branch "lane/one" cannot be created in project "Project": branch "lane" exists. No task was created. Pass a branch name that does not nest under or contain "lane", or omit branch to get a generated name.',
       ]);
     }),
+  );
+});
+
+describe("registered delegated worktree with Git", () => {
+  const dependencies = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+  const fixture = Effect.fn("DelegatedTaskWorkspaceTest.gitFixture")(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "jones-delegated-worktree-" }),
+    );
+    const workspaceRoot = path.join(root, "project");
+    yield* fs.makeDirectory(workspaceRoot);
+
+    const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const probed: Array<string | undefined> = [];
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (
+        ChildProcess.isStandardCommand(command) &&
+        command.args.includes("--is-inside-work-tree") &&
+        command.args.includes("--show-toplevel")
+      ) {
+        probed.push(command.options.cwd);
+      }
+      return delegate.spawn(command);
+    });
+    const git = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(ServerConfig.layerTest(workspaceRoot, path.join(root, "state"))),
+    );
+    const runGit = (cwd: string, ...args: ReadonlyArray<string>) =>
+      git.execute({ operation: "test.delegatedWorktree", cwd, args });
+    yield* runGit(workspaceRoot, "init", "--quiet");
+    yield* runGit(
+      workspaceRoot,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "--quiet",
+      "-m",
+      "Initial commit",
+    );
+    const addWorktree = (worktreePath: string, ...options: ReadonlyArray<string>) =>
+      runGit(workspaceRoot, "worktree", "add", "--quiet", "--detach", ...options, worktreePath);
+
+    return {
+      fs,
+      path,
+      root,
+      project: { id: projectId, workspaceRoot },
+      git,
+      runGit,
+      addWorktree,
+      probed,
+    };
+  });
+
+  it.effect("probes only the requested checkout among many registered worktrees", () =>
+    Effect.gen(function* () {
+      const { path, root, project, git, addWorktree, probed } = yield* fixture();
+      const linkedWorktrees = Array.from({ length: 18 }, (_, index) =>
+        path.join(root, `linked-${index}`),
+      );
+      yield* Effect.forEach(linkedWorktrees, (linked) => addWorktree(linked), { discard: true });
+      const requested = path.join(root, "linked-17");
+
+      yield* git.listWorktreePaths(project.workspaceRoot);
+      assert.sameMembers(probed, [project.workspaceRoot, ...linkedWorktrees]);
+      probed.length = 0;
+
+      assert.equal(yield* registeredDelegatedWorktree(git, project, requested), requested);
+      assert.deepEqual(probed, [requested]);
+    }).pipe(Effect.scoped, Effect.provide(dependencies)),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "resolves a symlink to a registered checkout's physical path",
+    () =>
+      Effect.gen(function* () {
+        const { fs, path, root, project, git, addWorktree } = yield* fixture();
+        const physical = path.join(root, "linked");
+        const alias = path.join(root, "alias");
+        yield* addWorktree(physical);
+        yield* fs.symlink(physical, alias);
+
+        assert.equal(yield* registeredDelegatedWorktree(git, project, alias), physical);
+      }).pipe(Effect.scoped, Effect.provide(dependencies)),
+  );
+
+  it.effect("refuses deleted, unregistered, foreign, and stale worktree paths", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, project, git, runGit, addWorktree } = yield* fixture();
+      const deleted = path.join(root, "deleted-worktree");
+      yield* addWorktree(deleted);
+      yield* fs.remove(deleted, { recursive: true });
+      const stale = path.join(root, "stale-worktree");
+      yield* addWorktree(stale, "--lock");
+      yield* fs.remove(path.join(stale, ".git"));
+      const listing = yield* runGit(project.workspaceRoot, "worktree", "list", "--porcelain");
+      const staleRecord = listing.stdout
+        .split("\n\n")
+        .find((record) => record.includes("stale-worktree"));
+      assert.include(staleRecord ?? "", "locked");
+
+      const outside = path.join(root, "outside");
+      yield* fs.makeDirectory(outside);
+      const foreign = path.join(root, "other-repo");
+      yield* fs.makeDirectory(foreign);
+      yield* runGit(foreign, "init", "--quiet");
+      const missing = path.join(root, "missing");
+
+      for (const candidate of [deleted, missing, outside, foreign, stale]) {
+        const refused = yield* registeredDelegatedWorktree(git, project, candidate).pipe(
+          Effect.flip,
+        );
+        assert.equal(refused.code, "invalid_request", candidate);
+        assert.include(refused.message, "must be one of the git worktrees", candidate);
+      }
+
+      const nonGitProject = { ...project, workspaceRoot: outside };
+      const lookupFailed = yield* registeredDelegatedWorktree(git, nonGitProject, foreign).pipe(
+        Effect.flip,
+      );
+      assert.equal(lookupFailed.code, "orchestration_error");
+      assert.include(lookupFailed.message, "Could not list the git worktrees");
+      const pathMissing = yield* registeredDelegatedWorktree(git, nonGitProject, missing).pipe(
+        Effect.flip,
+      );
+      assert.equal(pathMissing.code, "orchestration_error");
+      assert.include(pathMissing.message, "Could not list the git worktrees");
+    }).pipe(Effect.scoped, Effect.provide(dependencies)),
   );
 });
 
@@ -372,7 +558,7 @@ const hqProjectRecord = {
  * observes it; block that completion until each case observes the prepared child before launch.
  */
 function makeHarness(
-  listWorktreePaths: GitVcsDriver.GitVcsDriver["Service"]["listWorktreePaths"],
+  worktreesForRoot: (cwd: string) => Effect.Effect<ReadonlyArray<string>>,
   options: { readonly claudeDisabledIn?: ProjectId; readonly setupAsync?: boolean } = {},
 ) {
   const setupEntered = Deferred.makeUnsafe<void>();
@@ -383,7 +569,11 @@ function makeHarness(
     adapter,
     { ...adapter, instanceId: claudeInstanceId, driver: claudeDriver },
   ]);
-  const receivingListWorktrees = vi.fn(listWorktreePaths);
+  const findRegistered = (cwd: string, worktreePath: string) =>
+    worktreesForRoot(cwd).pipe(
+      Effect.map((worktrees) => (worktrees.includes(worktreePath) ? worktreePath : null)),
+    );
+  const receivingFindWorktree = vi.fn(findRegistered);
   const settingsOverrides = {
     providerInstances: { [claudeInstanceId]: { driver: claudeDriver, config: {} } },
     ...(options.claudeDisabledIn === undefined
@@ -403,7 +593,10 @@ function makeHarness(
     { databaseLayer: database, runEffectWorker: false, settings: settingsOverrides },
   ).pipe(
     Layer.provide(
-      Layer.mock(GitVcsDriver.GitVcsDriver)({ listWorktreePaths: receivingListWorktrees }),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({
+        findWorktreePath: receivingFindWorktree,
+        listWorktreePaths: () => Effect.succeed([]),
+      }),
     ),
   );
   const serverSettings = ServerSettings.layerTest(settingsOverrides);
@@ -430,7 +623,7 @@ function makeHarness(
     (input: Parameters<GitWorkflow.GitWorkflowService["Service"]["hasCommit"]>[0]) =>
       Effect.succeed(input.refName !== "refs/heads/t3"),
   );
-  const listWorktrees = vi.fn(listWorktreePaths);
+  const findWorktree = vi.fn(findRegistered);
   const renameBranch = vi.fn(
     (input: Parameters<GitWorkflow.GitWorkflowService["Service"]["renameBranch"]>[0]) =>
       Effect.succeed({ branch: input.newBranch }),
@@ -588,7 +781,8 @@ function makeHarness(
     Layer.provide(base),
     Layer.provide(
       Layer.mock(GitVcsDriver.GitVcsDriver)({
-        listWorktreePaths: listWorktrees,
+        findWorktreePath: findWorktree,
+        listWorktreePaths: () => Effect.succeed([]),
         resolveCommit: () => Effect.die("explicit strategies do not use the parent commit"),
       }),
     ),
@@ -604,8 +798,8 @@ function makeHarness(
     createWorktree,
     removeWorktree,
     hasCommit,
-    listWorktrees,
-    receivingListWorktrees,
+    findWorktree,
+    receivingFindWorktree,
     renameBranch,
     closeTerminal,
     setupInputs,
@@ -767,7 +961,7 @@ describe("delegate_task workspaceStrategy through the orchestrator", () => {
   it.effect(
     "prepares a Claude child in a named new worktree as a cancellable subagent of the caller",
     () => {
-      const harness = makeHarness(() => Effect.die("a new worktree does not list worktrees"));
+      const harness = makeHarness(() => Effect.die("a new worktree does not look up a worktree"));
       return Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const threads = yield* ThreadManagement.ThreadManagementService;
@@ -867,7 +1061,7 @@ describe("delegate_task workspaceStrategy through the orchestrator", () => {
         if (delegated.childThreadId === null)
           return yield* Effect.die("Local delegation must return a child thread");
         yield* Deferred.await(harness.setupEntered);
-        assert.deepEqual(harness.listWorktrees.mock.calls, [["/repo"]]);
+        assert.deepEqual(harness.findWorktree.mock.calls, [["/repo", "/repo-worktrees/lane"]]);
         assert.equal(harness.createWorktree.mock.calls.length, 0);
         const child = yield* threads.getThreadProjection(delegated.childThreadId);
         assert.equal(child.thread.lineage.parentThreadId, parentThreadId);
@@ -957,7 +1151,12 @@ describe("cross-project delegate_task", () => {
         yield* Deferred.await(harness.setupEntered);
 
         // Admission and setup use the target project, not the caller's.
-        assert.deepEqual(harness.listWorktrees.mock.calls, [["/hq"]]);
+        assert.deepEqual(harness.findWorktree.mock.calls, [
+          ["/hq", hqExistingWorktree.worktreePath],
+        ]);
+        assert.deepEqual(harness.receivingFindWorktree.mock.calls, [
+          ["/hq", hqExistingWorktree.worktreePath],
+        ]);
         assert.deepEqual(harness.setupInputs, [
           { projectId: hqProjectId, projectCwd: "/hq", worktreePath: "/hq-worktrees/t1" },
         ]);
@@ -986,11 +1185,11 @@ describe("cross-project delegate_task", () => {
         assert.equal(task?.childThreadId, delegated.childThreadId);
 
         // An accepted retry replays without reading the target project again.
-        const listings = harness.listWorktrees.mock.calls.length;
+        const lookups = harness.findWorktree.mock.calls.length;
         const replayed = yield* service.delegateTask(scope, input);
         assert.equal(replayed.taskId, delegated.taskId);
         assert.equal(replayed.childThreadId, delegated.childThreadId);
-        assert.equal(harness.listWorktrees.mock.calls.length, listings);
+        assert.equal(harness.findWorktree.mock.calls.length, lookups);
         assert.lengthOf((yield* threads.getThreadProjection(parentThreadId)).subagents, 1);
 
         const status = yield* service.taskStatus(scope, delegated.taskId);
@@ -1148,7 +1347,9 @@ describe("cross-project delegate_task", () => {
           projectId: hqProjectId,
           workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo-worktrees/lane" },
         }).pipe(Effect.flip);
-        assert.deepEqual(harness.receivingListWorktrees.mock.calls, [["/hq"]]);
+        assert.deepEqual(harness.receivingFindWorktree.mock.calls, [
+          ["/hq", "/repo-worktrees/lane"],
+        ]);
         yield* request("direct-missing", {
           projectId: ProjectId.make("project:delegated-workspace-missing"),
           workspaceStrategy: hqExistingWorktree,

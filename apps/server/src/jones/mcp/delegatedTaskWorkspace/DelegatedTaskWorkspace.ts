@@ -21,7 +21,10 @@ export interface DelegatedTaskWorkspaceInput {
     { readonly id: ProjectId; readonly workspaceRoot: string },
     OrchestratorMcpFailure
   >;
-  readonly git: Pick<GitVcsDriver.GitVcsDriver["Service"], "listWorktreePaths">;
+  readonly git: Pick<
+    GitVcsDriver.GitVcsDriver["Service"],
+    "listWorktreePaths" | "findWorktreePath"
+  >;
   readonly launches: Pick<ThreadLaunchService.ThreadLaunchService["Service"], "checkWorktreeBase">;
 }
 
@@ -40,22 +43,30 @@ export const registeredDelegatedWorktree = Effect.fn(
   project: { readonly id: ProjectId; readonly workspaceRoot: string },
   worktreePath: string,
 ) {
-  const worktrees = yield* git.listWorktreePaths(project.workspaceRoot).pipe(
-    Effect.mapError(
-      (error) =>
-        new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `Could not list the git worktrees of project ${project.id}, so worktreePath was not checked: ${error.message} No task was created.`,
-        }),
-    ),
-    Effect.flatMap((paths) => Effect.forEach(paths, realPath)),
+  const listingError = (error: { readonly message: string }) =>
+    new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `Could not list the git worktrees of project ${project.id}, so worktreePath was not checked: ${error.message} No task was created.`,
+    });
+  const registered = yield* git
+    .findWorktreePath(project.workspaceRoot, worktreePath)
+    .pipe(Effect.mapError(listingError));
+  if (registered === null) {
+    // findWorktreePath returns null before invoking Git when worktreePath is missing on disk.
+    // Check that the project repository is still listable with zero candidate probes so repository
+    // failures keep precedence over invalid_request.
+    yield* git
+      .listWorktreePaths(project.workspaceRoot, () => false)
+      .pipe(Effect.mapError(listingError));
+  } else {
+    // Git can return an alias. Dispatch compares the result with the account's physical binding.
+    const requested = yield* realPath(worktreePath);
+    const canonical = yield* realPath(registered);
+    if (canonical === requested) return canonical;
+  }
+  return yield* invalid(
+    `worktreePath must be one of the git worktrees of project ${project.id}. t3_worktree_list shows them. No task was created.`,
   );
-  const requested = yield* realPath(worktreePath);
-  if (!worktrees.includes(requested))
-    return yield* invalid(
-      `worktreePath must be one of the git worktrees of project ${project.id}. t3_worktree_list shows them. No task was created.`,
-    );
-  return requested;
 });
 
 export interface DelegatedTaskProjectInput {
