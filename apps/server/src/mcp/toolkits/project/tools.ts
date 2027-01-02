@@ -69,7 +69,8 @@ const shared = {
 };
 /**
  * A listed project. Clients outside a thread get every `Project` field. An agent's rows only
- * identify the project; `t3_project_read` returns the rest.
+ * identify the project, counting its tracked folders unless asked to list them;
+ * `t3_project_read` returns the rest.
  */
 const ProjectListRow = Schema.Struct({
   ...Project.fields,
@@ -86,20 +87,25 @@ const ProjectListRow = Schema.Struct({
     ]),
     Schema.optional,
   ),
+  trackedFolderCount: Schema.optional(NonNegativeInt),
 });
 export type ProjectListRow = typeof ProjectListRow.Type;
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
   description:
-    "List registered projects in this environment, or in a linked one with environmentId. Pages use the current project snapshot and may shift between calls.",
+    "List registered projects in this environment, or in a linked one with environmentId. Pages use the current project snapshot and may shift between calls. A thread's list counts tracked folders in trackedFolderCount (includeTrackedFolders lists them) and leaves archived projects out, counted per page in archivedOmitted (includeArchived keeps them). A page may then be short or empty; follow nextCursor until it is null.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     cursor: Schema.optional(NonNegativeInt),
     limit: Schema.optional(clampedPositiveInt(100)),
+    includeTrackedFolders: Schema.optional(Schema.Boolean),
+    includeArchived: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
     projects: Schema.Array(ProjectListRow),
     nextCursor: Schema.NullOr(NonNegativeInt),
+    /** Archived projects on this page that an agent's list left out. */
+    archivedOmitted: Schema.optional(NonNegativeInt),
   }),
 })
   .annotate(Tool.Readonly, true)

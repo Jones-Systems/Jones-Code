@@ -1106,6 +1106,16 @@ it.effect("sends a scheduled task's gate only to a linked environment that accep
       null,
     ]);
     expect(saves().at(-1)?.arguments).toMatchObject({ enabled: true });
+
+    // Reply opt-ins apply on this side; an older environment refuses arguments it does not list.
+    yield* forwarding.call(scope, ProjectToolkit.tools.t3_project_list, box.environmentId, {
+      limit: 5,
+      includeTrackedFolders: true,
+      includeArchived: false,
+    });
+    expect(
+      calls.filter((call) => call.tool === "t3_project_list").map((call) => call.arguments),
+    ).toEqual([{ limit: 5 }]);
   }).pipe(
     Effect.provide(
       PeerForwarding.layer.pipe(
@@ -1144,7 +1154,9 @@ it.effect("sends a scheduled task's gate only to a linked environment that accep
                           ...(supportsGates ? { scheduledTaskGateScripts: true } : {}),
                         },
                       }
-                    : {}
+                    : input.tool === "t3_project_list"
+                      ? { projects: [], nextCursor: null }
+                      : {}
                 ) as never;
               }),
           }),

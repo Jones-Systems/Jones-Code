@@ -2993,6 +2993,156 @@ it.effect("a project read reports the workspace and automatic pull saved in Sett
   ),
 );
 
+it.effect("a thread's project list counts tracked folders and leaves archived projects out", () =>
+  Effect.gen(function* () {
+    const trackedFolders = (repo: string) =>
+      Array.from({ length: 39 }, (_, index) => ({
+        path: `/home/dev/work/${repo}/packages/package-${String(index).padStart(2, "0")}`,
+        name: `package-${String(index).padStart(2, "0")}`,
+        discovered: true,
+      }));
+    const row = (
+      name: string,
+      options: { readonly tracked?: boolean; readonly archived?: boolean } = {},
+    ): ProjectRecord => ({
+      id: ProjectId.make(`project:${name}`),
+      title: name,
+      workspaceRoot: `/home/dev/work/${name}`,
+      repositoryIdentity: {
+        canonicalKey: `github.com/example/${name}`,
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: `git@github.com:example/${name}.git`,
+        },
+      },
+      defaultModelSelection: null,
+      scripts: [],
+      ...(options.tracked === true ? { trackedFolders: trackedFolders(name) } : {}),
+      ...(options.archived === true ? { archivedAt: "2026-06-01T00:00:00.000Z" } : {}),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      deletedAt: null,
+    });
+    const projects = [
+      row("monorepo", { tracked: true }),
+      row("platform", { tracked: true }),
+      { ...row("website"), trackedFolders: [] },
+      row("infra", { tracked: true }),
+      row("old-monorepo", { tracked: true, archived: true }),
+      row("old-website", { archived: true }),
+    ];
+    const listPage: Project.ProjectService["Service"]["listPage"] = ({ cursor, limit }) =>
+      Effect.succeed({
+        projects: projects.slice(cursor, cursor + limit),
+        nextCursor: cursor + limit < projects.length ? cursor + limit : null,
+      });
+    const listWith = (callerThread?: OrchestrationV2ThreadShell) =>
+      Effect.gen(function* () {
+        const harness = yield* clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched: [],
+          ...(callerThread === undefined ? {} : { callerThread }),
+        });
+        const dependencies = Layer.merge(
+          harness.dependencies,
+          Layer.mock(Project.ProjectService)({ listPage }),
+        );
+        const toolkit = yield* ProjectToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        return (params: Parameters<typeof toolkit.handle<"t3_project_list">>[1]) =>
+          toolkit.handle("t3_project_list", params).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provide(dependencies),
+            Effect.map((chunks) => chunks.at(-1)?.result as Record<string, unknown>),
+          );
+      });
+    const list = yield* listWith({
+      id: ThreadId.make("thread:lister"),
+      projectId: ProjectId.make("project:client-target"),
+      modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      activeRunId: "run:lister",
+      archivedAt: null,
+      deletedAt: null,
+    } as unknown as OrchestrationV2ThreadShell);
+
+    const slim = yield* list({});
+    expect(slim).toEqual({
+      projects: ["monorepo", "platform", "website", "infra"].map((name) => ({
+        id: `project:${name}`,
+        title: name,
+        workspaceRoot: `/home/dev/work/${name}`,
+        repositoryIdentity: { canonicalKey: `github.com/example/${name}` },
+        ...(name === "website" ? {} : { trackedFolderCount: 39 }),
+      })),
+      nextCursor: null,
+      archivedOmitted: 2,
+    });
+
+    // Both opt-ins give the rows every thread got before, tracked folders and archived projects included.
+    const full = yield* list({ includeTrackedFolders: true, includeArchived: true });
+    expect(full).toEqual({
+      projects: projects.map(({ id, title, workspaceRoot, trackedFolders, archivedAt }) => ({
+        id,
+        title,
+        workspaceRoot,
+        repositoryIdentity: { canonicalKey: `github.com/example/${title}` },
+        ...(trackedFolders === undefined || trackedFolders.length === 0 ? {} : { trackedFolders }),
+        ...(archivedAt == null ? {} : { archivedAt }),
+      })),
+      nextCursor: null,
+    });
+    // Each opt-in works alone.
+    const foldersOnly = yield* list({ includeTrackedFolders: true });
+    expect(foldersOnly.archivedOmitted).toBe(2);
+    expect((foldersOnly.projects as ReadonlyArray<ProjectRecord>)[0]?.trackedFolders).toHaveLength(
+      39,
+    );
+    const archivedOnly = yield* list({ includeArchived: true });
+    expect(archivedOnly).not.toHaveProperty("archivedOmitted");
+    expect((archivedOnly.projects as ReadonlyArray<Record<string, unknown>>)[4]).toEqual({
+      id: "project:old-monorepo",
+      title: "old-monorepo",
+      workspaceRoot: "/home/dev/work/old-monorepo",
+      repositoryIdentity: { canonicalKey: "github.com/example/old-monorepo" },
+      trackedFolderCount: 39,
+      archivedAt: "2026-06-01T00:00:00.000Z",
+    });
+
+    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+    // Four tracked repositories of 39 folders each and two archived projects: about 95% smaller.
+    expect({ before: bytes(full), after: bytes(slim) }).toEqual({ before: 15_677, after: 728 });
+
+    // A page of archived projects alone comes back empty but still points at the next page.
+    expect(yield* list({ cursor: 4, limit: 1 })).toEqual({
+      projects: [],
+      nextCursor: 5,
+      archivedOmitted: 1,
+    });
+    expect(
+      ((yield* list({ includeArchived: true, cursor: 4 })).projects as ReadonlyArray<unknown>)
+        .length,
+    ).toBe(2);
+
+    // A client outside a thread, such as the CLI, still gets every row in full.
+    const outside = yield* (yield* listWith())({});
+    expect((outside.projects as ReadonlyArray<ProjectRecord>).map((p) => p.title)).toEqual(
+      projects.map((p) => p.title),
+    );
+    expect((outside.projects as ReadonlyArray<ProjectRecord>)[0]?.trackedFolders).toHaveLength(39);
+    expect(outside).not.toHaveProperty("archivedOmitted");
+  }),
+);
+
 it.live("notifyOnCompletion wakes the caller after a restart resumes the launched thread", () =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("launch-notice-restart");

@@ -103,7 +103,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"3e24a471229d0cf87af815c2b9bfb96f65db32f0ebc0274e715b17d440d22e2f","name":"t3_project_clone"}
 {"enabledWhen":"always","inputSchemaSha256":"e4e4cce9d5dad67878f2000a6be5483ce732eb86b105395d24318177296ffd8c","name":"t3_project_create"}
 {"enabledWhen":"always","inputSchemaSha256":"551ca44568a722ff4a4cfd89947145ac8d7a2e70d1f413ab3cfab6f7fcaf7f4b","name":"t3_project_delete"}
-{"enabledWhen":"always","inputSchemaSha256":"b02cf669d9f978aad00d8f763cc6b62d0da1ed8e37bda68063873af2f6551950","name":"t3_project_list"}
+{"enabledWhen":"always","inputSchemaSha256":"67e148398c9c8ec5e413bf034de22e6db218cd553221051e931b77f58afae02e","name":"t3_project_list"}
 {"enabledWhen":"always","inputSchemaSha256":"ba9bf213151e1d623a16ececd7f4d17826199d325ef263b45375b785f0d80284","name":"t3_project_read"}
 {"enabledWhen":"always","inputSchemaSha256":"160b591af49eee8faf6edb14e470419f1523078fbfc0ff58f96c83ac60763ae5","name":"t3_project_update"}
 {"enabledWhen":"always","inputSchemaSha256":"709478cac5c5c4ab1dc7842362910455dac59be61a9b509f2c68cdffc88b0e83","name":"t3_provider_consume_reset_credit"}
