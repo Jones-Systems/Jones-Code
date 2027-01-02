@@ -27,6 +27,7 @@ import { useAdmissionOverview } from "../remoteAdmission/useAdmission";
 import { SidebarUiVariationsButton } from "../uiVariations/SidebarUiVariationsButton";
 import { SidebarDatabaseLogWarning } from "../hostStatus/SidebarDatabaseLogWarning";
 import { SidebarSlowRequestWarning } from "../hostStatus/SidebarSlowRequestWarning";
+import { SidebarPullRequestWatchWarning } from "../settings/SettingsFileHealthNotice";
 
 const SETTINGS_BUTTON = {
   path: "/settings",
@@ -204,6 +205,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
           <SidebarUpdatePill />
           <SidebarDatabaseLogWarning />
           <SidebarSlowRequestWarning />
+          <SidebarPullRequestWatchWarning />
           {account ? (
             <SidebarMenuItem className="shrink-0 empty:hidden">{account}</SidebarMenuItem>
           ) : null}
