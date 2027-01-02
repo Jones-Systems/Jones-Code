@@ -63,11 +63,24 @@ export class RemoteAdmissionIntakeError extends Schema.TaggedError<RemoteAdmissi
   { cause: Schema.Defect() },
 ) {}
 
+export class RemoteAdmissionDeclaredFailure extends Schema.TaggedError<RemoteAdmissionDeclaredFailure>()(
+  "RemoteAdmissionDeclaredFailure",
+  { value: Schema.Unknown },
+) {}
+
+export interface DeclaredFailureCodec {
+  readonly encode: (value: unknown) => Effect.Effect<unknown, RemoteAdmissionIntakeError>;
+  readonly decode: (value: unknown) => Effect.Effect<unknown, RemoteAdmissionIntakeError>;
+}
+
 type Invocation = McpInvocationContext.McpInvocationScope;
 type Handler = (
   params: unknown,
   invocation: Invocation,
-) => Effect.Effect<unknown, OrchestratorMcpFailure | RemoteAdmissionIntakeError>;
+) => Effect.Effect<
+  unknown,
+  OrchestratorMcpFailure | RemoteAdmissionDeclaredFailure | RemoteAdmissionIntakeError
+>;
 type Params = Record<string, unknown>;
 type Target = (
   params: Params,
@@ -78,12 +91,25 @@ export class RemoteAdmissionIntake extends Context.Service<
   RemoteAdmissionIntake,
   {
     readonly isLiveClaim: (id: string) => boolean;
-    readonly register: (operation: string, handler: Handler, target: Target) => void;
-    readonly invoke: (
+    readonly register: (
       operation: string,
-      params: Params,
-      invocation: Invocation,
-    ) => Effect.Effect<unknown, OrchestratorMcpFailure>;
+      handler: Handler,
+      target: Target,
+      failureCodec?: DeclaredFailureCodec,
+    ) => void;
+    readonly invoke: {
+      (
+        operation: string,
+        params: Params,
+        invocation: Invocation,
+      ): Effect.Effect<unknown, OrchestratorMcpFailure>;
+      (
+        operation: string,
+        params: Params,
+        invocation: Invocation,
+        options: { readonly allowDeclaredFailure: true },
+      ): Effect.Effect<unknown, OrchestratorMcpFailure | RemoteAdmissionDeclaredFailure>;
+    };
     readonly attention: () => Effect.Effect<{ readonly count: number }, RemoteAdmissionIntakeError>;
     readonly snapshot: () => Effect.Effect<RemoteAdmissionSnapshot, RemoteAdmissionIntakeError>;
     readonly screeningEnabled: () => Effect.Effect<boolean, RemoteAdmissionIntakeError>;
@@ -110,6 +136,7 @@ const defaultPolicy: RemoteAdmissionReceiverPolicy = {
 const StoredResult = Schema.Struct({
   ok: Schema.Boolean,
   value: Schema.Unknown,
+  declaredFailure: Schema.optionalKey(Schema.Literal(true)),
   launchResult: Schema.optionalKey(RemoteAdmissionLaunchResult),
 });
 const decodeStoredResult = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredResult));
@@ -244,6 +271,7 @@ const decodeRemoteAdmissionReceiverPolicyJson = Schema.decodeEffect(
 );
 const decodeOrchestratorMcpFailure = Schema.decodeUnknownEffect(OrchestratorMcpFailure);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+const isDeclaredFailure = Schema.is(RemoteAdmissionDeclaredFailure);
 const isRefusal = Schema.is(
   Schema.Union([
     RemoteAdmission.RemoteAdmissionSenderUnauthorized,
@@ -268,6 +296,7 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const handlers = new Map<string, Handler>();
   const targets = new Map<string, Target>();
+  const failureCodecs = new Map<string, DeclaredFailureCodec>();
   const eligible = Effect.succeed(true);
   const policy = Effect.fn("RemoteAdmissionIntake.policy")(function* () {
     const rows = yield* sql<{
@@ -419,12 +448,29 @@ const make = Effect.gen(function* () {
     );
     return (yield* result(record.id))!;
   });
-  const deliver = (saved: { ok: boolean; value: unknown }) =>
-    saved.ok
-      ? Effect.succeed(saved.value)
-      : decodeOrchestratorMcpFailure(saved.value).pipe(
-          Effect.flatMap((error) => Effect.fail(error)),
+  const deliver = (
+    saved: { readonly ok: boolean; readonly value: unknown; readonly declaredFailure?: true },
+    operation: string,
+  ): Effect.Effect<
+    unknown,
+    OrchestratorMcpFailure | RemoteAdmissionDeclaredFailure | RemoteAdmissionIntakeError
+  > => {
+    if (saved.ok) return Effect.succeed(saved.value);
+    if (saved.declaredFailure === true) {
+      const codec = failureCodecs.get(operation);
+      if (codec === undefined)
+        return Effect.fail(intakeError("declared_failure_codec_unavailable"));
+      return codec
+        .decode(saved.value)
+        .pipe(
+          Effect.flatMap((value) => Effect.fail(new RemoteAdmissionDeclaredFailure({ value }))),
         );
+    }
+    return decodeOrchestratorMcpFailure(saved.value).pipe(
+      Effect.mapError(intakeError),
+      Effect.flatMap((error) => Effect.fail(error)),
+    );
+  };
   const validateTarget = Effect.fn("RemoteAdmissionIntake.validateTarget")(function* (
     record: RemoteAdmissionRecord,
   ) {
@@ -446,7 +492,7 @@ const make = Effect.gen(function* () {
       // A result was recorded but the claim was not closed: finish it, so the row can leave
       // `dispatching`. Closing is idempotent if the live handler is closing it too.
       if (record.status === "dispatching") yield* finishClaim(record);
-      return yield* deliver(prior);
+      return yield* deliver(prior, record.envelope.operation);
     }
     const handler = handlers.get(record.envelope.operation);
     if (!handler) return yield* pending(record);
@@ -529,7 +575,7 @@ const make = Effect.gen(function* () {
         );
       },
     );
-    return yield* deliver(saved);
+    return yield* deliver(saved, record.envelope.operation);
   });
   // Bound the wait, even for an uninterruptible handler. Only the waiter writes the
   // admission result. Late effects can still be proved by the exact send receipts.
@@ -563,13 +609,28 @@ const make = Effect.gen(function* () {
     const work = handler(params, invocation).pipe(
       Effect.provideService(LinkedQuestionAnswerCommand, answerBinding),
     );
-    const outcome = yield* (
-      record.envelope.operation === "t3_thread_send" ? boundedSend(work) : work
-    ).pipe(
-      Effect.map((value) => ({ ok: true, value })),
-      Effect.catchIf(Schema.is(OrchestratorMcpFailure), (error) =>
-        Effect.succeed({ ok: false, value: error }),
+    const failureCodec = failureCodecs.get(record.envelope.operation);
+    const outcome: {
+      readonly ok: boolean;
+      readonly value: unknown;
+      readonly declaredFailure?: true;
+    } = yield* (record.envelope.operation === "t3_thread_send" ? boundedSend(work) : work).pipe(
+      Effect.map((value) => ({ ok: true as const, value })),
+      Effect.catchIf(isOrchestratorMcpFailure, (error) =>
+        Effect.succeed({ ok: false as const, value: error }),
       ),
+      Effect.catchTags({
+        RemoteAdmissionDeclaredFailure: (error) =>
+          failureCodec === undefined
+            ? Effect.fail(intakeError("declared_failure_codec_unavailable"))
+            : failureCodec.encode(error.value).pipe(
+                Effect.map((value) => ({
+                  ok: false as const,
+                  value,
+                  declaredFailure: true as const,
+                })),
+              ),
+      }),
     );
     const resultRecordedAt = yield* nowIso;
     const unknownLaunchResult = terminalLaunchResult({
@@ -820,206 +881,207 @@ const make = Effect.gen(function* () {
       if (record) yield* dispatch(record).pipe(Effect.ignore, Effect.forkIn(serviceScope));
     }
   });
-  return RemoteAdmissionIntake.of({
-    isLiveClaim: (id) => claimedHere.has(id),
-    register: (operation, handler, target) => {
-      handlers.set(operation, handler);
-      targets.set(operation, target);
-    },
-    invoke: Effect.fn("RemoteAdmissionIntake.invoke")(
-      function* (operation, params, invocation) {
-        const handler = handlers.get(operation);
-        if (!handler)
-          return yield* new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: "The receiving operation is unavailable.",
+  const runInvoke = Effect.fn("RemoteAdmissionIntake.invoke")(function* (
+    operation: string,
+    params: Params,
+    invocation: Invocation,
+  ) {
+    const handler = handlers.get(operation);
+    if (!handler)
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The receiving operation is unavailable.",
+      });
+    if (!invocation.client) return yield* handler(params, invocation);
+    const client = invocation.client;
+    if (!(yield* senderCanWrite(client)))
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: new RemoteAdmission.RemoteAdmissionSenderUnauthorized({}).message,
+      });
+    const current = yield* policy();
+    // An answer occupies one slot per authenticated caller and destination
+    // question. The admission digest binds the answer bytes to that slot.
+    const question = linkedQuestion(operation, params, invocation);
+    const answerKey =
+      question === undefined
+        ? undefined
+        : stable({
+            originEnvironmentId: client.remoteOrigin?.environmentId,
+            originThreadId: client.remoteOrigin?.thread?.threadId,
+            destinationThreadId: question.threadId,
+            requestId: question.requestId,
           });
-        if (!invocation.client) return yield* handler(params, invocation);
-        const client = invocation.client;
-        if (!(yield* senderCanWrite(client)))
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: new RemoteAdmission.RemoteAdmissionSenderUnauthorized({}).message,
-          });
-        const current = yield* policy();
-        // An answer occupies one slot per authenticated caller and destination
-        // question. The admission digest binds the answer bytes to that slot.
-        const question = linkedQuestion(operation, params, invocation);
-        const answerKey =
-          question === undefined
-            ? undefined
-            : stable({
-                originEnvironmentId: client.remoteOrigin?.environmentId,
-                originThreadId: client.remoteOrigin?.thread?.threadId,
-                destinationThreadId: question.threadId,
-                requestId: question.requestId,
-              });
-        const requestedKey =
-          answerKey ??
-          (typeof params.clientRequestId === "string" ? params.clientRequestId : undefined);
-        const keyed = requestedKey !== undefined;
-        const key = admissionRequestKey(
-          invocation.requestNamespace,
+    const requestedKey =
+      answerKey ??
+      (typeof params.clientRequestId === "string" ? params.clientRequestId : undefined);
+    const keyed = requestedKey !== undefined;
+    const key = admissionRequestKey(
+      invocation.requestNamespace,
+      operation,
+      requestedKey ?? NodeCrypto.randomUUID(),
+    );
+    const delegatedOrigin =
+      operation === "t3_thread_launch" ? delegatedPeerOrigin(invocation) : undefined;
+    const delegation = params.delegatedFrom;
+    const launchRegistration =
+      delegatedOrigin !== undefined &&
+      typeof params.clientRequestId === "string" &&
+      typeof params.projectId === "string" &&
+      typeof delegation === "object" &&
+      delegation !== null &&
+      "environmentId" in delegation &&
+      delegation.environmentId === delegatedOrigin.environmentId &&
+      "threadId" in delegation &&
+      delegation.threadId === delegatedOrigin.threadId
+        ? {
+            ids: Object.values(
+              recoveryNamespaceIdentities(invocation.requestNamespace, params.clientRequestId),
+            ).map((id) => CommandId.make(id)),
+            projectId: ProjectId.make(params.projectId),
+            origin: delegatedOrigin,
+          }
+        : undefined;
+    const checkRegistration =
+      launchRegistration === undefined
+        ? undefined
+        : () =>
+            delegatedLaunchFences
+              .blocksAdmission(
+                launchRegistration.ids,
+                launchRegistration.origin,
+                launchRegistration.projectId,
+              )
+              .pipe(
+                Effect.flatMap((closed) =>
+                  closed
+                    ? Effect.fail(
+                        new RemoteAdmission.RemoteAdmissionStateConflict({
+                          status: "launch-closed",
+                        }),
+                      )
+                    : Effect.void,
+                ),
+              );
+    const selectPrevious = Effect.fn("RemoteAdmissionIntake.selectPrevious")(function* () {
+      const rows = yield* sql<{
+        id: string;
+      }>`SELECT id FROM jones_remote_admissions WHERE client_id = ${client.sessionId} AND idempotency_key = ${key}`;
+      return rows[0] ? yield* admissions.get(rows[0].id) : null;
+    });
+    const previous = keyed ? yield* selectPrevious() : null;
+    yield* assertUnfenced(client.sessionId, key);
+    const message = operation === "t3_thread_send" || operation === "t3_thread_send_attachments";
+    const managed =
+      message &&
+      typeof params.threadId === "string" &&
+      (yield* presence("jones_remote_managed_scopes"))
+        ? (yield* sql`SELECT 1 FROM jones_remote_managed_scopes WHERE destination_thread_id=${params.threadId} LIMIT 1`)
+            .length > 0
+        : false;
+    if (!current.enabled && previous === null && !managed && answerKey === undefined)
+      return yield* handler(params, invocation);
+    const resolveTarget = targets.get(operation);
+    if (!resolveTarget) return yield* intakeError("target_unavailable");
+    // Stable receiver-owned scope is bound with the exact decoded request.
+    // Arrival timestamps vary on retries and are not authorization identity.
+    // Retry bytes use the reviewed snapshot; dispatch revalidates current state.
+    const reviewedTarget = previous
+      ? unpack(previous).target
+      : yield* resolveTarget(params, invocation);
+    const bound = yield* readBoundLinkedRequestContext(invocation);
+    const submit = Effect.fn("RemoteAdmissionIntake.submit")(function* (
+      prior: RemoteAdmissionRecord | null,
+    ) {
+      const oldPayload = prior?.envelope.payload as Record<string, unknown> | undefined;
+      const advisory = oldPayload
+        ? Object.hasOwn(oldPayload, "advisory")
+          ? { advisory: oldPayload.advisory }
+          : {}
+        : bound
+          ? {
+              advisory: {
+                schemaVersion: "t3.remote-admission-advisory/v1",
+                requestContext: bound.context,
+              },
+            }
+          : {};
+      const payload = decodeJson(
+        stable({
+          params,
+          invocation: storedScope(prior ? pinOriginTitle(invocation, prior) : invocation),
+          target: prior ? unpack(prior).target : reviewedTarget,
+          ...advisory,
+        }),
+      );
+      const origin =
+        client.linked && client.remoteOrigin?.linkSessionId === client.sessionId
+          ? client.remoteOrigin
+          : undefined;
+      const accessBinding: RemoteAdmissionAccessBinding | undefined =
+        origin?.thread && (message || operation === "t3_thread_launch")
+          ? {
+              receiverEnvironmentId: invocation.environmentId,
+              sessionId: client.sessionId,
+              originEnvironmentId: origin.environmentId,
+              originThreadId: origin.thread.threadId,
+              destinationThreadId:
+                message && typeof params.threadId === "string" ? params.threadId : null,
+              operation: "t3_thread_send",
+              runtimeMode:
+                typeof params.runtimeMode === "string"
+                  ? params.runtimeMode
+                  : McpInvocationContext.clientModeCeiling(client).runtimeMode,
+              interactionMode:
+                typeof params.interactionMode === "string" ? params.interactionMode : "default",
+            }
+          : undefined;
+      return yield* admissions.request({
+        ...(accessBinding ? { accessBinding } : {}),
+        ...(checkRegistration === undefined ? {} : { checkRegistration }),
+        idempotencyKey: key,
+        envelope: {
+          identity: {
+            clientId: client.sessionId,
+            linkId: client.linked ? client.sessionId : null,
+          },
           operation,
-          requestedKey ?? NodeCrypto.randomUUID(),
-        );
-        const delegatedOrigin =
-          operation === "t3_thread_launch" ? delegatedPeerOrigin(invocation) : undefined;
-        const delegation = params.delegatedFrom;
-        const launchRegistration =
-          delegatedOrigin !== undefined &&
-          typeof params.clientRequestId === "string" &&
-          typeof params.projectId === "string" &&
-          typeof delegation === "object" &&
-          delegation !== null &&
-          "environmentId" in delegation &&
-          delegation.environmentId === delegatedOrigin.environmentId &&
-          "threadId" in delegation &&
-          delegation.threadId === delegatedOrigin.threadId
-            ? {
-                ids: Object.values(
-                  recoveryNamespaceIdentities(invocation.requestNamespace, params.clientRequestId),
-                ).map((id) => CommandId.make(id)),
-                projectId: ProjectId.make(params.projectId),
-                origin: delegatedOrigin,
-              }
-            : undefined;
-        const checkRegistration =
-          launchRegistration === undefined
-            ? undefined
-            : () =>
-                delegatedLaunchFences
-                  .blocksAdmission(
-                    launchRegistration.ids,
-                    launchRegistration.origin,
-                    launchRegistration.projectId,
-                  )
-                  .pipe(
-                    Effect.flatMap((closed) =>
-                      closed
-                        ? Effect.fail(
-                            new RemoteAdmission.RemoteAdmissionStateConflict({
-                              status: "launch-closed",
-                            }),
-                          )
-                        : Effect.void,
-                    ),
-                  );
-        const selectPrevious = Effect.fn("RemoteAdmissionIntake.selectPrevious")(function* () {
-          const rows = yield* sql<{
-            id: string;
-          }>`SELECT id FROM jones_remote_admissions WHERE client_id = ${client.sessionId} AND idempotency_key = ${key}`;
-          return rows[0] ? yield* admissions.get(rows[0].id) : null;
-        });
-        const previous = keyed ? yield* selectPrevious() : null;
-        yield* assertUnfenced(client.sessionId, key);
-        const message =
-          operation === "t3_thread_send" || operation === "t3_thread_send_attachments";
-        const managed =
-          message &&
-          typeof params.threadId === "string" &&
-          (yield* presence("jones_remote_managed_scopes"))
-            ? (yield* sql`SELECT 1 FROM jones_remote_managed_scopes WHERE destination_thread_id=${params.threadId} LIMIT 1`)
-                .length > 0
-            : false;
-        if (!current.enabled && previous === null && !managed && answerKey === undefined)
-          return yield* handler(params, invocation);
-        const resolveTarget = targets.get(operation);
-        if (!resolveTarget) return yield* intakeError("target_unavailable");
-        // Stable receiver-owned scope is bound with the exact decoded request.
-        // Arrival timestamps vary on retries and are not authorization identity.
-        // Retry bytes use the reviewed snapshot; dispatch revalidates current state.
-        const reviewedTarget = previous
-          ? unpack(previous).target
-          : yield* resolveTarget(params, invocation);
-        const bound = yield* readBoundLinkedRequestContext(invocation);
-        const submit = Effect.fn("RemoteAdmissionIntake.submit")(function* (
-          prior: RemoteAdmissionRecord | null,
-        ) {
-          const oldPayload = prior?.envelope.payload as Record<string, unknown> | undefined;
-          const advisory = oldPayload
-            ? Object.hasOwn(oldPayload, "advisory")
-              ? { advisory: oldPayload.advisory }
-              : {}
-            : bound
-              ? {
-                  advisory: {
-                    schemaVersion: "t3.remote-admission-advisory/v1",
-                    requestContext: bound.context,
-                  },
-                }
-              : {};
-          const payload = decodeJson(
-            stable({
-              params,
-              invocation: storedScope(prior ? pinOriginTitle(invocation, prior) : invocation),
-              target: prior ? unpack(prior).target : reviewedTarget,
-              ...advisory,
-            }),
-          );
-          const origin =
-            client.linked && client.remoteOrigin?.linkSessionId === client.sessionId
-              ? client.remoteOrigin
-              : undefined;
-          const accessBinding: RemoteAdmissionAccessBinding | undefined =
-            origin?.thread && (message || operation === "t3_thread_launch")
-              ? {
-                  receiverEnvironmentId: invocation.environmentId,
-                  sessionId: client.sessionId,
-                  originEnvironmentId: origin.environmentId,
-                  originThreadId: origin.thread.threadId,
-                  destinationThreadId:
-                    message && typeof params.threadId === "string" ? params.threadId : null,
-                  operation: "t3_thread_send",
-                  runtimeMode:
-                    typeof params.runtimeMode === "string"
-                      ? params.runtimeMode
-                      : McpInvocationContext.clientModeCeiling(client).runtimeMode,
-                  interactionMode:
-                    typeof params.interactionMode === "string" ? params.interactionMode : "default",
-                }
-              : undefined;
-          return yield* admissions.request({
-            ...(accessBinding ? { accessBinding } : {}),
-            ...(checkRegistration === undefined ? {} : { checkRegistration }),
-            idempotencyKey: key,
-            envelope: {
-              identity: {
-                clientId: client.sessionId,
-                linkId: client.linked ? client.sessionId : null,
-              },
-              operation,
-              payload,
-              target: {
-                projectId: typeof params.projectId === "string" ? params.projectId : null,
-                threadId: typeof params.threadId === "string" ? params.threadId : null,
-                runtimeMode:
-                  typeof params.runtimeMode === "string"
-                    ? params.runtimeMode
-                    : McpInvocationContext.clientModeCeiling(client).runtimeMode,
-                interactionMode:
-                  typeof params.interactionMode === "string" ? params.interactionMode : "default",
-              },
-              receiverPolicy: current,
-            },
-          });
-        });
-        const record = yield* submit(previous).pipe(
-          Effect.catchTags({
-            RemoteAdmissionKeyConflict: (error) =>
-              keyed && previous === null
-                ? selectPrevious().pipe(
-                    Effect.flatMap((winner) =>
-                      winner === null ? Effect.fail(error) : submit(winner),
-                    ),
-                  )
-                : Effect.fail(error),
-          }),
-        );
-        if (["passed", "approved", "dispatching", "dispatched"].includes(record.status))
-          return yield* dispatch(record);
-        return yield* pending(record);
-      },
+          payload,
+          target: {
+            projectId: typeof params.projectId === "string" ? params.projectId : null,
+            threadId: typeof params.threadId === "string" ? params.threadId : null,
+            runtimeMode:
+              typeof params.runtimeMode === "string"
+                ? params.runtimeMode
+                : McpInvocationContext.clientModeCeiling(client).runtimeMode,
+            interactionMode:
+              typeof params.interactionMode === "string" ? params.interactionMode : "default",
+          },
+          receiverPolicy: current,
+        },
+      });
+    });
+    const record = yield* submit(previous).pipe(
+      Effect.catchTags({
+        RemoteAdmissionKeyConflict: (error) =>
+          keyed && previous === null
+            ? selectPrevious().pipe(
+                Effect.flatMap((winner) => (winner === null ? Effect.fail(error) : submit(winner))),
+              )
+            : Effect.fail(error),
+      }),
+    );
+    if (["passed", "approved", "dispatching", "dispatched"].includes(record.status))
+      return yield* dispatch(record);
+    return yield* pending(record);
+  });
+  const invoke: RemoteAdmissionIntake["Service"]["invoke"] = ((
+    operation: string,
+    params: Params,
+    invocation: Invocation,
+    options?: { readonly allowDeclaredFailure?: true },
+  ) =>
+    runInvoke(operation, params, invocation).pipe(
       Effect.catchTags({
         RemoteAdmissionStateConflict: (error) =>
           error.status === "launch-closed"
@@ -1040,14 +1102,24 @@ const make = Effect.gen(function* () {
           ),
       }),
       Effect.mapError((error) =>
-        isOrchestratorMcpFailure(error)
+        isOrchestratorMcpFailure(error) ||
+        (options?.allowDeclaredFailure === true && isDeclaredFailure(error))
           ? error
           : new OrchestratorMcpFailure({
               code: "orchestration_error",
               message: "Remote request admission could not be completed.",
             }),
       ),
-    ),
+    )) as RemoteAdmissionIntake["Service"]["invoke"];
+  return RemoteAdmissionIntake.of({
+    isLiveClaim: (id) => claimedHere.has(id),
+    register: (operation, handler, target, failureCodec) => {
+      handlers.set(operation, handler);
+      targets.set(operation, target);
+      if (failureCodec === undefined) failureCodecs.delete(operation);
+      else failureCodecs.set(operation, failureCodec);
+    },
+    invoke,
     snapshot,
     screeningEnabled: Effect.fn("RemoteAdmissionIntake.screeningEnabled")(function* () {
       return (yield* policy()).enabled;

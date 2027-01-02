@@ -186,7 +186,13 @@ export const reportThreadErrors = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ),
   );
 
-const decodeFailureText = Schema.decodeUnknownOption(Schema.fromJsonString(OrchestratorMcpFailure));
+const StructuredFailureText = Schema.Struct({
+  _tag: NonBlankString,
+  message: NonBlankString,
+});
+const decodeFailureText = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Union([OrchestratorMcpFailure, StructuredFailureText])),
+);
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 export const printJson = (value: unknown) => Console.log(encodeJson(value));
 

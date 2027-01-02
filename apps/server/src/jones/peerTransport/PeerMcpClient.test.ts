@@ -725,6 +725,34 @@ it.effect("preserves the peer's typed failure from structuredContent", () =>
   ),
 );
 
+it.effect("preserves the message from a peer's declared non-orchestrator tool failure", () =>
+  Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client.call(input).pipe(Effect.flip);
+    expect(failure.code).toBe("orchestration_error");
+    expect(failure.message).toBe("Setting sidebarButtons has an invalid value.");
+  }).pipe(
+    Effect.provide(
+      fixture((body) =>
+        answer(body.id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                _tag: "AgentSettingsError",
+                code: "invalid_value",
+                key: "sidebarButtons",
+                message: "Setting sidebarButtons has an invalid value.",
+              }),
+            },
+          ],
+          isError: true,
+        }),
+      ),
+    ),
+  ),
+);
+
 it.effect.each(["JSON-RPC", "structuredContent", "text"] as const)(
   "preserves request_conflict from %s without replaying the mutation",
   (encoding) => {

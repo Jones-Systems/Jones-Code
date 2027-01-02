@@ -21,16 +21,27 @@ export type DispatchClassification = RemoteAdmissionDispatchResult;
 export interface StoredDispatch {
   readonly ok: boolean;
   readonly value?: unknown;
+  readonly declaredFailure?: true;
 }
 
 /** Stored failure text is bounded; a raw error, stack or unbounded message never reaches a client. */
 export const DISPATCH_MESSAGE_LIMIT = 500;
 
 const decodeFailure = Schema.decodeUnknownOption(OrchestratorMcpFailure);
+const DeclaredFailureSummary = Schema.Struct({
+  _tag: Schema.String,
+  code: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+});
+const decodeDeclaredFailure = Schema.decodeUnknownOption(DeclaredFailureSummary);
 // Historical successful dispatches can contain only the success bit.
 const StoredDispatchResult = Schema.Union([
   Schema.Struct({ ok: Schema.Literal(true), value: Schema.optionalKey(Schema.Unknown) }),
-  Schema.Struct({ ok: Schema.Literal(false), value: Schema.Unknown }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    value: Schema.Unknown,
+    declaredFailure: Schema.optionalKey(Schema.Literal(true)),
+  }),
 ]);
 const decodeStoredDispatch = Schema.decodeUnknownEffect(
   Schema.fromJsonString(StoredDispatchResult),
@@ -45,8 +56,15 @@ const failureOf = (value: unknown): OrchestratorMcpFailure | null => {
     return null;
   }
 };
-const boundedMessage = (failure: OrchestratorMcpFailure | null) =>
-  failure === null ? null : [...failure.message].slice(0, DISPATCH_MESSAGE_LIMIT).join("");
+const declaredFailureOf = (value: unknown) => {
+  try {
+    return Option.getOrNull(decodeDeclaredFailure(decodeJson(encodeJson(value))));
+  } catch {
+    return null;
+  }
+};
+const boundText = (text: string | null | undefined) =>
+  text === null || text === undefined ? null : [...text].slice(0, DISPATCH_MESSAGE_LIMIT).join("");
 
 interface ReceiptRow {
   readonly status: string;
@@ -97,11 +115,14 @@ export const classifyNonLaunchDispatch = Effect.fn("RemoteAdmission.classifyNonL
         message: null,
       } satisfies DispatchClassification;
     const failure = failureOf(saved.value);
-    const message = boundedMessage(failure);
+    const declared =
+      failure === null && saved.declaredFailure === true ? declaredFailureOf(saved.value) : null;
+    const errorCode = failure?.code ?? declared?.code ?? declared?._tag ?? null;
+    const message = boundText(failure?.message ?? declared?.message);
     const unknown = (reasonCode: string): DispatchClassification => ({
       outcome: "unknown",
       reasonCode,
-      errorCode: failure?.code ?? null,
+      errorCode,
       message,
     });
     const receiptRead = readSendReceipt(sql, record);
@@ -148,7 +169,7 @@ export const classifyNonLaunchDispatch = Effect.fn("RemoteAdmission.classifyNonL
         errorCode: failure.code,
         message,
       } satisfies DispatchClassification;
-    return unknown(failure?.code ?? "dispatch_outcome_unknown");
+    return unknown(errorCode ?? "dispatch_outcome_unknown");
   },
 );
 

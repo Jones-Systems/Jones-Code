@@ -9,7 +9,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as RemoteAdmissionIntake from "./RemoteAdmissionIntake.ts";
 import { screensRemoteOperation } from "./operations.ts";
 
-const compiledIs1 = Schema.is(OrchestratorMcpFailure);
+const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 export const wrap = Effect.fn("RemoteAdmissionMcp.wrap")(function* <E>(
   tool: Tool.Any,
@@ -21,24 +21,49 @@ export const wrap = Effect.fn("RemoteAdmissionMcp.wrap")(function* <E>(
   const decodeParameters = Schema.decodeUnknownEffect(
     tool.parametersSchema as Schema.Codec<unknown>,
   );
+  const failureSchema = tool.failureSchema as Schema.Codec<unknown>;
+  const isDeclaredFailure = Schema.is(failureSchema);
+  const failureJson = Schema.toCodecJson(failureSchema);
+  const encodeFailure = Schema.encodeUnknownEffect(failureJson);
+  const decodeFailure = Schema.decodeUnknownEffect(failureJson);
   intake.value.register(
     tool.name,
     (params, invocation) =>
       decodeParameters(params).pipe(
-        Effect.flatMap((decoded) => handler(decoded as object)),
+        Effect.mapError((cause) => new RemoteAdmissionIntake.RemoteAdmissionIntakeError({ cause })),
+        Effect.flatMap((decoded) =>
+          handler(decoded as object).pipe(
+            Effect.mapError((error) =>
+              isOrchestratorMcpFailure(error)
+                ? error
+                : isDeclaredFailure(error)
+                  ? new RemoteAdmissionIntake.RemoteAdmissionDeclaredFailure({ value: error })
+                  : new RemoteAdmissionIntake.RemoteAdmissionIntakeError({ cause: error }),
+            ),
+          ),
+        ),
         Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
         Effect.provide(services),
-        Effect.mapError((error) =>
-          compiledIs1(error)
-            ? error
-            : new RemoteAdmissionIntake.RemoteAdmissionIntakeError({ cause: error }),
-        ),
       ),
     (params, invocation) =>
       resolveTarget(params, invocation).pipe(
         Effect.provide(services),
         Effect.mapError((cause) => new RemoteAdmissionIntake.RemoteAdmissionIntakeError({ cause })),
       ),
+    {
+      encode: (value) =>
+        encodeFailure(value).pipe(
+          Effect.mapError(
+            (cause) => new RemoteAdmissionIntake.RemoteAdmissionIntakeError({ cause }),
+          ),
+        ),
+      decode: (value) =>
+        decodeFailure(value).pipe(
+          Effect.mapError(
+            (cause) => new RemoteAdmissionIntake.RemoteAdmissionIntakeError({ cause }),
+          ),
+        ),
+    },
   );
   return (params: object) =>
     Effect.gen(function* () {
@@ -52,6 +77,14 @@ export const wrap = Effect.fn("RemoteAdmissionMcp.wrap")(function* <E>(
         )
       )
         return yield* handler(params);
-      return yield* intake.value.invoke(tool.name, params as Record<string, unknown>, invocation);
+      return yield* intake.value
+        .invoke(tool.name, params as Record<string, unknown>, invocation, {
+          allowDeclaredFailure: true,
+        })
+        .pipe(
+          Effect.catchTags({
+            RemoteAdmissionDeclaredFailure: (failure) => Effect.fail(failure.value as E),
+          }),
+        );
     });
 });
