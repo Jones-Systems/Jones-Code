@@ -46,6 +46,11 @@ export interface DesktopUnattended {
   ) => Effect.Effect<UnattendedSkip | undefined>;
 }
 
+/** Declared, because an inferred union gives both members an optional `skip`. */
+type DesktopAnswer =
+  | { readonly skip: UnattendedSkip }
+  | { readonly state: JonesUpdateState | undefined };
+
 /** The desktop's guards include a deep signature check of two app bundles. */
 const READINESS_TIMEOUT = "5 minutes";
 /** As long as an ordinary download may take. */
@@ -134,7 +139,7 @@ export const makeDesktopUnattended = (options: {
       REPLACE_TIMEOUT,
       REPLACEMENT_UNKNOWN,
     ).pipe(
-      Effect.map((answer) => {
+      Effect.map((answer: DesktopAnswer) => {
         if ("skip" in answer) return answer;
         const { state } = answer;
         return state === undefined ? { skip: REPLACEMENT_UNKNOWN } : { state };
