@@ -4,7 +4,7 @@ Production desktop signing is a separate, fail-closed build mode. Development
 and unsigned preview builds retain `com.t3tools.t3code`. The owner-approved
 production identity is `com.jonessystems.jonescode`, Developer ID team `2CUPSQS986`.
 Identity approval settles the source mapping. Workflow activation, signing,
-installation and identity migration remain separate held operations; adding this
+installation and the identity bootstrap remain separate owner actions; this
 source does not enable them or enroll credentials.
 
 The `macos-signing` GitHub environment must restrict deployment to `main` in
@@ -17,8 +17,8 @@ control. A manual run signs the exact canonical main event commit and accepts
 no input ref. Production artifacts retain the existing preview-version convention
 for source/run provenance; the production artifact name and workflow are distinct.
 An admitted installed production bundle selects only that production workflow.
-Legacy callers retain preview discovery; unknown IDs fail closed. Push provenance
-and exact main CI remain required, so manual signing runs are not updater candidates.
+Legacy callers retain preview discovery; unknown IDs fail closed. Main push runs and
+manual runs on main are both updater candidates, and either needs exact main CI to pass.
 Pull requests and fork/branch dispatches cannot enter the signing job.
 
 Required environment secrets:
@@ -44,6 +44,16 @@ identifiers. The app is notarized and stapled before packaging. Missing signing
 or notary prerequisites fail production without an ad-hoc fallback. Developer ID
 renewal within the same Team preserves the identifier/team requirement; a Team
 change needs an explicit migration and fresh consent.
+
+### Entitlements
+
+The hardened runtime denies an unclaimed capability without asking. Production
+builds therefore claim the set in
+`scripts/jones/signing/hardened-runtime.entitlements.plist`: JIT, unsigned
+executable memory, disabled library validation, Apple Events, camera and audio
+input. The app and its nested helpers all claim it, because macOS checks each
+process against its own signature. A passkey build uses its own file for the app
+and keeps this one for the helpers. Ad-hoc builds claim nothing new.
 
 ## Production CLI archives
 
@@ -94,9 +104,8 @@ issuance and Clerk/RP readiness are separate prerequisites for that opt-in.
 
 No source change here grants Full Disk Access or other macOS consent. The existing
 `t3code-v2` userData path and Jones state remain unchanged. An identity migration
-requires an exact owner-authorized bootstrap with preserved paired state and
-readback; the ordinary updater rejects legacy-to-production identity changes.
-This slice does not implement or execute that bootstrap.
+requires the owner-run bootstrap below; the ordinary updater and ordinary manual
+installs reject legacy-to-production identity changes.
 
 For production bundles, native activation validates the Developer ID requirement,
 sealed resources, Gatekeeper assessment and stapled ticket before renaming the
@@ -105,6 +114,68 @@ Ad-hoc, tampered, wrong-team and wrong-ID bundles are refused. Routine rollback
 is between compatible signed generations; legacy ad-hoc recovery is exceptional
 owner-directed bootstrap recovery. Existing provenance, writer exclusion and
 paired-state recovery remain required.
+
+### Switch the laptop once to the signed app
+
+The bootstrap replaces an installed `com.t3tools.t3code` with a signed
+`com.jonessystems.jonescode` build. It is a separate owner action for each
+machine. It needs a production artifact from the signing workflow whose source
+commit contains the bootstrap and is newer than the installed build.
+
+1. Run steps 1 and 2 of the
+   [laptop manual install](./fleet-update.md#laptop-manual-install) with the
+   signing workflow's run ID, and add the flag:
+
+   ```sh
+   node scripts/jones/updates/stage-laptop-manual-install.ts \
+     --run-id SIGNING_RUN_ID --expect-source SOURCE_SHA --allow-identity-bootstrap
+   ```
+
+   Staging accepts only an artifact that records this workflow on `main`, a
+   signed and notarized app, and the production bundle ID and team.
+
+2. Run the printed inspect command. It changes nothing, and reports `ready` only
+   after the Developer ID requirement, Gatekeeper and the stapled ticket pass.
+
+3. Run the printed apply command from Terminal, outside Jones Code. macOS asks
+   for the login password, because the signed app is a new reader of the
+   `t3code Safe Storage` item. Enter it and click **Always Allow**. The trial
+   waits up to 30 minutes.
+
+The apply command stops the app, clones the database and settings, swaps the app
+and starts the signed one in a held trial. It commits only after that app proves
+its identity, its backend and the existing state. Its `status` is one of:
+
+- `launched`: the switch is committed. The previous app and database are kept as
+  a recovery pair. There is no automatic way back after this point.
+- `rolled-back`: the previous app and database are back, and the previous app is
+  reopened if it had been stopped. Ctrl-C before commit ends here too.
+- `refused`: nothing was changed.
+- `held`: the outcome could not be proved, so nothing more was touched. Quit
+  Jones Code, then restore with the same `helper.py`:
+
+  ```sh
+  /usr/bin/python3 -I -B HELPER --manifest ~/.t3/runtime/jones-active-install.json \
+    --restore-identity-bootstrap TRANSACTION_ID
+  ```
+
+  Use the same command if the Mac restarted or lost power during apply. The
+  transaction ID is the newest directory in
+  `~/.t3/runtime/jones-updates/transactions`. The restore refuses a committed
+  switch, a running app and a restore that already stopped partway.
+
+Each undone attempt moves to `~/.t3/runtime/jones-identity-bootstrap/`, because
+the previous app's updater cannot read it. It can contain a full database copy,
+which nothing cleans up; remove it by hand once the switch has succeeded.
+
+After the switch:
+
+- macOS treats the signed app as new, so it can ask again for permissions such as
+  Full Disk Access, the microphone, or the default app for `t3code://` links.
+- Later signed updates keep one identity, so the keychain approval should last.
+  Confirm that on the first signed update.
+- Automatic cleanup of older staged updates stops at this one record and keeps
+  them.
 
 ChatGPT helper policy remains outside this slice. Source tests
 with stubbed signing commands do not establish cryptographic acceptance, actual

@@ -5,12 +5,16 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
+import { JONES_MACOS_APP_ID, JONES_MACOS_TEAM } from "../signing/policy.ts";
 import {
+  LEGACY_APP_ID,
   REPOSITORY,
+  artifactPattern,
   buildManualPlan,
   defaultInstallManifest,
   helperCommands,
   helperSupportsDiscovery,
+  helperSupportsIdentityBootstrap,
   materializeHelper,
   parseInstalledManifest,
   parseProcessDiscovery,
@@ -19,6 +23,7 @@ import {
   selectPlanProcesses,
   shellQuote,
   verifyArtifactDescriptor,
+  verifyProductionProvenance,
   type StateRecovery,
 } from "./stage-laptop-manual-install.ts";
 
@@ -138,6 +143,7 @@ async function committedHelper(root: string) {
 const INSPECT_PY = String.raw`
 import json, pathlib, sys
 helper, manifest, plan, plan_sha, recovery = sys.argv[1:6]
+bootstrap = sys.argv[6:] == ['bootstrap']
 text = pathlib.Path(helper).read_text(encoding='utf8')
 scope = {'__name__': 'jones_native_helper_definitions'}
 exec(compile(text.split('\nparser = argparse.ArgumentParser()\n', 1)[0], helper, 'exec'), scope)
@@ -149,7 +155,9 @@ scope['discover_installed_processes'] = lambda active: {'status': 'running',
     'processes': [dict(proof, role='main', ppid=1) for proof in captured]}
 scope['launch_services_available'] = lambda: True
 scope['darwin_clonefile'] = lambda: None
-print(json.dumps(scope['manual_install'](plan, plan_sha, clone_required=recovery == 'clone-required')))
+# The synthetic candidate is unsigned; the signature checks have their own tests.
+if bootstrap: scope['verify_production_signature'] = lambda app: None
+print(json.dumps(scope['manual_install'](plan, plan_sha, clone_required=recovery == 'clone-required', bootstrap=bootstrap)))
 `;
 
 describe("stage-laptop-manual-install", () => {
@@ -301,6 +309,82 @@ describe("stage-laptop-manual-install", () => {
         );
       }
     }
+
+    const signedApp = NodePath.join(root, "stage-signed", "Jones Code.app");
+    await syntheticApp(signedApp, {
+      version,
+      sha: source,
+      tree,
+      bundleIdentifier: JONES_MACOS_APP_ID,
+    });
+    const signed = readCandidateIdentity({
+      python: "python3",
+      helper: helper.path,
+      appPath: signedApp,
+      artifact: { version, source, tree },
+    });
+    const bootstrapPlan = buildManualPlan({
+      manifestRaw,
+      installed,
+      candidate: signed,
+      artifactPath: dmg,
+      artifactSha256,
+      processes,
+      stateRecovery: "clone-required",
+      identityBootstrap: true,
+    });
+    const bootstrapPath = NodePath.join(root, "plan-bootstrap.json");
+    await NodeFSP.writeFile(bootstrapPath, bootstrapPlan.bytes);
+    const inspected = JSON.parse(
+      NodeChildProcess.execFileSync(
+        "python3",
+        [
+          "-I",
+          "-B",
+          "-c",
+          INSPECT_PY,
+          helper.path,
+          manifestPath,
+          bootstrapPath,
+          bootstrapPlan.sha256,
+          "clone-required",
+          "bootstrap",
+        ],
+        { encoding: "utf8", timeout: 30_000 },
+      ),
+    );
+    expect(inspected).toMatchObject({
+      status: "ready",
+      identityBootstrap: { from: LEGACY_APP_ID, to: JONES_MACOS_APP_ID },
+    });
+  });
+
+  it("accepts only the protected signing workflow's artifact for the signed app", () => {
+    const provenance = {
+      ...descriptor,
+      workflow: ".github/workflows/jones-desktop-signing.yml",
+      event: "workflow_dispatch",
+      ref: "refs/heads/main",
+      signed: true,
+      notarized: true,
+      bundleIdentifier: JONES_MACOS_APP_ID,
+      teamId: JONES_MACOS_TEAM,
+    };
+    expect(() => verifyProductionProvenance(provenance)).not.toThrow();
+    expect(() => verifyProductionProvenance({ ...provenance, event: "push" })).not.toThrow();
+    for (const [change, message] of [
+      [{ workflow: ".github/workflows/artifact-desktop-mac.yml" }, /was not produced by/],
+      [{ event: "pull_request" }, /was not produced by/],
+      [{ ref: "refs/heads/other" }, /was not produced by/],
+      [{ signed: false }, /signed and notarized/],
+      [{ notarized: undefined }, /signed and notarized/],
+      [{ bundleIdentifier: LEGACY_APP_ID }, /production app and team/],
+      [{ teamId: "OTHERTEAM1" }, /production app and team/],
+    ] as const)
+      expect(() => verifyProductionProvenance({ ...provenance, ...change })).toThrow(message);
+    expect(() => verifyProductionProvenance(descriptor)).toThrow(/was not produced by/);
+    expect(artifactPattern("42", false)).toBe("desktop-mac-arm64-42-*");
+    expect(artifactPattern("42", true)).toBe("desktop-mac-production-arm64-42-*");
   });
 
   it("refuses a candidate whose packaged source differs from the artifact", async () => {
@@ -388,6 +472,20 @@ describe("stage-laptop-manual-install", () => {
         processes: [],
       }),
     ).toThrow(/at least one/);
+    // The identity change needs its flag, and the flag permits only that one change.
+    const signed = {
+      ...candidate,
+      sourceSha: "1".repeat(40),
+      bundleIdentifier: JONES_MACOS_APP_ID,
+    };
+    expect(() => buildManualPlan({ ...base, candidate: signed })).toThrow(/bundle identifier/);
+    for (const change of [
+      { candidate: { ...signed, bundleIdentifier: LEGACY_APP_ID } },
+      { candidate: signed, installed: { ...installed, bundleIdentifier: JONES_MACOS_APP_ID } },
+    ])
+      expect(() => buildManualPlan({ ...base, ...change, identityBootstrap: true })).toThrow(
+        /only replaces/,
+      );
   });
 
   it("selects the live Desktop main and backend from discovery and refuses incomplete states", async () => {
@@ -463,6 +561,8 @@ describe("stage-laptop-manual-install", () => {
       "utf8",
     );
     expect(helperSupportsDiscovery(current)).toBe(true);
+    expect(helperSupportsIdentityBootstrap(current)).toBe(true);
+    expect(helperSupportsIdentityBootstrap("parser.add_argument('--manifest')")).toBe(false);
     expect(helperSupportsDiscovery("parser.add_argument('--manifest')")).toBe(false);
   });
 
@@ -485,6 +585,14 @@ describe("stage-laptop-manual-install", () => {
     const copy = helperCommands({ ...input, stateRecovery: "clone-or-copy" });
     expect(copy.inspect).not.toContain("--require-clone");
     expect(copy.apply).not.toContain("--require-clone");
+    expect(strict.apply).not.toContain("--allow-identity-bootstrap");
+    const bootstrap = helperCommands({
+      ...input,
+      stateRecovery: "clone-required",
+      identityBootstrap: true,
+    });
+    for (const command of [bootstrap.inspect, bootstrap.apply])
+      expect(command.endsWith("--require-clone --allow-identity-bootstrap")).toBe(true);
     expect(shellQuote("it's")).toBe(`'it'\\''s'`);
   });
 });

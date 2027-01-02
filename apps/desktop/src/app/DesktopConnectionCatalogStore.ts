@@ -27,6 +27,10 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
+import {
+  makeWithheldCatalog,
+  safeStorageKeyIsUsable,
+} from "../jones/connectionCatalog/catalogKey.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
@@ -388,6 +392,7 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const savedEnvironments = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
   const catalogPath = path.join(environment.stateDir, "connection-catalog.json");
+  const withheldCatalog = yield* makeWithheldCatalog;
   const encryptionAvailable = safeStorage.isEncryptionAvailable.pipe(
     Effect.mapError(
       (cause) =>
@@ -500,7 +505,12 @@ export const make = Effect.gen(function* () {
         Effect.asSome,
         Effect.catchTags({
           ElectronSafeStorageDecryptError: (error) =>
-            preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error).pipe(
+            safeStorageKeyIsUsable(safeStorage).pipe(
+              Effect.flatMap((usable) =>
+                usable
+                  ? preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error)
+                  : withheldCatalog.withhold(catalogPath),
+              ),
               Effect.as(Option.none<string>()),
             ),
         }),
@@ -588,11 +598,13 @@ export const make = Effect.gen(function* () {
   return DesktopConnectionCatalogStore.of({
     snapshot,
     get: Effect.gen(function* () {
+      yield* withheldCatalog.release;
       const document = yield* readDocument(fileSystem, catalogPath);
       if (Option.isNone(document)) {
         return yield* migrateLegacyCatalog;
       }
       if (!(yield* encryptionAvailable)) {
+        yield* withheldCatalog.withhold(catalogPath);
         return Option.none<string>();
       }
       return yield* decryptDocument(document.value);
@@ -601,7 +613,10 @@ export const make = Effect.gen(function* () {
       if (!(yield* encryptionAvailable)) {
         return false;
       }
+      // Read again before saving: changes to a list read without the key would erase the catalog.
+      if (yield* withheldCatalog.isWithheld) return false;
       yield* keepUnreadableCatalog;
+      if (yield* withheldCatalog.isWithheld) return false;
       yield* writeCatalog(catalog);
       return true;
     }),

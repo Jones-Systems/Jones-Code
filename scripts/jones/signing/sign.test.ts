@@ -1,6 +1,11 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { productionSignOptions, signMac } from "./sign.ts";
-import { JONES_MACOS_APP_ID, JONES_MACOS_IDENTITY, signingRequirement } from "./policy.ts";
+import {
+  JONES_MACOS_APP_ID,
+  JONES_MACOS_IDENTITY,
+  productionEntitlements,
+  signingRequirement,
+} from "./policy.ts";
 
 it("preserves existing entitlements and pins each code object to its own stable identity", () => {
   const app = "/synthetic/Jones.app";
@@ -27,6 +32,34 @@ it("preserves existing entitlements and pins each code object to its own stable 
     options.optionsForFile!(`${app}/Contents/Frameworks/GPU.app`, { platform: "darwin" })
       .additionalArguments,
   ).not.toEqual(main.additionalArguments);
+});
+
+it("keeps the entitlements electron-builder assigns to nested helpers", () => {
+  const app = "/synthetic/Jones.app";
+  const { entitlements, entitlementsInherit } = productionEntitlements("/repo");
+  // electron-builder gives the app `entitlements` and every other code object `entitlementsInherit`.
+  const options = productionSignOptions(
+    {
+      app,
+      optionsForFile: (file) => ({
+        entitlements: file === app ? "/synthetic/app-with-profile.plist" : entitlementsInherit,
+      }),
+    },
+    { CSC_KEYCHAIN: "/synthetic/keychain" },
+  );
+  expect(entitlements).toBe(entitlementsInherit);
+  for (const nested of [
+    "Contents/Frameworks/Jones Code Helper (Renderer).app",
+    "Contents/Frameworks/Jones Code Helper (Plugin).app",
+    "Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper",
+  ]) {
+    const signed = options.optionsForFile!(`${app}/${nested}`, { platform: "darwin" });
+    expect(signed.entitlements).toBe(entitlementsInherit);
+    expect(signed.hardenedRuntime).toBe(true);
+  }
+  expect(options.optionsForFile!(app, { platform: "darwin" }).entitlements).toBe(
+    "/synthetic/app-with-profile.plist",
+  );
 });
 
 const nativeExec = vi.hoisted(() => vi.fn());

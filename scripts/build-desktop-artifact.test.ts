@@ -292,6 +292,18 @@ const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture"
   },
 );
 
+// The signing policy reads the process environment, as the protected workflow sets it.
+function enterProductionSigning(): () => void {
+  const previous = { ...process.env };
+  process.env.JONES_MACOS_RELEASE_MODE = "production";
+  process.env.JONES_MACOS_PRODUCTION_ID = "com.jonessystems.jonescode";
+  return () => {
+    for (const key of ["JONES_MACOS_RELEASE_MODE", "JONES_MACOS_PRODUCTION_ID"])
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+  };
+}
+
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
   it("resolves the dedicated nightly updater channel from nightly versions", () => {
     assert.equal(resolveDesktopUpdateChannel("0.0.17-nightly.20260413.42"), "nightly");
@@ -772,6 +784,71 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         );
         assert.instanceOf(conflict, DesktopMacAdHocSigningConflictError);
       }
+    }),
+  );
+
+  it.effect("claims hardened-runtime entitlements only for production macOS signing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const macWith = (signed: boolean, passkeys = false) =>
+        createBuildConfig(
+          "mac",
+          "dmg",
+          "1.2.3",
+          signed,
+          false,
+          undefined,
+          passkeys
+            ? { entitlementsPath: "/stage/passkeys.plist", provisioningProfilePath: "/p" }
+            : undefined,
+        ).pipe(
+          Effect.map((config) => config.mac as Record<string, unknown>),
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+        );
+      for (const signed of [false, true]) {
+        const development = yield* macWith(signed);
+        assert.notProperty(development, "entitlements");
+        assert.notProperty(development, "entitlementsInherit");
+      }
+
+      const production = yield* Effect.acquireUseRelease(
+        Effect.sync(enterProductionSigning),
+        () => Effect.all({ plain: macWith(true), passkeys: macWith(true, true) }),
+        (restore) => Effect.sync(restore),
+      );
+      assert.equal(production.plain.entitlements, production.plain.entitlementsInherit);
+      assert.equal(production.passkeys.entitlements, "/stage/passkeys.plist");
+      assert.equal(production.passkeys.entitlementsInherit, production.plain.entitlementsInherit);
+
+      const granted = (plist: string) =>
+        [...plist.matchAll(/<key>(com\.apple\.security\.[^<]+)<\/key>\s*<true\/>/gu)].map(
+          (match) => match[1],
+        );
+      const shared = granted(
+        yield* fs.readFileString(production.plain.entitlementsInherit as string),
+      );
+      assert.deepStrictEqual(shared, [
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.automation.apple-events",
+        "com.apple.security.device.camera",
+        "com.apple.security.device.audio-input",
+      ]);
+      assert.deepStrictEqual(
+        granted(
+          renderMacPasskeyEntitlements(
+            {
+              appId: "com.jonessystems.jonescode",
+              teamId: "2CUPSQS986",
+              rpDomains: ["clerk.example.com"],
+              provisioningProfilePath: "",
+            },
+            { touchIdKeychainAccessGroup: undefined, browserPasskeys: false },
+          ),
+        ),
+        shared,
+      );
     }),
   );
 

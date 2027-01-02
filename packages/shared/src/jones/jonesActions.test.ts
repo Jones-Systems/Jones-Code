@@ -740,7 +740,7 @@ describe("Jones Actions bounded event discovery", () => {
             workflow_runs:
               query.get("page") === "1"
                 ? Array.from({ length: 50 }, (_, index) =>
-                    d.run(300 - index, leadingEvent, { head_sha: OLD }),
+                    d.run(300 - index, leadingEvent, { conclusion: "failure" }),
                   )
                 : [d.run(201, leadingEvent)],
           };
@@ -1732,6 +1732,130 @@ describe("Jones Actions check observations", () => {
     },
   );
 
+  describe("when a dated build of the installed source is listed", () => {
+    const older = "1".repeat(40);
+    const noNew = { state: "no-new" } as const;
+    const page = (endpoint: string) =>
+      Number(new URLSearchParams(endpoint.split("?")[1]).get("page"));
+    /** A long main history: full pages of builds older than the installed one. */
+    const history = (rowsBefore: (f: Fixture) => ReadonlyArray<Record<string, unknown>>) =>
+      scenario({}, (endpoint, f) => {
+        if (endpoint.includes(`/compare/${OLD}...${older}?`))
+          return {
+            status: "behind",
+            base_commit: { sha: OLD },
+            merge_base_commit: { sha: older },
+            ahead_by: 0,
+            behind_by: 1,
+          };
+        if (!producerList(endpoint)) return f.transport.api(endpoint);
+        const before = page(endpoint) === 1 ? rowsBefore(f) : [];
+        return {
+          workflow_runs: [
+            ...before,
+            ...Array.from({ length: 50 - before.length }, (_, i) =>
+              runFor(f, 900 - page(endpoint) * 50 - i, "push", { head_sha: older }),
+            ),
+          ],
+        };
+      });
+
+    it("reports nothing newer after one page instead of an unavailable update", async () => {
+      const { observation, calls } = await observeAndProject(
+        () =>
+          history((f) => [
+            runFor(f, 950, "push", { head_sha: OLD }),
+            runFor(f, 949, "push", { head_sha: older, conclusion: "failure" }),
+            runFor(f, 948, "push", { head_sha: older, status: "queued", conclusion: null }),
+          ]),
+        noNew,
+      );
+      expect(observation).toMatchObject({
+        kind: "no-eligible-package-in-window",
+        discovery: { termination: "window-ended", unresolvedLimits: [] },
+        pending: { "producer-not-completed": { count: 0 } },
+        failedQualification: { count: 0 },
+      });
+      expect(calls.filter(producerList)).toHaveLength(1);
+    });
+
+    it("lists no newer builds as a complete answer", async () => {
+      const { client } = history((f) => [runFor(f, 950, "push", { head_sha: OLD })]);
+      expect(await client.listQualifiedBuilds(input)).toEqual({ builds: [], unavailable: false });
+    });
+
+    it.each([
+      [{ status: "in_progress", conclusion: null }, building, "qualification-pending"],
+      [{ conclusion: "failure" }, unavailable, "qualification-failed"],
+      [{ conclusion: "cancelled" }, unavailable, "no-eligible-package-in-window"],
+    ] as const)("still reports a newer build that is %j", async (extra, expected, kind) => {
+      for (const newerId of [960, 949]) {
+        const { observation } = await observeAndProject(
+          () =>
+            history((f) => [
+              runFor(f, newerId, "push", extra),
+              runFor(f, 950, "push", { head_sha: OLD }),
+            ]),
+          expected,
+        );
+        expect(observation.kind).toBe(kind);
+      }
+    });
+
+    it("still reports a newer finished build without a usable package", async () => {
+      await observeAndProject(
+        () =>
+          scenario({ artifact: { expired: true } }, (endpoint, f) =>
+            producerList(endpoint)
+              ? {
+                  workflow_runs: [
+                    runFor(f, 101, "push"),
+                    runFor(f, 100, "push", { head_sha: OLD }),
+                  ],
+                }
+              : f.transport.api(endpoint),
+          ),
+        unavailable,
+      );
+    });
+
+    it("still selects a newer build listed after the installed one", async () => {
+      const { client } = scenario({}, (endpoint, f) =>
+        producerList(endpoint)
+          ? {
+              workflow_runs: [runFor(f, 102, "push", { head_sha: OLD }), runFor(f, 101, "push")],
+            }
+          : f.transport.api(endpoint),
+      );
+      expect(await client.check(input)).toMatchObject({
+        state: "available",
+        candidate: { source: CURRENT, runId: 101 },
+      });
+    });
+
+    it("keeps the page limit of an event whose unread builds may be newer", async () => {
+      const { observation } = await observeAndProject(
+        () =>
+          scenario({ platform: "darwin" }, (endpoint, f) => {
+            if (!producerList(endpoint)) return f.transport.api(endpoint);
+            const event = new URLSearchParams(endpoint.split("?")[1]).get("event");
+            if (event === "schedule")
+              return { workflow_runs: [runFor(f, 100, "schedule", { head_sha: OLD })] };
+            if (event !== "push") return { workflow_runs: [] };
+            return {
+              workflow_runs: Array.from({ length: 50 }, (_, i) =>
+                runFor(f, 900 - page(endpoint) * 50 - i, "push", { conclusion: "failure" }),
+              ),
+            };
+          }),
+        unavailable,
+        macInput,
+      );
+      expect(observation.kind).toBe("incomplete-discovery");
+      expect(observation.discovery.unresolvedLimits).toEqual(["producer-pages"]);
+    });
+  });
+
   it("records a short third page separately from a full third page", async () => {
     const { observation } = await observeAndProject(
       () =>
@@ -1859,7 +1983,7 @@ describe("Jones Actions check observations", () => {
                 workflow_runs:
                   q.get("page") === "1"
                     ? Array.from({ length: 50 }, (_, i) =>
-                        runFor(f, 300 - i, leading, { head_sha: OLD }),
+                        runFor(f, 300 - i, leading, { conclusion: "failure" }),
                       )
                     : [runFor(f, 201, leading)],
               };

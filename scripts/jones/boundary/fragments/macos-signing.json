@@ -4,7 +4,9 @@
   "jonesOwnedPaths": [
     ".github/workflows/jones-desktop-signing.yml",
     "apps/desktop/src/jones/updates/jonesSigningSource.ts",
-    "apps/desktop/src/jones/updates/jonesSigningSource.test.ts"
+    "apps/desktop/src/jones/updates/jonesSigningSource.test.ts",
+    "apps/desktop/src/jones/connectionCatalog/catalogKey.ts",
+    "apps/desktop/src/jones/connectionCatalog/catalogKey.test.ts"
   ],
   "hookPaths": ["scripts/sign-macos.ts"],
   "tombstones": [],
@@ -24,6 +26,10 @@
     {
       "from": "scripts/sign-macos.ts",
       "to": "scripts/jones/signing/sign.ts"
+    },
+    {
+      "from": "apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
+      "to": "apps/desktop/src/jones/connectionCatalog/catalogKey.ts"
     }
   ]
 }
