@@ -16,7 +16,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { GitCommandError } from "@t3tools/contracts/git";
+import { GitCommandError, type VcsListRefsInput, type VcsRef } from "@t3tools/contracts/git";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WorktreeMcpHandoffInput } from "@t3tools/contracts/worktreeMcp";
@@ -33,6 +33,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -51,6 +52,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -60,8 +62,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
-import type * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
+import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
+import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 
 const environmentId = EnvironmentId.make("environment-worktree-test");
 const threadId = ThreadId.make("thread-worktree-test");
@@ -1042,6 +1047,382 @@ describe("t3_worktree_list", () => {
       expect(harness.listRefs).not.toHaveBeenCalled();
     });
   });
+
+  const threadListScope: McpInvocationContext.McpInvocationScope = {
+    ...scope,
+    capabilities: new Set(["preview", "worktree", "orchestration"]),
+  };
+
+  const outsideScope = (linked: boolean): McpInvocationContext.McpInvocationScope => ({
+    environmentId,
+    requestNamespace: linked ? "client:linked-worktree-test" : "client:outside-worktree-test",
+    thread: undefined,
+    client: {
+      sessionId: linked ? "linked-worktree-test" : "outside-worktree-test",
+      label: linked ? "Linked Peer" : "CLI Client",
+      access: "full-access",
+      linked,
+    },
+    capabilities: new Set(["preview", "worktree", "orchestration"]),
+    issuedAt: 1,
+  });
+
+  const sampleRefs: ReadonlyArray<VcsRef> = [
+    {
+      name: "main",
+      isRemote: false,
+      upstreamRef: "refs/remotes/origin/main",
+      current: true,
+      isDefault: true,
+      worktreePath: workspaceRoot,
+    },
+    {
+      name: "feature/active",
+      isRemote: false,
+      upstreamRef: "refs/remotes/origin/feature/active",
+      current: false,
+      isDefault: false,
+      worktreePath: "/worktrees/project/feature/active",
+    },
+    {
+      name: "feature/plain",
+      isRemote: false,
+      current: false,
+      isDefault: false,
+      worktreePath: null,
+    },
+    {
+      name: "origin/release",
+      isRemote: true,
+      remoteName: "origin",
+      upstreamRef: "refs/remotes/origin/release",
+      current: false,
+      isDefault: false,
+      worktreePath: null,
+    },
+  ];
+
+  const makeRealistic100Refs = (): ReadonlyArray<VcsRef> => [
+    {
+      name: "main",
+      isRemote: false,
+      upstreamRef: "refs/remotes/origin/main",
+      current: true,
+      isDefault: true,
+      worktreePath: workspaceRoot,
+    },
+    ...Array.from({ length: 4 }, (_, index) => {
+      const slug = `work/feature-${String(index + 1).padStart(2, "0")}`;
+      return {
+        name: slug,
+        isRemote: false,
+        upstreamRef: `refs/remotes/origin/${slug}`,
+        current: false,
+        isDefault: false,
+        worktreePath: `/worktrees/project/${slug}`,
+      };
+    }),
+    ...Array.from({ length: 45 }, (_, index) => ({
+      name: `work/branch-${String(index + 1).padStart(2, "0")}`,
+      isRemote: false,
+      current: false,
+      isDefault: false,
+      worktreePath: null,
+    })),
+    ...Array.from({ length: 50 }, (_, index) => ({
+      name: `origin/work/remote-${String(index + 1).padStart(2, "0")}`,
+      isRemote: true,
+      remoteName: "origin",
+      current: false,
+      isDefault: false,
+      worktreePath: null,
+    })),
+  ];
+
+  const pagedGitListRefs = (allRefs: ReadonlyArray<VcsRef>) =>
+    vi.fn((input: VcsListRefsInput) => {
+      const pageLimit = input.limit ?? 100;
+      const cursor = input.cursor ?? 0;
+      const page = allRefs.slice(cursor, cursor + pageLimit);
+      const nextCursor = cursor + pageLimit < allRefs.length ? cursor + pageLimit : null;
+      return Effect.succeed({
+        isAtRepositoryRoot: true,
+        refs: page,
+        isRepo: true,
+        hasPrimaryRemote: true,
+        nextCursor,
+        totalCount: allRefs.length,
+      });
+    });
+
+  type WorktreeListCallInput = {
+    readonly environmentId?: EnvironmentId;
+    readonly threadId?: ThreadId;
+    readonly provenancePath?: string;
+    readonly query?: string;
+    readonly cursor?: number;
+    readonly limit?: number;
+    readonly refKind?: "all" | "local" | "remote";
+    readonly includeMatchingRemoteRefs?: boolean;
+  };
+
+  const callWorktreeListTool = (
+    harness: ReturnType<typeof makeHarness>,
+    callerScope: McpInvocationContext.McpInvocationScope,
+    input: WorktreeListCallInput,
+    options?: {
+      readonly peerForwardCall?: PeerForwarding.PeerForwarding["Service"]["call"];
+      readonly emptyProvenance?: boolean;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const handlersLayer = McpToolAccess.HandlersLayer.layer(WorktreeHandlers.layer);
+      const providedHandlers =
+        options?.peerForwardCall === undefined
+          ? handlersLayer
+          : handlersLayer.pipe(
+              Layer.provide(
+                Layer.effect(
+                  PeerForwarding.PeerForwarding,
+                  Effect.map(PeerForwarding.PeerForwarding, (real) =>
+                    PeerForwarding.PeerForwarding.of({
+                      ...real,
+                      call: options.peerForwardCall!,
+                    }),
+                  ),
+                ),
+              ),
+            );
+      const toolkit = yield* WorktreeToolkit.pipe(Effect.provide(providedHandlers));
+      const call = toolkit.handle("t3_worktree_list", input).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((results) => results.at(-1)!.result),
+        Effect.provideService(McpInvocationContext.McpInvocationContext, callerScope),
+      );
+      return yield* options?.emptyProvenance === true
+        ? call.pipe(
+            Effect.provideService(WorkspaceProvenance.Provenance, {
+              capture: () => Effect.fail(new LifecycleError({ reason: "storage" })),
+              lookup: () => Effect.succeed([]),
+              record: () => Effect.void,
+            }),
+          )
+        : call;
+    }).pipe(Effect.provide(harness.layer));
+
+  it.effect(
+    "defaults thread callers to limit 25 and slims ref rows while preserving envelope metadata",
+    () => {
+      const gitListRefs = pagedGitListRefs(sampleRefs);
+      const harness = makeHarness({ git: { listRefs: gitListRefs } });
+      return Effect.gen(function* () {
+        const result = yield* callWorktreeListTool(
+          harness,
+          threadListScope,
+          {},
+          {
+            emptyProvenance: true,
+          },
+        );
+        expect(gitListRefs).toHaveBeenCalledTimes(1);
+        expect(gitListRefs.mock.calls[0]?.[0].limit).toBe(25);
+        expect(result).toEqual({
+          isAtRepositoryRoot: true,
+          isRepo: true,
+          hasPrimaryRemote: true,
+          nextCursor: null,
+          totalCount: 4,
+          provenance: [],
+          refs: [
+            {
+              name: "main",
+              upstreamRef: "refs/remotes/origin/main",
+              current: true,
+              isDefault: true,
+              worktreePath: workspaceRoot,
+            },
+            {
+              name: "feature/active",
+              upstreamRef: "refs/remotes/origin/feature/active",
+              worktreePath: "/worktrees/project/feature/active",
+            },
+            {
+              name: "feature/plain",
+            },
+            {
+              name: "origin/release",
+              isRemote: true,
+              remoteName: "origin",
+              upstreamRef: "refs/remotes/origin/release",
+            },
+          ],
+        });
+        if (!("refs" in result)) return expect.fail("Expected a WorktreeListTool success result");
+        expect(Object.keys(result.refs[2]!)).toEqual(["name"]);
+      });
+    },
+  );
+
+  it.effect("honors an explicit limit from a thread caller while still slimming ref rows", () => {
+    const gitListRefs = pagedGitListRefs(sampleRefs);
+    const harness = makeHarness({ git: { listRefs: gitListRefs } });
+    return Effect.gen(function* () {
+      const result = yield* callWorktreeListTool(harness, threadListScope, { limit: 100 });
+      expect(gitListRefs).toHaveBeenCalledTimes(1);
+      expect(gitListRefs.mock.calls[0]?.[0].limit).toBe(100);
+      if (!("refs" in result)) return expect.fail("Expected a WorktreeListTool success result");
+      expect(result.refs).toEqual([
+        {
+          name: "main",
+          upstreamRef: "refs/remotes/origin/main",
+          current: true,
+          isDefault: true,
+          worktreePath: workspaceRoot,
+        },
+        {
+          name: "feature/active",
+          upstreamRef: "refs/remotes/origin/feature/active",
+          worktreePath: "/worktrees/project/feature/active",
+        },
+        { name: "feature/plain" },
+        {
+          name: "origin/release",
+          isRemote: true,
+          remoteName: "origin",
+          upstreamRef: "refs/remotes/origin/release",
+        },
+      ]);
+    });
+  });
+
+  it.effect.each([false, true])(
+    "keeps unmodified limit and full VcsRef rows for outside/linked callers (linked=%s)",
+    (linked) => {
+      const gitListRefs = pagedGitListRefs(sampleRefs);
+      const harness = makeHarness({ git: { listRefs: gitListRefs } });
+      return Effect.gen(function* () {
+        const result = yield* callWorktreeListTool(harness, outsideScope(linked), { threadId });
+        expect(gitListRefs).toHaveBeenCalledTimes(1);
+        expect(gitListRefs.mock.calls[0]?.[0].limit).toBeUndefined();
+        expect(result).toEqual({
+          isAtRepositoryRoot: true,
+          isRepo: true,
+          hasPrimaryRemote: true,
+          nextCursor: null,
+          totalCount: 4,
+          refs: sampleRefs,
+        });
+      });
+    },
+  );
+
+  it.effect(
+    "slims peer-forwarded replies for thread callers without changing nextCursor and leaves outside callers unslimmed",
+    () => {
+      const remoteEnvironmentId = EnvironmentId.make("environment-remote-peer");
+      const decodeSuccess = Schema.decodeUnknownEffect(
+        WorktreeToolkit.tools.t3_worktree_list.successSchema,
+      );
+      const remotePayload = {
+        isAtRepositoryRoot: true,
+        isRepo: true,
+        hasPrimaryRemote: true,
+        nextCursor: 4,
+        totalCount: 40,
+        refs: sampleRefs,
+      };
+      const forwardCall = vi.fn(() => decodeSuccess(remotePayload).pipe(Effect.orDie));
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const threadResult = yield* callWorktreeListTool(
+          harness,
+          threadListScope,
+          { environmentId: remoteEnvironmentId, threadId },
+          { peerForwardCall: forwardCall as never },
+        );
+        const outsideResult = yield* callWorktreeListTool(
+          harness,
+          outsideScope(false),
+          { environmentId: remoteEnvironmentId, threadId },
+          { peerForwardCall: forwardCall as never },
+        );
+        expect(forwardCall).toHaveBeenCalledTimes(2);
+        expect(threadResult).toEqual({
+          isAtRepositoryRoot: true,
+          isRepo: true,
+          hasPrimaryRemote: true,
+          nextCursor: 4,
+          totalCount: 40,
+          refs: [
+            {
+              name: "main",
+              upstreamRef: "refs/remotes/origin/main",
+              current: true,
+              isDefault: true,
+              worktreePath: workspaceRoot,
+            },
+            {
+              name: "feature/active",
+              upstreamRef: "refs/remotes/origin/feature/active",
+              worktreePath: "/worktrees/project/feature/active",
+            },
+            { name: "feature/plain" },
+            {
+              name: "origin/release",
+              isRemote: true,
+              remoteName: "origin",
+              upstreamRef: "refs/remotes/origin/release",
+            },
+          ],
+        });
+        expect(outsideResult).toEqual(remotePayload);
+      });
+    },
+  );
+
+  it.effect(
+    "measures deterministic UTF-8 byte reduction on a realistic 100-ref repository fixture",
+    () => {
+      const refs100 = makeRealistic100Refs();
+      const gitListRefs = pagedGitListRefs(refs100);
+      const harness = makeHarness({ git: { listRefs: gitListRefs } });
+      return Effect.gen(function* () {
+        const outsideDefault = yield* callWorktreeListTool(harness, outsideScope(false), {
+          threadId,
+        });
+        const threadDefault = yield* callWorktreeListTool(harness, threadListScope, {});
+        const threadExplicit100 = yield* callWorktreeListTool(harness, threadListScope, {
+          limit: 100,
+        });
+
+        const full100Bytes = Buffer.byteLength(JSON.stringify(outsideDefault), "utf8");
+        const slim25Bytes = Buffer.byteLength(JSON.stringify(threadDefault), "utf8");
+        const slim100Bytes = Buffer.byteLength(JSON.stringify(threadExplicit100), "utf8");
+
+        if (
+          !("refs" in outsideDefault) ||
+          !("refs" in threadDefault) ||
+          !("refs" in threadExplicit100)
+        )
+          return expect.fail("Expected WorktreeListTool success results");
+
+        expect(outsideDefault.refs).toHaveLength(100);
+        expect(outsideDefault.nextCursor).toBeNull();
+        expect(threadDefault.refs).toHaveLength(25);
+        expect(threadDefault.nextCursor).toBe(25);
+        expect(threadDefault.totalCount).toBe(100);
+        expect(threadExplicit100.refs).toHaveLength(100);
+        expect(threadExplicit100.nextCursor).toBeNull();
+
+        expect({ full100Bytes, slim25Bytes, slim100Bytes }).toEqual({
+          full100Bytes: 11589,
+          slim25Bytes: 1271,
+          slim100Bytes: 5473,
+        });
+      });
+    },
+  );
 });
 
 describe("t3_worktree_status", () => {

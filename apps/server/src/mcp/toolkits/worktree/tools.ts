@@ -1,6 +1,6 @@
 import * as ConversationPolicy from "../../../jones/conversationWorkspace/ConversationPolicy.ts";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { VcsListRefsInput, VcsListRefsResult } from "@t3tools/contracts/git";
+import { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@t3tools/contracts/git";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -65,9 +65,17 @@ const WorktreeStatusTool = Tool.make("t3_worktree_status", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const WorktreeListRef = Schema.Struct({
+  ...VcsRef.fields,
+  current: Schema.optional(VcsRef.fields.current),
+  isDefault: Schema.optional(VcsRef.fields.isDefault),
+  worktreePath: Schema.optional(VcsRef.fields.worktreePath),
+});
+export type WorktreeListRef = typeof WorktreeListRef.Type;
+
 const WorktreeListTool = Tool.make("t3_worktree_list", {
   description:
-    "List branch refs and checkout paths for a thread's workspace. Omit `threadId` for this thread. Detached worktrees with no branch are left out of refs; provenance includes known detached and historical incarnations. Use provenancePath to look up a path within this project.",
+    "List branch refs and checkout paths for a thread's workspace (threads default to 25 refs/page and omit false/null ref flags). Omit `threadId` for this thread. Detached and historical checkouts appear in provenance, not refs; use provenancePath to look up a path.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -80,6 +88,7 @@ const WorktreeListTool = Tool.make("t3_worktree_list", {
   }),
   success: Schema.Struct({
     ...VcsListRefsResult.fields,
+    refs: Schema.Array(WorktreeListRef),
     provenance: Schema.optional(Schema.Array(WorktreeProvenanceEntry)),
   }),
   failure: OrchestratorMcpFailure,
