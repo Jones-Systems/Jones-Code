@@ -92,6 +92,7 @@ export async function createPickerVerificationCore(input: PickerVerificationInpu
         new JonesDesktopUpdateController(options, {
           prepareJonesStage: () => forbidden("prepareJonesStage"),
           stageJonesMacApp: () => forbidden("stageJonesMacApp"),
+          checkStagedMacAppReadability: () => forbidden("checkStagedMacAppReadability"),
         }),
       home: input.home,
       profile: input.profile,

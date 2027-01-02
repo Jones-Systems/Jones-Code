@@ -17,7 +17,13 @@ vi.mock("@clerk/electron/preload", () => {
 vi.mock("@t3tools/client-runtime/jones/updates", () => {
   throw new Error("Forbidden core dependency: live update client");
 });
-it("imports the core without Electron, updater, Clerk, the live update client or application startup", async () => {
+vi.mock("./jonesMacStaging.ts", () => {
+  throw new Error("Forbidden core dependency: jonesMacStaging");
+});
+vi.mock("./stagingJobs.ts", () => {
+  throw new Error("Forbidden core dependency: stagingJobs");
+});
+it("imports the core without Electron, updater, Clerk, native staging, the live update client or application startup", async () => {
   const core = await import("./pickerVerificationCore.ts");
   expect(typeof core.createPickerVerificationCore).toBe("function");
 });

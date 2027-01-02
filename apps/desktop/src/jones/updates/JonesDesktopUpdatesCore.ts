@@ -81,10 +81,10 @@ import type {
   PreparationHold,
 } from "./backgroundPreparationPolicy.ts";
 import type { prepareJonesStage, JonesPreparedStage, JonesStagingRoots } from "./stagingJobs.ts";
-import {
+import type {
   checkStagedMacAppReadability,
-  type hashMacApp,
-  type stageJonesMacApp,
+  hashMacApp,
+  stageJonesMacApp,
 } from "./jonesMacStaging.ts";
 
 const SourceHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/));
@@ -618,6 +618,7 @@ export interface JonesControllerNativeStaging {
   readonly prepareJonesStage: typeof prepareJonesStage;
   readonly stageJonesMacApp: typeof stageJonesMacApp;
   readonly hashMacApp?: typeof hashMacApp;
+  readonly checkStagedMacAppReadability: typeof checkStagedMacAppReadability;
 }
 
 export class JonesDesktopUpdateController {
@@ -693,7 +694,7 @@ export class JonesDesktopUpdateController {
       return;
     let message: string;
     try {
-      await checkStagedMacAppReadability(stage);
+      await this.#nativeStaging.checkStagedMacAppReadability(stage);
       return;
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code;
