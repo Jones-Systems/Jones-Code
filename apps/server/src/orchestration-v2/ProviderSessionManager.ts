@@ -7587,10 +7587,13 @@ export const layerWithOptions = (
           // proof, even after a failed retirement. Its observers and cleanup accept that proof.
           const ledgerProved = Deferred.await(record.proved);
           const finishRetirement = Effect.gen(function* () {
-            const native = yield* Effect.raceFirst(
-              Deferred.await(nativeRetired).pipe(Effect.as(true)),
-              ledgerProved.pipe(Effect.as(false)),
-            );
+            // Native proof takes precedence whenever it is already recorded.
+            const native =
+              Deferred.isDoneUnsafe(nativeRetired) ||
+              (yield* Effect.raceFirst(
+                Deferred.await(nativeRetired).pipe(Effect.as(true)),
+                ledgerProved.pipe(Effect.as(false)),
+              ));
             if (cleaned) return;
             // Jones: the session's own release owns the rest of a scope close, so only the
             // writer's evidence is dropped here. A later native proof still finishes below.

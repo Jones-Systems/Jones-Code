@@ -120,8 +120,10 @@ it.effect(
         }),
       );
       assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
+      assert.isFalse(yield* Deferred.isDone(record.proved), "a failure proves nothing");
       yield* ledger.completeScope(scope);
       assert.isUndefined(ledger.find(sessionId, threadId));
+      assert.isTrue(yield* Deferred.isDone(record.proved), "the proven close is still proof");
     }),
 );
 
@@ -142,8 +144,10 @@ it.effect("a retirement its owner completes outlives the close of its scope", ()
     yield* ledger.completeScope(scope);
     assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
     assert.isFalse(yield* Deferred.isDone(record.completion));
+    assert.isFalse(yield* Deferred.isDone(record.proved));
     yield* ledger.complete(record);
     assert.isUndefined(ledger.find(sessionId, threadId));
+    assert.isTrue(yield* Deferred.isDone(record.proved));
   }),
 );
 
