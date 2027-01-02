@@ -68,6 +68,7 @@ import { SubmissionSettle, ViewerInputSequence } from "../jones/previewHandoff/S
 import * as TabHandoff from "../jones/previewHandoff/TabHandoff.ts";
 import { makeGoneTabs } from "../jones/previewHealth/tabHealth.ts";
 import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import { PrivateSignInWake } from "../jones/previewPrivacy/PrivateSignInWake.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
@@ -484,7 +485,16 @@ const asSession = (providerSessionId: string) => ({
   ...scope,
   thread: { ...testThread, providerSessionId },
 });
+/** Jones: what threads were told about private sign-ins their agents asked for. */
+const signInWakes: Array<readonly [string, string]> = [];
 const dependencies = Layer.mergeAll(
+  Layer.succeed(PrivateSignInWake, {
+    send: (threadId, how) =>
+      Effect.sync(() => signInWakes.push([threadId, how])).pipe(
+        // Ending a sign-in must not notice that its wake failed.
+        Effect.andThen(Effect.die("synthetic wake failure")),
+      ),
+  }),
   Broker.layer,
   Manager.layer,
   Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -7061,6 +7071,46 @@ it.effect("redacts private navigation and delayed failures per viewer, including
     }),
   ).pipe(Effect.provide(layer)),
 );
+it.effect("the end of a sign-in an agent asked for wakes its thread once", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      signInWakes.length = 0;
+      const { browser, tabId } = yield* openAt("http://localhost:5173/secret-login");
+      const agent = invokeAs(scope, tabId);
+      const end = browser.setPrivateSignIn(
+        { threadId, tabId, private: false, releaseWarningId: null },
+        "one",
+      );
+      const attach = browser.attachViewer({ ...viewerInput(tabId, true), viewerSessionId: "one" });
+
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "one");
+      expect(yield* agent("privateSignIn").pipe(Effect.flip)).toMatchObject({
+        reason: "privateSignIn",
+      });
+      yield* end;
+      expect(signInWakes).toEqual([]);
+
+      yield* agent("snapshot");
+      yield* agent("privateSignIn");
+      const connection = yield* Scope.fork(yield* Effect.scope);
+      yield* (yield* attach.pipe(Scope.provide(connection))).input({ type: "takeControl" });
+      yield* Scope.close(connection, Exit.void);
+      yield* (yield* attach).input({ type: "takeControl" });
+      expect(signInWakes).toEqual([]);
+      yield* Effect.all([end, end], { concurrency: "unbounded" });
+      yield* end;
+      expect((yield* sessionOf(tabId))?.privateSignIn).toBeUndefined();
+      expect(signInWakes).toEqual([[threadId, "ended"]]);
+
+      yield* agent("snapshot");
+      yield* agent("privateSignIn");
+      yield* (yield* Manager.PreviewManager).close({ threadId, tabId });
+      yield* Effect.promise(() => vi.waitFor(() => expect(signInWakes).toHaveLength(2)));
+      expect(signInWakes[1]).toEqual([threadId, "closed"]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("an unclaimed private handoff cannot be ended by an operator", () =>
   Effect.scoped(
     Effect.gen(function* () {

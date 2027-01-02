@@ -4,6 +4,8 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/previewPrivacy/ViewerMetadata.ts",
     "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts",
+    "apps/server/src/jones/previewPrivacy/PrivateSignInWake.ts",
+    "apps/server/src/jones/previewPrivacy/PrivateSignInWake.test.ts",
     "apps/server/src/jones/previewPrivacy/redactPrivateTabs.ts",
     "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx",
     "apps/web/src/jones/previewPrivacy/privateSignInTyping.ts",
@@ -32,6 +34,22 @@
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/previewPrivacy/PrivateSignInWake.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewPrivacy/PrivateSignInWake.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "apps/server/src/jones/previewPrivacy/PrivateSignInWake.ts"
+    },
+    {
+      "from": "apps/server/src/provider/AgentContextBudget.test.ts",
+      "to": "apps/server/src/jones/previewPrivacy/PrivateSignInWake.ts"
+    },
     {
       "from": "apps/web/src/browser/ServerBrowserSurface.tsx",
       "to": "apps/web/src/jones/previewPrivacy/showPrivateReleaseNotice.tsx"
