@@ -169,6 +169,14 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     if (family.private !== published) void host.publish(tabKey, family.private);
   };
 
+  /** Call before anyone can hear of the tab, so there is no moment at which it is public. */
+  const keepPrivate = (tabKey: string) => {
+    const family = familyOf(tabKey);
+    family.private = true;
+    family.starts += 1;
+    family.epoch = Symbol();
+  };
+
   const takeAskedFrom = (family: Family) => {
     const { askedFrom } = family;
     delete family.askedFrom;
@@ -287,12 +295,14 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       const opener = families.get(openerKey);
       if (opener) join(tabKey, opener, session.privateSignIn);
       // Its private opener has closed since, but a person still has to end this one.
-      else if (session.privateSignIn) {
-        const family = familyOf(tabKey);
-        family.private = true;
-        family.starts += 1;
-        family.epoch = Symbol();
-      }
+      else if (session.privateSignIn) keepPrivate(tabKey);
+    },
+
+    keepPrivate,
+    /** An agent asked for the sign-in in a tab that `keepPrivate` made, so its end wakes them. */
+    asked: (tabKey: string) => {
+      const family = families.get(tabKey);
+      if (family?.private) family.askedFrom = tabKey;
     },
 
     started: (tabKey: string, request: object, redirectedFrom?: object | null) => {

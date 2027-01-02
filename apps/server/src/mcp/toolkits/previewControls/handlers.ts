@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Preview from "../../../preview/Manager.ts";
 import { requireThreadMcpCapability } from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { actsOnPage } from "../../../jones/conversationWorkspace/PageTools.ts";
 import { redactPrivateTabs } from "../../../jones/previewPrivacy/redactPrivateTabs.ts";
 import { unavailable } from "../../threadAccess.ts";
 import { PreviewControlsToolkit } from "./tools.ts";
@@ -25,7 +26,7 @@ export const layer = McpToolAccess.toLayer(PreviewControlsToolkit, {
       };
     }),
   ),
-  t3_preview_close: McpToolAccess.actsAsCaller((input) =>
+  t3_preview_close: actsOnPage((input) =>
     Effect.gen(function* () {
       const { scope, manager } = yield* access;
       const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
