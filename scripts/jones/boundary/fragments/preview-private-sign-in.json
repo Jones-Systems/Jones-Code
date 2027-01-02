@@ -5,6 +5,7 @@
     "apps/server/src/jones/previewPrivacy/ViewerMetadata.ts",
     "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts",
     "apps/server/src/jones/previewPrivacy/PrivateSignInWake.ts",
+    "apps/server/src/jones/previewPrivacy/SignInCopies.ts",
     "apps/server/src/jones/previewPrivacy/redactPrivateTabs.ts",
     "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx",
     "apps/web/src/jones/previewPrivacy/privateSignInTyping.ts",
@@ -40,6 +41,10 @@
     {
       "from": "apps/server/src/preview/ServerBrowser.ts",
       "to": "apps/server/src/jones/previewPrivacy/PrivateSignInWake.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewPrivacy/SignInCopies.ts"
     },
     {
       "from": "apps/server/src/preview/ServerBrowser.test.ts",
