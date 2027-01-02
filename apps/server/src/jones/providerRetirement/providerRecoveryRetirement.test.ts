@@ -65,12 +65,24 @@ it.effect("drops the cleanup of a capture its owner already finished", () =>
         cleanups += 1;
       }),
     );
-    owner.settled(binding);
     const receipt = { binding, evidence: "producer_exited" as const };
     yield* owner.complete(receipt);
     owner.settled(binding);
     assert.deepEqual(yield* handle.awaitRetired, receipt);
     assert.equal(cleanups, 0, "the owner already ran it");
+
+    const early = makeProviderRecoveryRetirements();
+    let earlyCleanups = 0;
+    const unfinished = early.retain(
+      binding,
+      Effect.sync(() => {
+        earlyCleanups += 1;
+      }),
+    );
+    early.settled(binding);
+    yield* early.complete(receipt);
+    assert.deepEqual(yield* unfinished.awaitRetired, receipt);
+    assert.equal(earlyCleanups, 1, "an unfinished capture keeps its cleanup");
   }),
 );
 

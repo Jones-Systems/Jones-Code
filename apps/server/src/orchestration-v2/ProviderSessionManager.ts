@@ -7542,6 +7542,10 @@ export const layerWithOptions = (
                   : { conversationKey: options.conversationKey }),
                 bindings,
               });
+              // Jones: fenced before the lock is released, so a concurrent close cannot complete
+              // a record whose proof also needs its processes' exit.
+              if (TransferPreflight.closeProvesTransfer(latest, attachedThreadIds.size === 0))
+                retirements.completeByOwner(record);
               const loadedProviderThreadKeyByThread = new Map(
                 latest.loadedProviderThreadKeyByThread,
               );
@@ -7580,13 +7584,20 @@ export const layerWithOptions = (
           let cleaned = false;
           const cleanupPermit = Semaphore.makeUnsafe(1);
           // Jones: a proven close of the source's scope completes the ledger record without native
-          // proof. That completion is the proof its observers and cleanup wait on, never a failure.
-          const ledgerCompleted = Deferred.await(record.completion).pipe(
-            Effect.catchCause(() => Effect.never),
-          );
+          // proof, even after a failed retirement. Its observers and cleanup accept that proof.
+          const ledgerProved = Deferred.await(record.proved);
           const finishRetirement = Effect.gen(function* () {
-            yield* Effect.raceFirst(Deferred.await(nativeRetired), ledgerCompleted);
+            const native = yield* Effect.raceFirst(
+              Deferred.await(nativeRetired).pipe(Effect.as(true)),
+              ledgerProved.pipe(Effect.as(false)),
+            );
             if (cleaned) return;
+            // Jones: the session's own release owns the rest of a scope close, so only the
+            // writer's evidence is dropped here. A later native proof still finishes below.
+            if (!native) {
+              for (const binding of record.bindings) yield* physicalEvidence.invalidate(binding);
+              return;
+            }
             if (producerExited) {
               yield* Deferred.await(entry.eventPumpSettled);
               yield* releaseEntry({
@@ -7620,8 +7631,7 @@ export const layerWithOptions = (
                 });
               }),
             );
-            // Jones: receipts are empty when a proven scope close ended the writer instead.
-            for (const binding of record.bindings) yield* physicalEvidence.invalidate(binding);
+            for (const receipt of receipts) yield* physicalEvidence.invalidate(receipt.binding);
             yield* retirements.complete(record);
             if (input.revokeMcpCredential === true) yield* clearMcpSession(input.threadId);
             yield* scheduleIdleReleaseInternal(input.providerSessionId, {
@@ -7643,7 +7653,7 @@ export const layerWithOptions = (
             recoveryRetirements.retain(
               binding,
               finishRetirement,
-              ledgerCompleted.pipe(Effect.as({ binding, evidence: "producer_exited" as const })),
+              ledgerProved.pipe(Effect.as({ binding, evidence: "producer_exited" as const })),
             );
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
@@ -7703,8 +7713,10 @@ export const layerWithOptions = (
                   producerExited ||= receipt.evidence === "producer_exited";
                   receipts.push(receipt);
                 }
-                yield* Deferred.succeed(nativeRetired, undefined);
+                // Jones: every native receipt is recorded before cleanup may proceed, so the
+                // ledger's completion never stands in for one of them.
                 for (const receipt of receipts) yield* recoveryRetirements.complete(receipt);
+                yield* Deferred.succeed(nativeRetired, undefined);
                 yield* finishRetirement;
                 for (const binding of record.bindings) recoveryRetirements.settled(binding);
               }).pipe(

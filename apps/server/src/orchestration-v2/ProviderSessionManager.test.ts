@@ -16942,56 +16942,68 @@ it.effect.each([
     }),
 );
 
-it.effect("a proven session close also releases the captured writer's retirement observer", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    const retiring = yield* Deferred.make<void>();
-    const gate = yield* Deferred.make<void>();
-    yield* Effect.gen(function* () {
-      const fixture = yield* openTransferFixture("teardown-observer");
-      const binding = fixtureBinding(fixture);
-      const detach = yield* fixture.manager
-        .detach({
-          providerSessionId: fixture.providerSessionId,
-          threadId: fixture.threadId,
-          providerThreadId: fixture.providerThread.id,
-          requireWriterRetirement: true,
-        })
-        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.await(retiring);
-      const observer = yield* fixture.manager.captureThreadRetirement!(binding);
-      assert.isNotNull(observer);
-      yield* fixture.manager.close(fixture.providerSessionId);
-      assert.isTrue(
-        Exit.isSuccess(yield* Fiber.join(detach)),
-        "the proven teardown completes the retirement ledger",
+it.effect.each(["still retiring", "failed to retire", "closed without proof"] as const)(
+  "a session close releases the captured writer's retirement observer only when proven: %s",
+  (mode) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const retiring = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const proven = mode !== "closed without proof";
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("teardown-observer");
+        const binding = fixtureBinding(fixture);
+        const detach = yield* fixture.manager
+          .detach({
+            providerSessionId: fixture.providerSessionId,
+            threadId: fixture.threadId,
+            providerThreadId: fixture.providerThread.id,
+            requireWriterRetirement: true,
+          })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(retiring);
+        const observer = yield* fixture.manager.captureThreadRetirement!(binding);
+        assert.isNotNull(observer);
+        if (mode === "failed to retire")
+          assert.isTrue(Exit.isFailure(yield* Fiber.join(detach)), "native retirement failed");
+        yield* Effect.exit(fixture.manager.close(fixture.providerSessionId));
+        if (mode === "still retiring")
+          assert.isTrue(
+            Exit.isSuccess(yield* Fiber.join(detach)),
+            "the proven teardown completes the retirement ledger",
+          );
+        const receipt = yield* observer!.awaitRetired.pipe(
+          Effect.timeoutOption("5 seconds"),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("5 seconds");
+        assert.deepEqual(
+          yield* Fiber.join(receipt),
+          proven ? Option.some({ binding, evidence: "producer_exited" as const }) : Option.none(),
+          proven
+            ? "the exact observer is released with the ledger, not left waiting"
+            : "a failed close proves nothing",
+        );
+        assert.strictEqual(yield* fixture.manager.captureThreadRetirement!(binding), observer);
+        if (mode === "closed without proof") yield* Fiber.interrupt(detach);
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(gate, undefined)),
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            retireThreadForTransfer: () =>
+              Deferred.succeed(retiring, undefined).pipe(
+                Effect.andThen(mode === "failed to retire" ? Effect.void : Deferred.await(gate)),
+                Effect.andThen(Effect.die("synthetic native retirement failure")),
+              ),
+            ...(proven
+              ? {}
+              : { beforeOpen: () => Effect.addFinalizer(() => Effect.die("unconfirmed close")) }),
+          }),
+        ),
       );
-      const receipt = yield* observer!.awaitRetired.pipe(
-        Effect.timeoutOption("5 seconds"),
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* TestClock.adjust("5 seconds");
-      assert.deepEqual(
-        yield* Fiber.join(receipt),
-        Option.some({ binding, evidence: "producer_exited" as const }),
-        "the exact observer is released with the ledger, not left waiting",
-      );
-      assert.strictEqual(yield* fixture.manager.captureThreadRetirement!(binding), observer);
-    }).pipe(
-      Effect.ensuring(Deferred.succeed(gate, undefined)),
-      Effect.provide(
-        layerTest({
-          state,
-          idleTimeoutMs: 60_000,
-          retireThreadForTransfer: () =>
-            Deferred.succeed(retiring, undefined).pipe(
-              Effect.andThen(Deferred.await(gate)),
-              Effect.andThen(Effect.die("the session close ended this native retirement")),
-            ),
-        }),
-      ),
-    );
-  }),
+    }),
 );
 
 it.effect("a delayed switch names the agent its command saw, not the one there now", () =>
