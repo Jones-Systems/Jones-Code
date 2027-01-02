@@ -25,6 +25,7 @@
     "apps/mobile/src/lib/attachmentUpload.ts",
     "apps/mobile/src/lib/composer-image-schema.ts",
     "apps/mobile/src/state/queued-run-edit.ts",
+    "apps/server/src/mcp/toolkits/attachment/input.ts",
     "apps/server/src/provider/userInputAttachments.test.ts",
     "apps/server/src/provider/userInputAttachments.ts",
     "apps/web/src/components/chat/SnapShotAttachmentDetails.tsx",
