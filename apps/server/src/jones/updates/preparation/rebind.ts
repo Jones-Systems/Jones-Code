@@ -6,6 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import {
+  assertMacBuildChange,
   decodeStagedQualifiedRuntime,
   RECOVERED_QUALIFIED_STAGE_PROTOCOL,
   QualifiedRuntimeBlockedError,
@@ -103,5 +104,7 @@ export async function adoptVerifiedStage(input: {
       "binding-mismatch",
       "The staged handle belongs to a different home or active runtime.",
     );
+  // The last check before the launcher accepts the install, which spends a signed build approval.
+  await assertMacBuildChange(durable.binding, durable.receipt);
   return durable;
 }

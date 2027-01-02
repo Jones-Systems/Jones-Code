@@ -1627,6 +1627,68 @@ describe("follower policy on the host updater", () => {
     expect(f.installs).toEqual(["fixed-handle"]);
   });
 
+  it("matches the laptop's source when the two builds come from different workflow runs", async () => {
+    const signed = {
+      ...candidate,
+      platform: "darwin" as const,
+      architecture: "arm64" as const,
+      workflow: ".github/workflows/jones-desktop-signing.yml",
+      runId: 900,
+      artifactId: 901,
+      version: "0.0.0-preview.20261002.900.1",
+    };
+    const checks: unknown[] = [];
+    let installed = "a".repeat(40);
+    const updater = new JonesUpdater(
+      {
+        initialState: {
+          source: "jones-actions",
+          channel: "jones-main",
+          phase: "no-new",
+          environmentId,
+          currentVersion,
+          capability: { check: true, download: true, install: true },
+        },
+        installedSource: async () => installed,
+        platform: "darwin",
+        architecture: "arm64",
+        macBuild: async () => ({ desktopBundleIdentifier: "com.jonessystems.jonescode" }),
+        prepare: async (staged) => ({
+          stagedHandle: "fixed-handle",
+          version: staged.version,
+          payloadSha256: "e".repeat(64),
+        }),
+        install: async () => {
+          installed = leader;
+        },
+      },
+      {
+        check: async (input): Promise<JonesActionsCheckResult> => {
+          checks.push(input);
+          return input.installedSource === input.targetSource
+            ? { state: "no-new" }
+            : { state: "available", candidate: signed };
+        },
+      },
+    );
+    // The laptop's policy names its commit and tree, never the run that built its own app.
+    updater.setPolicy(following(leader));
+    const offered = await updater.check();
+    expect(offered.provenance).toMatchObject({ sourceSha: leader, runId: 900 });
+    expect(checks).toEqual([
+      {
+        installedSource: "a".repeat(40),
+        platform: "darwin",
+        architecture: "arm64",
+        targetSource: leader,
+        desktopBundleIdentifier: "com.jonessystems.jonescode",
+      },
+    ]);
+    expect((await updater.stageExact(leader)).stagedHandle).toBe("fixed-handle");
+    expect((await updater.install(install)).phase).toBe("installing");
+    expect(installed).toBe(leader);
+  });
+
   it("does not offer or stage the laptop's commit when the repository records another tree", async () => {
     const f = follower();
     f.updater.setPolicy({ role: "follower", leaderSource: leader, leaderTree: "9".repeat(40) });

@@ -24,6 +24,8 @@ export interface LauncherCapabilityReceipt {
   readonly startupGateProtocol: 1;
   readonly privateStageProtocol?: 1;
   readonly updateSettlementProtocol?: 1;
+  /** The running launcher can verify and start the Developer ID signed Mac build. */
+  readonly signedMacBuildProtocol?: 1;
   readonly launcherHandoffProtocol?: 1;
   readonly launcherPointer?: Pick<
     LauncherPointer,
@@ -59,6 +61,7 @@ function decode(value: unknown): LauncherCapabilityReceipt {
     receipt.startupGateProtocol !== 1 ||
     (receipt.privateStageProtocol !== undefined && receipt.privateStageProtocol !== 1) ||
     (receipt.updateSettlementProtocol !== undefined && receipt.updateSettlementProtocol !== 1) ||
+    (receipt.signedMacBuildProtocol !== undefined && receipt.signedMacBuildProtocol !== 1) ||
     typeof receipt.baseDir !== "string" ||
     !NodePath.isAbsolute(receipt.baseDir) ||
     typeof receipt.launcherVersion !== "string" ||
@@ -193,6 +196,17 @@ export async function readLauncherCapabilityReceipt(
   )
     return undefined;
   return receipt;
+}
+
+/** The receipt of whichever launcher and server run now, for a caller that knows neither PID. */
+export async function readRunningLauncherCapability(
+  baseDir: string,
+  processGuard: LauncherCapabilityProcessGuard = nativeProcessGuard,
+): Promise<LauncherCapabilityReceipt | undefined> {
+  const owned = await readOwned(baseDir, processGuard.uid);
+  return owned === undefined
+    ? undefined
+    : readLauncherCapabilityReceipt(baseDir, owned.receipt, processGuard);
 }
 
 export async function publishLauncherCapabilityReceipt(

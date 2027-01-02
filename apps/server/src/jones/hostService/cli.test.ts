@@ -10,6 +10,7 @@ import * as Command from "effect/cli/Command";
 
 import * as HostService from "./HostService.ts";
 import { jonesCommand } from "./cli.ts";
+import type { SignedBuildReport } from "./signedBuild.ts";
 import type * as SystemAdoption from "./systemAdoption.ts";
 
 const baseDir = "/task-owned/jones-host";
@@ -45,6 +46,22 @@ const systemPlan = {
     enable: [],
   },
 } as unknown as SystemAdoption.SystemAdoptionPlanResult;
+
+const signedReport: SignedBuildReport = {
+  baseDir,
+  activeVersion: "old",
+  activeSource: "a".repeat(40),
+  activeBuild: "ad-hoc",
+  launcher: { version: "older", processId: 20, build: "ad-hoc", acceptsSignedBuild: false },
+  service: {
+    label: "com.t3tools.t3code.service",
+    program: "/task-owned/t3",
+    startsActiveBuild: true,
+  },
+  updatePending: false,
+  approval: "none",
+  next: "Restart the launcher first.",
+};
 
 function testService() {
   const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
@@ -88,6 +105,31 @@ function testService() {
         planSha256,
         launcherProcessId: 20,
         childProcessId: 21,
+      }),
+    signedBuildStatus: (input) => record("signed-build-status", input, signedReport),
+    approveSignedBuild: (input) =>
+      record("signed-build-approve", input, {
+        report: signedReport,
+        ...(input.dryRun
+          ? {}
+          : {
+              approval: {
+                schema: 1 as const,
+                environmentId: "fixture",
+                activeVersion: "old",
+                activeSourceSha: "a".repeat(40),
+                targetSourceSha: input.sourceCommit,
+                afterUpdateId: null,
+                approvedAt: "2027-01-01T00:00:00.000Z",
+                expiresAt: "2027-01-01T02:00:00.000Z",
+              },
+            }),
+      }),
+    restartLauncher: (input) =>
+      record("restart-launcher", input, {
+        state: input.dryRun ? ("dry-run" as const) : ("restarted" as const),
+        label: "com.t3tools.t3code.service",
+        report: signedReport,
       }),
     plan: (input) => record("plan", input, plan),
     setup: (input) =>
@@ -234,6 +276,47 @@ it.effect("route-remove forwards dry-run without exposing a route override", () 
     yield* t.run(["host", "route-remove", "--base-dir", baseDir, "--dry-run"]);
     expect(t.calls).toEqual([{ method: "route-remove", input: { baseDir, dryRun: true } }]);
     expect(t.printed.at(-1)).toContain("dry-run");
+  }),
+);
+
+it.effect("signed-build status names the launcher, the service and the next step", () =>
+  Effect.gen(function* () {
+    const t = testService();
+    yield* t.run(["host", "signed-build", "status", "--base-dir", baseDir]);
+    expect(t.calls).toEqual([{ method: "signed-build-status", input: { baseDir } }]);
+    const printed = t.printed.at(-1);
+    expect(printed).toContain("does not accept the signed build");
+    expect(printed).toContain("com.t3tools.t3code.service");
+    expect(printed).toContain("Next: Restart the launcher first.");
+  }),
+);
+
+it.effect("signed-build approve needs one source and says when the approval ends", () =>
+  Effect.gen(function* () {
+    const t = testService();
+    const approve = ["host", "signed-build", "approve", "--base-dir", baseDir];
+    yield* t.run(approve).pipe(Effect.flip);
+    expect(t.calls).toEqual([]);
+    const source = "b".repeat(40);
+    yield* t.run([...approve, "--source-commit", source, "--dry-run"]);
+    expect(t.printed.at(-1)).toContain("Nothing was written");
+    yield* t.run([...approve, "--source-commit", source]);
+    expect(t.printed.at(-1)).toContain("2027-01-01T02:00:00.000Z");
+    expect(t.calls.map((call) => call.input)).toEqual([
+      { baseDir, sourceCommit: source, dryRun: true },
+      { baseDir, sourceCommit: source, dryRun: false },
+    ]);
+  }),
+);
+
+it.effect("signed-build restart-launcher forwards dry-run and names the restarted service", () =>
+  Effect.gen(function* () {
+    const t = testService();
+    const restart = ["host", "signed-build", "restart-launcher", "--base-dir", baseDir];
+    yield* t.run([...restart, "--dry-run"]);
+    expect(t.printed.at(-1)).toContain("would restart com.t3tools.t3code.service");
+    yield* t.run(restart);
+    expect(t.printed.at(-1)).toContain("Restarted com.t3tools.t3code.service");
   }),
 );
 

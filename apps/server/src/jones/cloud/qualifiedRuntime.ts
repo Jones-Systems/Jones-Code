@@ -15,6 +15,8 @@ import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeWorkerThreads from "node:worker_threads";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
+import { isDesktopMacWorkflow, isSignedMacWorkflow, type DesktopMacWorkflow } from "./macBuild.ts";
+import { signedMacMoveRefusal } from "./signedMacMove.ts";
 import { confirmedPrivateStagePath, privateStagePath } from "./stageStorage.ts";
 
 const nodeRequire = NodeModule.createRequire(import.meta.url);
@@ -121,7 +123,7 @@ export interface QualifiedRuntimeArtifact {
   readonly artifactId: number;
   readonly workflow:
     | ".github/workflows/artifact-cli-linux.yml"
-    | ".github/workflows/artifact-desktop-mac.yml"
+    | DesktopMacWorkflow
     | ".github/workflows/artifact-cli-mac.yml";
   readonly artifactDigest: string;
   readonly archiveSha256: string;
@@ -136,11 +138,12 @@ export function qualifiedRuntimeArtifactFromJonesStage(
   staged: JonesStagedArtifact,
   payloadDirectory: string,
 ): QualifiedRuntimeArtifact {
-  const workflow =
+  const { workflow } = staged.candidate;
+  if (
     staged.candidate.platform === "darwin"
-      ? ".github/workflows/artifact-desktop-mac.yml"
-      : ".github/workflows/artifact-cli-linux.yml";
-  if (staged.candidate.workflow !== workflow)
+      ? !isDesktopMacWorkflow(workflow)
+      : workflow !== ".github/workflows/artifact-cli-linux.yml"
+  )
     return blocked("invalid-artifact", "The staged workflow does not match the native platform.");
   return {
     repository: "Jones-Systems/Jones-Code",
@@ -152,7 +155,7 @@ export function qualifiedRuntimeArtifactFromJonesStage(
     runId: staged.candidate.runId,
     runAttempt: staged.candidate.runAttempt,
     artifactId: staged.candidate.artifactId,
-    workflow,
+    workflow: workflow as QualifiedRuntimeArtifact["workflow"],
     artifactDigest: `sha256:${staged.candidate.artifactDigest.replace(/^sha256:/, "")}`,
     archiveSha256: staged.receipt.sha256,
     platform: staged.candidate.platform,
@@ -234,10 +237,8 @@ export function decodeQualifiedRuntimeReceipt(value: unknown): QualifiedRuntimeR
     (r.platform === "darwin" && r.architecture !== "arm64") ||
     (r.platform === "linux"
       ? r.workflow !== ".github/workflows/artifact-cli-linux.yml"
-      : ![
-          ".github/workflows/artifact-desktop-mac.yml",
-          ".github/workflows/artifact-cli-mac.yml",
-        ].includes(String(r.workflow))) ||
+      : !isDesktopMacWorkflow(r.workflow) &&
+        r.workflow !== ".github/workflows/artifact-cli-mac.yml") ||
     typeof r.version !== "string" ||
     !VERSION.test(r.version)
   )
@@ -796,6 +797,48 @@ export async function currentQualifiedRuntimeBinding(
   };
 }
 
+/** What an installed build's receipt says, without hashing its payload. Never proof to install on. */
+export async function readQualifiedRuntimeReceiptSummary(
+  baseDir: string,
+  version: string,
+): Promise<Pick<QualifiedRuntimeReceipt, "workflow" | "sourceSha">> {
+  if (!VERSION.test(version))
+    return blocked("bootstrap-required", "The installed runtime is not a Jones preview build.");
+  const receipt = decodeQualifiedRuntimeReceipt(
+    await readRegularJson(
+      NodePath.join(runtimeDirectory(baseDir, version), QUALIFIED_RUNTIME_RECEIPT),
+    ),
+  );
+  if (receipt === undefined || receipt.version !== version)
+    return blocked("bootstrap-required", "The installed runtime has no qualified receipt.");
+  return { workflow: receipt.workflow, sourceSha: receipt.sourceSha };
+}
+
+/**
+ * Keeps a Mac host's signing identity: a signed host never takes an unsigned build again, and an
+ * ad-hoc host takes a signed one only with its one-time approval. The launcher passes
+ * `approval: "server"`, because accepting an install is what spends the approval.
+ */
+export async function assertMacBuildChange(
+  binding: QualifiedRuntimeBinding,
+  candidate: Pick<QualifiedRuntimeArtifact, "platform" | "workflow" | "sourceSha">,
+  options: { readonly approval?: "server" } = {},
+): Promise<void> {
+  if (candidate.platform !== "darwin") return;
+  const signed = isSignedMacWorkflow(
+    (await readQualifiedRuntimeReceiptSummary(binding.baseDir, binding.activeVersion)).workflow,
+  );
+  if (signed === isSignedMacWorkflow(candidate.workflow)) return;
+  if (signed)
+    return blocked(
+      "invalid-artifact",
+      "This Mac runs the signed build and does not go back to an ad-hoc build.",
+    );
+  if (options.approval === "server") return;
+  const refusal = await signedMacMoveRefusal(binding, candidate.sourceSha);
+  if (refusal !== undefined) return blocked("invalid-artifact", refusal);
+}
+
 export async function stageQualifiedRuntime(input: {
   readonly stagedHandle?: string;
   readonly privateStage?: true;
@@ -819,6 +862,7 @@ export async function stageQualifiedRuntime(input: {
     if (JSON.stringify(current) !== JSON.stringify(input.binding))
       return blocked("binding-mismatch", "The selected native environment changed before staging.");
     const { payloadDirectory, ...candidate } = input.artifact;
+    await assertMacBuildChange(current, candidate);
     const sourceFingerprint = await qualifiedPayloadFingerprint(
       payloadDirectory,
       candidate,
@@ -1097,6 +1141,7 @@ export async function verifyStagedQualifiedRuntime(
       "binding-mismatch",
       "The staged handle belongs to a different home, database, environment or active source.",
     );
+  await assertMacBuildChange(current, staged.receipt, { approval: "server" });
   const directory = await stagedRuntimeDirectory(staged);
   const receipt =
     directory === runtimeDirectory(staged.binding.baseDir, staged.receipt.version)

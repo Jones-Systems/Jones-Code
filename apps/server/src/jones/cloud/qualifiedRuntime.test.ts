@@ -437,6 +437,33 @@ it("binds a headless Darwin runtime to its Mac workflow and injected native plat
   });
 });
 
+it("keeps the producer of a Mac stage and refuses a workflow from another platform", () => {
+  const stage = (platform: "linux" | "darwin", workflow: string) =>
+    qualifiedRuntimeArtifactFromJonesStage(
+      {
+        candidate: {
+          platform,
+          architecture: "arm64",
+          workflow,
+          artifactDigest: "d".repeat(64),
+        },
+        receipt: { version: candidateVersion, sha256: "e".repeat(64) },
+      } as JonesStagedArtifact,
+      "/synthetic/payload",
+    );
+  for (const workflow of [
+    ".github/workflows/artifact-desktop-mac.yml",
+    ".github/workflows/jones-desktop-signing.yml",
+  ]) {
+    assert.equal(stage("darwin", workflow).workflow, workflow);
+    assert.throws(() => stage("linux", workflow), /does not match the native platform/);
+  }
+  assert.throws(
+    () => stage("darwin", ".github/workflows/artifact-cli-linux.yml"),
+    /does not match the native platform/,
+  );
+});
+
 it("stages the shared transport's real raw artifact digest representation", async () => {
   await fixture(async (base, payload, artifact) => {
     const shared: JonesStagedArtifact = {

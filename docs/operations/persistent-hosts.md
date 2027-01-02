@@ -184,9 +184,12 @@ database, then choose **Install** again. How depends on the service:
 - `jones-code.service` (systemd user unit) or `com.jones-systems.jones-code.service`
   (launchd): run `jones host adopt` as above, with the refused build as the launcher
   artifact and the installed build as the active artifact.
-- A Mac that kept `com.t3tools.t3code.service`, or a system unit with a
-  `runtime/jones-system-adoption.json` receipt: no command does this, because adoption
-  refuses a second time. It is a separately approved change to the service definition.
+- A Mac that kept `com.t3tools.t3code.service`: if only the running launcher is older than the
+  installed build, run `jones host signed-build restart-launcher`, which
+  [restarts that label](../internals/server-updates.md#moving-the-launcher). To use a launcher
+  newer than the installed build, follow the next item.
+- A system unit with a `runtime/jones-system-adoption.json` receipt, or that Mac: no command
+  does this, because adoption refuses a second time. It is a separately approved change to the service definition.
   Keep the old definition for undo, stop the service, change only the launcher's version
   in its program path, and start it again.
 

@@ -1212,6 +1212,21 @@ describe("reclaimJonesStagePayload", () => {
     },
   );
 
+  it.each([
+    [".github/workflows/jones-desktop-signing.yml", "reclaimed"],
+    [".github/workflows/artifact-cli-mac.yml", "reclaimed"],
+    [".github/workflows/artifact-cli-linux.yml", "referenced"],
+  ])("knows a Mac server selection from %s as %s", async (workflow, status) => {
+    const root = await updatesRoot(true);
+    await completedStage(root, replaced);
+    const records = retainedReferences(root);
+    const path = Object.keys(records).find((file) => file.startsWith("selections/"))!;
+    const selection = records[path] as { readonly receipt: object };
+    records[path] = { ...selection, receipt: { ...selection.receipt, workflow } };
+    await writeReferences(root, records);
+    expect(await reclaimJonesStagePayload(root, replaced)).toMatchObject({ status });
+  });
+
   it.concurrent.each([
     [`transactions/${nativeTransaction}/intent.json`, "transactionId", "4".repeat(64)],
     [

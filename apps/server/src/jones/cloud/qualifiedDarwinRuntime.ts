@@ -12,6 +12,7 @@ import * as NodeTimers from "node:timers";
 import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeProcess from "node:process";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
+import { isSignedMacWorkflow, SIGNED_MAC_BUNDLE_ID, verifySignedMacApp } from "./macBuild.ts";
 import {
   bundleFileSystem,
   qualifiedPayloadDigest,
@@ -468,6 +469,25 @@ export async function extractQualifiedDarwinRuntime(input: {
     stagingStep = "verify-copied-app";
     await validateAppTree(destination);
     const plist = NodePath.join(destination, "Contents", "Info.plist");
+    if (isSignedMacWorkflow(input.artifact.candidate.workflow)) {
+      // The copy is what will run, so the copy is what has to satisfy the signature.
+      stagingStep = "verify-signature";
+      const identifier = await run("/usr/bin/plutil", [
+        "-extract",
+        "CFBundleIdentifier",
+        "raw",
+        "-o",
+        "-",
+        plist,
+      ]);
+      if (identifier !== SIGNED_MAC_BUNDLE_ID)
+        return invalid("The production app has a different bundle identifier.");
+      await verifySignedMacApp(destination, run).catch((cause: unknown) => {
+        if (input.signal?.aborted) throw cause;
+        return invalid(cause instanceof Error ? cause.message : "Signature check failed.");
+      });
+      stagingStep = "verify-copied-app";
+    }
     const executable = await run("/usr/bin/plutil", [
       "-extract",
       "CFBundleExecutable",

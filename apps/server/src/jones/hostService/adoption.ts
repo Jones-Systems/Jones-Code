@@ -20,6 +20,12 @@ import {
   SERVICE_STATE_FILE,
 } from "../../cloud/serviceProtocol.ts";
 import { extractQualifiedLinuxArchive } from "../cloud/qualifiedArchive.ts";
+import {
+  claimsSignedMacBuild,
+  isDesktopMacWorkflow,
+  isSignedMacWorkflow,
+  SIGNED_MAC_ARTIFACT,
+} from "../cloud/macBuild.ts";
 import { extractQualifiedDarwinRuntime } from "../cloud/qualifiedDarwinRuntime.ts";
 import {
   enrollQualifiedRuntime,
@@ -245,18 +251,17 @@ function decodeMetadata(
   if (
     m.workflow !== workflow ||
     (host.platform === "darwin" &&
-      ![
-        ".github/workflows/artifact-cli-mac.yml",
-        ".github/workflows/artifact-desktop-mac.yml",
-      ].includes(String(workflow))) ||
+      workflow !== ".github/workflows/artifact-cli-mac.yml" &&
+      !isDesktopMacWorkflow(workflow)) ||
     typeof m.event !== "string" ||
     !acceptedEvents.includes(m.event)
   )
     return refuse("Workflow or event is not an accepted main build.");
-  const filename =
-    workflow === ".github/workflows/artifact-desktop-mac.yml"
-      ? `T3-Code-${m.version}-arm64.dmg`
-      : `t3-${m.version}-${host.platform}-${host.architecture}.tar.gz`;
+  if (isSignedMacWorkflow(workflow) && !claimsSignedMacBuild(m))
+    return refuse("The production artifact does not claim the approved signature.");
+  const filename = isDesktopMacWorkflow(workflow)
+    ? `T3-Code-${m.version}-arm64.dmg`
+    : `t3-${m.version}-${host.platform}-${host.architecture}.tar.gz`;
   if (m.artifact !== filename)
     return refuse("Archive filename does not match the workflow and host.");
   return m as unknown as ArtifactMetadata;
@@ -332,8 +337,9 @@ export async function verifyAdoptionArtifact(
     listing.total_count !== listing.artifacts.length
   )
     return refuse("Artifact enumeration is incomplete.");
-  const prefix =
-    m.workflow === ".github/workflows/artifact-desktop-mac.yml"
+  const prefix = isSignedMacWorkflow(m.workflow)
+    ? SIGNED_MAC_ARTIFACT
+    : isDesktopMacWorkflow(m.workflow)
       ? "desktop-mac-arm64"
       : `jones-code-cli-${host.platform === "darwin" ? "mac" : "linux"}-${host.architecture}`;
   const artifactName = `${prefix}-${m.runId}-${m.runAttempt}--${m.version}`;
@@ -563,6 +569,11 @@ async function inspectAdoption(input: AdoptInput, host: AdoptionHost) {
   );
   if (active.metadata.version !== state.activeVersion)
     return refuse("Active artifact does not match service-state activeVersion.");
+  if (
+    isSignedMacWorkflow(active.metadata.workflow) &&
+    !isSignedMacWorkflow(launcher.metadata.workflow)
+  )
+    return refuse("A Mac on the signed build does not take an ad-hoc launcher.");
   if (
     launcher.metadata.version === active.metadata.version &&
     launcher.metadata.source !== active.metadata.source
@@ -1282,13 +1293,14 @@ export async function adoptHost(
       for (const [index, artifact] of [inspected.active, inspected.launcher].entries()) {
         const payload = NodePath.join(scratch, String(index));
         await NodeFSP.mkdir(payload, { mode: 0o700 });
-        if (artifact.metadata.workflow === ".github/workflows/artifact-desktop-mac.yml") {
+        if (isDesktopMacWorkflow(artifact.metadata.workflow)) {
           const staged = {
             candidate: {
               platform: "darwin",
               architecture: "arm64",
               source: artifact.metadata.source,
               tree: artifact.metadata.tree,
+              workflow: artifact.metadata.workflow,
             },
             receipt: { version: artifact.metadata.version },
             payloadPath: artifact.archive,

@@ -27,6 +27,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...native, open: vi.fn(native.open), readFile: vi.fn(native.readFile) };
 });
 
+const signedMacWorkflow = ".github/workflows/jones-desktop-signing.yml";
 const oldVersion = "0.0.0-preview.20261010.100";
 const newVersion = "0.0.0-preview.20261010.101";
 const privateSetupSource = "d3e6f8e843a0477542380a4ec0d9ae02a1084053";
@@ -289,6 +290,8 @@ async function populateFixture(root: string, options: FixtureOptions) {
       envelopeOptions,
     );
   };
+  const isDesktopMac = (workflow: string) =>
+    workflow === ".github/workflows/artifact-desktop-mac.yml" || workflow === signedMacWorkflow;
   const writeArtifact = async (artifact: {
     readonly index: number;
     readonly version: string;
@@ -299,6 +302,7 @@ async function populateFixture(root: string, options: FixtureOptions) {
     readonly architecture?: "x64" | "arm64";
     readonly workflow?: string;
     readonly event?: string;
+    readonly claims?: Readonly<Record<string, unknown>>;
   }) => {
     const dir = NodePath.join(root, `artifact-${artifact.index}`);
     await NodeFSP.mkdir(dir);
@@ -321,18 +325,18 @@ async function populateFixture(root: string, options: FixtureOptions) {
       ref: "refs/heads/main",
       runId: String(runId),
       runAttempt: "1",
-      artifact:
-        workflow === ".github/workflows/artifact-desktop-mac.yml"
-          ? `T3-Code-${artifact.version}-arm64.dmg`
-          : `t3-${artifact.version}-${platform}-${architecture}.tar.gz`,
+      artifact: isDesktopMac(workflow)
+        ? `T3-Code-${artifact.version}-arm64.dmg`
+        : `t3-${artifact.version}-${platform}-${architecture}.tar.gz`,
       sha256: sha(artifact.archive),
+      ...artifact.claims,
     };
     await NodeFSP.writeFile(NodePath.join(dir, "ARTIFACT.json"), JSON.stringify(m));
     await NodeFSP.writeFile(NodePath.join(dir, m.artifact), artifact.archive);
     metadata.set(dir, m);
     runIds.set(dir, runId);
     artifacts.set(runId, {
-      name: `${workflow === ".github/workflows/artifact-desktop-mac.yml" ? "desktop-mac-arm64" : `jones-code-cli-${platform === "darwin" ? "mac" : "linux"}-${architecture}`}-${runId}-1--${artifact.version}`,
+      name: `${workflow === signedMacWorkflow ? "desktop-mac-production-arm64" : isDesktopMac(workflow) ? "desktop-mac-arm64" : `jones-code-cli-${platform === "darwin" ? "mac" : "linux"}-${architecture}`}-${runId}-1--${artifact.version}`,
       id: 200 + artifact.index,
       digest: "",
       bytes: 0,
@@ -1344,11 +1348,63 @@ it.each(["push", "schedule"])(
       );
     }),
 );
+const signedClaims = {
+  signed: true,
+  notarized: true,
+  bundleIdentifier: "com.jonessystems.jonescode",
+  teamId: "2CUPSQS986",
+};
+const signedMac = { platform: "darwin" as const, architecture: "arm64" as const };
+it("qualifies the signed production artifact under its own artifact name", () =>
+  fixture(async (f) => {
+    const source = "e".repeat(40);
+    const dir = await f.writeArtifact({
+      index: 2,
+      version: newVersion,
+      source,
+      tree: "c".repeat(40),
+      archive: Buffer.from("synthetic signed archive"),
+      ...signedMac,
+      workflow: signedMacWorkflow,
+      claims: signedClaims,
+    });
+    const verified = await verifyAdoptionArtifact(dir, source, { ...f.host, ...signedMac });
+    expect(verified.artifact).toMatchObject({
+      workflow: signedMacWorkflow,
+      artifactId: 202,
+      sourceSha: source,
+    });
+  }));
+it.each([
+  ["signed", false],
+  ["notarized", false],
+  ["bundleIdentifier", "com.t3tools.t3code"],
+  ["teamId", "0000000000"],
+])("refuses a production artifact whose %s claim differs", (claim, value) =>
+  fixture(async (f) => {
+    const source = "e".repeat(40);
+    const dir = await f.writeArtifact({
+      index: 2,
+      version: newVersion,
+      source,
+      tree: "c".repeat(40),
+      archive: Buffer.from("synthetic unsigned archive"),
+      ...signedMac,
+      workflow: signedMacWorkflow,
+      claims: { ...signedClaims, [claim]: value },
+    });
+    await expect(verifyAdoptionArtifact(dir, source, { ...f.host, ...signedMac })).rejects.toThrow(
+      "does not claim the approved signature",
+    );
+    expect(f.commands).toEqual([]);
+  }),
+);
 it.each([
   ["linux", ".github/workflows/artifact-cli-linux.yml", "schedule"],
   ["darwin", ".github/workflows/artifact-desktop-mac.yml", "workflow_dispatch"],
   ["darwin", ".github/workflows/artifact-desktop-mac.yml", "pull_request"],
   ["darwin", ".github/workflows/artifact-cli-mac.yml", "schedule"],
+  ["darwin", signedMacWorkflow, "workflow_dispatch"],
 ] as const)(
   "refuses adoption from unsupported %s workflow %s event %s",
   (platform, workflow, event) =>

@@ -1237,6 +1237,7 @@ it("commits a qualified trial and retains the resume guard after snapshot cleanu
           qualifiedUpdatesProtocol: 1,
           startupGateProtocol: 1,
           updateSettlementProtocol: 1,
+          signedMacBuildProtocol: 1,
           childPid: observed.childPid,
           childVersion,
         });

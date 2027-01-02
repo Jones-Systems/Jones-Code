@@ -328,6 +328,103 @@ it.each(["extraction", "staging"] as const)(
   },
 );
 
+describe("the signed production build", () => {
+  const WORKFLOW = ".github/workflows/jones-desktop-signing.yml";
+  async function extract(
+    root: string,
+    options: {
+      readonly stapled?: boolean;
+      readonly identifier?: string;
+      readonly refusedBy?: string;
+    } = {},
+  ) {
+    const home = NodePath.join(root, "home");
+    const destination = NodePath.join(root, "payload");
+    await NodeFSP.mkdir(NodePath.join(home, "runtime"), { recursive: true });
+    await NodeFSP.mkdir(destination);
+    const base = stagedArtifact(root);
+    const calls: DarwinStageCommand[] = [];
+    const outcome = await extractQualifiedDarwinRuntime({
+      artifact: { ...base, candidate: { ...base.candidate, workflow: WORKFLOW } },
+      destination,
+      baseDir: home,
+      run: withInventory(root, async (input) => {
+        const { command, args } = input;
+        calls.push(input);
+        if (args[0] === "attach") {
+          const contents = NodePath.join(
+            args[args.indexOf("-mountpoint") + 1]!,
+            "Jones Code.app",
+            "Contents",
+          );
+          await NodeFSP.mkdir(NodePath.join(contents, "MacOS"), { recursive: true });
+          await NodeFSP.mkdir(NodePath.join(contents, "Resources"));
+          await NodeFSP.writeFile(NodePath.join(contents, "MacOS", "Jones Code"), "native", {
+            mode: 0o700,
+          });
+          await NodeFSP.writeFile(NodePath.join(contents, "Resources", "app.asar"), asar());
+          await NodeFSP.writeFile(NodePath.join(contents, "Info.plist"), "plist fixture");
+          if (options.stapled !== false)
+            await NodeFSP.writeFile(NodePath.join(contents, "CodeResources"), "synthetic ticket");
+        } else if (command === "/usr/bin/ditto")
+          await NodeFSP.cp(args[2]!, args[3]!, { recursive: true });
+        else if (command === options.refusedBy)
+          return { code: 3, stdout: "", stderr: "synthetic refusal" };
+        else if (command === "/usr/bin/plutil")
+          return {
+            code: 0,
+            stdout:
+              {
+                CFBundleIdentifier: options.identifier ?? "com.jonessystems.jonescode",
+                CFBundleExecutable: "Jones Code",
+              }[args[1]!] ?? version,
+          };
+        else if (command === "/usr/bin/lipo") return { code: 0, stdout: "arm64" };
+        return { code: 0, stdout: "" };
+      }),
+    }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    return { outcome, calls, destination };
+  }
+
+  it("checks the signature of the copy that will run", async () => {
+    await fixture(async (root) => {
+      const { outcome, calls, destination } = await extract(root);
+      assert.isUndefined(outcome);
+      const app = NodePath.join(destination, "Jones Code.app");
+      const checks = calls.filter(({ command }) => /spctl|codesign/.test(command));
+      assert.deepEqual(
+        checks.map(({ command, args }) => [command, args.at(-1)]),
+        [
+          ["/usr/sbin/spctl", app],
+          ["/usr/bin/codesign", app],
+        ],
+      );
+      assert.include(
+        await NodeFSP.readFile(NodePath.join(destination, "t3"), "utf8"),
+        "Contents/MacOS/Jones Code",
+      );
+    });
+  });
+
+  it.each([
+    ["another bundle identifier", { identifier: "com.t3tools.t3code" }, /different bundle/],
+    ["no stapled ticket", { stapled: false }, /no stapled notarization ticket/],
+    ["Gatekeeper's refusal", { refusedBy: "/usr/sbin/spctl" }, /spctl .*synthetic refusal/],
+    ["another team's signature", { refusedBy: "/usr/bin/codesign" }, /codesign .*synthetic/],
+  ] as const)("refuses an app with %s and detaches its image", async (_label, options, message) => {
+    await fixture(async (root) => {
+      const { outcome, calls, destination } = await extract(root, options);
+      assert.instanceOf(outcome, QualifiedRuntimeBlockedError);
+      assert.match((outcome as Error).message, message);
+      assert.equal(calls.at(-1)?.args[0], "detach");
+      assert.deepEqual(await NodeFSP.readdir(destination), []);
+    });
+  });
+});
+
 // Native recovery qualifies its own build's holds because they share this producer. Keep both
 // sides of that contract in step: attachment, retained geometry, refusal text and effect marker.
 it("leaves exactly the held geometry that native recovery proves for its own build", async () => {
