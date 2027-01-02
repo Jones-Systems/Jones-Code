@@ -16,6 +16,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
@@ -113,21 +114,13 @@ const proxyExecFileRef = vi.hoisted(() => ({
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeChildProcess>();
-  const execFile = ((
-    file: string,
-    argsOrOptionsOrCb?: unknown,
-    optionsOrCb?: unknown,
-    maybeCb?: unknown,
-  ) => {
+  const { promisify } = await import("node:util");
+  const execFile = ((file: string, ...rest: Array<unknown>) => {
     const proxyRun = proxyExecFileRef.run;
     if (proxyRun === undefined) {
-      return (actual.execFile as (...args: Array<unknown>) => unknown)(
-        file,
-        argsOrOptionsOrCb,
-        optionsOrCb,
-        maybeCb,
-      );
+      return (actual.execFile as (...args: Array<unknown>) => unknown)(file, ...rest);
     }
+    const [argsOrOptionsOrCb, optionsOrCb, maybeCb] = rest;
     let args: ReadonlyArray<string> = [];
     let options: NodeChildProcess.ExecFileOptions = {};
     let callback:
@@ -150,18 +143,42 @@ vi.mock("node:child_process", async (importOriginal) => {
     } else if (argsOrOptionsOrCb !== undefined && argsOrOptionsOrCb !== null) {
       options = argsOrOptionsOrCb as NodeChildProcess.ExecFileOptions;
       if (typeof optionsOrCb === "function") callback = optionsOrCb as typeof callback;
+    } else if (typeof optionsOrCb === "function") {
+      callback = optionsOrCb as typeof callback;
+    } else if (optionsOrCb !== undefined && optionsOrCb !== null) {
+      options = optionsOrCb as NodeChildProcess.ExecFileOptions;
+      if (typeof maybeCb === "function") callback = maybeCb as typeof callback;
     }
     if (callback === undefined || options.signal !== undefined || options.shell) {
-      return (actual.execFile as (...args: Array<unknown>) => unknown)(
-        file,
-        argsOrOptionsOrCb,
-        optionsOrCb,
-        maybeCb,
-      );
+      return (actual.execFile as (...args: Array<unknown>) => unknown)(file, ...rest);
     }
     proxyRun(file, args, options, callback);
     return undefined;
   }) as typeof actual.execFile;
+  Object.defineProperty(execFile, promisify.custom, {
+    value: (...args: Array<unknown>) => {
+      const { promise, resolve, reject } = Promise.withResolvers<{
+        stdout: string | Buffer;
+        stderr: string | Buffer;
+      }>();
+      const child = (execFile as (...callArgs: Array<unknown>) => unknown)(
+        ...args,
+        (
+          error: NodeChildProcess.ExecFileException | null,
+          stdout: string | Buffer,
+          stderr: string | Buffer,
+        ) => {
+          if (error !== null) {
+            Object.assign(error, { stdout, stderr });
+            reject(error);
+          } else {
+            resolve({ stdout, stderr });
+          }
+        },
+      );
+      return Object.assign(promise, { child });
+    },
+  });
   return { ...actual, execFile };
 });
 
@@ -492,35 +509,40 @@ const makeProxyExecFileRunner =
     const maxBuffer = options.maxBuffer ?? 1024 * 1024;
     const encoding = options.encoding;
     const collectStream = <E>(stream: Stream.Stream<Uint8Array, E>) =>
-      Stream.runFold(
+      Stream.runFoldEffect(
         stream,
         () => ({ chunks: [] as Array<Buffer>, total: 0 }),
         (acc, chunk) => {
           const nextTotal = acc.total + chunk.byteLength;
           if (nextTotal > maxBuffer) {
-            throw Object.assign(new Error("maxBuffer length exceeded"), {
-              code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
-            });
+            return Effect.fail(
+              Object.assign(new Error("maxBuffer length exceeded"), {
+                code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+              }),
+            );
           }
           acc.chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
           acc.total = nextTotal;
-          return acc;
+          return Effect.succeed(acc);
         },
       ).pipe(Effect.map((acc) => Buffer.concat(acc.chunks, acc.total)));
 
     const command = ChildProcess.make(file, [...args], {
       ...(cwd === undefined ? {} : { cwd }),
       ...(options.env === undefined ? {} : { env: options.env, extendEnv: false }),
+      ...(typeof options.killSignal === "string"
+        ? { killSignal: options.killSignal as ChildProcess.Signal }
+        : {}),
     });
 
     const program = Effect.scoped(
       Effect.gen(function* () {
         const handle = yield* spawner.spawn(command);
-        const [stdoutBuf, stderrBuf, exitCode] = yield* Effect.all(
-          [collectStream(handle.stdout), collectStream(handle.stderr), handle.exitCode],
+        const [stdoutBuf, stderrBuf, exitStatus] = yield* Effect.all(
+          [collectStream(handle.stdout), collectStream(handle.stderr), handle.exitStatus],
           { concurrency: "unbounded" },
         );
-        return { stdoutBuf, stderrBuf, exitCode };
+        return { stdoutBuf, stderrBuf, exitStatus };
       }),
     );
 
@@ -542,39 +564,64 @@ const makeProxyExecFileRunner =
         : program;
 
     const format = (buf: Buffer): string | Buffer =>
-      encoding === "buffer"
+      encoding === "buffer" || encoding === null
         ? buf
         : buf.toString((encoding as BufferEncoding | undefined) ?? "utf8");
 
     // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- Node execFile callback bridge to the suite proxy spawner.
     void Effect.runPromiseExit(timed).then((exit) => {
       if (Exit.isSuccess(exit)) {
-        const { stdoutBuf, stderrBuf, exitCode } = exit.value;
+        const { stdoutBuf, stderrBuf, exitStatus } = exit.value;
         const stdout = format(stdoutBuf);
         const stderr = format(stderrBuf);
-        if (Number(exitCode) === 0) {
+        const stdoutText = stdoutBuf.toString("utf8");
+        const stderrText = stderrBuf.toString("utf8");
+        const cmd = args.length > 0 ? `${file} ${args.join(" ")}` : file;
+        if (exitStatus._tag === "Exited" && Number(exitStatus.code) === 0) {
           callback(null, stdout, stderr);
+        } else if (exitStatus._tag === "Signaled") {
+          const message = stderrText
+            ? `Command failed: ${cmd}\n${stderrText}`
+            : `Command failed: ${cmd}`;
+          const error: NodeChildProcess.ExecFileException = Object.assign(new Error(message), {
+            code: null,
+            killed: true,
+            signal: exitStatus.signal as NodeJS.Signals,
+            cmd,
+            stdout: stdoutText,
+            stderr: stderrText,
+          });
+          callback(error, stdout, stderr);
         } else {
-          const error: NodeChildProcess.ExecFileException = Object.assign(
-            new Error(`Command failed: ${file} ${args.join(" ")}`),
-            {
-              code: Number(exitCode),
-              killed: false,
-              cmd: `${file} ${args.join(" ")}`,
-              stdout: stdoutBuf.toString("utf8"),
-              stderr: stderrBuf.toString("utf8"),
-            },
-          );
+          const message = stderrText
+            ? `Command failed: ${cmd}\n${stderrText}`
+            : `Command failed: ${cmd}`;
+          const error = Object.assign(new Error(message), {
+            code: Number(exitStatus.code),
+            killed: false,
+            signal: null,
+            cmd,
+            stdout: stdoutText,
+            stderr: stderrText,
+          }) as unknown as NodeChildProcess.ExecFileException;
           callback(error, stdout, stderr);
         }
       } else {
         const cause = exit.cause;
+        const failReason = cause.reasons.find((reason) => "error" in reason);
+        const dieReason = cause.reasons.find((reason) => "defect" in reason);
         const raw =
-          cause.reasons[0] && "error" in cause.reasons[0]
-            ? cause.reasons[0].error
-            : new Error(String(cause));
+          failReason !== undefined
+            ? failReason.error
+            : dieReason !== undefined
+              ? dieReason.defect
+              : new Error(String(cause));
+        const unwrapped =
+          PlatformError.isPlatformError(raw) && raw.reason.cause instanceof Error
+            ? raw.reason.cause
+            : raw;
         const err = (
-          raw instanceof Error ? raw : new Error(String(raw))
+          unwrapped instanceof Error ? unwrapped : new Error(String(unwrapped))
         ) as NodeChildProcess.ExecFileException;
         callback(err, format(Buffer.alloc(0)), format(Buffer.alloc(0)));
       }
@@ -664,6 +711,7 @@ beforeAll(() =>
       yield* command(cleanupRepo, ["config", "user.email", "cleanup@example.test"]);
       yield* command(cleanupRepo, ["config", "user.name", "Cleanup test"]);
       yield* command(cleanupRepo, ["config", "maintenance.auto", "false"]);
+      yield* command(cleanupRepo, ["config", "worktree.useRelativePaths", "false"]);
       yield* fs.writeFileString(`${cleanupRepo}/tracked.txt`, "original\n");
       yield* fs.writeFileString(`${cleanupRepo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
       yield* command(cleanupRepo, ["add", "."]);

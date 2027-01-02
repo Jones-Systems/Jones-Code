@@ -8,6 +8,7 @@ import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- models the service manager reading disk through the launcher's Promise callback.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -300,6 +301,7 @@ const useAcceleratedTimers = (options: { readonly includeIntervals?: boolean } =
       () => Effect.sync(() => vi.useRealTimers()),
     );
     const fakeSetTimeout = globalThis.setTimeout;
+    const counts = new Map<number, number>();
     const waiters = new Map<number, Array<() => void>>();
     const armWaiter = (delayMs: number) => {
       const deferred = Promise.withResolvers<void>();
@@ -308,6 +310,7 @@ const useAcceleratedTimers = (options: { readonly includeIntervals?: boolean } =
       waiters.set(delayMs, list);
       return deferred.promise;
     };
+    const countFor = (delayMs: number) => counts.get(delayMs) ?? 0;
     yield* Effect.acquireRelease(
       Effect.sync(() =>
         vi.spyOn(globalThis, "setTimeout").mockImplementation(((
@@ -317,6 +320,7 @@ const useAcceleratedTimers = (options: { readonly includeIntervals?: boolean } =
           // oxlint-disable-next-line effecttsgo/global-timers -- hands the launcher's own call to the fake clock.
           const result = fakeSetTimeout(...args);
           if (delay !== undefined) {
+            counts.set(delay, (counts.get(delay) ?? 0) + 1);
             const list = waiters.get(delay);
             if (list && list.length > 0) {
               waiters.delete(delay);
@@ -328,7 +332,7 @@ const useAcceleratedTimers = (options: { readonly includeIntervals?: boolean } =
       ),
       (installed) => Effect.sync(() => installed.mockRestore()),
     );
-    return { armWaiter };
+    return { armWaiter, countFor };
   });
 
 // A stop before the launcher acquires its lease cancels recovery. A child spawn
@@ -2625,13 +2629,10 @@ require("node:fs").copyFileSync(source, destination);
       const logs: Array<string> = [];
       const accelerated = options.accelerateTimers ? yield* useAcceleratedTimers() : undefined;
       const handoffArmed = accelerated?.armWaiter(HANDOFF_DELAY_MS);
+      let seenPollTimers = accelerated?.countFor(DATABASE_LOCK_POLL_MS) ?? 0;
       const written =
         accelerated && scenario !== "wal-shrunk" && scenario !== "wal-bad-header"
           ? Promise.withResolvers<void>()
-          : undefined;
-      const lockArmed =
-        accelerated && scenario === "wal-bystander"
-          ? accelerated.armWaiter(DATABASE_LOCK_POLL_MS)
           : undefined;
       const launcher = new Launcher(
         root,
@@ -2654,23 +2655,39 @@ require("node:fs").copyFileSync(source, destination);
         () => Promise.reject(new Error("launcher unexpectedly completed")),
         () => Promise.resolve(),
       );
+      let runningSettled = false;
+      const runningDone = running.then(
+        () => {
+          runningSettled = true;
+        },
+        () => {
+          runningSettled = true;
+        },
+      );
       if (handoffArmed !== undefined) {
         yield* Effect.promise(() =>
           Promise.race([
             Promise.all([handoffArmed, written?.promise ?? Promise.resolve()]).then(() =>
               vi.advanceTimersByTimeAsync(HANDOFF_DELAY_MS),
             ),
-            running,
+            runningDone,
           ]),
         );
       }
-      if (lockArmed !== undefined) {
-        yield* Effect.promise(() =>
-          Promise.race([
-            lockArmed.then(() => vi.advanceTimersByTimeAsync(DATABASE_LOCK_WAIT_MS + 100)),
-            running,
-          ]),
-        );
+      if (accelerated !== undefined) {
+        // Drive 100ms poll timers across both checkpointUpToSnapshot (during Linux online backup)
+        // and lockDatabase (during rollback) without advancing PREPARED_TIMEOUT_MS.
+        yield* Effect.promise(async () => {
+          while (!runningSettled) {
+            const currentCount = accelerated.countFor(DATABASE_LOCK_POLL_MS);
+            if (currentCount > seenPollTimers) {
+              seenPollTimers = currentCount;
+              await vi.advanceTimersByTimeAsync(DATABASE_LOCK_POLL_MS);
+              continue;
+            }
+            await Promise.race([accelerated.armWaiter(DATABASE_LOCK_POLL_MS), runningDone]);
+          }
+        });
       }
       yield* Effect.promise(() => running);
 
@@ -2724,7 +2741,7 @@ require("node:fs").copyFileSync(source, destination);
     let sharedBinDir: string | undefined;
     beforeAll(async () => {
       if (HostProcess.Platform.defaultValue() !== "linux") return;
-      const tmpRoot = process.env.TMPDIR ?? "/tmp";
+      const tmpRoot = NodeOS.tmpdir();
       sharedBinDir = await NodeFSP.mkdtemp(`${tmpRoot}/t3-service-cp-shim-`);
       const cpPath = `${sharedBinDir}/cp`;
       await NodeFSP.writeFile(
@@ -3081,7 +3098,12 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
         releaseCopy.resolve();
         return stopped;
       };
-      yield* Effect.addFinalizer(() => Effect.promise(stop));
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => {
+          vi.useRealTimers();
+          return stop();
+        }),
+      );
       yield* Effect.promise(() =>
         Promise.race([
           handoffArmed.then(() => vi.advanceTimersByTimeAsync(HANDOFF_DELAY_MS)),
@@ -3380,6 +3402,7 @@ process.send("ready");
       );
       yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
+          vi.useRealTimers();
           await launcher.stop("SIGTERM");
           await ended;
         }),
