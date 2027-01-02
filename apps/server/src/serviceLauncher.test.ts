@@ -8,10 +8,11 @@ import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- models the service manager reading disk through the launcher's Promise callback.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, expect, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, expect, it } from "@effect/vitest";
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts/desktopBootstrap";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -280,17 +281,70 @@ const runLauncher = async (root: string, path: Path.Path) => {
   }
 };
 
+const HANDOFF_DELAY_MS = 2_000;
+const DATABASE_LOCK_POLL_MS = 100;
+const DATABASE_LOCK_WAIT_MS = 5_000;
+
+const useAcceleratedTimers = (options: { readonly includeIntervals?: boolean } = {}) =>
+  Effect.gen(function* () {
+    let restored = false;
+    let installed: { mockRestore(): void } | undefined;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      installed?.mockRestore();
+      vi.useRealTimers();
+    };
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "performance",
+        ...(options.includeIntervals ? (["setInterval", "clearInterval"] as const) : []),
+      ],
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(restore));
+    const fakeSetTimeout = globalThis.setTimeout;
+    const counts = new Map<number, number>();
+    const waiters = new Map<number, Array<() => void>>();
+    const armWaiter = (delayMs: number) => {
+      const deferred = Promise.withResolvers<void>();
+      const list = waiters.get(delayMs) ?? [];
+      list.push(deferred.resolve);
+      waiters.set(delayMs, list);
+      return deferred.promise;
+    };
+    const countFor = (delayMs: number) => counts.get(delayMs) ?? 0;
+    installed = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      ...args: Parameters<typeof setTimeout>
+    ) => {
+      const delay = typeof args[1] === "number" ? args[1] : undefined;
+      // oxlint-disable-next-line effecttsgo/global-timers -- hands the launcher's own call to the fake clock.
+      const result = fakeSetTimeout(...args);
+      if (delay !== undefined) {
+        counts.set(delay, (counts.get(delay) ?? 0) + 1);
+        const list = waiters.get(delay);
+        if (list && list.length > 0) {
+          waiters.delete(delay);
+          for (const resolve of list) resolve();
+        }
+      }
+      return result;
+    }) as typeof setTimeout);
+    return { armWaiter, countFor, restore };
+  });
+
 // A stop before the launcher acquires its lease cancels recovery. A child spawn
 // proves recovery has started, and stop then drains that transition before returning.
-async function stopAfterChildStarts(launcher: Launcher) {
+async function stopAfterChildStarts(
+  createLauncher: (onChildSpawn: (child: NodeChildProcess.ChildProcess) => void) => Launcher,
+) {
   const started = Promise.withResolvers<void>();
-  const previousHook = spawnHook.current;
-  spawnHook.current = (child) => child.once("spawn", started.resolve);
+  const launcher = createLauncher((child) => child.once("spawn", started.resolve));
   const running = launcher.run();
   try {
     await Promise.race([started.promise, running]);
   } finally {
-    spawnHook.current = previousHook;
     await launcher.stop("SIGTERM");
     await running;
   }
@@ -1057,54 +1111,148 @@ process.exit(0);
     }),
   );
 
-  it.effect("a fresh launcher clears a restart deferred by t3 update", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-restart-" });
-      const statePath = path.join(root, "runtime", "service-state.json");
-      const restartPending = path.join(root, "runtime", SERVICE_RESTART_PENDING_FILE);
-      yield* writeFakeRuntime(
-        fs,
-        path,
-        path.join(root, "runtime", "versions", "1.0.0"),
-        "setInterval(() => {}, 1_000);\n",
-      );
-      yield* Effect.promise(() =>
-        writeServiceState(statePath, {
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.0.0",
-        }),
-      );
-      const run = () =>
-        Effect.gen(function* () {
-          const launcher = new Launcher(
-            root,
-            yield* Effect.promise(() => readServiceState(statePath)),
-          );
-          yield* Effect.promise(() => stopAfterChildStarts(launcher));
-        });
-
-      yield* fs.writeFileString(restartPending, "1.0.1\n");
-      yield* run();
-      assert.isTrue(yield* fs.exists(restartPending));
-
-      yield* fs.writeFileString(restartPending, "1.0.0\n");
-      yield* run();
-      assert.isFalse(yield* fs.exists(restartPending));
-    }),
-  );
-
-  it.effect.each([
-    { unitVersion: "1.0.0", replacement: "an intentional downgrade" },
-    { unitVersion: "1.2.0", replacement: "another T3 home" },
-  ])(
-    "recovers a rolled-back update with unit $unitVersion and preserves $replacement",
-    ({ unitVersion, replacement }) =>
+  describe.concurrent("isolated restart, repoint, and owner reclaim cases", () => {
+    it.effect("a fresh launcher clears a restart deferred by t3 update", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-repoint-" });
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-restart-" });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        const restartPending = path.join(root, "runtime", SERVICE_RESTART_PENDING_FILE);
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", "1.0.0"),
+          "setInterval(() => {}, 1_000);\n",
+        );
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.0.0",
+          }),
+        );
+        const run = () =>
+          Effect.gen(function* () {
+            const state = yield* Effect.promise(() => readServiceState(statePath));
+            yield* Effect.promise(() =>
+              stopAfterChildStarts((onChildSpawn) => new Launcher(root, state, { onChildSpawn })),
+            );
+          });
+
+        yield* fs.writeFileString(restartPending, "1.0.1\n");
+        yield* run();
+        assert.isTrue(yield* fs.exists(restartPending));
+
+        yield* fs.writeFileString(restartPending, "1.0.0\n");
+        yield* run();
+        assert.isFalse(yield* fs.exists(restartPending));
+      }),
+    );
+
+    it.effect.each([
+      { unitVersion: "1.0.0", replacement: "an intentional downgrade" },
+      { unitVersion: "1.2.0", replacement: "another T3 home" },
+    ])(
+      "recovers a rolled-back update with unit $unitVersion and preserves $replacement",
+      ({ unitVersion, replacement }) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-service-launcher-repoint-",
+          });
+          const statePath = path.join(root, "runtime", "service-state.json");
+          yield* writeFakeRuntime(
+            fs,
+            path,
+            path.join(root, "runtime", "versions", "1.1.0"),
+            "setInterval(() => {}, 1_000);\n",
+          );
+          yield* Effect.promise(() =>
+            writeServiceState(statePath, {
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.1.0",
+              update: {
+                id: "update-1",
+                fromVersion: "1.1.0",
+                targetVersion: "1.2.0",
+                status: "rolled-back",
+              },
+            }),
+          );
+          const unit = yield* fakeServiceUnit(fs, path, root, unitVersion);
+          const expected = renderBootServiceUnit(
+            unitPlan(root, unitVersion === "1.0.0" ? "1.1.0" : unitVersion),
+          );
+          const readLauncherState = Effect.promise(() => readServiceState(statePath));
+          const run = (state: Awaited<ReturnType<typeof readServiceState>>) =>
+            Effect.promise(() =>
+              stopAfterChildStarts(
+                (onChildSpawn) => new Launcher(root, state, { serviceUnit: unit, onChildSpawn }),
+              ),
+            );
+
+          yield* run(yield* readLauncherState);
+          assert.equal(yield* fs.readFileString(unit.path), expected);
+          assert.equal(unit.loadedContents, expected);
+
+          yield* run(yield* readLauncherState);
+          assert.equal(yield* fs.readFileString(unit.path), expected);
+          assert.equal(unit.loadedContents, expected);
+
+          yield* Effect.promise(() =>
+            writeServiceState(statePath, {
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.1.0",
+              update: {
+                id: "update-2",
+                fromVersion: "1.0.0",
+                targetVersion: "1.1.0",
+                status: "committed",
+              },
+            }),
+          );
+          const staleState = yield* readLauncherState;
+          // A local install can replace the selection or service owner without stopping this launcher.
+          const selectedRoot =
+            replacement === "another T3 home" ? path.join(root, "other-home") : root;
+          yield* writeFakeRuntime(
+            fs,
+            path,
+            path.join(selectedRoot, "runtime", "versions", "1.0.0"),
+            "setInterval(() => {}, 1_000);\n",
+          );
+          const selectedStatePath = path.join(selectedRoot, "runtime", "service-state.json");
+          yield* Effect.promise(() =>
+            writeServiceState(selectedStatePath, {
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.0.0",
+            }),
+          );
+          const selectedUnit = renderBootServiceUnit({
+            ...unitPlan(selectedRoot, "1.0.0"),
+            unitPath: unit.path,
+          });
+          yield* fs.writeFileString(unit.path, selectedUnit);
+          yield* Effect.promise(() => unit.reload());
+          const oldHomeState = yield* fs.readFileString(statePath);
+          const selectedState = yield* fs.readFileString(selectedStatePath);
+
+          yield* run(staleState);
+          assert.equal(yield* fs.readFileString(statePath), oldHomeState);
+          assert.equal(yield* fs.readFileString(selectedStatePath), selectedState);
+          assert.equal(yield* fs.readFileString(unit.path), selectedUnit, replacement);
+          assert.equal(unit.loadedContents, selectedUnit, replacement);
+        }),
+    );
+
+    it.effect("repoints a unit that names this T3 home through a symlink", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-alias-" });
+        const alias = path.join(root, "alias");
+        yield* fs.symlink(root, alias);
         const statePath = path.join(root, "runtime", "service-state.json");
         yield* writeFakeRuntime(
           fs,
@@ -1118,236 +1266,58 @@ process.exit(0);
             activeVersion: "1.1.0",
             update: {
               id: "update-1",
-              fromVersion: "1.1.0",
-              targetVersion: "1.2.0",
-              status: "rolled-back",
-            },
-          }),
-        );
-        const unit = yield* fakeServiceUnit(fs, path, root, unitVersion);
-        const expected = renderBootServiceUnit(
-          unitPlan(root, unitVersion === "1.0.0" ? "1.1.0" : unitVersion),
-        );
-        const createLauncher = Effect.gen(function* () {
-          return new Launcher(root, yield* Effect.promise(() => readServiceState(statePath)), {
-            serviceUnit: unit,
-          });
-        });
-        const run = (launcher: Launcher) => Effect.promise(() => stopAfterChildStarts(launcher));
-
-        yield* run(yield* createLauncher);
-        assert.equal(yield* fs.readFileString(unit.path), expected);
-        assert.equal(unit.loadedContents, expected);
-
-        yield* run(yield* createLauncher);
-        assert.equal(yield* fs.readFileString(unit.path), expected);
-        assert.equal(unit.loadedContents, expected);
-
-        yield* Effect.promise(() =>
-          writeServiceState(statePath, {
-            protocol: SERVICE_LAUNCHER_PROTOCOL,
-            activeVersion: "1.1.0",
-            update: {
-              id: "update-2",
               fromVersion: "1.0.0",
               targetVersion: "1.1.0",
               status: "committed",
             },
           }),
         );
-        const staleLauncher = yield* createLauncher;
-        // A local install can replace the selection or service owner without stopping this launcher.
-        const selectedRoot =
-          replacement === "another T3 home" ? path.join(root, "other-home") : root;
-        yield* writeFakeRuntime(
-          fs,
-          path,
-          path.join(selectedRoot, "runtime", "versions", "1.0.0"),
-          "setInterval(() => {}, 1_000);\n",
-        );
-        const selectedStatePath = path.join(selectedRoot, "runtime", "service-state.json");
+        const unit = yield* fakeServiceUnit(fs, path, alias, "1.0.0");
+        const state = yield* Effect.promise(() => readServiceState(statePath));
         yield* Effect.promise(() =>
-          writeServiceState(selectedStatePath, {
-            protocol: SERVICE_LAUNCHER_PROTOCOL,
-            activeVersion: "1.0.0",
-          }),
+          stopAfterChildStarts(
+            (onChildSpawn) => new Launcher(root, state, { serviceUnit: unit, onChildSpawn }),
+          ),
         );
-        const selectedUnit = renderBootServiceUnit({
-          ...unitPlan(selectedRoot, "1.0.0"),
-          unitPath: unit.path,
-        });
-        yield* fs.writeFileString(unit.path, selectedUnit);
-        yield* Effect.promise(() => unit.reload());
-        const oldHomeState = yield* fs.readFileString(statePath);
-        const selectedState = yield* fs.readFileString(selectedStatePath);
 
-        yield* run(staleLauncher);
-        assert.equal(yield* fs.readFileString(statePath), oldHomeState);
-        assert.equal(yield* fs.readFileString(selectedStatePath), selectedState);
-        assert.equal(yield* fs.readFileString(unit.path), selectedUnit, replacement);
-        assert.equal(unit.loadedContents, selectedUnit, replacement);
+        assert.equal(
+          yield* fs.readFileString(unit.path),
+          renderBootServiceUnit(unitPlan(alias, "1.1.0")),
+        );
       }),
-  );
+    );
 
-  it.effect("repoints a unit that names this T3 home through a symlink", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-alias-" });
-      const alias = path.join(root, "alias");
-      yield* fs.symlink(root, alias);
-      const statePath = path.join(root, "runtime", "service-state.json");
-      yield* writeFakeRuntime(
-        fs,
-        path,
-        path.join(root, "runtime", "versions", "1.1.0"),
-        "setInterval(() => {}, 1_000);\n",
-      );
-      yield* Effect.promise(() =>
-        writeServiceState(statePath, {
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.1.0",
-          update: {
-            id: "update-1",
-            fromVersion: "1.0.0",
-            targetVersion: "1.1.0",
-            status: "committed",
-          },
-        }),
-      );
-      const unit = yield* fakeServiceUnit(fs, path, alias, "1.0.0");
-      const launcher = new Launcher(
-        root,
-        yield* Effect.promise(() => readServiceState(statePath)),
-        {
-          serviceUnit: unit,
-        },
-      );
-      yield* Effect.promise(() => stopAfterChildStarts(launcher));
-
-      assert.equal(
-        yield* fs.readFileString(unit.path),
-        renderBootServiceUnit(unitPlan(alias, "1.1.0")),
-      );
-    }),
-  );
-
-  it.effect("waits without exiting and restarts once the other owner releases the T3 home", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-reclaim-" });
-      const statePath = path.join(root, "runtime", "service-state.json");
-      const ownerPath = path.join(root, "userdata", "server-owner.sqlite");
-      yield* fs.makeDirectory(path.dirname(ownerPath), { recursive: true });
-      yield* writeFakeRuntime(
-        fs,
-        path,
-        path.join(root, "runtime", "versions", "1.0.0"),
-        [
-          `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(ownerPath)});`,
-          `try { db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;"); }`,
-          `catch { process.exit(${SERVER_EXIT_CODE_STATE_DIR_OWNED}); }`,
-          'process.send("owner");',
-          "setInterval(() => {}, 1_000);",
-        ].join("\n"),
-      );
-      yield* Effect.promise(() =>
-        writeServiceState(statePath, {
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.0.0",
-        }),
-      );
-      using otherOwner = new NodeSqlite.DatabaseSync(ownerPath);
-      otherOwner.exec("BEGIN EXCLUSIVE;");
-      const refused = Promise.withResolvers<void>();
-      const owned = Promise.withResolvers<void>();
-      let spawnCount = 0;
-      const launcher = new Launcher(
-        root,
-        yield* Effect.promise(() => readServiceState(statePath)),
-        {
-          stateDirOwnerPollMs: 10,
-          writeLog: (line) => {
-            if (line.includes("owns this T3 home")) refused.resolve();
-          },
-          onChildSpawn: (child) => {
-            spawnCount += 1;
-            child.once("message", () => owned.resolve());
-          },
-        },
-      );
-      let completed = false;
-      const running = launcher.run().finally(() => {
-        completed = true;
-      });
-      yield* Effect.promise(() => refused.promise);
-      assert.isFalse(completed);
-      // An idle launcher must not make an SSH launch wait for a server it is not starting.
-      assert.isFalse(yield* Effect.promise(() => serviceLauncherIsServing(root)));
-      otherOwner.close();
-      yield* Effect.promise(() => owned.promise);
-      assert.isTrue(yield* Effect.promise(() => serviceLauncherIsServing(root)));
-      yield* Effect.promise(() => launcher.stop("SIGTERM"));
-      yield* Effect.promise(() => running);
-      assert.strictEqual(spawnCount, 2);
-    }),
-  );
-
-  it.effect(
-    "keeps a pending update while owned and preserves the owner's writes after interrupted backup cleanup",
-    () =>
+    it.effect("waits without exiting and restarts once the other owner releases the T3 home", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-reclaim-update-" });
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-reclaim-" });
         const statePath = path.join(root, "runtime", "service-state.json");
-        const backupDir = path.join(root, "runtime", "db-backup", "update-1");
         const ownerPath = path.join(root, "userdata", "server-owner.sqlite");
-        const databasePath = path.join(root, "userdata", "statev2.sqlite");
-        const startsPath = path.join(root, "starts.log");
         yield* fs.makeDirectory(path.dirname(ownerPath), { recursive: true });
-        yield* fs.writeFileString(databasePath, "before update");
-        yield* fs.writeFileString(`${databasePath}-wal`, "old WAL");
-        for (const version of ["1.0.0", "1.1.0"]) {
-          yield* writeFakeRuntime(
-            fs,
-            path,
-            path.join(root, "runtime", "versions", version),
-            [
-              `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(ownerPath)});`,
-              `try { db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;"); }`,
-              `catch { process.exit(${SERVER_EXIT_CODE_STATE_DIR_OWNED}); }`,
-              "const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);",
-              `require("node:fs").appendFileSync(${JSON.stringify(startsPath)}, context.childVersion + "\\n");`,
-              'if (context.update?.status === "pending") {',
-              `  require("node:fs").writeFileSync(${JSON.stringify(databasePath)}, "migrated by failed trial");`,
-              "  process.exit(1);",
-              "}",
-              'process.send("active");',
-              "setInterval(() => {}, 1_000);",
-            ].join("\n"),
-          );
-        }
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", "1.0.0"),
+          [
+            `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(ownerPath)});`,
+            `try { db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;"); }`,
+            `catch { process.exit(${SERVER_EXIT_CODE_STATE_DIR_OWNED}); }`,
+            'process.send("owner");',
+            "setInterval(() => {}, 1_000);",
+          ].join("\n"),
+        );
         yield* Effect.promise(() =>
           writeServiceState(statePath, {
             protocol: SERVICE_LAUNCHER_PROTOCOL,
             activeVersion: "1.0.0",
-            update: {
-              id: "update-1",
-              fromVersion: "1.0.0",
-              targetVersion: "1.1.0",
-              dbPath: databasePath,
-              status: "pending",
-              phase: "accepted" as const,
-            },
           }),
         );
         using otherOwner = new NodeSqlite.DatabaseSync(ownerPath);
         otherOwner.exec("BEGIN EXCLUSIVE;");
         const refused = Promise.withResolvers<void>();
-        const active = Promise.withResolvers<void>();
-        let interruptCleanup = true;
+        const owned = Promise.withResolvers<void>();
+        let spawnCount = 0;
         const launcher = new Launcher(
           root,
           yield* Effect.promise(() => readServiceState(statePath)),
@@ -1357,49 +1327,135 @@ process.exit(0);
               if (line.includes("owns this T3 home")) refused.resolve();
             },
             onChildSpawn: (child) => {
-              child.on("message", (message) => {
-                if (message === "active") active.resolve();
-              });
-            },
-            // Interrupt recursive cleanup after it has removed only the main database.
-            removeBackupStaging: async (stagingDir) => {
-              if (interruptCleanup) {
-                const main = path.join(stagingDir, "database");
-                if (NodeFS.existsSync(main)) {
-                  await NodeFSP.rm(main);
-                  throw new Error("Interrupted backup cleanup");
-                }
-              }
-              await NodeFSP.rm(stagingDir, { recursive: true, force: true });
+              spawnCount += 1;
+              child.once("message", () => owned.resolve());
             },
           },
         );
-        const running = launcher.run();
+        let completed = false;
+        const running = launcher.run().finally(() => {
+          completed = true;
+        });
         yield* Effect.promise(() => refused.promise);
-        interruptCleanup = false;
-        const idle = yield* Effect.promise(() => readServiceState(statePath));
-        const backupPublished = yield* fs.exists(backupDir);
-        const stagedWal = yield* fs.exists(path.join(`${backupDir}.staging`, "database-wal"));
-
-        yield* fs.writeFileString(databasePath, "written by the other owner");
-        yield* fs.remove(`${databasePath}-wal`);
+        assert.isFalse(completed);
+        // An idle launcher must not make an SSH launch wait for a server it is not starting.
+        assert.isFalse(yield* Effect.promise(() => serviceLauncherIsServing(root)));
         otherOwner.close();
-        yield* Effect.promise(() => active.promise);
+        yield* Effect.promise(() => owned.promise);
+        assert.isTrue(yield* Effect.promise(() => serviceLauncherIsServing(root)));
         yield* Effect.promise(() => launcher.stop("SIGTERM"));
         yield* Effect.promise(() => running);
-
-        const state = yield* Effect.promise(() => readServiceState(statePath));
-        assert.isFalse(backupPublished);
-        assert.isTrue(stagedWal);
-        assert.strictEqual(idle.activeVersion, "1.0.0");
-        assert.strictEqual(idle.update?.status, "pending");
-        assert.strictEqual(state.activeVersion, "1.0.0");
-        assert.strictEqual(state.update?.status, "rolled-back");
-        assert.strictEqual(yield* fs.readFileString(startsPath), "1.1.0\n1.0.0\n");
-        assert.strictEqual(yield* fs.readFileString(databasePath), "written by the other owner");
-        assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
+        assert.strictEqual(spawnCount, 2);
       }),
-  );
+    );
+
+    it.effect(
+      "keeps a pending update while owned and preserves the owner's writes after interrupted backup cleanup",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-reclaim-update-" });
+          const statePath = path.join(root, "runtime", "service-state.json");
+          const backupDir = path.join(root, "runtime", "db-backup", "update-1");
+          const ownerPath = path.join(root, "userdata", "server-owner.sqlite");
+          const databasePath = path.join(root, "userdata", "statev2.sqlite");
+          const startsPath = path.join(root, "starts.log");
+          yield* fs.makeDirectory(path.dirname(ownerPath), { recursive: true });
+          yield* fs.writeFileString(databasePath, "before update");
+          yield* fs.writeFileString(`${databasePath}-wal`, "old WAL");
+          for (const version of ["1.0.0", "1.1.0"]) {
+            yield* writeFakeRuntime(
+              fs,
+              path,
+              path.join(root, "runtime", "versions", version),
+              [
+                `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(ownerPath)});`,
+                `try { db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;"); }`,
+                `catch { process.exit(${SERVER_EXIT_CODE_STATE_DIR_OWNED}); }`,
+                "const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);",
+                `require("node:fs").appendFileSync(${JSON.stringify(startsPath)}, context.childVersion + "\\n");`,
+                'if (context.update?.status === "pending") {',
+                `  require("node:fs").writeFileSync(${JSON.stringify(databasePath)}, "migrated by failed trial");`,
+                "  process.exit(1);",
+                "}",
+                'process.send("active");',
+                "setInterval(() => {}, 1_000);",
+              ].join("\n"),
+            );
+          }
+          yield* Effect.promise(() =>
+            writeServiceState(statePath, {
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.0.0",
+              update: {
+                id: "update-1",
+                fromVersion: "1.0.0",
+                targetVersion: "1.1.0",
+                dbPath: databasePath,
+                status: "pending",
+                phase: "accepted" as const,
+              },
+            }),
+          );
+          using otherOwner = new NodeSqlite.DatabaseSync(ownerPath);
+          otherOwner.exec("BEGIN EXCLUSIVE;");
+          const refused = Promise.withResolvers<void>();
+          const active = Promise.withResolvers<void>();
+          let interruptCleanup = true;
+          const launcher = new Launcher(
+            root,
+            yield* Effect.promise(() => readServiceState(statePath)),
+            {
+              stateDirOwnerPollMs: 10,
+              writeLog: (line) => {
+                if (line.includes("owns this T3 home")) refused.resolve();
+              },
+              onChildSpawn: (child) => {
+                child.on("message", (message) => {
+                  if (message === "active") active.resolve();
+                });
+              },
+              // Interrupt recursive cleanup after it has removed only the main database.
+              removeBackupStaging: async (stagingDir) => {
+                if (interruptCleanup) {
+                  const main = path.join(stagingDir, "database");
+                  if (NodeFS.existsSync(main)) {
+                    await NodeFSP.rm(main);
+                    throw new Error("Interrupted backup cleanup");
+                  }
+                }
+                await NodeFSP.rm(stagingDir, { recursive: true, force: true });
+              },
+            },
+          );
+          const running = launcher.run();
+          yield* Effect.promise(() => refused.promise);
+          interruptCleanup = false;
+          const idle = yield* Effect.promise(() => readServiceState(statePath));
+          const backupPublished = yield* fs.exists(backupDir);
+          const stagedWal = yield* fs.exists(path.join(`${backupDir}.staging`, "database-wal"));
+
+          yield* fs.writeFileString(databasePath, "written by the other owner");
+          yield* fs.remove(`${databasePath}-wal`);
+          otherOwner.close();
+          yield* Effect.promise(() => active.promise);
+          yield* Effect.promise(() => launcher.stop("SIGTERM"));
+          yield* Effect.promise(() => running);
+
+          const state = yield* Effect.promise(() => readServiceState(statePath));
+          assert.isFalse(backupPublished);
+          assert.isTrue(stagedWal);
+          assert.strictEqual(idle.activeVersion, "1.0.0");
+          assert.strictEqual(idle.update?.status, "pending");
+          assert.strictEqual(state.activeVersion, "1.0.0");
+          assert.strictEqual(state.update?.status, "rolled-back");
+          assert.strictEqual(yield* fs.readFileString(startsPath), "1.1.0\n1.0.0\n");
+          assert.strictEqual(yield* fs.readFileString(databasePath), "written by the other owner");
+          assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
+        }),
+    );
+  });
 
   it.effect("confirms a committed update before dropping its backup", () =>
     Effect.gen(function* () {
@@ -1749,117 +1805,120 @@ if (context.update?.status === "pending") {
       assert.equal(yield* fs.readFileString(activatedPath), state.update?.id);
       const recover = () =>
         Effect.gen(function* () {
-          const fresh = new Launcher(
-            root,
-            yield* Effect.promise(() => readServiceState(statePath)),
-            { serviceUnit: unit },
+          const recoveredState = yield* Effect.promise(() => readServiceState(statePath));
+          yield* Effect.promise(() =>
+            stopAfterChildStarts(
+              (onChildSpawn) =>
+                new Launcher(root, recoveredState, { serviceUnit: unit, onChildSpawn }),
+            ),
           );
-          yield* Effect.promise(() => stopAfterChildStarts(fresh));
         });
       return { fs, root, unit, recover };
     });
 
-  it.effect.each([
-    {
-      name: "systemd after a protocol-3 local upgrade",
-      render: renderBootServiceUnit,
-      legacyInstall: true,
-    },
-    {
-      name: "Task Scheduler",
-      legacyInstall: false,
-      render: (plan: Parameters<typeof renderBootServiceTask>[0]) =>
-        renderBootServiceTask(
-          { ...plan, program: [`${plan.program[0]}.exe`, "__service-launcher"] },
-          { userId: "PC\\theo", homeDir: "C:\\Users\\theo", conhostPath: "conhost.exe" },
-        ),
-    },
-  ])(
-    "commits and repoints $name only after the trial reports prepared",
-    ({ render, legacyInstall }) =>
-      Effect.gen(function* () {
-        const { fs, root, unit } = yield* commitUpdate(render, false, legacyInstall);
-        const expected = render(unitPlan(root, "1.1.0"));
-        assert.equal(yield* fs.readFileString(unit.path), expected);
-        assert.equal(unit.loadedContents, expected);
-        assert.equal(unit.reloads, 1);
-      }),
-  );
+  describe.concurrent("isolated update commit cases", () => {
+    it.effect.each([
+      {
+        name: "systemd after a protocol-3 local upgrade",
+        render: renderBootServiceUnit,
+        legacyInstall: true,
+      },
+      {
+        name: "Task Scheduler",
+        legacyInstall: false,
+        render: (plan: Parameters<typeof renderBootServiceTask>[0]) =>
+          renderBootServiceTask(
+            { ...plan, program: [`${plan.program[0]}.exe`, "__service-launcher"] },
+            { userId: "PC\\theo", homeDir: "C:\\Users\\theo", conhostPath: "conhost.exe" },
+          ),
+      },
+    ])(
+      "commits and repoints $name only after the trial reports prepared",
+      ({ render, legacyInstall }) =>
+        Effect.gen(function* () {
+          const { fs, root, unit } = yield* commitUpdate(render, false, legacyInstall);
+          const expected = render(unitPlan(root, "1.1.0"));
+          assert.equal(yield* fs.readFileString(unit.path), expected);
+          assert.equal(unit.loadedContents, expected);
+          assert.equal(unit.reloads, 1);
+        }),
+    );
 
-  // regression: #17225 a remote update moves a versioned launch agent onto the fixed launcher once
-  it.effect("moves a versioned launch agent onto the fixed launcher when it commits", () =>
-    Effect.gen(function* () {
-      const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
-        renderBootServicePlist(plan, {
-          homeDir: "/Users/test & <user>",
-          environmentPath: "/usr/bin:/custom/runtime/versions/1.0.0",
+    // regression: #17225 a remote update moves a versioned launch agent onto the fixed launcher once
+    it.effect("moves a versioned launch agent onto the fixed launcher when it commits", () =>
+      Effect.gen(function* () {
+        const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
+          renderBootServicePlist(plan, {
+            homeDir: "/Users/test & <user>",
+            environmentPath: "/usr/bin:/custom/runtime/versions/1.0.0",
+          });
+        const { fs, root, unit, recover } = yield* commitUpdate(render);
+        const expected = render({
+          ...unitPlan(root, "1.1.0"),
+          program: [`${root}/runtime/service-launcher/t3`, "__service-launcher"],
         });
-      const { fs, root, unit, recover } = yield* commitUpdate(render);
-      const expected = render({
-        ...unitPlan(root, "1.1.0"),
-        program: [`${root}/runtime/service-launcher/t3`, "__service-launcher"],
-      });
-      assert.equal(yield* fs.readFileString(unit.path), expected);
-      assert.equal(
-        yield* fs.readFileString(`${root}/runtime/service-launcher/t3`),
-        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
-      );
-      assert.equal(
-        yield* fs.readFileString(`${root}/runtime/service-launcher/.install-complete`),
-        "1.1.0\n",
-      );
-      yield* recover();
-      assert.equal(yield* fs.readFileString(unit.path), expected);
-    }),
-  );
-
-  // regression: #17225 the launch agent's program path must outlive a remote update
-  it.effect("moves the launch agent's fixed launcher to the committed runtime", () =>
-    Effect.gen(function* () {
-      const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
-        renderBootServicePlist(
-          {
-            ...plan,
-            program: [`${plan.baseDir}/runtime/service-launcher/t3`, "__service-launcher"],
-          },
-          { homeDir: "/Users/test", environmentPath: "/usr/bin" },
+        assert.equal(yield* fs.readFileString(unit.path), expected);
+        assert.equal(
+          yield* fs.readFileString(`${root}/runtime/service-launcher/t3`),
+          yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
         );
-      const { fs, root, unit } = yield* commitUpdate(render);
-      assert.equal(yield* fs.readFileString(unit.path), render(unitPlan(root, "1.0.0")));
-      assert.equal(
-        yield* fs.readFileString(`${root}/runtime/service-launcher/t3`),
-        yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
-      );
-      assert.equal(
-        yield* fs.readFileString(`${root}/runtime/service-launcher/.install-complete`),
-        "1.1.0\n",
-      );
-    }),
-  );
-
-  it.effect(
-    "keeps a durable commit through unit failure and retries a failed reload on restart",
-    () =>
-      Effect.gen(function* () {
-        const { fs, root, unit, recover } = yield* commitUpdate(renderBootServiceUnit, true);
-        assert.equal(unit.reloads, 0);
-        const original = renderBootServiceUnit(unitPlan(root, "1.0.0"));
-        const expected = renderBootServiceUnit(unitPlan(root, "1.1.0"));
-        assert.equal(unit.loadedContents, original);
-        yield* fs.writeFileString(unit.path, original);
-        unit.failReload = true;
+        assert.equal(
+          yield* fs.readFileString(`${root}/runtime/service-launcher/.install-complete`),
+          "1.1.0\n",
+        );
         yield* recover();
         assert.equal(yield* fs.readFileString(unit.path), expected);
-        assert.equal(unit.reloads, 1);
-        assert.equal(unit.loadedContents, original);
-
-        unit.failReload = false;
-        yield* recover();
-        assert.equal(yield* fs.readFileString(unit.path), expected);
-        assert.equal(unit.loadedContents, expected);
-        assert.equal(unit.reloads, 2);
       }),
-  );
+    );
+
+    // regression: #17225 the launch agent's program path must outlive a remote update
+    it.effect("moves the launch agent's fixed launcher to the committed runtime", () =>
+      Effect.gen(function* () {
+        const render = (plan: Parameters<typeof renderBootServicePlist>[0]) =>
+          renderBootServicePlist(
+            {
+              ...plan,
+              program: [`${plan.baseDir}/runtime/service-launcher/t3`, "__service-launcher"],
+            },
+            { homeDir: "/Users/test", environmentPath: "/usr/bin" },
+          );
+        const { fs, root, unit } = yield* commitUpdate(render);
+        assert.equal(yield* fs.readFileString(unit.path), render(unitPlan(root, "1.0.0")));
+        assert.equal(
+          yield* fs.readFileString(`${root}/runtime/service-launcher/t3`),
+          yield* fs.readFileString(`${root}/runtime/versions/1.1.0/t3`),
+        );
+        assert.equal(
+          yield* fs.readFileString(`${root}/runtime/service-launcher/.install-complete`),
+          "1.1.0\n",
+        );
+      }),
+    );
+
+    it.effect(
+      "keeps a durable commit through unit failure and retries a failed reload on restart",
+      () =>
+        Effect.gen(function* () {
+          const { fs, root, unit, recover } = yield* commitUpdate(renderBootServiceUnit, true);
+          assert.equal(unit.reloads, 0);
+          const original = renderBootServiceUnit(unitPlan(root, "1.0.0"));
+          const expected = renderBootServiceUnit(unitPlan(root, "1.1.0"));
+          assert.equal(unit.loadedContents, original);
+          yield* fs.writeFileString(unit.path, original);
+          unit.failReload = true;
+          yield* recover();
+          assert.equal(yield* fs.readFileString(unit.path), expected);
+          assert.equal(unit.reloads, 1);
+          assert.equal(unit.loadedContents, original);
+
+          unit.failReload = false;
+          yield* recover();
+          assert.equal(yield* fs.readFileString(unit.path), expected);
+          assert.equal(unit.loadedContents, expected);
+          assert.equal(unit.reloads, 2);
+        }),
+    );
+  });
 
   // regression: #59919 a trial still migrating at the prepared deadline was rolled back
   it.effect("keeps waiting past the prepared deadline while the trial reports migrating", () =>
@@ -2031,6 +2090,8 @@ if (context.update?.status === "pending") {
       const unit = yield* fakeServiceUnit(fs, path, root, "0.9.0");
 
       yield* fs.chmod(path.join(root, "runtime"), 0o700);
+      const { armWaiter } = yield* useAcceleratedTimers();
+      const handoffArmed = armWaiter(HANDOFF_DELAY_MS);
       const launcher = new Launcher(
         root,
         yield* Effect.promise(() => readServiceState(statePath)),
@@ -2039,15 +2100,20 @@ if (context.update?.status === "pending") {
           environment: yield* Effect.promise(() => readServiceEnvironment(root)),
         },
       );
-      yield* Effect.promise(() =>
-        launcher.run().then(
-          () => Promise.reject(new Error("launcher unexpectedly completed")),
-          (cause: unknown) => {
-            assert.instanceOf(cause, Error);
-            assert.equal((cause as Error).message, "Active child exited unexpectedly (0).");
-          },
-        ),
+      const running = launcher.run().then(
+        () => Promise.reject(new Error("launcher unexpectedly completed")),
+        (cause: unknown) => {
+          assert.instanceOf(cause, Error);
+          assert.equal((cause as Error).message, "Active child exited unexpectedly (0).");
+        },
       );
+      yield* Effect.promise(() =>
+        Promise.race([
+          handoffArmed.then(() => vi.advanceTimersByTimeAsync(HANDOFF_DELAY_MS)),
+          running,
+        ]),
+      );
+      yield* Effect.promise(() => running);
 
       const state = yield* Effect.promise(() => readServiceState(statePath));
       assert.equal(state.activeVersion, "1.0.0");
@@ -2072,106 +2138,6 @@ if (context.update?.status === "pending") {
       ]);
       assert.equal((yield* HostProcess.Environment).T3CODE_TEST_SERVICE_TOKEN, "inherited");
       assert.equal(yield* fs.readFileString(envPath), "T3CODE_TEST_SERVICE_TOKEN=changed\n");
-    }),
-  );
-
-  it.effect("preserves live files when an interrupted restore lacks the main backup", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-incomplete-restore-" });
-      // JONES: the launcher only restores the configured userdata database.
-      const dbPath = path.join(root, "userdata", "statev2.sqlite");
-      const backup = path.join(root, "runtime", "db-backup", "update-1");
-      const statePath = path.join(root, "runtime", "service-state.json");
-      yield* fs.makeDirectory(backup, { recursive: true });
-      yield* fs.writeFileString(path.join(backup, ".restore-pending"), "");
-      yield* fs.writeFileString(path.join(backup, "database-wal"), "backup WAL");
-      yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
-      yield* fs.writeFileString(dbPath, "live database");
-      yield* fs.writeFileString(`${dbPath}-wal`, "live WAL");
-      yield* fs.writeFileString(`${dbPath}-shm`, "live SHM");
-      yield* Effect.promise(() =>
-        writeServiceState(statePath, {
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.0.0",
-          update: {
-            id: "update-1",
-            fromVersion: "1.0.0",
-            targetVersion: "1.1.0",
-            dbPath,
-            status: "pending",
-            // JONES: only a trial-ready update has a database backup to restore.
-            phase: "trial-ready" as const,
-          },
-        }),
-      );
-
-      const state = yield* Effect.promise(() => readServiceState(statePath));
-      // JONES: a missing native backup fences the store before any restore is attempted.
-      yield* Effect.promise(() =>
-        expect(new Launcher(root, state).run()).rejects.toThrow(
-          "Cannot rollback while the native database backup is missing.",
-        ),
-      );
-      assert.equal(yield* fs.readFileString(dbPath), "live database");
-      assert.equal(yield* fs.readFileString(`${dbPath}-wal`), "live WAL");
-      assert.equal(yield* fs.readFileString(`${dbPath}-shm`), "live SHM");
-      assert.deepEqual(yield* Effect.promise(() => readServiceState(statePath)), state);
-    }),
-  );
-
-  it.effect("rolls back a trial that reports the wrong update ID", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-rollback-" });
-      const statePath = path.join(root, "runtime", "service-state.json");
-      const databasePath = path.join(root, "userdata", "statev2.sqlite");
-      yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
-      yield* fs.writeFileString(databasePath, "before trial");
-      const encodedDatabasePath = JSON.stringify(databasePath);
-      const childSource = `
-const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
-if (context.update?.status === "pending") {
-  process.send({ type: "prepared", updateId: "wrong-update" });
-} else if (context.update === undefined) {
-  process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: ${encodedDatabasePath} });
-  setInterval(() => {}, 1_000);
-} else {
-  process.exit(0);
-}
-`;
-      for (const version of ["1.0.0", "1.1.0"]) {
-        yield* writeFakeRuntime(
-          fs,
-          path,
-          path.join(root, "runtime", "versions", version),
-          childSource,
-        );
-      }
-      yield* Effect.promise(() =>
-        writeServiceState(statePath, {
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.0.0",
-        }),
-      );
-
-      const launcher = new Launcher(root, yield* Effect.promise(() => readServiceState(statePath)));
-      yield* Effect.promise(() =>
-        launcher.run().then(
-          () => Promise.reject(new Error("launcher unexpectedly completed")),
-          () => Promise.resolve(),
-        ),
-      );
-
-      const state = yield* Effect.promise(() => readServiceState(statePath));
-      assert.equal(state.activeVersion, "1.0.0");
-      assert.equal(state.update?.status, "rolled-back");
-      assert.equal(
-        state.update?.status === "rolled-back" ? state.update.reason : undefined,
-        "invalid-prepared",
-      );
     }),
   );
 
@@ -2252,42 +2218,67 @@ setInterval(() => {}, 1_000);
       }),
   );
 
-  it.effect.each(["file", "symlink", "dangling symlink"] as const)(
-    "restores the database when a migrating trial exits, with the database a %s",
-    (kind) =>
+  describe.concurrent("isolated rollback and database restore cases", () => {
+    it.effect("preserves live files when an interrupted restore lacks the main backup", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-db-" });
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-incomplete-restore-" });
+        // JONES: the launcher only restores the configured userdata database.
+        const dbPath = path.join(root, "userdata", "statev2.sqlite");
+        const backup = path.join(root, "runtime", "db-backup", "update-1");
         const statePath = path.join(root, "runtime", "service-state.json");
-        const databasePath = configuredDatabasePathForBaseDir(root);
-        const databaseFile =
-          kind === "file" ? databasePath : path.join(root, "data", "original.sqlite");
-        const linkTarget = kind === "dangling symlink" ? "../original.sqlite" : databaseFile;
-        const original = "database before migration";
-        yield* fs.makeDirectory(path.dirname(databaseFile), { recursive: true });
-        if (kind === "dangling symlink") {
-          yield* fs.makeDirectory(path.join(root, "data", "sub"));
-          yield* fs.symlink(path.join(root, "data", "sub"), path.dirname(databasePath));
-        } else {
-          yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
-        }
-        yield* fs.writeFileString(databaseFile, original);
-        if (kind !== "file") yield* fs.symlink(linkTarget, databasePath);
+        yield* fs.makeDirectory(backup, { recursive: true });
+        yield* fs.writeFileString(path.join(backup, ".restore-pending"), "");
+        yield* fs.writeFileString(path.join(backup, "database-wal"), "backup WAL");
+        yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
+        yield* fs.writeFileString(dbPath, "live database");
+        yield* fs.writeFileString(`${dbPath}-wal`, "live WAL");
+        yield* fs.writeFileString(`${dbPath}-shm`, "live SHM");
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.0.0",
+            update: {
+              id: "update-1",
+              fromVersion: "1.0.0",
+              targetVersion: "1.1.0",
+              dbPath,
+              status: "pending",
+              // JONES: only a trial-ready update has a database backup to restore.
+              phase: "trial-ready" as const,
+            },
+          }),
+        );
+
+        const state = yield* Effect.promise(() => readServiceState(statePath));
+        // JONES: a missing native backup fences the store before any restore is attempted.
+        yield* Effect.promise(() =>
+          expect(new Launcher(root, state).run()).rejects.toThrow(
+            "Cannot rollback while the native database backup is missing.",
+          ),
+        );
+        assert.equal(yield* fs.readFileString(dbPath), "live database");
+        assert.equal(yield* fs.readFileString(`${dbPath}-wal`), "live WAL");
+        assert.equal(yield* fs.readFileString(`${dbPath}-shm`), "live SHM");
+        assert.deepEqual(yield* Effect.promise(() => readServiceState(statePath)), state);
+      }),
+    );
+
+    it.effect("rolls back a trial that reports the wrong update ID", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-rollback-" });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        const databasePath = path.join(root, "userdata", "statev2.sqlite");
+        yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+        yield* fs.writeFileString(databasePath, "before trial");
         const encodedDatabasePath = JSON.stringify(databasePath);
         const childSource = `
-import {
-  realpathSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
 const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 if (context.update?.status === "pending") {
-  writeFileSync(context.update.dbPath, "database after migration");
-  writeFileSync(context.update.dbPath + "-wal", "trial wal");
-  writeFileSync(context.update.dbPath + "-shm", "trial shm");
-  ${kind === "dangling symlink" ? "unlinkSync(realpathSync(context.update.dbPath));" : ""}
-  process.exit(1);
+  process.send({ type: "prepared", updateId: "wrong-update" });
 } else if (context.update === undefined) {
   process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: ${encodedDatabasePath} });
   setInterval(() => {}, 1_000);
@@ -2324,46 +2315,130 @@ if (context.update?.status === "pending") {
         const state = yield* Effect.promise(() => readServiceState(statePath));
         assert.equal(state.activeVersion, "1.0.0");
         assert.equal(state.update?.status, "rolled-back");
-        assert.equal(yield* fs.readFileString(databaseFile), original);
-        if (kind !== "file") assert.equal(yield* fs.readLink(databasePath), linkTarget);
-        assert.isFalse(yield* fs.exists(path.join(root, "original.sqlite")));
-        assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
-        assert.isFalse(yield* fs.exists(`${databasePath}-shm`));
-        const updateId = state.update?.id;
-        assert.isDefined(updateId);
-        const snapshot = path.join(
-          root,
-          "runtime",
-          "db-backup",
-          `${updateId}.retained`,
-          "database",
+        assert.equal(
+          state.update?.status === "rolled-back" ? state.update.reason : undefined,
+          "invalid-prepared",
         );
-        assert.equal(yield* fs.readFileString(snapshot), original);
-        if (kind === "dangling symlink") return;
-        // Simulate a crash after the rollback was recorded but before the snapshot was renamed.
-        if (kind === "file") {
-          yield* fs.rename(
-            path.dirname(snapshot),
-            path.join(root, "runtime", "db-backup", updateId),
-          );
-        }
-        // A service manager can restart the launcher repeatedly if the old server cannot boot.
-        const restarted = new Launcher(root, state);
-        yield* Effect.promise(() => restarted.run().catch(() => undefined));
-        assert.equal(yield* fs.readFileString(snapshot), original);
       }),
-  );
+    );
 
-  it.effect.each([
-    "wal",
-    "delete",
-    "wal-crash",
-    "wal-bad-copy",
-    "wal-bad-header",
-    "wal-bystander",
-    "wal-idle-connection",
-    "wal-shrunk",
-  ] as const)("backs up a %s database and restores its final state", (scenario) =>
+    it.effect.each(["file", "symlink", "dangling symlink"] as const)(
+      "restores the database when a migrating trial exits, with the database a %s",
+      (kind) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-db-" });
+          const statePath = path.join(root, "runtime", "service-state.json");
+          const databasePath = configuredDatabasePathForBaseDir(root);
+          const databaseFile =
+            kind === "file" ? databasePath : path.join(root, "data", "original.sqlite");
+          const linkTarget = kind === "dangling symlink" ? "../original.sqlite" : databaseFile;
+          const original = "database before migration";
+          yield* fs.makeDirectory(path.dirname(databaseFile), { recursive: true });
+          if (kind === "dangling symlink") {
+            yield* fs.makeDirectory(path.join(root, "data", "sub"));
+            yield* fs.symlink(path.join(root, "data", "sub"), path.dirname(databasePath));
+          } else {
+            yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+          }
+          yield* fs.writeFileString(databaseFile, original);
+          if (kind !== "file") yield* fs.symlink(linkTarget, databasePath);
+          const encodedDatabasePath = JSON.stringify(databasePath);
+          const childSource = `
+import {
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+if (context.update?.status === "pending") {
+  writeFileSync(context.update.dbPath, "database after migration");
+  writeFileSync(context.update.dbPath + "-wal", "trial wal");
+  writeFileSync(context.update.dbPath + "-shm", "trial shm");
+  ${kind === "dangling symlink" ? "unlinkSync(realpathSync(context.update.dbPath));" : ""}
+  process.exit(1);
+} else if (context.update === undefined) {
+  process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: ${encodedDatabasePath} });
+  setInterval(() => {}, 1_000);
+} else {
+  process.exit(0);
+}
+`;
+          for (const version of ["1.0.0", "1.1.0"]) {
+            yield* writeFakeRuntime(
+              fs,
+              path,
+              path.join(root, "runtime", "versions", version),
+              childSource,
+            );
+          }
+          yield* Effect.promise(() =>
+            writeServiceState(statePath, {
+              protocol: SERVICE_LAUNCHER_PROTOCOL,
+              activeVersion: "1.0.0",
+            }),
+          );
+
+          const launcher = new Launcher(
+            root,
+            yield* Effect.promise(() => readServiceState(statePath)),
+          );
+          yield* Effect.promise(() =>
+            launcher.run().then(
+              () => Promise.reject(new Error("launcher unexpectedly completed")),
+              () => Promise.resolve(),
+            ),
+          );
+
+          const state = yield* Effect.promise(() => readServiceState(statePath));
+          assert.equal(state.activeVersion, "1.0.0");
+          assert.equal(state.update?.status, "rolled-back");
+          assert.equal(yield* fs.readFileString(databaseFile), original);
+          if (kind !== "file") assert.equal(yield* fs.readLink(databasePath), linkTarget);
+          assert.isFalse(yield* fs.exists(path.join(root, "original.sqlite")));
+          assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
+          assert.isFalse(yield* fs.exists(`${databasePath}-shm`));
+          const updateId = state.update?.id;
+          assert.isDefined(updateId);
+          const snapshot = path.join(
+            root,
+            "runtime",
+            "db-backup",
+            `${updateId}.retained`,
+            "database",
+          );
+          assert.equal(yield* fs.readFileString(snapshot), original);
+          if (kind === "dangling symlink") return;
+          // Simulate a crash after the rollback was recorded but before the snapshot was renamed.
+          if (kind === "file") {
+            yield* fs.rename(
+              path.dirname(snapshot),
+              path.join(root, "runtime", "db-backup", updateId),
+            );
+          }
+          // A service manager can restart the launcher repeatedly if the old server cannot boot.
+          const restarted = new Launcher(root, state);
+          yield* Effect.promise(() => restarted.run().catch(() => undefined));
+          assert.equal(yield* fs.readFileString(snapshot), original);
+        }),
+    );
+  });
+
+  type OnlineBackupScenario =
+    | "wal"
+    | "delete"
+    | "wal-crash"
+    | "wal-bad-copy"
+    | "wal-bad-header"
+    | "wal-bystander"
+    | "wal-idle-connection"
+    | "wal-shrunk";
+
+  const runOnlineBackupScenario = (
+    scenario: OnlineBackupScenario,
+    options: { readonly sharedCpShim?: boolean; readonly accelerateTimers?: boolean } = {},
+  ) =>
     Effect.gen(function* () {
       // macOS `cp -c` replaces the file, so a connection that predates the restore cannot write.
       if (scenario === "wal-idle-connection" && (yield* HostProcess.Platform) === "darwin") return;
@@ -2469,7 +2544,13 @@ if (context.update?.status === "pending") {
     db.prepare("PRAGMA incremental_vacuum").all();
     insert.run("written while serving");
   }
-  const writer = setInterval(() => { if (!paths.damageHeader && !paths.shrink) insert.run("written while serving"); }, 1);
+  let writtenCount = 0;
+  const writer = setInterval(() => {
+    if (!paths.damageHeader && !paths.shrink) {
+      insert.run("written while serving");
+      if (++writtenCount === 2) process.send("written");
+    }
+  }, 1);
   const stop = () => {
     clearInterval(writer);
     if (!paths.damageHeader) insert.run("last write before stopping");
@@ -2525,7 +2606,7 @@ if (context.update?.status === "pending") {
       // for the reflink. macOS `cp -c` clones offline.
       const shrink = scenario === "wal-shrunk";
       const canClone = !shrink && (yield* HostProcess.Platform) === "linux";
-      if (canClone || shrink) {
+      if ((canClone || shrink) && !options.sharedCpShim) {
         const bin = path.join(root, "bin");
         yield* fs.makeDirectory(bin);
         yield* fs.writeFileString(
@@ -2544,21 +2625,70 @@ require("node:fs").copyFileSync(source, destination);
         vi.stubEnv("PATH", `${bin}:${(yield* HostProcess.Environment).PATH ?? ""}`);
         yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
       }
-      const stderr = vi.spyOn(process.stderr, "write");
-      yield* Effect.addFinalizer(() => Effect.sync(() => stderr.mockRestore()));
+      const logs: Array<string> = [];
+      const accelerated = options.accelerateTimers ? yield* useAcceleratedTimers() : undefined;
+      const handoffArmed = accelerated?.armWaiter(HANDOFF_DELAY_MS);
+      let seenPollTimers = accelerated?.countFor(DATABASE_LOCK_POLL_MS) ?? 0;
+      const written =
+        accelerated && scenario !== "wal-shrunk" && scenario !== "wal-bad-header"
+          ? Promise.withResolvers<void>()
+          : undefined;
       const launcher = new Launcher(
         root,
         yield* Effect.promise(() => readServiceState(statePath)),
         {
           backupSpaceProbe: { canClone: async () => canClone, cloneBlocksReads: async () => false },
+          writeLog: (line) => logs.push(line),
+          ...(written === undefined
+            ? {}
+            : {
+                onChildSpawn: (child) => {
+                  child.on("message", (message) => {
+                    if (message === "written") written.resolve();
+                  });
+                },
+              }),
         },
       );
-      yield* Effect.promise(() =>
-        launcher.run().then(
-          () => Promise.reject(new Error("launcher unexpectedly completed")),
-          () => Promise.resolve(),
-        ),
+      const running = launcher.run().then(
+        () => Promise.reject(new Error("launcher unexpectedly completed")),
+        () => Promise.resolve(),
       );
+      let runningSettled = false;
+      const runningDone = running.then(
+        () => {
+          runningSettled = true;
+        },
+        () => {
+          runningSettled = true;
+        },
+      );
+      if (handoffArmed !== undefined) {
+        yield* Effect.promise(() =>
+          Promise.race([
+            Promise.all([handoffArmed, written?.promise ?? Promise.resolve()]).then(() =>
+              vi.advanceTimersByTimeAsync(HANDOFF_DELAY_MS),
+            ),
+            runningDone,
+          ]),
+        );
+      }
+      if (accelerated !== undefined) {
+        // Drive 100ms poll timers across both checkpointUpToSnapshot (during Linux online backup)
+        // and lockDatabase (during rollback) without advancing PREPARED_TIMEOUT_MS.
+        yield* Effect.promise(async () => {
+          while (!runningSettled) {
+            const currentCount = accelerated.countFor(DATABASE_LOCK_POLL_MS);
+            if (currentCount > seenPollTimers) {
+              seenPollTimers = currentCount;
+              await vi.advanceTimersByTimeAsync(DATABASE_LOCK_POLL_MS);
+              continue;
+            }
+            await Promise.race([accelerated.armWaiter(DATABASE_LOCK_POLL_MS), runningDone]);
+          }
+        });
+      }
+      yield* Effect.promise(() => running);
 
       const state = yield* Effect.promise(() => readServiceState(statePath));
       assert.equal(state.update?.status, "rolled-back");
@@ -2570,7 +2700,7 @@ require("node:fs").copyFileSync(source, destination);
       );
       assert.isAbove(observed.rows, crash ? 500 : 501);
       if (shrink) {
-        assert.notInclude(stderr.mock.calls.join(), "backing it up offline");
+        assert.notInclude(logs.join(""), "backing it up offline");
       }
       // Only the online copy holds no -shm: the offline fallback copies the one the server left.
       if (scenario === "wal" || scenario === "delete") {
@@ -2604,7 +2734,45 @@ require("node:fs").copyFileSync(source, destination);
       } finally {
         restored.close();
       }
-    }),
+    });
+
+  describe.concurrent("online backup scenarios", () => {
+    let sharedBinDir: string | undefined;
+    beforeAll(async () => {
+      if (HostProcess.Platform.defaultValue() !== "linux") return;
+      const tmpRoot = NodeOS.tmpdir();
+      sharedBinDir = await NodeFSP.mkdtemp(`${tmpRoot}/t3-service-cp-shim-`);
+      const cpPath = `${sharedBinDir}/cp`;
+      await NodeFSP.writeFile(
+        cpPath,
+        `#!${process.execPath}\nconst [source, destination] = process.argv.slice(-2);\nrequire("node:fs").copyFileSync(source, destination);\n`,
+      );
+      await NodeFSP.chmod(cpPath, 0o755);
+      vi.stubEnv("PATH", `${sharedBinDir}:${process.env.PATH ?? ""}`);
+    });
+    afterAll(async () => {
+      if (sharedBinDir !== undefined) {
+        vi.unstubAllEnvs();
+        await NodeFSP.rm(sharedBinDir, { recursive: true, force: true });
+        sharedBinDir = undefined;
+      }
+    });
+
+    it.effect.each([
+      "wal",
+      "delete",
+      "wal-crash",
+      "wal-bad-copy",
+      "wal-bad-header",
+      "wal-idle-connection",
+    ] as const)("backs up a %s database and restores its final state", (scenario) =>
+      runOnlineBackupScenario(scenario, { sharedCpShim: true }),
+    );
+  });
+
+  it.effect.each(["wal-bystander", "wal-shrunk"] as const)(
+    "backs up a %s database and restores its final state",
+    (scenario) => runOnlineBackupScenario(scenario, { accelerateTimers: true }),
   );
 
   it.effect.each(["full", "slow"] as const)(
@@ -2905,6 +3073,8 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
           Object.defineProperty(process, "platform", platform);
         }),
       );
+      const { armWaiter, restore } = yield* useAcceleratedTimers();
+      const handoffArmed = armWaiter(HANDOFF_DELAY_MS);
       const launcher = new Launcher(
         root,
         yield* Effect.promise(() => readServiceState(statePath)),
@@ -2927,7 +3097,18 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
         releaseCopy.resolve();
         return stopped;
       };
-      yield* Effect.addFinalizer(() => Effect.promise(stop));
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => {
+          restore();
+          return stop();
+        }),
+      );
+      yield* Effect.promise(() =>
+        Promise.race([
+          handoffArmed.then(() => vi.advanceTimersByTimeAsync(HANDOFF_DELAY_MS)),
+          running,
+        ]),
+      );
       yield* Effect.promise(() => Promise.race([copying.promise, running]));
       yield* Effect.promise(stop);
       yield* Effect.promise(() => running);
@@ -3199,10 +3380,8 @@ process.send("ready");
         },
       } as const;
       yield* Effect.promise(() => writeServiceState(statePath, pending));
-      yield* Effect.acquireRelease(
-        Effect.sync(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })),
-        () => Effect.sync(() => vi.useRealTimers()),
-      );
+      const { armWaiter, restore } = yield* useAcceleratedTimers({ includeIntervals: true });
+      const firstLockArmed = armWaiter(DATABASE_LOCK_POLL_MS);
       const waiting = Promise.withResolvers<"waiting">();
       const ready = Promise.withResolvers<"ready">();
       const launcher = new Launcher(root, pending, {
@@ -3222,15 +3401,29 @@ process.send("ready");
       );
       yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
+          restore();
           await launcher.stop("SIGTERM");
           await ended;
         }),
       );
 
+      yield* Effect.promise(() =>
+        Promise.race([
+          firstLockArmed.then(() => vi.advanceTimersByTimeAsync(DATABASE_LOCK_WAIT_MS + 100)),
+          ended,
+        ]),
+      );
       yield* Effect.promise(() => Promise.race([failed.promise, ended]));
       assert.equal(yield* Effect.promise(() => Promise.race([waiting.promise, ended])), "waiting");
       full = false;
+      const secondLockArmed = armWaiter(DATABASE_LOCK_POLL_MS);
       yield* Effect.promise(() => vi.advanceTimersByTimeAsync(30_000));
+      yield* Effect.promise(() =>
+        Promise.race([
+          secondLockArmed.then(() => vi.advanceTimersByTimeAsync(DATABASE_LOCK_WAIT_MS + 100)),
+          ended,
+        ]),
+      );
       assert.equal(yield* Effect.promise(() => Promise.race([ready.promise, ended])), "ready");
       const state = yield* Effect.promise(() => readServiceState(statePath));
       assert.equal(state.activeVersion, "1.0.0");

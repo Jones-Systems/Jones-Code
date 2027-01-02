@@ -1,8 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- routes Linux test execFile spawns through the suite proxy process.
+import type * as NodeChildProcess from "node:child_process";
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { GitCommandError } from "@t3tools/contracts/git";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -12,11 +16,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as PlatformError from "effect/PlatformError";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import { vi } from "vite-plus/test";
 import * as Sqlite from "./persistence/Sqlite.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
@@ -87,6 +94,93 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 const encodeCleanupAppThreadJson = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2AppThread),
 );
+
+// Route Linux execFile calls inside the worker through the suite-scoped proxy spawner so
+// concurrent cleanup tests do not fork the Vitest worker and contend on kernel page tables.
+const proxyExecFileRef = vi.hoisted(() => ({
+  run: undefined as
+    | ((
+        file: string,
+        args: ReadonlyArray<string>,
+        options: NodeChildProcess.ExecFileOptions,
+        callback: (
+          error: NodeChildProcess.ExecFileException | null,
+          stdout: string | Buffer,
+          stderr: string | Buffer,
+        ) => void,
+      ) => void)
+    | undefined,
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeChildProcess>();
+  const { promisify } = await import("node:util");
+  const execFile = ((file: string, ...rest: Array<unknown>) => {
+    const proxyRun = proxyExecFileRef.run;
+    if (proxyRun === undefined) {
+      return (actual.execFile as (...args: Array<unknown>) => unknown)(file, ...rest);
+    }
+    const [argsOrOptionsOrCb, optionsOrCb, maybeCb] = rest;
+    let args: ReadonlyArray<string> = [];
+    let options: NodeChildProcess.ExecFileOptions = {};
+    let callback:
+      | ((
+          error: NodeChildProcess.ExecFileException | null,
+          stdout: string | Buffer,
+          stderr: string | Buffer,
+        ) => void)
+      | undefined;
+    if (Array.isArray(argsOrOptionsOrCb)) {
+      args = argsOrOptionsOrCb as ReadonlyArray<string>;
+      if (typeof optionsOrCb === "function") {
+        callback = optionsOrCb as typeof callback;
+      } else {
+        options = (optionsOrCb as NodeChildProcess.ExecFileOptions | undefined) ?? {};
+        if (typeof maybeCb === "function") callback = maybeCb as typeof callback;
+      }
+    } else if (typeof argsOrOptionsOrCb === "function") {
+      callback = argsOrOptionsOrCb as typeof callback;
+    } else if (argsOrOptionsOrCb !== undefined && argsOrOptionsOrCb !== null) {
+      options = argsOrOptionsOrCb as NodeChildProcess.ExecFileOptions;
+      if (typeof optionsOrCb === "function") callback = optionsOrCb as typeof callback;
+    } else if (typeof optionsOrCb === "function") {
+      callback = optionsOrCb as typeof callback;
+    } else if (optionsOrCb !== undefined && optionsOrCb !== null) {
+      options = optionsOrCb as NodeChildProcess.ExecFileOptions;
+      if (typeof maybeCb === "function") callback = maybeCb as typeof callback;
+    }
+    if (callback === undefined || options.signal !== undefined || options.shell) {
+      return (actual.execFile as (...args: Array<unknown>) => unknown)(file, ...rest);
+    }
+    proxyRun(file, args, options, callback);
+    return undefined;
+  }) as typeof actual.execFile;
+  Object.defineProperty(execFile, promisify.custom, {
+    value: (...args: Array<unknown>) => {
+      const { promise, resolve, reject } = Promise.withResolvers<{
+        stdout: string | Buffer;
+        stderr: string | Buffer;
+      }>();
+      const child = (execFile as (...callArgs: Array<unknown>) => unknown)(
+        ...args,
+        (
+          error: NodeChildProcess.ExecFileException | null,
+          stdout: string | Buffer,
+          stderr: string | Buffer,
+        ) => {
+          if (error !== null) {
+            Object.assign(error, { stdout, stderr });
+            reject(error);
+          } else {
+            resolve({ stdout, stderr });
+          }
+        },
+      );
+      return Object.assign(promise, { child });
+    },
+  });
+  return { ...actual, execFile };
+});
 
 function at(offsetMs: number): DateTime.Utc {
   return DateTime.makeUnsafe(NOW_MS + offsetMs);
@@ -370,9 +464,177 @@ const allocatedBytes = (fs: FileSystem.FileSystem, file: string) =>
     ),
   );
 
-const cleanupTestLayer = GitVcsDriver.layer.pipe(
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "storage-cleanup-" })),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+const baseCleanupServicesLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+
+const makeCleanupServices = Effect.gen(function* () {
+  const base = yield* Layer.build(baseCleanupServicesLayer);
+  if ((yield* HostProcess.Platform) !== "linux") return { services: base, proxySpawner: undefined };
+  const proxy = yield* Layer.build(
+    NodeChildProcessSpawner.layerProxyProcess({
+      executable: yield* HostProcess.ExecutablePath,
+      env: {
+        ...(yield* HostProcess.Environment),
+        ELECTRON_RUN_AS_NODE: "1",
+        NODE_OPTIONS: undefined,
+        WATCH_REPORT_DEPENDENCIES: undefined,
+      },
+    }).pipe(Layer.provide(Layer.succeedContext(base))),
+  ).pipe(Effect.option);
+  if (Option.isNone(proxy)) return { services: base, proxySpawner: undefined };
+  const proxySpawner = Context.get(proxy.value, ChildProcessSpawner.ChildProcessSpawner);
+  return {
+    services: Context.add(base, ChildProcessSpawner.ChildProcessSpawner, proxySpawner),
+    proxySpawner,
+  };
+});
+
+const makeProxyExecFileRunner =
+  (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  (
+    file: string,
+    args: ReadonlyArray<string>,
+    options: NodeChildProcess.ExecFileOptions,
+    callback: (
+      error: NodeChildProcess.ExecFileException | null,
+      stdout: string | Buffer,
+      stderr: string | Buffer,
+    ) => void,
+  ) => {
+    const cwd =
+      options.cwd === undefined
+        ? undefined
+        : typeof options.cwd === "string"
+          ? options.cwd
+          : options.cwd.pathname;
+    const maxBuffer = options.maxBuffer ?? 1024 * 1024;
+    const encoding = options.encoding;
+    const collectStream = <E>(stream: Stream.Stream<Uint8Array, E>) =>
+      Stream.runFoldEffect(
+        stream,
+        () => ({ chunks: [] as Array<Buffer>, total: 0 }),
+        (acc, chunk) => {
+          const nextTotal = acc.total + chunk.byteLength;
+          if (nextTotal > maxBuffer) {
+            return Effect.fail(
+              Object.assign(new Error("maxBuffer length exceeded"), {
+                code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+              }),
+            );
+          }
+          acc.chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+          acc.total = nextTotal;
+          return Effect.succeed(acc);
+        },
+      ).pipe(Effect.map((acc) => Buffer.concat(acc.chunks, acc.total)));
+
+    const command = ChildProcess.make(file, [...args], {
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(options.env === undefined ? {} : { env: options.env, extendEnv: false }),
+      ...(typeof options.killSignal === "string"
+        ? { killSignal: options.killSignal as ChildProcess.Signal }
+        : {}),
+    });
+
+    const program = Effect.scoped(
+      Effect.gen(function* () {
+        const handle = yield* spawner.spawn(command);
+        const [stdoutBuf, stderrBuf, exitStatus] = yield* Effect.all(
+          [collectStream(handle.stdout), collectStream(handle.stderr), handle.exitStatus],
+          { concurrency: "unbounded" },
+        );
+        return { stdoutBuf, stderrBuf, exitStatus };
+      }),
+    );
+
+    const timed =
+      options.timeout !== undefined && options.timeout > 0
+        ? program.pipe(
+            Effect.timeoutOrElse({
+              duration: options.timeout,
+              orElse: () =>
+                Effect.fail(
+                  Object.assign(new Error(`Command timed out: ${file}`), {
+                    killed: true,
+                    signal: options.killSignal ?? "SIGTERM",
+                    code: null,
+                  }),
+                ),
+            }),
+          )
+        : program;
+
+    const format = (buf: Buffer): string | Buffer =>
+      encoding === "buffer" || encoding === null
+        ? buf
+        : buf.toString((encoding as BufferEncoding | undefined) ?? "utf8");
+
+    // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- Node execFile callback bridge to the suite proxy spawner.
+    void Effect.runPromiseExit(timed).then((exit) => {
+      if (Exit.isSuccess(exit)) {
+        const { stdoutBuf, stderrBuf, exitStatus } = exit.value;
+        const stdout = format(stdoutBuf);
+        const stderr = format(stderrBuf);
+        const stdoutText = stdoutBuf.toString("utf8");
+        const stderrText = stderrBuf.toString("utf8");
+        const cmd = args.length > 0 ? `${file} ${args.join(" ")}` : file;
+        if (exitStatus._tag === "Exited" && Number(exitStatus.code) === 0) {
+          callback(null, stdout, stderr);
+        } else if (exitStatus._tag === "Signaled") {
+          const message = stderrText
+            ? `Command failed: ${cmd}\n${stderrText}`
+            : `Command failed: ${cmd}`;
+          const error: NodeChildProcess.ExecFileException = Object.assign(new Error(message), {
+            code: null,
+            killed: true,
+            signal: exitStatus.signal as NodeJS.Signals,
+            cmd,
+            stdout: stdoutText,
+            stderr: stderrText,
+          });
+          callback(error, stdout, stderr);
+        } else {
+          const message = stderrText
+            ? `Command failed: ${cmd}\n${stderrText}`
+            : `Command failed: ${cmd}`;
+          const error = Object.assign(new Error(message), {
+            code: Number(exitStatus.code),
+            killed: false,
+            signal: null,
+            cmd,
+            stdout: stdoutText,
+            stderr: stderrText,
+          }) as unknown as NodeChildProcess.ExecFileException;
+          callback(error, stdout, stderr);
+        }
+      } else {
+        const cause = exit.cause;
+        const failReason = cause.reasons.find((reason) => "error" in reason);
+        const dieReason = cause.reasons.find((reason) => "defect" in reason);
+        const raw =
+          failReason !== undefined
+            ? failReason.error
+            : dieReason !== undefined
+              ? dieReason.defect
+              : new Error(String(cause));
+        const unwrapped =
+          PlatformError.isPlatformError(raw) && raw.reason.cause instanceof Error
+            ? raw.reason.cause
+            : raw;
+        const err = (
+          unwrapped instanceof Error ? unwrapped : new Error(String(unwrapped))
+        ) as NodeChildProcess.ExecFileException;
+        callback(err, format(Buffer.alloc(0)), format(Buffer.alloc(0)));
+      }
+    });
+  };
+
+let cleanupServicesLayer: typeof baseCleanupServicesLayer = baseCleanupServicesLayer;
+
+const cleanupTestLayer = Layer.suspend(() =>
+  GitVcsDriver.layer.pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "storage-cleanup-" })),
+    Layer.provideMerge(cleanupServicesLayer),
+  ),
 );
 
 // GitCommandError keeps stderr out of its message; a setup step that fails names Git's reason.
@@ -416,22 +678,56 @@ const retirementDatabaseLayer = Layer.fresh(
   ),
 );
 
-// Each test copies only the initial commit. Worktrees and changes stay in its own repository.
+// Each test copies the template repository and linked worktree with rewritten gitdir links.
 let cleanupRepo: string;
+let cleanupWorktree: string;
 beforeAll(() =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const command = cleanupCommand(yield* GitVcsDriver.GitVcsDriver);
-    cleanupRepo = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-template-" });
-    yield* command(cleanupRepo, ["init", "-b", "main", "--template="]);
-    yield* command(cleanupRepo, ["config", "user.email", "cleanup@example.test"]);
-    yield* command(cleanupRepo, ["config", "user.name", "Cleanup test"]);
-    yield* command(cleanupRepo, ["config", "maintenance.auto", "false"]);
-    yield* fs.writeFileString(`${cleanupRepo}/tracked.txt`, "original\n");
-    yield* fs.writeFileString(`${cleanupRepo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
-    yield* command(cleanupRepo, ["add", "."]);
-    yield* command(cleanupRepo, ["commit", "-m", "initial"]);
-  }).pipe(Effect.provide(cleanupTestLayer)),
+    const { services, proxySpawner } = yield* makeCleanupServices;
+    cleanupServicesLayer = Layer.succeedContext(services);
+    if (proxySpawner !== undefined) {
+      proxyExecFileRef.run = makeProxyExecFileRunner(proxySpawner);
+    }
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        proxyExecFileRef.run = undefined;
+        cleanupServicesLayer = baseCleanupServicesLayer;
+      }),
+    );
+    // Warm both migration templates once before concurrent suites start so workers do not
+    // redundantly execute the full migration chain in parallel.
+    yield* Effect.scoped(Layer.build(retirementDatabaseLayer));
+    yield* Effect.scoped(Layer.build(Sqlite.layerMemory));
+    yield* Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const command = cleanupCommand(yield* GitVcsDriver.GitVcsDriver);
+      const templateRoot = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-template-" }),
+      );
+      cleanupRepo = `${templateRoot}/repo`;
+      cleanupWorktree = `${templateRoot}/feature`;
+      yield* fs.makeDirectory(cleanupRepo, { recursive: true });
+      yield* command(cleanupRepo, ["init", "-b", "main", "--template="]);
+      yield* command(cleanupRepo, ["config", "user.email", "cleanup@example.test"]);
+      yield* command(cleanupRepo, ["config", "user.name", "Cleanup test"]);
+      yield* command(cleanupRepo, ["config", "maintenance.auto", "false"]);
+      yield* command(cleanupRepo, ["config", "worktree.useRelativePaths", "false"]);
+      yield* fs.writeFileString(`${cleanupRepo}/tracked.txt`, "original\n");
+      yield* fs.writeFileString(`${cleanupRepo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
+      yield* command(cleanupRepo, ["add", "."]);
+      yield* command(cleanupRepo, ["commit", "-m", "initial"]);
+      yield* command(cleanupRepo, [
+        "-c",
+        "worktree.useRelativePaths=false",
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        cleanupWorktree,
+      ]);
+      cleanupWorktree = yield* fs.realPath(cleanupWorktree);
+    }).pipe(Effect.provide(cleanupTestLayer));
+  }),
 );
 
 const cleanupFixture = (
@@ -451,7 +747,18 @@ const cleanupFixture = (
     yield* fs.copy(cleanupRepo, repo);
     yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
     const worktree = `${config.worktreesDir}/feature`;
-    yield* command(repo, ["worktree", "add", "-b", "feature", worktree]);
+    yield* fs.copy(cleanupWorktree, worktree);
+    const canonicalWorktree = yield* fs.realPath(worktree);
+    const replacePath = (text: string, from: string, to: string) =>
+      text.replaceAll(from, to).replaceAll(from.replaceAll("\\", "/"), to.replaceAll("\\", "/"));
+    const worktreeGitFile = yield* fs.readFileString(`${worktree}/.git`);
+    yield* fs.writeFileString(`${worktree}/.git`, replacePath(worktreeGitFile, cleanupRepo, repo));
+    const adminGitdirPath = `${repo}/.git/worktrees/feature/gitdir`;
+    const adminGitdir = yield* fs.readFileString(adminGitdirPath);
+    yield* fs.writeFileString(
+      adminGitdirPath,
+      replacePath(adminGitdir, cleanupWorktree, canonicalWorktree),
+    );
     let settings: import("@t3tools/contracts/settings").ServerSettings = {
       ...DEFAULT_SERVER_SETTINGS,
       storageCleanup,
@@ -1202,7 +1509,7 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
   return { ...fixture, sql, addThread, listRefs };
 });
 
-describe("checkpoint ref cleanup", () => {
+describe.concurrent("checkpoint ref cleanup", () => {
   it.live("prunes refs owned by deleted threads after their worktree is removed", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -1524,132 +1831,6 @@ describe("checkpoint ref cleanup", () => {
   );
 });
 
-it.live.each(["repository", "uppercase", "bare"] as const)(
-  "keeps a worktree holding an ignored nested %s",
-  (kind) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, repo, worktree, command, setPolicy } = yield* cleanupFixture();
-        setPolicy("tracked-changes");
-        const nested = `${worktree}/dist/nested`;
-        if (kind === "uppercase") {
-          yield* command(repo, ["worktree", "add", "-b", "nested", nested]);
-        } else {
-          yield* command(repo, [
-            "clone",
-            "--no-hardlinks",
-            ...(kind === "bare" ? ["--bare"] : []),
-            repo,
-            nested,
-          ]);
-        }
-        if (kind === "uppercase") yield* fs.rename(`${nested}/.git`, `${nested}/.GIT`);
-        yield* fs.writeFileString(`${nested}/uncommitted.txt`, "irreplaceable work\n");
-        expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
-        const report = yield* service.runNow;
-        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
-          outcome: "kept",
-          reason: "Contains a nested Git repository",
-        });
-        expect(yield* fs.readFileString(`${nested}/uncommitted.txt`)).toBe("irreplaceable work\n");
-        expect(
-          (yield* command(nested, [
-            ...(kind === "uppercase"
-              ? [
-                  `--git-dir=${(yield* fs.readFileString(`${nested}/.GIT`)).trim().slice(8)}`,
-                  "--work-tree=.",
-                ]
-              : []),
-            "-c",
-            "safe.bareRepository=all",
-            "rev-parse",
-            "--is-bare-repository",
-          ])).stdout.trim(),
-        ).toBe(String(kind === "bare"));
-      }),
-    ),
-);
-
-it.live("keeps a worktree whose ignored folder holds a dangling gitfile", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const { service, fs, worktree, removalArgs } = yield* cleanupFixture();
-      // Packages such as conda-forge's `referencing` ship a test suite's dangling gitlink.
-      const gitfile = `${worktree}/dist/suite/.git`;
-      const contents = "gitdir: ../.git/modules/x\n";
-      yield* fs.makeDirectory(`${worktree}/dist/suite`, { recursive: true });
-      yield* fs.writeFileString(gitfile, contents);
-      const [entry] = (yield* service.runNow).entries;
-      expect(entry, entry?.reason).toMatchObject({
-        path: worktree,
-        outcome: "kept",
-        retirement: {
-          state: "not_retired",
-          reasonCodes: expect.arrayContaining(["nested_repository"]),
-          receiptId: null,
-        },
-      });
-      expect(yield* fs.readFileString(gitfile)).toBe(contents);
-      expect(removalArgs()).toEqual([]);
-    }),
-  ),
-);
-
-it.live("removes a clean worktree whose bare-repository fixture is tracked by the parent", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const { service, fs, repo, worktree, command, setPolicy } = yield* cleanupFixture();
-      setPolicy("tracked-changes");
-      const fixture = `${repo}/test/data/gitdata`;
-      yield* fs.makeDirectory(`${fixture}/objects/pack`, { recursive: true });
-      yield* fs.makeDirectory(`${fixture}/refs/heads`, { recursive: true });
-      yield* fs.writeFileString(`${fixture}/HEAD`, "ref: refs/heads/main\n");
-      yield* fs.writeFileString(`${fixture}/objects/pack/fixture.pack`, "pack\n");
-      yield* fs.writeFileString(`${fixture}/refs/heads/main`, "0".repeat(40) + "\n");
-      yield* command(repo, ["add", "test"]);
-      yield* command(repo, ["commit", "-m", "add bare repository test fixture"]);
-      yield* command(worktree, ["merge", "--ff-only", "main"]);
-      expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
-      const report = yield* service.runNow;
-      expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
-        outcome: "removed",
-      });
-    }),
-  ),
-);
-
-it.live(
-  "keeps a worktree whose tracked bare-repository fixture holds ignored refs and objects",
-  () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, repo, worktree, command, setPolicy } = yield* cleanupFixture();
-        setPolicy("tracked-changes");
-        const fixture = `${repo}/test/data/gitdata`;
-        yield* fs.makeDirectory(`${fixture}/objects/pack`, { recursive: true });
-        yield* fs.makeDirectory(`${fixture}/refs/heads`, { recursive: true });
-        yield* fs.writeFileString(`${fixture}/HEAD`, "ref: refs/heads/main\n");
-        yield* fs.writeFileString(`${fixture}/objects/pack/fixture.pack`, "pack\n");
-        yield* fs.writeFileString(`${fixture}/refs/heads/main`, "0".repeat(40) + "\n");
-        yield* fs.writeFileString(`${fixture}/.gitignore`, "/objects/\n/refs/\n");
-        yield* command(repo, ["add", "--force", "test"]);
-        yield* command(repo, ["commit", "-m", "add bare repository test fixture"]);
-        yield* command(worktree, ["merge", "--ff-only", "main"]);
-        const local = `${worktree}/test/data/gitdata`;
-        yield* fs.makeDirectory(`${local}/objects/ab`, { recursive: true });
-        yield* fs.writeFileString(`${local}/objects/ab/cdef`, "only copy of a commit\n");
-        yield* fs.writeFileString(`${local}/refs/heads/private`, "a".repeat(40) + "\n");
-        expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
-        const report = yield* service.runNow;
-        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
-          outcome: "kept",
-          reason: "Contains a nested Git repository",
-        });
-        expect(yield* fs.readFileString(`${local}/refs/heads/private`)).toBe("a".repeat(40) + "\n");
-      }),
-    ),
-);
-
 const submoduleCleanupFixture = () =>
   Effect.gen(function* () {
     const fixture = yield* cleanupFixture();
@@ -1674,71 +1855,396 @@ const submoduleCleanupFixture = () =>
     return { ...fixture, submodule, child, recordSubmodules };
   });
 
-it.live(
-  "holds populated and deinitialized nested submodules without removing their metadata or bytes",
-  () =>
+describe.concurrent("nested repositories, task folders, and submodules", () => {
+  it.live.each(["repository", "uppercase", "bare"] as const)(
+    "keeps a worktree holding an ignored nested %s",
+    (kind) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, repo, worktree, command, setPolicy } = yield* cleanupFixture();
+          setPolicy("tracked-changes");
+          const nested = `${worktree}/dist/nested`;
+          if (kind === "uppercase") {
+            yield* command(repo, ["worktree", "add", "-b", "nested", nested]);
+          } else {
+            yield* command(repo, [
+              "clone",
+              "--no-hardlinks",
+              ...(kind === "bare" ? ["--bare"] : []),
+              repo,
+              nested,
+            ]);
+          }
+          if (kind === "uppercase") yield* fs.rename(`${nested}/.git`, `${nested}/.GIT`);
+          yield* fs.writeFileString(`${nested}/uncommitted.txt`, "irreplaceable work\n");
+          expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
+          const report = yield* service.runNow;
+          expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+            outcome: "kept",
+            reason: "Contains a nested Git repository",
+          });
+          expect(yield* fs.readFileString(`${nested}/uncommitted.txt`)).toBe(
+            "irreplaceable work\n",
+          );
+          expect(
+            (yield* command(nested, [
+              ...(kind === "uppercase"
+                ? [
+                    `--git-dir=${(yield* fs.readFileString(`${nested}/.GIT`)).trim().slice(8)}`,
+                    "--work-tree=.",
+                  ]
+                : []),
+              "-c",
+              "safe.bareRepository=all",
+              "rev-parse",
+              "--is-bare-repository",
+            ])).stdout.trim(),
+          ).toBe(String(kind === "bare"));
+        }),
+      ),
+  );
+
+  it.live("keeps a worktree whose ignored folder holds a dangling gitfile", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, removalArgs } = yield* cleanupFixture();
+        // Packages such as conda-forge's `referencing` ship a test suite's dangling gitlink.
+        const gitfile = `${worktree}/dist/suite/.git`;
+        const contents = "gitdir: ../.git/modules/x\n";
+        yield* fs.makeDirectory(`${worktree}/dist/suite`, { recursive: true });
+        yield* fs.writeFileString(gitfile, contents);
+        const [entry] = (yield* service.runNow).entries;
+        expect(entry, entry?.reason).toMatchObject({
+          path: worktree,
+          outcome: "kept",
+          retirement: {
+            state: "not_retired",
+            reasonCodes: expect.arrayContaining(["nested_repository"]),
+            receiptId: null,
+          },
+        });
+        expect(yield* fs.readFileString(gitfile)).toBe(contents);
+        expect(removalArgs()).toEqual([]);
+      }),
+    ),
+  );
+
+  it.live("removes a clean worktree whose bare-repository fixture is tracked by the parent", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, repo, worktree, command, setPolicy } = yield* cleanupFixture();
+        setPolicy("tracked-changes");
+        const fixture = `${repo}/test/data/gitdata`;
+        yield* fs.makeDirectory(`${fixture}/objects/pack`, { recursive: true });
+        yield* fs.makeDirectory(`${fixture}/refs/heads`, { recursive: true });
+        yield* fs.writeFileString(`${fixture}/HEAD`, "ref: refs/heads/main\n");
+        yield* fs.writeFileString(`${fixture}/objects/pack/fixture.pack`, "pack\n");
+        yield* fs.writeFileString(`${fixture}/refs/heads/main`, "0".repeat(40) + "\n");
+        yield* command(repo, ["add", "test"]);
+        yield* command(repo, ["commit", "-m", "add bare repository test fixture"]);
+        yield* command(worktree, ["merge", "--ff-only", "main"]);
+        expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
+        const report = yield* service.runNow;
+        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+          outcome: "removed",
+        });
+      }),
+    ),
+  );
+
+  it.live(
+    "keeps a worktree whose tracked bare-repository fixture holds ignored refs and objects",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, repo, worktree, command, setPolicy } = yield* cleanupFixture();
+          setPolicy("tracked-changes");
+          const fixture = `${repo}/test/data/gitdata`;
+          yield* fs.makeDirectory(`${fixture}/objects/pack`, { recursive: true });
+          yield* fs.makeDirectory(`${fixture}/refs/heads`, { recursive: true });
+          yield* fs.writeFileString(`${fixture}/HEAD`, "ref: refs/heads/main\n");
+          yield* fs.writeFileString(`${fixture}/objects/pack/fixture.pack`, "pack\n");
+          yield* fs.writeFileString(`${fixture}/refs/heads/main`, "0".repeat(40) + "\n");
+          yield* fs.writeFileString(`${fixture}/.gitignore`, "/objects/\n/refs/\n");
+          yield* command(repo, ["add", "--force", "test"]);
+          yield* command(repo, ["commit", "-m", "add bare repository test fixture"]);
+          yield* command(worktree, ["merge", "--ff-only", "main"]);
+          const local = `${worktree}/test/data/gitdata`;
+          yield* fs.makeDirectory(`${local}/objects/ab`, { recursive: true });
+          yield* fs.writeFileString(`${local}/objects/ab/cdef`, "only copy of a commit\n");
+          yield* fs.writeFileString(`${local}/refs/heads/private`, "a".repeat(40) + "\n");
+          expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
+          const report = yield* service.runNow;
+          expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+            outcome: "kept",
+            reason: "Contains a nested Git repository",
+          });
+          expect(yield* fs.readFileString(`${local}/refs/heads/private`)).toBe(
+            "a".repeat(40) + "\n",
+          );
+        }),
+      ),
+  );
+
+  it.live(
+    "holds populated and deinitialized nested submodules without removing their metadata or bytes",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const {
+            service,
+            fs,
+            repo,
+            worktree,
+            submodule,
+            child,
+            command,
+            recordSubmodules,
+            removalArgs,
+          } = yield* submoduleCleanupFixture();
+          yield* command(submodule, [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            repo,
+            "stored",
+          ]);
+          yield* recordSubmodules();
+          yield* command(submodule, ["submodule", "deinit", "stored"]);
+          const admin = (yield* command(worktree, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          const moduleAdmin = (yield* command(submodule, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          const childAdmin = (yield* command(child, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          const original = yield* fs.readFileString(`${child}/tracked.txt`);
+          const head = (yield* command(child, ["rev-parse", "HEAD"])).stdout.trim();
+          const report = yield* service.runNow;
+          expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
+            outcome: "kept",
+            reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
+          });
+          expect(report.counts).toEqual({ removed: 0, kept: 1, failed: 0 });
+          for (const retained of [
+            worktree,
+            admin,
+            moduleAdmin,
+            childAdmin,
+            `${moduleAdmin}/modules/stored`,
+          ])
+            expect(yield* fs.exists(retained)).toBe(true);
+          expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe(original);
+          expect((yield* command(child, ["rev-parse", "HEAD"])).stdout.trim()).toBe(head);
+          expect(removalArgs()).toEqual([]);
+        }),
+      ),
+  );
+
+  it.live(
+    "keeps a task folder's clean and dirty worktrees together until retirement is proved",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, repo, command, setTaskFolderLookup, setThreads, setPolicy } =
+            yield* cleanupFixture().pipe(withBigFiles());
+          const trackedRepository = Effect.fnUntraced(function* (name: string) {
+            const folder = `${repo}/dist/${name}`;
+            yield* fs.makeDirectory(folder, { recursive: true });
+            yield* command(folder, ["init", "-b", "main"]);
+            yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
+            yield* command(folder, ["config", "user.name", "Cleanup test"]);
+            yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
+            yield* command(folder, ["add", "."]);
+            yield* command(folder, ["commit", "-m", "initial"]);
+            return { name, path: folder };
+          });
+          const api = yield* trackedRepository("api");
+          const web = yield* trackedRepository("web");
+          const context = yield* Layer.build(
+            layerTaskFoldersWithGit({
+              refreshIndexBeforeReturning: true,
+              workspaceRoot: repo,
+              trackedFolders: [api, web],
+              thread: null,
+            }).pipe(Layer.provide(NodeCrypto.layer)),
+          );
+          const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+          const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+          const { taskFolder } = yield* taskFolders.create({
+            plan: plan!,
+            branch: "task",
+            projectStart: { refName: "main", baseRefName: "main" },
+            startFromOrigin: false,
+            projectCommands: "permitted",
+          });
+          const root = taskFolder.root;
+          setTaskFolderLookup((target) => taskFolders.find(target));
+          setThreads([
+            shell({ branch: "task", worktreePath: root }),
+            shell({
+              id: ThreadId.make("thread-recent-checkout"),
+              branch: "task",
+              worktreePath: `${root}/dist/api`,
+              lineage: {
+                rootThreadId: ThreadId.make("thread-recent-checkout"),
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              createdAt: at(-DAY_MS),
+              updatedAt: at(-DAY_MS),
+            }),
+          ]);
+          // Jones checks retirement proof for the whole task folder before considering any member.
+          const held = {
+            path: root,
+            outcome: "kept",
+            reason:
+              "Task folder retirement requires preservation and removal proof for every checkout",
+            bytes: null,
+          };
+          const shared = yield* service.runNow;
+          expect(shared.entries.find((entry) => entry.path === root)).toMatchObject(held);
+          expect(yield* fs.exists(`${root}/dist/api/tracked.txt`)).toBe(true);
+
+          // A nested worktree's uncommitted work must survive its thread's cleanup.
+          yield* fs.writeFileString(`${root}/dist/api/tracked.txt`, "uncommitted\n");
+          yield* fs.writeFileString(`${api.path}/.git/info/exclude`, "node_modules/\n");
+          yield* fs.makeDirectory(`${root}/dist/api/node_modules`);
+          yield* fs.writeFileString(`${root}/dist/api/node_modules/big.bin`, "package\n");
+          yield* command(`${root}/dist/web`, ["switch", "-c", "feature/web"]);
+          setTaskFolderLookup((target) => taskFolders.find(target));
+          setThreads([shell({ branch: "task", worktreePath: root })]);
+
+          const report = yield* service.runNow;
+
+          const assertHeld = (result: typeof report) => {
+            expect(result.entries.filter((entry) => entry.path?.startsWith(root))).toEqual([
+              expect.objectContaining(held),
+            ]);
+            expect(result.bytesFreed).toBe(0);
+          };
+          assertHeld(report);
+          expect(yield* fs.readFileString(`${root}/dist/api/tracked.txt`)).toBe("uncommitted\n");
+          expect(yield* fs.readFileString(`${root}/dist/api/node_modules/big.bin`)).toBe(
+            "package\n",
+          );
+          expect(yield* fs.readFileString(`${root}/dist/web/tracked.txt`)).toBe("original\n");
+          expect(
+            (yield* command(`${root}/dist/web`, ["branch", "--show-current"])).stdout.trim(),
+          ).toBe("feature/web");
+          expect(
+            (yield* command(web.path, ["for-each-ref", "refs/t3/removed-worktrees/"])).stdout,
+          ).toBe("");
+          // The thread is alive, so the record keeps the whole layout for when it resumes.
+          expect((yield* taskFolders.find(root))?.repositories).toHaveLength(2);
+
+          const checkout = `${root}/dist/api`;
+          yield* command(checkout, ["checkout", "--", "tracked.txt"]);
+          setPolicy("tracked-changes");
+          yield* fs.writeFileString(`${checkout}/notes.txt`, "untracked\n");
+          yield* command(api.path, ["worktree", "lock", checkout]);
+          assertHeld(yield* service.runNow);
+          expect((yield* command(api.path, ["worktree", "list", "--porcelain"])).stdout).toContain(
+            "locked",
+          );
+          expect(yield* fs.readFileString(`${checkout}/notes.txt`)).toBe("untracked\n");
+          yield* command(api.path, ["worktree", "unlock", checkout]);
+
+          // Even when Git could only remove part of the checkout, no removal starts.
+          const adminDir = (yield* command(checkout, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          const stuck = `${adminDir}/scratch`;
+          yield* fs.makeDirectory(stuck);
+          yield* fs.writeFileString(`${stuck}/f`, "x\n");
+          yield* fs.chmod(stuck, 0o555);
+          yield* Effect.addFinalizer(() => fs.chmod(stuck, 0o755).pipe(Effect.ignore));
+          assertHeld(yield* service.runNow);
+          expect(yield* fs.exists(checkout)).toBe(true);
+          assertHeld(yield* service.runNow);
+          expect(yield* fs.exists(root)).toBe(true);
+          yield* fs.chmod(stuck, 0o755);
+          assertHeld(yield* service.runNow);
+          expect(yield* fs.readFileString(`${stuck}/f`)).toBe("x\n");
+          expect(yield* fs.readFileString(`${checkout}/notes.txt`)).toBe("untracked\n");
+          expect(yield* fs.readFileString(`${checkout}/node_modules/big.bin`)).toBe("package\n");
+          expect(yield* taskFolders.find(root)).toEqual(taskFolder);
+          expect(yield* fs.readFileString(`${api.path}/tracked.txt`)).toBe("original\n");
+        }),
+      ),
+  );
+
+  it.live(
+    "retires an eligible ordinary linked checkout with unforced removal and absent root/admin",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const f = yield* cleanupFixture();
+          const admin = (yield* f.command(f.worktree, [
+            "rev-parse",
+            "--absolute-git-dir",
+          ])).stdout.trim();
+          const report = yield* f.service.runNow;
+          expect(report.entries.find((entry) => entry.path === f.worktree)?.outcome).toBe(
+            "removed",
+          );
+          expect(yield* f.fs.exists(f.worktree)).toBe(false);
+          expect(yield* f.fs.exists(admin)).toBe(false);
+          expect(f.removalArgs()).toEqual([["worktree", "remove", "--", f.worktree]]);
+        }),
+      ),
+  );
+
+  // Upstream removes a merged task folder here. Jones keeps every registered task folder until the
+  // retirement path holds preservation and removal proof for each checkout, so a merged pull request
+  // alone, with or without an unpushed tracked commit, never lets storage cleanup remove it.
+  it.live.each([
+    {
+      name: "keeps a task folder whose thread's pull request was merged until retirement proof",
+      trackedCommit: false,
+      gitlink: false,
+    },
+    {
+      name: "keeps a merged task folder whose tracked checkout has an unpushed commit",
+      trackedCommit: true,
+      gitlink: false,
+    },
+    {
+      name: "keeps a merged task folder whose checkout has files inside another repository's gitlink",
+      trackedCommit: false,
+      gitlink: true,
+    },
+  ] as const)("$name", ({ trackedCommit, gitlink }) =>
     runCleanupTest(
       Effect.gen(function* () {
         const {
           service,
           fs,
           repo,
-          worktree,
-          submodule,
-          child,
           command,
-          recordSubmodules,
-          removalArgs,
-        } = yield* submoduleCleanupFixture();
-        yield* command(submodule, [
-          "-c",
-          "protocol.file.allow=always",
-          "submodule",
-          "add",
-          repo,
-          "stored",
-        ]);
-        yield* recordSubmodules();
-        yield* command(submodule, ["submodule", "deinit", "stored"]);
-        const admin = (yield* command(worktree, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
-        const moduleAdmin = (yield* command(submodule, [
-          "rev-parse",
-          "--absolute-git-dir",
-        ])).stdout.trim();
-        const childAdmin = (yield* command(child, [
-          "rev-parse",
-          "--absolute-git-dir",
-        ])).stdout.trim();
-        const original = yield* fs.readFileString(`${child}/tracked.txt`);
-        const head = (yield* command(child, ["rev-parse", "HEAD"])).stdout.trim();
-        const report = yield* service.runNow;
-        expect(report.entries.find((entry) => entry.path === worktree)).toMatchObject({
-          outcome: "kept",
-          reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
-        });
-        expect(report.counts).toEqual({ removed: 0, kept: 1, failed: 0 });
-        for (const retained of [
-          worktree,
-          admin,
-          moduleAdmin,
-          childAdmin,
-          `${moduleAdmin}/modules/stored`,
-        ])
-          expect(yield* fs.exists(retained)).toBe(true);
-        expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe(original);
-        expect((yield* command(child, ["rev-parse", "HEAD"])).stdout.trim()).toBe(head);
-        expect(removalArgs()).toEqual([]);
-      }),
-    ),
-);
-
-it.live("keeps a task folder's clean and dirty worktrees together until retirement is proved", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const { service, fs, repo, command, setTaskFolderLookup, setThreads, setPolicy } =
-        yield* cleanupFixture().pipe(withBigFiles());
-      const trackedRepository = Effect.fnUntraced(function* (name: string) {
-        const folder = `${repo}/dist/${name}`;
+          setTaskFolderLookup,
+          setThreads,
+          setBranchPullRequests,
+        } = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: true,
+          worktreeAfterDays: null,
+          worktreeSettledAfterDays: null,
+        }).pipe(withBigFiles());
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+        const folder = gitlink ? `${repo}/nested` : `${repo}/dist/api`;
         yield* fs.makeDirectory(folder, { recursive: true });
         yield* command(folder, ["init", "-b", "main"]);
         yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
@@ -1746,432 +2252,263 @@ it.live("keeps a task folder's clean and dirty worktrees together until retireme
         yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
         yield* command(folder, ["add", "."]);
         yield* command(folder, ["commit", "-m", "initial"]);
-        return { name, path: folder };
-      });
-      const api = yield* trackedRepository("api");
-      const web = yield* trackedRepository("web");
-      const context = yield* Layer.build(
-        layerTaskFoldersWithGit({
-          refreshIndexBeforeReturning: true,
-          workspaceRoot: repo,
-          trackedFolders: [api, web],
-          thread: null,
-        }).pipe(Layer.provide(NodeCrypto.layer)),
-      );
-      const taskFolders = Context.get(context, TaskFolders.TaskFolders);
-      const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
-      const { taskFolder } = yield* taskFolders.create({
-        plan: plan!,
-        branch: "task",
-        projectStart: { refName: "main", baseRefName: "main" },
-        startFromOrigin: false,
-        projectCommands: "permitted",
-      });
-      const root = taskFolder.root;
-      setTaskFolderLookup((target) => taskFolders.find(target));
-      setThreads([
-        shell({ branch: "task", worktreePath: root }),
-        shell({
-          id: ThreadId.make("thread-recent-checkout"),
-          branch: "task",
-          worktreePath: `${root}/dist/api`,
-          lineage: {
-            rootThreadId: ThreadId.make("thread-recent-checkout"),
-            parentThreadId: null,
-            relationshipToParent: null,
-          },
-          createdAt: at(-DAY_MS),
-          updatedAt: at(-DAY_MS),
-        }),
-      ]);
-      // Jones checks retirement proof for the whole task folder before considering any member.
-      const held = {
-        path: root,
-        outcome: "kept",
-        reason: "Task folder retirement requires preservation and removal proof for every checkout",
-        bytes: null,
-      };
-      const shared = yield* service.runNow;
-      expect(shared.entries.find((entry) => entry.path === root)).toMatchObject(held);
-      expect(yield* fs.exists(`${root}/dist/api/tracked.txt`)).toBe(true);
-
-      // A nested worktree's uncommitted work must survive its thread's cleanup.
-      yield* fs.writeFileString(`${root}/dist/api/tracked.txt`, "uncommitted\n");
-      yield* fs.writeFileString(`${api.path}/.git/info/exclude`, "node_modules/\n");
-      yield* fs.makeDirectory(`${root}/dist/api/node_modules`);
-      yield* fs.writeFileString(`${root}/dist/api/node_modules/big.bin`, "package\n");
-      yield* command(`${root}/dist/web`, ["switch", "-c", "feature/web"]);
-      setTaskFolderLookup((target) => taskFolders.find(target));
-      setThreads([shell({ branch: "task", worktreePath: root })]);
-
-      const report = yield* service.runNow;
-
-      const assertHeld = (result: typeof report) => {
-        expect(result.entries.filter((entry) => entry.path?.startsWith(root))).toEqual([
-          expect.objectContaining(held),
-        ]);
-        expect(result.bytesFreed).toBe(0);
-      };
-      assertHeld(report);
-      expect(yield* fs.readFileString(`${root}/dist/api/tracked.txt`)).toBe("uncommitted\n");
-      expect(yield* fs.readFileString(`${root}/dist/api/node_modules/big.bin`)).toBe("package\n");
-      expect(yield* fs.readFileString(`${root}/dist/web/tracked.txt`)).toBe("original\n");
-      expect((yield* command(`${root}/dist/web`, ["branch", "--show-current"])).stdout.trim()).toBe(
-        "feature/web",
-      );
-      expect(
-        (yield* command(web.path, ["for-each-ref", "refs/t3/removed-worktrees/"])).stdout,
-      ).toBe("");
-      // The thread is alive, so the record keeps the whole layout for when it resumes.
-      expect((yield* taskFolders.find(root))?.repositories).toHaveLength(2);
-
-      const checkout = `${root}/dist/api`;
-      yield* command(checkout, ["checkout", "--", "tracked.txt"]);
-      setPolicy("tracked-changes");
-      yield* fs.writeFileString(`${checkout}/notes.txt`, "untracked\n");
-      yield* command(api.path, ["worktree", "lock", checkout]);
-      assertHeld(yield* service.runNow);
-      expect((yield* command(api.path, ["worktree", "list", "--porcelain"])).stdout).toContain(
-        "locked",
-      );
-      expect(yield* fs.readFileString(`${checkout}/notes.txt`)).toBe("untracked\n");
-      yield* command(api.path, ["worktree", "unlock", checkout]);
-
-      // Even when Git could only remove part of the checkout, no removal starts.
-      const adminDir = (yield* command(checkout, [
-        "rev-parse",
-        "--absolute-git-dir",
-      ])).stdout.trim();
-      const stuck = `${adminDir}/scratch`;
-      yield* fs.makeDirectory(stuck);
-      yield* fs.writeFileString(`${stuck}/f`, "x\n");
-      yield* fs.chmod(stuck, 0o555);
-      yield* Effect.addFinalizer(() => fs.chmod(stuck, 0o755).pipe(Effect.ignore));
-      assertHeld(yield* service.runNow);
-      expect(yield* fs.exists(checkout)).toBe(true);
-      assertHeld(yield* service.runNow);
-      expect(yield* fs.exists(root)).toBe(true);
-      yield* fs.chmod(stuck, 0o755);
-      assertHeld(yield* service.runNow);
-      expect(yield* fs.readFileString(`${stuck}/f`)).toBe("x\n");
-      expect(yield* fs.readFileString(`${checkout}/notes.txt`)).toBe("untracked\n");
-      expect(yield* fs.readFileString(`${checkout}/node_modules/big.bin`)).toBe("package\n");
-      expect(yield* taskFolders.find(root)).toEqual(taskFolder);
-      expect(yield* fs.readFileString(`${api.path}/tracked.txt`)).toBe("original\n");
-    }),
-  ),
-);
-
-it.live(
-  "retires an eligible ordinary linked checkout with unforced removal and absent root/admin",
-  () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const f = yield* cleanupFixture();
-        const admin = (yield* f.command(f.worktree, [
-          "rev-parse",
-          "--absolute-git-dir",
-        ])).stdout.trim();
-        const report = yield* f.service.runNow;
-        expect(report.entries.find((entry) => entry.path === f.worktree)?.outcome).toBe("removed");
-        expect(yield* f.fs.exists(f.worktree)).toBe(false);
-        expect(yield* f.fs.exists(admin)).toBe(false);
-        expect(f.removalArgs()).toEqual([["worktree", "remove", "--", f.worktree]]);
-      }),
-    ),
-);
-
-// Upstream removes a merged task folder here. Jones keeps every registered task folder until the
-// retirement path holds preservation and removal proof for each checkout, so a merged pull request
-// alone, with or without an unpushed tracked commit, never lets storage cleanup remove it.
-it.live.each([
-  {
-    name: "keeps a task folder whose thread's pull request was merged until retirement proof",
-    trackedCommit: false,
-    gitlink: false,
-  },
-  {
-    name: "keeps a merged task folder whose tracked checkout has an unpushed commit",
-    trackedCommit: true,
-    gitlink: false,
-  },
-  {
-    name: "keeps a merged task folder whose checkout has files inside another repository's gitlink",
-    trackedCommit: false,
-    gitlink: true,
-  },
-] as const)("$name", ({ trackedCommit, gitlink }) =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const { service, fs, repo, command, setTaskFolderLookup, setThreads, setBranchPullRequests } =
-        yield* cleanupFixture({
-          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-          worktreeOnMerge: true,
-          worktreeOnDelete: true,
-          worktreeAfterDays: null,
-          worktreeSettledAfterDays: null,
-        }).pipe(withBigFiles());
-      const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
-      yield* command(remote, ["init", "--bare", "-b", "main"]);
-      yield* command(repo, ["remote", "add", "origin", remote]);
-      yield* command(repo, ["push", "origin", "main"]);
-      const folder = gitlink ? `${repo}/nested` : `${repo}/dist/api`;
-      yield* fs.makeDirectory(folder, { recursive: true });
-      yield* command(folder, ["init", "-b", "main"]);
-      yield* command(folder, ["config", "user.email", "cleanup@example.test"]);
-      yield* command(folder, ["config", "user.name", "Cleanup test"]);
-      yield* fs.writeFileString(`${folder}/tracked.txt`, "original\n");
-      yield* command(folder, ["add", "."]);
-      yield* command(folder, ["commit", "-m", "initial"]);
-      if (gitlink) {
-        const commit = (yield* command(folder, ["rev-parse", "HEAD"])).stdout.trim();
-        yield* command(repo, ["add", "nested"]);
-        yield* command(repo, ["update-index", "--add", "--cacheinfo", `160000,${commit},other`]);
-        yield* command(repo, ["commit", "-m", "configure nested checkout"]);
-        yield* command(repo, ["push", "origin", "main"]);
-      }
-      const context = yield* Layer.build(
-        layerTaskFoldersWithGit({
-          refreshIndexBeforeReturning: true,
-          workspaceRoot: repo,
-          trackedFolders: [{ name: "api", path: folder }],
-          thread: null,
-        }).pipe(Layer.provide(NodeCrypto.layer)),
-      );
-      const taskFolders = Context.get(context, TaskFolders.TaskFolders);
-      const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
-      const { taskFolder } = yield* taskFolders.create({
-        plan: plan!,
-        branch: "task",
-        projectStart: { refName: "main", baseRefName: "main" },
-        startFromOrigin: false,
-        projectCommands: "permitted",
-      });
-      const root = taskFolder.root;
-      const projectCheckout = taskFolder.projectPath;
-      if (gitlink) yield* fs.writeFileString(`${projectCheckout}/other/precious.txt`, "local\n");
-      if (trackedCommit) {
-        const trackedCheckout = taskFolder.repositories[0]!.worktreePath;
-        yield* fs.writeFileString(`${trackedCheckout}/tracked.txt`, "unpushed\n");
-        yield* command(trackedCheckout, ["commit", "-am", "unpushed"]);
-        // Its work is not merged, so cleanup is not due there and its packages stay as well.
-        yield* fs.writeFileString(`${folder}/.git/info/exclude`, "node_modules/\n");
-        yield* fs.makeDirectory(`${trackedCheckout}/node_modules`);
-        yield* fs.writeFileString(`${trackedCheckout}/node_modules/big.bin`, "package\n");
-        yield* fs.writeFileString(`${trackedCheckout}/notes.txt`, "local\n");
-      }
-      // The project's branch was pushed, reviewed and merged.
-      yield* fs.writeFileString(`${projectCheckout}/tracked.txt`, "shipped\n");
-      yield* command(projectCheckout, ["commit", "-am", "ship"]);
-      yield* command(projectCheckout, ["push", "origin", "task"]);
-      yield* command(repo, ["merge", "--no-ff", "-m", "merge pull request", "task"]);
-      yield* command(repo, ["push", "origin", "main"]);
-      setBranchPullRequests({
-        task: {
-          number: 7,
-          title: "Task",
-          url: "https://github.com/example/repo/pull/7",
-          baseRef: "main",
-          headRef: "task",
-          headSha: (yield* command(repo, ["rev-parse", "task"])).stdout.trim(),
-          state: "merged",
-          repositoryKey: null,
-          updatedAt: "2026-06-08T12:00:00.000Z",
-        } as GitManager.GitBranchPullRequest,
-      });
-      setTaskFolderLookup((target) => taskFolders.find(target));
-      setThreads([
-        shell({
-          branch: "task",
-          worktreePath: projectCheckout,
-          status: "completed",
-          createdAt: at(-3 * DAY_MS),
-          latestRunCompletedAt: at(-2 * DAY_MS),
-          updatedAt: at(-2 * DAY_MS),
-        }),
-      ]);
-
-      const report = yield* service.runNow;
-
-      expect(report.entries.find((entry) => entry.path === root)).toMatchObject({
-        outcome: "kept",
-        reason: "Task folder retirement requires preservation and removal proof for every checkout",
-      });
-      expect(yield* fs.exists(root)).toBe(true);
-      if (gitlink)
-        expect(yield* fs.readFileString(`${projectCheckout}/other/precious.txt`)).toBe("local\n");
-    }),
-  ),
-);
-
-it.live.each(["with", "without"])(
-  "keeps files inside an uninitialized gitlink %s .gitmodules",
-  (declaration) =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, worktree, command } = yield* cleanupFixture();
-        const commit = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
-        if (declaration === "with") {
-          yield* fs.writeFileString(
-            `${worktree}/.gitmodules`,
-            '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n',
-          );
-          yield* command(worktree, ["add", ".gitmodules"]);
+        if (gitlink) {
+          const commit = (yield* command(folder, ["rev-parse", "HEAD"])).stdout.trim();
+          yield* command(repo, ["add", "nested"]);
+          yield* command(repo, ["update-index", "--add", "--cacheinfo", `160000,${commit},other`]);
+          yield* command(repo, ["commit", "-m", "configure nested checkout"]);
+          yield* command(repo, ["push", "origin", "main"]);
         }
-        yield* command(worktree, ["update-index", "--add", "--cacheinfo", `160000,${commit},lib`]);
-        yield* command(worktree, ["commit", "-m", "record gitlink"]);
-        yield* fs.makeDirectory(`${worktree}/lib`);
-        const notes = `${worktree}/lib/notes.txt`;
-        yield* fs.writeFileString(notes, "local work\n");
-        expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
+        const context = yield* Layer.build(
+          layerTaskFoldersWithGit({
+            refreshIndexBeforeReturning: true,
+            workspaceRoot: repo,
+            trackedFolders: [{ name: "api", path: folder }],
+            thread: null,
+          }).pipe(Layer.provide(NodeCrypto.layer)),
+        );
+        const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+        const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+        const { taskFolder } = yield* taskFolders.create({
+          plan: plan!,
+          branch: "task",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const root = taskFolder.root;
+        const projectCheckout = taskFolder.projectPath;
+        if (gitlink) yield* fs.writeFileString(`${projectCheckout}/other/precious.txt`, "local\n");
+        if (trackedCommit) {
+          const trackedCheckout = taskFolder.repositories[0]!.worktreePath;
+          yield* fs.writeFileString(`${trackedCheckout}/tracked.txt`, "unpushed\n");
+          yield* command(trackedCheckout, ["commit", "-am", "unpushed"]);
+          // Its work is not merged, so cleanup is not due there and its packages stay as well.
+          yield* fs.writeFileString(`${folder}/.git/info/exclude`, "node_modules/\n");
+          yield* fs.makeDirectory(`${trackedCheckout}/node_modules`);
+          yield* fs.writeFileString(`${trackedCheckout}/node_modules/big.bin`, "package\n");
+          yield* fs.writeFileString(`${trackedCheckout}/notes.txt`, "local\n");
+        }
+        // The project's branch was pushed, reviewed and merged.
+        yield* fs.writeFileString(`${projectCheckout}/tracked.txt`, "shipped\n");
+        yield* command(projectCheckout, ["commit", "-am", "ship"]);
+        yield* command(projectCheckout, ["push", "origin", "task"]);
+        yield* command(repo, ["merge", "--no-ff", "-m", "merge pull request", "task"]);
+        yield* command(repo, ["push", "origin", "main"]);
+        setBranchPullRequests({
+          task: {
+            number: 7,
+            title: "Task",
+            url: "https://github.com/example/repo/pull/7",
+            baseRef: "main",
+            headRef: "task",
+            headSha: (yield* command(repo, ["rev-parse", "task"])).stdout.trim(),
+            state: "merged",
+            repositoryKey: null,
+            updatedAt: "2026-06-08T12:00:00.000Z",
+          } as GitManager.GitBranchPullRequest,
+        });
+        setTaskFolderLookup((target) => taskFolders.find(target));
+        setThreads([
+          shell({
+            branch: "task",
+            worktreePath: projectCheckout,
+            status: "completed",
+            createdAt: at(-3 * DAY_MS),
+            latestRunCompletedAt: at(-2 * DAY_MS),
+            updatedAt: at(-2 * DAY_MS),
+          }),
+        ]);
 
-        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
-        expect(yield* fs.readFileString(notes)).toBe("local work\n");
-        yield* fs.remove(notes);
-        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
-        expect(yield* fs.exists(worktree)).toBe(false);
+        const report = yield* service.runNow;
+
+        expect(report.entries.find((entry) => entry.path === root)).toMatchObject({
+          outcome: "kept",
+          reason:
+            "Task folder retirement requires preservation and removal proof for every checkout",
+        });
+        expect(yield* fs.exists(root)).toBe(true);
+        if (gitlink)
+          expect(yield* fs.readFileString(`${projectCheckout}/other/precious.txt`)).toBe("local\n");
       }),
     ),
-);
+  );
 
-it.live("keeps nested submodule files protected by the current keep rule", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const { service, fs, worktree, submodule, child, command, setPolicy } =
-        yield* submoduleCleanupFixture();
-      setPolicy("tracked-changes");
-      yield* fs.writeFileString(`${child}/tracked.txt`, "local edit\n");
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({ outcome: "kept" });
-      expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("local edit\n");
-      const pause = ["-c", "sequence.editor=echo break >", "rebase", "--autostash", "-i", "HEAD"];
-      yield* command(child, pause);
-      expect((yield* command(child, ["status", "--porcelain"])).stdout).toBe("");
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({ outcome: "kept", reason: expect.stringContaining("in progress") });
-      yield* command(child, ["rebase", "--abort"]);
-      expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("local edit\n");
-      yield* fs.writeFileString(`${child}/tracked.txt`, "original\n");
-      setPolicy("any-local-files");
-      yield* fs.writeFileString(`${child}/.env`, "local secret\n");
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({ outcome: "kept" });
-      expect(yield* fs.readFileString(`${child}/.env`)).toBe("local secret\n");
+  it.live.each(["with", "without"])(
+    "keeps files inside an uninitialized gitlink %s .gitmodules",
+    (declaration) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, worktree, command } = yield* cleanupFixture();
+          const commit = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+          if (declaration === "with") {
+            yield* fs.writeFileString(
+              `${worktree}/.gitmodules`,
+              '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n',
+            );
+            yield* command(worktree, ["add", ".gitmodules"]);
+          }
+          yield* command(worktree, [
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            `160000,${commit},lib`,
+          ]);
+          yield* command(worktree, ["commit", "-m", "record gitlink"]);
+          yield* fs.makeDirectory(`${worktree}/lib`);
+          const notes = `${worktree}/lib/notes.txt`;
+          yield* fs.writeFileString(notes, "local work\n");
+          expect((yield* command(worktree, ["status", "--porcelain"])).stdout).toBe("");
 
-      yield* fs.remove(`${child}/.env`);
-      yield* command(submodule, ["submodule", "deinit", "child"]);
-      yield* fs.writeFileString(`${child}/.env`, "secret after deinit\n");
-      const report = yield* service.runNow;
-      expect({
-        outcome: report.entries.find((entry) => entry.path === worktree)?.outcome,
-        contents: (yield* fs.exists(`${child}/.env`))
-          ? yield* fs.readFileString(`${child}/.env`)
-          : null,
-      }).toEqual({ outcome: "kept", contents: "secret after deinit\n" });
+          expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
+          expect(yield* fs.readFileString(notes)).toBe("local work\n");
+          yield* fs.remove(notes);
+          expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+          expect(yield* fs.exists(worktree)).toBe(false);
+        }),
+      ),
+  );
 
-      yield* fs.remove(`${child}/.env`);
-      setPolicy("uncommitted-changes");
-      yield* fs.writeFileString(`${child}/notes.txt`, "notes after deinit\n");
-      const untrackedReport = yield* service.runNow;
-      expect({
-        outcome: untrackedReport.entries.find((entry) => entry.path === worktree)?.outcome,
-        contents: (yield* fs.exists(`${child}/notes.txt`))
-          ? yield* fs.readFileString(`${child}/notes.txt`)
-          : null,
-      }).toEqual({ outcome: "kept", contents: "notes after deinit\n" });
-    }),
-  ),
-);
+  it.live("keeps nested submodule files protected by the current keep rule", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, submodule, child, command, setPolicy } =
+          yield* submoduleCleanupFixture();
+        setPolicy("tracked-changes");
+        yield* fs.writeFileString(`${child}/tracked.txt`, "local edit\n");
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({ outcome: "kept" });
+        expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("local edit\n");
+        const pause = ["-c", "sequence.editor=echo break >", "rebase", "--autostash", "-i", "HEAD"];
+        yield* command(child, pause);
+        expect((yield* command(child, ["status", "--porcelain"])).stdout).toBe("");
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({ outcome: "kept", reason: expect.stringContaining("in progress") });
+        yield* command(child, ["rebase", "--abort"]);
+        expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("local edit\n");
+        yield* fs.writeFileString(`${child}/tracked.txt`, "original\n");
+        setPolicy("any-local-files");
+        yield* fs.writeFileString(`${child}/.env`, "local secret\n");
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({ outcome: "kept" });
+        expect(yield* fs.readFileString(`${child}/.env`)).toBe("local secret\n");
 
-it.live("keeps unpushed submodule history after checkout and deinitialization", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const { service, fs, worktree, submodule, child, command, recordSubmodules } =
-        yield* submoduleCleanupFixture();
-      yield* command(child, ["checkout", "-b", "local-only"]);
-      yield* fs.writeFileString(`${child}/tracked.txt`, "unpublished work\n");
-      yield* command(child, ["commit", "-am", "local work"]);
-      const local = (yield* command(child, ["rev-parse", "HEAD"])).stdout.trim();
-      yield* recordSubmodules();
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({
-        outcome: "kept",
-        reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
-      });
-      expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("unpublished work\n");
+        yield* fs.remove(`${child}/.env`);
+        yield* command(submodule, ["submodule", "deinit", "child"]);
+        yield* fs.writeFileString(`${child}/.env`, "secret after deinit\n");
+        const report = yield* service.runNow;
+        expect({
+          outcome: report.entries.find((entry) => entry.path === worktree)?.outcome,
+          contents: (yield* fs.exists(`${child}/.env`))
+            ? yield* fs.readFileString(`${child}/.env`)
+            : null,
+        }).toEqual({ outcome: "kept", contents: "secret after deinit\n" });
 
-      yield* command(child, ["checkout", "main"]);
-      yield* recordSubmodules();
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({
-        outcome: "kept",
-        reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
-      });
-      const childGit = (yield* command(child, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
-      yield* command(submodule, ["submodule", "deinit", "child"]);
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({
-        outcome: "kept",
-        reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
-      });
-      expect(
-        (yield* command(worktree, [
-          "--git-dir",
-          childGit,
-          "rev-parse",
-          "refs/heads/local-only",
-        ])).stdout.trim(),
-      ).toBe(local);
-      expect(
-        (yield* command(worktree, ["--git-dir", childGit, "show", "local-only:tracked.txt"]))
-          .stdout,
-      ).toBe("unpublished work\n");
-      yield* command(worktree, ["--git-dir", childGit, "branch", "-D", "local-only"]);
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({
-        outcome: "kept",
-        reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
-      });
-      expect(
-        (yield* command(worktree, ["--git-dir", childGit, "show", `${local}:tracked.txt`])).stdout,
-      ).toBe("unpublished work\n");
-    }),
-  ),
-);
+        yield* fs.remove(`${child}/.env`);
+        setPolicy("uncommitted-changes");
+        yield* fs.writeFileString(`${child}/notes.txt`, "notes after deinit\n");
+        const untrackedReport = yield* service.runNow;
+        expect({
+          outcome: untrackedReport.entries.find((entry) => entry.path === worktree)?.outcome,
+          contents: (yield* fs.exists(`${child}/notes.txt`))
+            ? yield* fs.readFileString(`${child}/notes.txt`)
+            : null,
+        }).toEqual({ outcome: "kept", contents: "notes after deinit\n" });
+      }),
+    ),
+  );
 
-it.live("keeps submodules when stored repository metadata is malformed", () =>
-  runCleanupTest(
-    Effect.gen(function* () {
-      const { service, fs, worktree, submodule, child, command, setPolicy } =
-        yield* submoduleCleanupFixture();
-      setPolicy("tracked-changes");
-      const childGit = (yield* command(child, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
-      yield* command(submodule, ["submodule", "deinit", "child"]);
-      yield* fs.writeFileString(`${childGit}/HEAD`, "not a ref\n");
-      yield* fs.writeFileString(`${worktree}/notes.txt`, "keep while the worktree stays\n");
-      expect(
-        (yield* service.runNow).entries.find((entry) => entry.path === worktree),
-      ).toMatchObject({
-        outcome: "kept",
-        reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
-      });
-      expect(yield* fs.exists(worktree)).toBe(true);
-      expect(yield* fs.readFileString(`${childGit}/HEAD`)).toBe("not a ref\n");
-      expect(yield* fs.readFileString(`${worktree}/notes.txt`)).toBe(
-        "keep while the worktree stays\n",
-      );
-    }),
-  ),
-);
+  it.live("keeps unpushed submodule history after checkout and deinitialization", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, submodule, child, command, recordSubmodules } =
+          yield* submoduleCleanupFixture();
+        yield* command(child, ["checkout", "-b", "local-only"]);
+        yield* fs.writeFileString(`${child}/tracked.txt`, "unpublished work\n");
+        yield* command(child, ["commit", "-am", "local work"]);
+        const local = (yield* command(child, ["rev-parse", "HEAD"])).stdout.trim();
+        yield* recordSubmodules();
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({
+          outcome: "kept",
+          reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
+        });
+        expect(yield* fs.readFileString(`${child}/tracked.txt`)).toBe("unpublished work\n");
 
-describe("subagent worktree ownership", () => {
+        yield* command(child, ["checkout", "main"]);
+        yield* recordSubmodules();
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({
+          outcome: "kept",
+          reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
+        });
+        const childGit = (yield* command(child, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+        yield* command(submodule, ["submodule", "deinit", "child"]);
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({
+          outcome: "kept",
+          reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
+        });
+        expect(
+          (yield* command(worktree, [
+            "--git-dir",
+            childGit,
+            "rev-parse",
+            "refs/heads/local-only",
+          ])).stdout.trim(),
+        ).toBe(local);
+        expect(
+          (yield* command(worktree, ["--git-dir", childGit, "show", "local-only:tracked.txt"]))
+            .stdout,
+        ).toBe("unpublished work\n");
+        yield* command(worktree, ["--git-dir", childGit, "branch", "-D", "local-only"]);
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({
+          outcome: "kept",
+          reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
+        });
+        expect(
+          (yield* command(worktree, ["--git-dir", childGit, "show", `${local}:tracked.txt`]))
+            .stdout,
+        ).toBe("unpublished work\n");
+      }),
+    ),
+  );
+
+  it.live("keeps submodules when stored repository metadata is malformed", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, submodule, child, command, setPolicy } =
+          yield* submoduleCleanupFixture();
+        setPolicy("tracked-changes");
+        const childGit = (yield* command(child, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+        yield* command(submodule, ["submodule", "deinit", "child"]);
+        yield* fs.writeFileString(`${childGit}/HEAD`, "not a ref\n");
+        yield* fs.writeFileString(`${worktree}/notes.txt`, "keep while the worktree stays\n");
+        expect(
+          (yield* service.runNow).entries.find((entry) => entry.path === worktree),
+        ).toMatchObject({
+          outcome: "kept",
+          reason: expect.stringContaining("Populated_submodules, submodule_gitdirs"),
+        });
+        expect(yield* fs.exists(worktree)).toBe(true);
+        expect(yield* fs.readFileString(`${childGit}/HEAD`)).toBe("not a ref\n");
+        expect(yield* fs.readFileString(`${worktree}/notes.txt`)).toBe(
+          "keep while the worktree stays\n",
+        );
+      }),
+    ),
+  );
+});
+
+describe.concurrent("subagent worktree ownership", () => {
   it.effect.each([
     "child",
     "grandchild",
@@ -2681,7 +3018,7 @@ describe("subagent worktree ownership", () => {
   );
 });
 
-describe("deleted thread worktrees", () => {
+describe.concurrent("deleted thread worktrees", () => {
   const parent = (worktreePath: string) =>
     shell({ branch: "feature", worktreePath, deletedAt: at(-DAY_MS) });
   // Deleting the parent leaves its native subagent thread in the projection.
@@ -3013,7 +3350,7 @@ describe("deleted thread worktrees", () => {
   );
 });
 
-describe("orphan worktree reports", () => {
+describe.concurrent("orphan worktree reports", () => {
   it.live("reports a linked worktree inside a plain folder and probes only those", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -3225,7 +3562,7 @@ describe("orphan worktree reports", () => {
   );
 });
 
-describe("storage cleanup reports and local file policies", () => {
+describe.concurrent("storage cleanup reports and local file policies", () => {
   it.live("preserves a proposed checkout and publishes its later exact manual retirement", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -4859,7 +5196,7 @@ describe("storage cleanup reports and local file policies", () => {
 // Upstream frees ignored installs and tagged caches inside kept worktrees here.
 // Jones keeps a kept worktree and its installed contents intact until package reclamation
 // is qualified behind Jones admission and custody.
-describe("worktrees kept for local changes", () => {
+describe.concurrent("worktrees kept for local changes", () => {
   const CACHE_TAG = "Signature: 8a477f597d28d172789f06886806bc55\n";
   /** A due worktree with local edits, an install in two folders and a tagged build folder. */
   const installedFixture = Effect.fnUntraced(function* (onWalk?: () => Effect.Effect<unknown>) {
@@ -5066,7 +5403,7 @@ describe("worktrees kept for local changes", () => {
   );
 });
 
-describe("settled worktree rechecks", () => {
+describe.concurrent("settled worktree rechecks", () => {
   it.effect.each(["autoResumeLimitedThreads"] as const)(
     "keeps a usage-limited checkout when %s is enabled during measurement",
     (preference) =>
