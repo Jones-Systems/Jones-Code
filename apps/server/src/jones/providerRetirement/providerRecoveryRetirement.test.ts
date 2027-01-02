@@ -3,6 +3,7 @@ import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contract
 import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ProviderRuntimeBindingError } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { makeProviderRecoveryRetirements } from "./providerRecoveryRetirement.ts";
@@ -49,5 +50,57 @@ it.effect("retains exact native proof across cleanup failure and pending-ledger 
     assert.strictEqual(owner.capture(binding), handle);
     assert.deepEqual(yield* handle.awaitRetired, receipt);
     assert.equal(attempts, 2);
+    assert.deepEqual(yield* handle.awaitRetired, receipt);
+    assert.equal(attempts, 2, "a completed capture keeps its receipt, not its cleanup");
+  }),
+);
+
+it.effect("drops the cleanup of a capture its owner already finished", () =>
+  Effect.gen(function* () {
+    const owner = makeProviderRecoveryRetirements();
+    let cleanups = 0;
+    const handle = owner.retain(
+      binding,
+      Effect.sync(() => {
+        cleanups += 1;
+      }),
+    );
+    owner.settled(binding);
+    const receipt = { binding, evidence: "producer_exited" as const };
+    yield* owner.complete(receipt);
+    owner.settled(binding);
+    assert.deepEqual(yield* handle.awaitRetired, receipt);
+    assert.equal(cleanups, 0, "the owner already ran it");
+  }),
+);
+
+it.effect("reports a writer proved ended elsewhere, and never replaces a recorded receipt", () =>
+  Effect.gen(function* () {
+    const owner = makeProviderRecoveryRetirements();
+    const ledger = yield* Deferred.make<void>();
+    let cleanups = 0;
+    const proved = { binding, evidence: "producer_exited" as const };
+    const handle = owner.retain(
+      binding,
+      Effect.sync(() => {
+        cleanups += 1;
+      }),
+      Deferred.await(ledger).pipe(Effect.as(proved)),
+    );
+    const waiting = yield* handle.awaitRetired.pipe(Effect.forkChild);
+    yield* Effect.yieldNow;
+    assert.isUndefined(waiting.pollUnsafe());
+    yield* Deferred.succeed(ledger, undefined);
+    assert.deepEqual(yield* Fiber.join(waiting), proved);
+    assert.equal(cleanups, 1);
+    yield* owner.complete({ binding, evidence: "thread_closed" });
+    assert.deepEqual(yield* handle.awaitRetired, proved, "the first receipt stays");
+    assert.equal(cleanups, 1);
+
+    const native = makeProviderRecoveryRetirements();
+    const closed = { binding, evidence: "thread_closed" as const };
+    const first = native.retain(binding, Effect.void, Effect.succeed(proved));
+    yield* native.complete(closed);
+    assert.deepEqual(yield* first.awaitRetired, closed, "native proof recorded first wins");
   }),
 );

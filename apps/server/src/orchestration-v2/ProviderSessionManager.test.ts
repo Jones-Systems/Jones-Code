@@ -16942,6 +16942,58 @@ it.effect.each([
     }),
 );
 
+it.effect("a proven session close also releases the captured writer's retirement observer", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const retiring = yield* Deferred.make<void>();
+    const gate = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("teardown-observer");
+      const binding = fixtureBinding(fixture);
+      const detach = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(retiring);
+      const observer = yield* fixture.manager.captureThreadRetirement!(binding);
+      assert.isNotNull(observer);
+      yield* fixture.manager.close(fixture.providerSessionId);
+      assert.isTrue(
+        Exit.isSuccess(yield* Fiber.join(detach)),
+        "the proven teardown completes the retirement ledger",
+      );
+      const receipt = yield* observer!.awaitRetired.pipe(
+        Effect.timeoutOption("5 seconds"),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.deepEqual(
+        yield* Fiber.join(receipt),
+        Option.some({ binding, evidence: "producer_exited" as const }),
+        "the exact observer is released with the ledger, not left waiting",
+      );
+      assert.strictEqual(yield* fixture.manager.captureThreadRetirement!(binding), observer);
+    }).pipe(
+      Effect.ensuring(Deferred.succeed(gate, undefined)),
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          retireThreadForTransfer: () =>
+            Deferred.succeed(retiring, undefined).pipe(
+              Effect.andThen(Deferred.await(gate)),
+              Effect.andThen(Effect.die("the session close ended this native retirement")),
+            ),
+        }),
+      ),
+    );
+  }),
+);
+
 it.effect("a delayed switch names the agent its command saw, not the one there now", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

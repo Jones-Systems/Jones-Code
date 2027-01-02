@@ -7579,8 +7579,13 @@ export const layerWithOptions = (
           let producerExited = false;
           let cleaned = false;
           const cleanupPermit = Semaphore.makeUnsafe(1);
+          // Jones: a proven close of the source's scope completes the ledger record without native
+          // proof. That completion is the proof its observers and cleanup wait on, never a failure.
+          const ledgerCompleted = Deferred.await(record.completion).pipe(
+            Effect.catchCause(() => Effect.never),
+          );
           const finishRetirement = Effect.gen(function* () {
-            yield* Deferred.await(nativeRetired);
+            yield* Effect.raceFirst(Deferred.await(nativeRetired), ledgerCompleted);
             if (cleaned) return;
             if (producerExited) {
               yield* Deferred.await(entry.eventPumpSettled);
@@ -7615,7 +7620,8 @@ export const layerWithOptions = (
                 });
               }),
             );
-            for (const receipt of receipts) yield* physicalEvidence.invalidate(receipt.binding);
+            // Jones: receipts are empty when a proven scope close ended the writer instead.
+            for (const binding of record.bindings) yield* physicalEvidence.invalidate(binding);
             yield* retirements.complete(record);
             if (input.revokeMcpCredential === true) yield* clearMcpSession(input.threadId);
             yield* scheduleIdleReleaseInternal(input.providerSessionId, {
@@ -7634,7 +7640,11 @@ export const layerWithOptions = (
             ),
           );
           for (const binding of record.bindings)
-            recoveryRetirements.retain(binding, finishRetirement);
+            recoveryRetirements.retain(
+              binding,
+              finishRetirement,
+              ledgerCompleted.pipe(Effect.as({ binding, evidence: "producer_exited" as const })),
+            );
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
               const retire = entry.runtime.retireThreadForTransfer;
@@ -7696,6 +7706,7 @@ export const layerWithOptions = (
                 yield* Deferred.succeed(nativeRetired, undefined);
                 for (const receipt of receipts) yield* recoveryRetirements.complete(receipt);
                 yield* finishRetirement;
+                for (const binding of record.bindings) recoveryRetirements.settled(binding);
               }).pipe(
                 Effect.catchCause((cause) =>
                   Deferred.fail(
