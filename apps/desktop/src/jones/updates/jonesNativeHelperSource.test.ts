@@ -212,15 +212,30 @@ function resolveFixtureParent(): Promise<string> {
     // Avoid ext4 fsync serialization under concurrent Linux tests while keeping
     // "tmp" out of appPath (bundle_identity refuses paths containing "tmp").
     if (HostProcess.Platform.defaultValue() === "linux") {
-      const shmParent = NodePath.join(
-        "/dev/shm",
-        `jones-updater-test-fixtures-${NodeOS.userInfo().uid}`,
-      );
+      const uid = NodeOS.userInfo().uid;
+      const shmParent = NodePath.join("/dev/shm", `jones-updater-test-fixtures-${uid}`);
       try {
         await NodeFSP.mkdir(shmParent, { recursive: true, mode: 0o700 });
-        return shmParent;
+        const stat = await NodeFSP.lstat(shmParent);
+        if (
+          !stat.isSymbolicLink() &&
+          stat.isDirectory() &&
+          stat.uid === uid &&
+          (stat.mode & 0o777) === 0o700
+        ) {
+          const probeDir = await NodeFSP.mkdtemp(NodePath.join(shmParent, "exec-probe-"));
+          try {
+            const probe = NodePath.join(probeDir, "probe");
+            const handle = await NodeFSP.open(probe, "wx", 0o700);
+            await handle.close();
+            await NodeFSP.access(probe, NodeFSP.constants.W_OK | NodeFSP.constants.X_OK);
+            return shmParent;
+          } finally {
+            await NodeFSP.rm(probeDir, { recursive: true, force: true });
+          }
+        }
       } catch {
-        // Fall back to ~/.cache if /dev/shm is unavailable or read-only.
+        // Fall back to ~/.cache if /dev/shm is unavailable, read-only, noexec, or unowned.
       }
     }
     await NodeFSP.mkdir(fallback, { recursive: true, mode: 0o700 });
@@ -266,9 +281,66 @@ def historical_warm(identifier, prior, template, phase='rolled-back'):
 `;
 
 const activationScenario = String.raw`
+import atexit
 root, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
 extended_migration = fault.startswith('extended-')
 fault = fault.removeprefix('extended-')
+# Fork a clean cross-process SQLite lock probe BEFORE this process opens any SQLite
+# connection so libsqlite3's process-global inode table is completely independent.
+def _start_lock_probe():
+    if not hasattr(os, 'fork'):
+        return None
+    req_r, req_w = os.pipe()
+    res_r, res_w = os.pipe()
+    probe_pid = os.fork()
+    if probe_pid == 0:
+        os.close(req_w)
+        os.close(res_r)
+        with os.fdopen(req_r, 'r', encoding='utf8') as req_in, os.fdopen(res_w, 'w', encoding='utf8') as res_out:
+            for line in req_in:
+                target = json.loads(line)
+                code, message = 2, ''
+                c = None
+                try:
+                    c = sqlite3.connect(target, timeout=0, isolation_level=None)
+                    c.execute('BEGIN EXCLUSIVE')
+                    c.execute('ROLLBACK')
+                    code = 0
+                except sqlite3.OperationalError as error:
+                    code, message = 1, str(error)
+                except Exception as error:
+                    code, message = 2, str(error)
+                finally:
+                    if c is not None:
+                        try: c.close()
+                        except Exception: pass
+                res_out.write(json.dumps([code, message]) + '\n')
+                res_out.flush()
+        os._exit(0)
+    os.close(req_r)
+    os.close(res_w)
+    req_out = os.fdopen(req_w, 'w', encoding='utf8')
+    res_in = os.fdopen(res_r, 'r', encoding='utf8')
+    closed = [False]
+    def _close_probe():
+        if closed[0]: return
+        closed[0] = True
+        try: req_out.close()
+        except Exception: pass
+        try: res_in.close()
+        except Exception: pass
+        try: os.waitpid(probe_pid, 0)
+        except ChildProcessError: pass
+    atexit.register(_close_probe)
+    def _probe(target):
+        req_out.write(json.dumps(str(target)) + '\n')
+        req_out.flush()
+        reply = res_in.readline()
+        if not reply:
+            raise RuntimeError('Lock probe exited before returning a result')
+        return json.loads(reply)
+    return _probe
+_lock_probe = _start_lock_probe()
 def seed_record(path, value, exclusive=False):
     # These isolated input records have no observer until synchronous setup ends.
     # Restore real fsync before every tested transition and durability fault.
@@ -375,28 +447,9 @@ def synthetic_transition(active, selected, operation, guard=None):
     assert selected == staged
     # The real home/profile exclusion transactions must remain held at BOTH boundaries.
     for path, scope in native_writer_lease_paths(active):
-        if hasattr(os, 'fork'):
-            r_fd, w_fd = os.pipe()
-            probe_pid = os.fork()
-            if probe_pid == 0:
-                os.close(r_fd)
-                code = 0
-                try:
-                    c = sqlite3.connect(str(path), timeout=0, isolation_level=None)
-                    c.execute('BEGIN EXCLUSIVE')
-                    c.execute('ROLLBACK')
-                    c.close()
-                except sqlite3.OperationalError as error:
-                    os.write(w_fd, str(error).encode())
-                    code = 1
-                finally:
-                    os.close(w_fd)
-                    os._exit(code)
-            os.close(w_fd)
-            probe_err = os.read(r_fd, 4096)
-            os.close(r_fd)
-            probe_status = os.waitstatus_to_exitcode(os.waitpid(probe_pid, 0)[1])
-            assert probe_status != 0 and b'database is locked' in probe_err, 'Native writer exclusion released before transition'
+        if _lock_probe is not None:
+            probe_status, probe_err = _lock_probe(path)
+            assert probe_status == 1 and 'database is locked' in probe_err, 'Native writer exclusion released before transition'
         else:
             probe = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1],timeout=0,isolation_level=None); c.execute('BEGIN EXCLUSIVE')"
             result = subprocess.run([sys.executable, '-c', probe, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

@@ -67,7 +67,9 @@ def run(request):
                 if len(streams[fd]) > request['maxBuffer']:
                     os.kill(pid, signal.SIGKILL)
                     os.waitpid(pid, 0)
-                    raise RuntimeError('Python scenario exceeded maxBuffer')
+                    for open_fd in pending:
+                        os.close(open_fd)
+                    return [1, '', 'Python scenario exceeded maxBuffer']
     status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
 
@@ -86,10 +88,28 @@ function getPythonWorker() {
   const child = NodeChildProcess.spawn("python3", ["-B", "-c", pythonWorkerSource], {
     stdio: ["pipe", "pipe", "inherit"],
   });
-  const closed = new Promise((resolve) => child.once("close", resolve));
   let failure;
-  child.once("error", (error) => {
-    failure = error;
+  let workerFn;
+  const onProcessExit = () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+    }
+  };
+  process.once("exit", onProcessExit);
+  const closed = new Promise((resolve) => {
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      process.off("exit", onProcessExit);
+      if (activeWorker === workerFn) activeWorker = undefined;
+      resolve(code);
+    };
+    child.once("close", finish);
+    child.once("error", (error) => {
+      failure = error;
+      finish(null);
+    });
   });
   child.stdin.on("error", () => {});
   const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -100,17 +120,21 @@ function getPythonWorker() {
     if (failure) throw failure;
     if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
   });
-  activeWorker = async (request) => {
+  workerFn = async (request) => {
     child.stdin.write(`${JSON.stringify({ maxBuffer: 1024 * 1024, ...request })}\n`);
     const line = await lines.next();
-    if (line.done) throw new Error("Python worker closed before returning a result");
+    if (line.done) {
+      if (activeWorker === workerFn) activeWorker = undefined;
+      throw new Error("Python worker closed before returning a result");
+    }
     const [status, stdout, stderr] = JSON.parse(line.value);
     if (status !== 0) {
       throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
     }
     return stdout;
   };
-  return activeWorker;
+  activeWorker = workerFn;
+  return workerFn;
 }
 
 async function runHelperPython(body, args, timeout) {
