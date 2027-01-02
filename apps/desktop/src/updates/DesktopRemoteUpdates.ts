@@ -20,8 +20,8 @@ import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 import {
+  answerUnattended,
   installCommitted,
-  reportUnattendedReadiness,
 } from "../jones/unattendedInstall/unattendedInstall.ts";
 import {
   nextRemoteDesktopUpdateStep,
@@ -196,10 +196,10 @@ export const listen: Effect.Effect<
           ] as const;
         });
         if (!shouldStart) return;
-        // Jones: this only reads the laptop's guards, so a held preparation does not matter.
-        if (request.action === "unattended-readiness") {
-          const readiness = yield* reportUnattendedReadiness(updates, request.stagedHandle);
-          yield* publishReport(yield* updates.getState, readiness, request.requestId);
+        // Jones: neither request needs or takes a preparation, so a held one does not matter.
+        if (request.action === "unattended-readiness" || request.action === "unattended-replace") {
+          const answer = yield* answerUnattended(updates, request);
+          yield* publishReport(yield* updates.getState, answer, request.requestId);
           return;
         }
 

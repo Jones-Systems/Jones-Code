@@ -25,6 +25,8 @@ const UnattendedRecord = Schema.Struct({
   ...UnattendedUpdatesStatus.fields,
   /** The build running here and when this host first ran it, which dates the last install. */
   installed: Schema.optionalKey(Schema.Struct({ version: Schema.String, since: Schema.String })),
+  /** The last stage an overnight pass selected itself. Every other one is someone's choice. */
+  ownStage: Schema.optionalKey(Schema.String),
 });
 type UnattendedRecord = typeof UnattendedRecord.Type;
 
@@ -81,6 +83,8 @@ export interface UnattendedStore {
     skip: { readonly code: string; readonly reason: string },
     now: number,
   ) => Promise<void>;
+  /** Marks a stage as the overnight pass's own, so a later pass may replace it. */
+  readonly noteOwnStage: (stagedHandle: string) => Promise<void>;
   /** False when this build already had its attempt. The record is durable before this returns. */
   readonly beginAttempt: (sourceSha: string, now: number) => Promise<boolean>;
   readonly finishAttempt: (
@@ -183,6 +187,8 @@ export function createUnattendedStore(
           result: undefined,
         };
       }),
+    noteOwnStage: (ownStage) =>
+      edit((record) => ({ next: { ...record, ownStage }, result: undefined })),
     beginAttempt: (sourceSha, now) =>
       edit((record) =>
         attempted(record, sourceSha)

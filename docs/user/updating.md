@@ -478,8 +478,9 @@ build must be signed with the same Developer ID, so unsigned and locally signed 
 never installed this way.
 
 Each build gets one try. If it fails or is rolled back, install it yourself from **Install
-status**. A downloaded build that failed stays selected until you replace it there, unless
-builds are prepared in the background.
+status**. On later nights a newer build replaces a failed one that the overnight install
+downloaded. A failed build you downloaded yourself stays selected until you replace it, and the
+install status says so.
 
 A server that follows your laptop installs the laptop's build by itself after 10 minutes
 without input, once nothing is running. Turn this setting on for that server to let it

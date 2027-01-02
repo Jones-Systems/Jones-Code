@@ -198,10 +198,11 @@ export class DesktopTelemetryReceiver extends Context.Service<
       target?:
         | DesktopUpdateTarget
         | {
-            readonly action: "check" | "download" | "unattended-readiness";
+            readonly action: "check" | "download" | "unattended-readiness" | "unattended-replace";
             readonly artifactId?: number;
             readonly sourceSha?: string;
             readonly stagedHandle?: string;
+            readonly attemptedSources?: ReadonlyArray<string>;
           },
     ) => Effect.Effect<void, DesktopTelemetryControlError>;
     readonly commitDesktopUpdate: (

@@ -602,6 +602,107 @@ describe("JonesBackgroundPreparation", () => {
   });
 });
 
+describe("replacing a failed overnight stage", () => {
+  const failed = async (
+    initial?: BackgroundPreparationRecord,
+    laptopWorkActive?: () => boolean,
+  ) => {
+    const h = harness(initial, undefined, laptopWorkActive);
+    h.controller.stage(build(1));
+    h.controller.published = build(2);
+    await h.background.start();
+    await h.background.check();
+    await h.background.idle();
+    return {
+      ...h,
+      replace: () => h.background.replaceStage(handleOf(build(1)), build(2).source),
+    };
+  };
+
+  it("uses the recorded replacement with background preparation off", async () => {
+    const h = await failed();
+    expect(await h.replace()).toBeUndefined();
+    expect(h.controller.stagedBuild?.version).toBe(build(2).version);
+    expect(h.store.writes[0]?.unreclaimed).toEqual([handleOf(build(1))]);
+    expect(h.store.record).toEqual({ enabled: false, unreclaimed: [] });
+    expect(h.reclaims).toEqual([handleOf(build(1))]);
+  });
+
+  type Failed = Awaited<ReturnType<typeof failed>>;
+  it.each<[string, (h: Failed) => void]>([
+    [
+      "an install claimed the stage",
+      (h) => void (h.controller.preparationHold = { kind: "install" }),
+    ],
+    ["another step is running", (h) => void (h.controller.busy = "check")],
+    ["the stage changed", (h) => h.controller.stage(build(3))],
+    ["the newest build changed", (h) => void (h.controller.latestAvailable = build(3))],
+    ["the replaced handle cannot be recorded", (h) => void (h.store.writeFails = true)],
+  ])("keeps the stage when %s", async (_name, change) => {
+    const h = await failed();
+    change(h);
+    const before = h.controller.stagedBuild;
+    expect((await h.replace())?.guard).toBe("stage-kept");
+    expect(h.controller.supersedes).toEqual([]);
+    expect(h.controller.stagedBuild).toEqual(before);
+  });
+
+  it.each<[string, BackgroundPreparationRecord]>([
+    ["background preparation is on", { enabled: true, unreclaimed: [] }],
+    [
+      "someone discarded that build and selected it again",
+      { enabled: false, declinedSource: build(1).source, unreclaimed: [] },
+    ],
+    [
+      "someone discarded the newest build",
+      { enabled: false, declinedSource: build(2).source, unreclaimed: [] },
+    ],
+  ])("keeps the stage when %s", async (_name, record) => {
+    const h = await failed(record);
+    expect((await h.replace())?.guard).toBe("stage-kept");
+    expect(h.controller.supersedes).toEqual([]);
+  });
+
+  it("keeps the stage while the plan runs Laptop work or removals are stuck", async () => {
+    let active = false;
+    const h = await failed(undefined, () => active);
+    active = true;
+    expect((await h.replace())?.guard).toBe("stage-kept");
+    const stuck = [handleOf(build(4)), handleOf(build(5))];
+    const full = harness({ enabled: false, unreclaimed: stuck });
+    full.reclaim.fails = true;
+    full.controller.stage(build(1));
+    full.controller.published = build(2);
+    await full.background.start();
+    await full.background.check();
+    expect((await full.background.replaceStage(handleOf(build(1)), build(2).source))?.guard).toBe(
+      "stage-kept",
+    );
+    expect([...h.controller.supersedes, ...full.controller.supersedes]).toEqual([]);
+  });
+
+  it.each([
+    ["refused", "stage-kept", []],
+    ["uncertain", "stage-kept", [handleOf(build(1))]],
+    ["download-failed", "stage-unavailable", []],
+  ] as const)("reports a replacement that was %s", async (outcome, guard, unreclaimed) => {
+    const h = await failed();
+    h.controller.supersedeOutcome = outcome;
+    expect((await h.replace())?.guard).toBe(guard);
+    expect(h.store.record?.unreclaimed).toEqual(unreclaimed);
+  });
+
+  it("holds other decisions until it is done, then runs them", async () => {
+    const h = await failed();
+    const replacing = h.replace();
+    await h.background.setEnabled(true);
+    await replacing;
+    await h.background.idle();
+    expect(h.controller.supersedes).toHaveLength(1);
+    expect(h.controller.status).toMatchObject({ enabled: true, phase: "ready" });
+  });
+});
+
 describe("fileBackgroundPreparationStore", () => {
   const roots = new Set<string>();
   afterEach(async () => {

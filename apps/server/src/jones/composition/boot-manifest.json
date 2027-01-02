@@ -47,6 +47,10 @@
       "startedIn": "apps/server/src/jones/threadResultDependencies/DependencyReactor.ts"
     },
     {
+      "id": "unattended-updates",
+      "startedIn": "apps/server/src/jones/unattendedUpdates/service.ts"
+    },
+    {
       "id": "work-mode",
       "startedIn": "apps/server/src/jones/workMode/WorkMode.ts"
     },

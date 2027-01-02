@@ -175,12 +175,16 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
           recovery: { policy: "clone-or-copy", preflightId },
         }),
       ),
+    replaceStage: (handle, source) => background.replaceStage(handle, source),
     now: input.now,
   });
   return DesktopUpdates.of({
     unattended: {
       readiness: Effect.fn("DesktopUpdates.unattendedReadiness")((handle) =>
         Effect.promise(() => unattended.readiness(handle)),
+      ),
+      replace: Effect.fn("DesktopUpdates.unattendedReplace")((handle, attemptedSources) =>
+        Effect.promise(() => unattended.replace(handle, attemptedSources)),
       ),
       install: Effect.fn("DesktopUpdates.unattendedInstall")((handle) =>
         Effect.promise(() => unattended.install(handle)).pipe(

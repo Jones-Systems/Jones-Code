@@ -8737,21 +8737,16 @@
     {
       "id": "jones-unattended-overnight-installs",
       "tests": [
-        "apps/server/src/jones/unattendedUpdates/agentWork.test.ts",
-        "apps/server/src/jones/unattendedUpdates/desktopInstall.test.ts",
         "apps/server/src/jones/unattendedUpdates/overnight.test.ts",
-        "apps/server/src/jones/unattendedUpdates/policy.test.ts",
-        "apps/server/src/jones/unattendedUpdates/service.test.ts",
-        "apps/server/src/jones/unattendedUpdates/store.test.ts",
-        "apps/server/src/jones/unattendedUpdates/window.test.ts",
-        "apps/desktop/src/jones/unattendedInstall/guards.test.ts",
+        "apps/server/src/jones/unattendedUpdates/unattendedUpdates.test.ts",
         "apps/desktop/src/jones/unattendedInstall/unattendedInstall.test.ts",
-        "apps/web/src/jones/unattendedUpdates/UnattendedUpdatesRow.browser.test.tsx"
+        "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
+        "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx"
       ],
       "commands": [
         "cd apps/server && vp test run src/jones/unattendedUpdates src/jones/updates/desktopInstall.test.ts src/jones/updates/followerPolicy.test.ts src/jones/fleetUpdates/service.test.ts --maxWorkers=1 --no-file-parallelism",
-        "cd apps/desktop && vp test run src/jones/unattendedInstall src/updates/DesktopRemoteUpdates.test.ts --maxWorkers=1",
-        "cd apps/web && vp test run --project browser src/jones/unattendedUpdates",
+        "cd apps/desktop && vp test run src/jones/unattendedInstall src/jones/updates/backgroundPreparation.test.ts src/updates/DesktopRemoteUpdates.test.ts --maxWorkers=1",
+        "cd apps/web && vp test run --project browser src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

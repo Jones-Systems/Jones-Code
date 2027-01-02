@@ -6,6 +6,7 @@ import type {
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -23,6 +24,11 @@ export type BeforeDesktopCommit = (requestId: string) => Effect.Effect<string | 
 export interface DesktopUnattended {
   /** The laptop's own guards for this stage, read without starting anything. */
   readonly readiness: (stagedHandle: string) => Effect.Effect<UnattendedSkip | undefined>;
+  /** Swaps this stage for the newest build, unless that is one of `attemptedSources`. */
+  readonly replace: (
+    stagedHandle: string,
+    attemptedSources: ReadonlyArray<string>,
+  ) => Effect.Effect<{ readonly skip: UnattendedSkip } | { readonly state: JonesUpdateState }>;
   /**
    * Hands this stage to the desktop with new work fenced off. Returns a skip when nothing was
    * handed over, so the build keeps its one attempt.
@@ -42,12 +48,18 @@ export interface DesktopUnattended {
 
 /** The desktop's guards include a deep signature check of two app bundles. */
 const READINESS_TIMEOUT = "5 minutes";
+/** As long as an ordinary download may take. */
+const REPLACE_TIMEOUT = "20 minutes";
 /** Past this the desktop neither restarted nor reported, and holding new work back helps nobody. */
 export const HANDOFF_TIMEOUT = "35 minutes";
 
 const NOT_ANSWERED: UnattendedSkip = {
   code: "guards-unavailable",
   reason: "The desktop app did not answer whether this laptop is ready.",
+};
+const REPLACEMENT_UNKNOWN: UnattendedSkip = {
+  code: "replacement-unknown",
+  reason: "The desktop app did not report whether it replaced the build that failed.",
 };
 
 /**
@@ -83,31 +95,50 @@ export const makeDesktopUnattended = (options: {
   readonly reopened: Effect.Effect<void>;
 }): DesktopUnattended => {
   const { receiver, fence } = options;
-  const readiness = Effect.fn("UnattendedUpdates.readiness")(function* (stagedHandle: string) {
+  /** The desktop's answer to one request: its state, or why it refused. */
+  const ask = Effect.fn("UnattendedUpdates.ask")(function* (
+    target: Parameters<typeof receiver.requestDesktopUpdate>[1],
+    timeout: Duration.Input,
+    unanswered: UnattendedSkip,
+  ) {
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const requestId = NodeCrypto.randomUUID();
         const { changes } = yield* receiver.desktopUpdates;
-        yield* receiver.requestDesktopUpdate(requestId, {
-          action: "unattended-readiness",
-          stagedHandle,
-        });
+        yield* receiver.requestDesktopUpdate(requestId, target);
         const answer = yield* changes.pipe(
           Stream.filter((report) => report.requestId === requestId && report.outcome !== undefined),
           Stream.runHead,
-          Effect.timeoutOption(READINESS_TIMEOUT),
+          Effect.timeoutOption(timeout),
         );
         const report = Option.getOrUndefined(Option.flatten(answer));
-        if (report === undefined) return NOT_ANSWERED;
+        if (report === undefined) return { skip: unanswered };
         return report.outcome === "ready-to-install"
-          ? undefined
+          ? { state: report.state.jones }
           : {
-              code: report.unattendedGuard ?? NOT_ANSWERED.code,
-              reason: report.reason ?? NOT_ANSWERED.reason,
+              skip: {
+                code: report.unattendedGuard ?? unanswered.code,
+                reason: report.reason ?? unanswered.reason,
+              },
             };
       }),
-    ).pipe(Effect.orElseSucceed(() => NOT_ANSWERED));
+    ).pipe(Effect.orElseSucceed(() => ({ skip: unanswered })));
   });
+  const readiness: DesktopUnattended["readiness"] = (stagedHandle) =>
+    ask({ action: "unattended-readiness", stagedHandle }, READINESS_TIMEOUT, NOT_ANSWERED).pipe(
+      Effect.map((answer) => ("skip" in answer ? answer.skip : undefined)),
+    );
+  const replace: DesktopUnattended["replace"] = (stagedHandle, attemptedSources) =>
+    ask(
+      { action: "unattended-replace", stagedHandle, attemptedSources },
+      REPLACE_TIMEOUT,
+      REPLACEMENT_UNKNOWN,
+    ).pipe(
+      Effect.map((answer) => {
+        if ("skip" in answer) return answer;
+        return answer.state === undefined ? { skip: REPLACEMENT_UNKNOWN } : { state: answer.state };
+      }),
+    );
 
   const install: DesktopUnattended["install"] = Effect.fn("UnattendedUpdates.install")(
     function* (input, hooks) {
@@ -192,5 +223,5 @@ export const makeDesktopUnattended = (options: {
       return { code: "stage-unavailable", reason };
     },
   );
-  return { readiness, install };
+  return { readiness, replace, install };
 };

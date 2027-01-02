@@ -3,6 +3,7 @@ import type {
   JonesRecoveryPreflightInput,
 } from "@t3tools/contracts/jones/jonesOperations";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { DesktopTelemetryRequestDesktopUpdate } from "@t3tools/contracts/resourceTelemetry";
 import * as Effect from "effect/Effect";
 import type {
   DesktopPreparedUpdateInstallResult,
@@ -27,6 +28,15 @@ const STAGE_LOST: UnattendedRefusal = {
   reason: "The prepared build changed before it could be installed.",
 };
 
+const NOTHING_NEWER: UnattendedRefusal = {
+  guard: "already-attempted",
+  reason: "The newest available build already had its one unattended attempt.",
+};
+const PLAN_OPEN: UnattendedRefusal = {
+  guard: "plan-open",
+  reason: "An update plan or an earlier update step holds this laptop.",
+};
+
 type InstallResult = { accepted: boolean; completed: boolean; failed: boolean };
 
 export interface UnattendedController {
@@ -45,6 +55,8 @@ export interface UnattendedController {
         readonly recovery: JonesRecoveryPreflightInput;
       }
     | undefined;
+  /** The newest build the last check found, even while an older one stays staged. */
+  readonly latestAvailable: { readonly source: string } | undefined;
   readonly recoveryPreflight: (
     input: JonesRecoveryPreflightInput,
   ) => Promise<JonesRecoveryPreflight>;
@@ -60,6 +72,8 @@ export function createUnattendedInstall(options: {
   /** True while an install plan or an unsettled native step holds this laptop or this build. */
   readonly planHolds: (sourceSha: string) => Promise<boolean>;
   readonly install: (handle: string, preflightId: string) => Promise<InstallResult>;
+  /** Background preparation's own replacement of this exact stage with this exact build. */
+  readonly replaceStage: (handle: string, source: string) => Promise<UnattendedRefusal | undefined>;
   readonly now: () => number;
   readonly run?: RunCommand;
   readonly hold?: () => Promise<(() => void) | undefined>;
@@ -90,12 +104,7 @@ export function createUnattendedInstall(options: {
     const refusal =
       (await powerRefusal(run)) ?? (await awakeRefusal(run)) ?? (await keychainRefusal(run));
     if (refusal !== undefined) return refusal;
-    return (await options.planHolds(target.sourceSha).catch(() => true))
-      ? {
-          guard: "plan-open",
-          reason: "An update plan or an earlier update step holds this laptop.",
-        }
-      : undefined;
+    return (await options.planHolds(target.sourceSha).catch(() => true)) ? PLAN_OPEN : undefined;
   };
 
   const readiness = async (handle: string): Promise<UnattendedRefusal | undefined> => {
@@ -127,6 +136,27 @@ export function createUnattendedInstall(options: {
       };
     proof = { handle, preflightId: preflight.preflightId, provedAt };
     return undefined;
+  };
+
+  /**
+   * Swaps a stage that already had its attempt for a newer build that has not. The caller names
+   * only a stage the overnight pass selected itself.
+   */
+  const replace = async (
+    handle: string,
+    attemptedSources: ReadonlyArray<string>,
+  ): Promise<UnattendedRefusal | undefined> => {
+    proof = undefined;
+    const target = controller.unattendedTarget;
+    if (target === undefined || target.handle !== handle) return STAGE_LOST;
+    const latest = controller.latestAvailable?.source;
+    if (latest === undefined || latest === target.sourceSha || attemptedSources.includes(latest))
+      return NOTHING_NEWER;
+    if (await options.planHolds(latest).catch(() => true)) return PLAN_OPEN;
+    return options.replaceStage(handle, latest).catch(() => ({
+      guard: "stage-kept",
+      reason: "Whether the failed build was replaced is unknown, so nothing was installed.",
+    }));
   };
 
   const install = async (
@@ -167,7 +197,7 @@ export function createUnattendedInstall(options: {
       throw cause;
     }
   };
-  return { readiness, install };
+  return { readiness, replace, install };
 }
 
 const UNSUPPORTED: UnattendedRefusal = {
@@ -177,20 +207,33 @@ const UNSUPPORTED: UnattendedRefusal = {
 
 export interface DesktopUnattendedInstall {
   readonly readiness: (handle: string) => Effect.Effect<UnattendedRefusal | undefined>;
+  readonly replace: (
+    handle: string,
+    attemptedSources: ReadonlyArray<string>,
+  ) => Effect.Effect<UnattendedRefusal | undefined>;
   readonly install: (
     handle: string,
   ) => Effect.Effect<DesktopPreparedUpdateInstallResult & { readonly refusal?: UnattendedRefusal }>;
 }
 
-/** The terminal report for a readiness request. */
-export const reportUnattendedReadiness = Effect.fn("UnattendedInstall.report")(function* (
+/** The terminal report for a readiness or replacement request. */
+export const answerUnattended = Effect.fn("UnattendedInstall.answer")(function* (
   updates: DesktopUpdates["Service"],
-  handle: string | undefined,
+  request: Pick<
+    DesktopTelemetryRequestDesktopUpdate,
+    "action" | "stagedHandle" | "attemptedSources"
+  >,
 ) {
-  const refusal =
-    updates.unattended === undefined || handle === undefined
-      ? UNSUPPORTED
-      : yield* updates.unattended.readiness(handle);
+  const { unattended } = updates;
+  const { stagedHandle, attemptedSources } = request;
+  let refusal: UnattendedRefusal | undefined = UNSUPPORTED;
+  if (unattended !== undefined && stagedHandle !== undefined) {
+    if (request.action === "unattended-readiness")
+      refusal = yield* unattended.readiness(stagedHandle);
+    // Without the list, the newest build could be one that already failed.
+    else if (attemptedSources !== undefined)
+      refusal = yield* unattended.replace(stagedHandle, attemptedSources);
+  }
   return refusal === undefined
     ? { outcome: "ready-to-install" as const }
     : { outcome: "failed" as const, reason: refusal.reason, unattendedGuard: refusal.guard };

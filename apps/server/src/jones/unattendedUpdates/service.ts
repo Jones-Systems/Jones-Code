@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ServerConfig } from "../../config.ts";
 import { forkParked } from "../../serverActivation.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 import { makeFleetQuietSignals } from "../fleetUpdates/quietSignals.ts";
 import { JonesUpdates } from "../updates/service.ts";
 import type { UnattendedSkip } from "./desktopInstall.ts";
@@ -14,6 +15,10 @@ import { withRecord } from "./store.ts";
 const PASS_INTERVAL = "1 minute";
 /** Builds appear a few times a day, and the window is hours long. */
 const CHECK_INTERVAL_MS = 15 * 60_000;
+const ALREADY_ATTEMPTED: UnattendedSkip = {
+  code: "already-attempted",
+  reason: "The available build already had its one unattended attempt.",
+};
 /** A laptop guard that failed is asked again this often; each answer checks two signatures. */
 const GUARD_RETRY_MS = 5 * 60_000;
 
@@ -44,11 +49,18 @@ export const makeLaptopPass = (options: {
 }) => {
   const { updates, overnight } = options;
   let checkedAt: number | undefined;
-  let guard:
-    | { readonly handle: string; readonly at: number; readonly skip: UnattendedSkip }
-    | undefined;
+  type Refused = { readonly handle: string; readonly at: number; readonly skip: UnattendedSkip };
+  let guard: Refused | undefined;
+  let kept: Refused | undefined;
 
   const note = (skip: UnattendedSkip) => overnight.noteSkip(skip);
+  const noteOwnStage = (stagedHandle: string) =>
+    withRecord(() => overnight.store.noteOwnStage(stagedHandle)).pipe(
+      // Unrecorded, it counts as someone's choice and is only ever kept.
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not record the build this pass selected", { cause }),
+      ),
+    );
   const pass = Effect.fn("UnattendedUpdates.laptopPass")(function* () {
     const unattended = updates.desktopUnattended;
     const overnightState = yield* overnight.state;
@@ -76,17 +88,15 @@ export const makeLaptopPass = (options: {
       checkedAt = now;
       state = yield* updates.check;
     }
-    const attempts = yield* withRecord(() => overnight.store.read()).pipe(
-      Effect.map((record) => record.attempts),
-      Effect.option,
-    );
-    if (attempts._tag === "None")
+    const record = yield* withRecord(() => overnight.store.read()).pipe(Effect.option);
+    if (record._tag === "None")
       return yield* note({
         code: "record-unreadable",
         reason: "Earlier unattended attempts could not be read, so none was started.",
       });
-    const attempted = (sourceSha: string) =>
-      attempts.value.some((attempt) => attempt.sourceSha === sourceSha);
+    const { attempts, ownStage } = record.value;
+    const attemptOf = (sourceSha: string) =>
+      attempts.find((attempt) => attempt.sourceSha === sourceSha);
     const offered = state.provenance;
     if (state.phase === "blocked" || state.phase === "error")
       return yield* note({
@@ -100,26 +110,50 @@ export const makeLaptopPass = (options: {
       (state.phase !== "available" && state.phase !== "staged")
     )
       return yield* note({ code: "no-new-build", reason: "No newer build was available." });
-    if (attempted(offered.sourceSha))
-      return yield* note({
-        code: "already-attempted",
-        reason: "The available build already had its one unattended attempt.",
-      });
+    const spent = attemptOf(offered.sourceSha);
+    const failedStage = spent === undefined ? undefined : state.stagedHandle;
+    if (spent !== undefined) {
+      // With nothing staged, the check already offered the newest build there is.
+      if (failedStage === undefined || state.phase !== "staged" || spent.outcome === "started")
+        return yield* note(ALREADY_ATTEMPTED);
+      if (failedStage !== ownStage)
+        return yield* note({
+          code: "stage-kept",
+          reason:
+            "The selected build already had its one unattended attempt. The overnight pass did not select it, so it was kept, and newer builds wait until you replace it.",
+        });
+      if (kept?.handle === failedStage && now - kept.at < CHECK_INTERVAL_MS)
+        return yield* note(kept.skip);
+    }
     // Judged before the download too, so a busy night does not fetch a build it cannot install.
     const early = skipOf(yield* overnight.decide);
     if (early !== undefined) return yield* note(early);
-    if (state.stagedHandle === undefined || state.phase !== "staged")
-      state = yield* updates.download({
-        artifactId: offered.artifactId,
-        sourceSha: offered.sourceSha,
-      });
+    let sourceSha = offered.sourceSha;
+    if (failedStage !== undefined) {
+      const answer = yield* unattended.replace(
+        failedStage,
+        attempts.map((attempt) => attempt.sourceSha),
+      );
+      if ("skip" in answer) {
+        kept = { handle: failedStage, at: now, skip: answer.skip };
+        return yield* note(answer.skip);
+      }
+      state = answer.state;
+      sourceSha = state.provenance?.sourceSha ?? sourceSha;
+      if (state.stagedHandle !== undefined) yield* noteOwnStage(state.stagedHandle);
+    } else if (state.stagedHandle === undefined || state.phase !== "staged") {
+      state = yield* updates.download({ artifactId: offered.artifactId, sourceSha });
+      if (state.phase === "staged" && state.stagedHandle !== undefined)
+        yield* noteOwnStage(state.stagedHandle);
+    }
     const { stagedHandle, environmentId, currentVersion, provenance } = state;
     if (
       state.phase !== "staged" ||
       stagedHandle === undefined ||
       environmentId === undefined ||
       currentVersion === undefined ||
-      provenance?.sourceSha !== offered.sourceSha ||
+      provenance?.sourceSha !== sourceSha ||
+      attemptOf(sourceSha) !== undefined ||
       !state.capability.install
     )
       return yield* note({
@@ -149,16 +183,12 @@ export const makeLaptopPass = (options: {
       {
         finalCheck,
         beginAttempt: Clock.currentTimeMillis.pipe(
-          Effect.flatMap((at) =>
-            withRecord(() => overnight.store.beginAttempt(offered.sourceSha, at)),
-          ),
+          Effect.flatMap((at) => withRecord(() => overnight.store.beginAttempt(sourceSha, at))),
           // An attempt that cannot be recorded could be repeated, so it does not start.
           Effect.orElseSucceed(() => false),
         ),
         onEnded: (reason) =>
-          withRecord(() =>
-            overnight.store.finishAttempt(offered.sourceSha, "not-installed", reason),
-          ).pipe(
+          withRecord(() => overnight.store.finishAttempt(sourceSha, "not-installed", reason)).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not record a failed unattended install", { cause }),
             ),
@@ -170,7 +200,7 @@ export const makeLaptopPass = (options: {
     );
     if (skipped !== undefined) return yield* note(skipped);
     yield* Effect.logInfo("Unattended install handed to the desktop app", {
-      sourceSha: offered.sourceSha,
+      sourceSha,
     });
   });
   return () =>
@@ -188,6 +218,8 @@ export const makeLaptopPass = (options: {
 /** Runs only in the server a desktop app hosts. A following host applies the rules itself. */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    // Recorded before the mode check: a dropped layer must show in every server's boot list.
+    yield* bootWorkerStarted("unattended-updates");
     const config = yield* ServerConfig;
     const updates = yield* JonesUpdates;
     if (config.mode !== "desktop" || updates.desktopUnattended === undefined) return;

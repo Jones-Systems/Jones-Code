@@ -575,9 +575,15 @@ export type DesktopTelemetrySetHostPowerIntervals =
 export const DesktopTelemetryRequestDesktopUpdate = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("requestDesktopUpdate"),
-  /** `unattended-readiness` only reads the laptop's guards for `stagedHandle`. */
-  action: Schema.optionalKey(Schema.Literals(["check", "download", "unattended-readiness"])),
+  /**
+   * `unattended-readiness` only reads the laptop's guards for `stagedHandle`. `unattended-replace`
+   * swaps that stage for the newest checked build, unless it is one of `attemptedSources`.
+   */
+  action: Schema.optionalKey(
+    Schema.Literals(["check", "download", "unattended-readiness", "unattended-replace"]),
+  ),
   stagedHandle: Schema.optionalKey(Schema.String),
+  attemptedSources: Schema.optionalKey(Schema.Array(Schema.String)),
   artifactId: Schema.optionalKey(Schema.Number),
   sourceSha: Schema.optionalKey(Schema.String),
   requestId: TrimmedNonEmptyString,

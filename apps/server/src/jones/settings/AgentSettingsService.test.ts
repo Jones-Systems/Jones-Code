@@ -381,8 +381,8 @@ it.effect(
       Effect.gen(function* () {
         const agent = yield* Agent.AgentSettingsService;
         const list = yield* agent.read({});
-        expect(list.entries).toHaveLength(92);
-        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(85);
+        expect(list.entries).toHaveLength(93);
+        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(86);
         for (const [key, access] of Object.entries(agentSettingsPolicy)) {
           if (access === "read_write") continue;
           const code = access === "read_only" ? "read_only" : "excluded_setting";

@@ -244,7 +244,7 @@ describe("DesktopRemoteUpdates Jones selection", () => {
     );
   });
 
-  it.effect("answers a readiness request from the laptop guards without preparing anything", () => {
+  it.effect("answers readiness and replacement requests without preparing anything", () => {
     const jones = makeJonesUpdates();
     const asked: string[] = [];
     const updates = DesktopUpdates.DesktopUpdates.of({
@@ -256,6 +256,11 @@ describe("DesktopRemoteUpdates Jones selection", () => {
             return handle === jones.stagedHandle
               ? undefined
               : { guard: "on-battery", reason: "The laptop was not on AC power." };
+          }),
+        replace: (handle, attemptedSources) =>
+          Effect.sync(() => {
+            asked.push(`replace:${handle}:${attemptedSources.join()}`);
+            return undefined;
           }),
         install: () => Effect.die("A readiness request must not install"),
       },
@@ -279,6 +284,19 @@ describe("DesktopRemoteUpdates Jones selection", () => {
           assert.equal(refused?.unattendedGuard, "on-battery");
           assert.equal(refused?.reason, "The laptop was not on AC power.");
           assert.deepEqual(asked, [jones.stagedHandle, "other"]);
+          const replace = (requestId: string, attempted: { attemptedSources?: string[] }) =>
+            Queue.offer(requests, {
+              ...request(requestId),
+              action: "unattended-replace",
+              stagedHandle: jones.stagedHandle,
+              ...attempted,
+            }).pipe(Effect.andThen(settle));
+          yield* replace("replaced", { attemptedSources: ["spent"] });
+          assert.equal(terminalReports(reports).at(-1)?.outcome, "ready-to-install");
+          // Without the attempts, a build that already failed could be selected again.
+          yield* replace("unlisted", {});
+          assert.equal(terminalReports(reports).at(-1)?.unattendedGuard, "guards-unavailable");
+          assert.deepEqual(asked.slice(2), [`replace:${jones.stagedHandle}:spent`]);
           assert.deepEqual(jones.selectedDownloads, []);
           assert.equal(jones.checkCount(), 0);
         }),
@@ -298,6 +316,7 @@ describe("DesktopRemoteUpdates Jones selection", () => {
           : {
               unattended: {
                 readiness: () => Effect.undefined,
+                replace: () => Effect.undefined,
                 install: (handle: string) =>
                   Effect.gen(function* () {
                     guarded.push(handle);

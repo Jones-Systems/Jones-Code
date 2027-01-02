@@ -5747,18 +5747,13 @@
     {
       "id": "unattended-overnight-installs",
       "tests": [
-        "apps/server/src/jones/unattendedUpdates/agentWork.test.ts",
-        "apps/server/src/jones/unattendedUpdates/desktopInstall.test.ts",
         "apps/server/src/jones/unattendedUpdates/overnight.test.ts",
-        "apps/server/src/jones/unattendedUpdates/policy.test.ts",
-        "apps/server/src/jones/unattendedUpdates/service.test.ts",
-        "apps/server/src/jones/unattendedUpdates/store.test.ts",
-        "apps/server/src/jones/unattendedUpdates/window.test.ts",
-        "apps/desktop/src/jones/unattendedInstall/guards.test.ts",
+        "apps/server/src/jones/unattendedUpdates/unattendedUpdates.test.ts",
         "apps/desktop/src/jones/unattendedInstall/unattendedInstall.test.ts",
-        "apps/web/src/jones/unattendedUpdates/UnattendedUpdatesRow.browser.test.tsx"
+        "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
+        "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx"
       ],
-      "scope": "An opt-in server setting, off by default, installs new builds inside an overnight window. The desktop-mode server checks, downloads and applies the owner's rules, then hands the ordinary staged install to the desktop behind the update admission fence, with no install plan. The desktop telemetry protocol gains a read-only unattended-readiness request and an unattended commit flag, and the desktop refuses either unless its power, wake, keychain, recovery and Developer ID guards pass. A following host may use the same rules inside its own window. Each build gets one recorded attempt, and install diagnostics report every skip reason. DesktopRemoteUpdates, DesktopTelemetryReceiver, server.ts, the settings schema and the Maintenance settings panel each hold one small hook. server.ts and the web catalogs are resolution anchors, so their hashes are refreshed; neither loader changed."
+      "scope": "An opt-in server setting, off by default, installs new builds inside an overnight window. The desktop-mode server checks, downloads and applies the owner's rules, then hands the ordinary staged install to the desktop behind the update admission fence, with no install plan. The desktop telemetry protocol gains a read-only unattended-readiness request and an unattended commit flag, and the desktop refuses either unless its power, wake, keychain, recovery and Developer ID guards pass. An unattended-replace request swaps a stage the overnight pass selected, after its one attempt failed, for a newer build through background preparation's recorded replacement. A following host may use the same rules inside its own window. Each build gets one recorded attempt, and install diagnostics report every skip reason. DesktopRemoteUpdates, DesktopTelemetryReceiver, server.ts, the settings schema and the Maintenance settings panel each hold one small hook. server.ts and the web catalogs are resolution anchors, so their hashes are refreshed; neither loader changed."
     }
   ]
 }

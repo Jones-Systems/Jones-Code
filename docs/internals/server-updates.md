@@ -365,6 +365,14 @@ A build gets one unattended attempt, saved before the commit in
 Withdrawing before the commit does not spend it. The same record keeps the last window's
 skip reasons for `t3_install_status`.
 
+A failed build can stay staged, which would hide every newer one. The pass then asks the
+desktop to replace it through background preparation's
+[recorded replacement](../../apps/desktop/src/jones/updates/backgroundPreparation.ts), on or
+off, and sends every attempted source so none is selected again. It replaces only a stage it
+selected itself, which the record names. A stage handle identifies a build, not a download, so
+the desktop also keeps a build someone discarded and then downloaded again. A claimed install,
+an open plan or a refused native discard keeps the stage and becomes the skip reason.
+
 ## Install plans and durable operations
 
 The [native coordinator](../../apps/desktop/src/jones/installPlan/coordinator.ts)

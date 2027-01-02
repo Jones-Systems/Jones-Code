@@ -5,8 +5,10 @@ import * as NodePath from "node:path";
 import type { JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import * as Schema from "effect/Schema";
 
+import type { UnattendedRefusal } from "../unattendedInstall/guards.ts";
 import {
   BACKGROUND_FAILURE_BACKOFF_MS,
+  BACKGROUND_MAX_UNRECLAIMED,
   decideBackgroundPreparation,
   type JonesDesktopPreparationState,
   type PreparationHold,
@@ -350,6 +352,84 @@ export class JonesBackgroundPreparation {
     });
   }
 
+  async #supersede(
+    handle: string,
+    next: JonesActionsCandidate,
+  ): Promise<JonesSupersedeResult | "unrecorded"> {
+    // Record the replaced handle before its selection can disappear.
+    try {
+      await this.#persist((record) => ({
+        ...record,
+        unreclaimed: [...record.unreclaimed, handle],
+      }));
+    } catch {
+      return "unrecorded";
+    }
+    const outcome = await this.#controller.supersede(handle, next, (replaced) =>
+      this.#reclaim(replaced),
+    );
+    // A refused discard left the stage selected: nothing was replaced.
+    if (outcome === "refused") await this.#forget(handle).catch(() => undefined);
+    return outcome;
+  }
+
+  /**
+   * One replacement for an overnight pass whose own stage failed, with the setting on or off.
+   * Returns why the stage was kept, or undefined once the newer build is staged.
+   */
+  async replaceStage(handle: string, source: string): Promise<UnattendedRefusal | undefined> {
+    // A running decision may be changing the same stage and ledger.
+    while (this.#running !== undefined) await this.#running.catch(() => undefined);
+    const work = this.#replaceStage(handle, source);
+    this.#running = work.then(
+      () => this.#finishReplacement(),
+      () => this.#finishReplacement(),
+    );
+    return work;
+  }
+
+  #finishReplacement(): void {
+    this.#running = undefined;
+    if (this.#again) this.#kick();
+  }
+
+  async #replaceStage(handle: string, source: string): Promise<UnattendedRefusal | undefined> {
+    const kept = (reason: string): UnattendedRefusal => ({ guard: "stage-kept", reason });
+    const staged = this.#controller.stagedBuild;
+    const latest = this.#controller.latestAvailable;
+    if (staged?.handle !== handle || latest?.source !== source)
+      return kept("The failed build or the newest build changed before it could be replaced.");
+    if (this.#record.enabled)
+      return kept("The failed build is waiting for background preparation to replace it.");
+    // A handle names a build, so a discarded build downloaded again is someone's own choice.
+    if (this.#record.declinedSource === staged.source || this.#record.declinedSource === source)
+      return kept("Someone discarded the failed build or the newest build, so nothing changed.");
+    if (
+      this.#closed ||
+      this.#controller.busy !== null ||
+      this.#controller.preparationHold !== undefined ||
+      this.#laptopWorkActive()
+    )
+      return kept("Other update work holds the failed build, so it could not be replaced.");
+    if (
+      this.#record.unreclaimed.length >=
+      (this.#options.maxUnreclaimed ?? BACKGROUND_MAX_UNRECLAIMED)
+    )
+      return kept("Earlier replaced downloads could not be removed, so the failed build was kept.");
+    const outcome = await this.#supersede(handle, latest);
+    if (outcome === "replaced") return undefined;
+    return outcome === "download-failed"
+      ? {
+          guard: "stage-unavailable",
+          reason: "The failed build was removed, but the newer build could not be downloaded.",
+        }
+      : kept(
+          outcome === "uncertain"
+            ? "Whether the failed build was removed is unknown, so updates are held."
+            : "The failed build could not be safely replaced, so newer builds wait.",
+        );
+  }
+
   async #run(): Promise<void> {
     if (this.#closed) return;
     if (!this.#ledgerKnown) {
@@ -395,13 +475,8 @@ export class JonesBackgroundPreparation {
       }
       const staged = this.#controller.stagedBuild;
       if (staged === undefined) return;
-      // Record the replaced handle before its selection can disappear.
-      try {
-        await this.#persist((record) => ({
-          ...record,
-          unreclaimed: [...record.unreclaimed, staged.handle],
-        }));
-      } catch {
+      const outcome = await this.#supersede(staged.handle, latest);
+      if (outcome === "unrecorded") {
         await this.#controller.setPreparationStatus({
           enabled: true,
           phase: "blocked",
@@ -410,11 +485,6 @@ export class JonesBackgroundPreparation {
         });
         return;
       }
-      const outcome = await this.#controller.supersede(staged.handle, latest, (handle) =>
-        this.#reclaim(handle),
-      );
-      // A refused discard left the stage selected: nothing was replaced.
-      if (outcome === "refused") await this.#forget(staged.handle).catch(() => undefined);
       if (outcome === "replaced") this.#retryAt.delete(latest.source);
       else backoff();
     }
