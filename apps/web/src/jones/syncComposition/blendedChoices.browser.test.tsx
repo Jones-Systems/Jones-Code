@@ -2,6 +2,11 @@
 import { RegistryContext } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ERROR_DESK_ROUTE,
+  type ErrorDeskIncident,
+  type ErrorDeskRequest,
+} from "@t3tools/contracts/jones/errorDesk";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
   HTML_RENDER_SELECTION_SCRIPT,
@@ -30,6 +35,8 @@ import {
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
 import { AssistantSelectionToolbar } from "../../components/chat/AssistantSelectionToolbar";
+import { fixerAction, openErrorReport, refreshErrorDesk } from "../errorDesk/errorDeskState";
+import { describeIncident, stateLabel } from "../errorDesk/errorText";
 
 // The socket is the only fake layer.
 vi.mock(
@@ -195,4 +202,156 @@ it("focuses the toolbar before the iframe receives the updated shortcut configur
   }
   // This standalone frame has no thread citation anchor.
   await vi.waitFor(() => expect(onCite).toHaveBeenCalledExactlyOnceWith("Revenue", undefined));
+});
+
+// The Error Desk page and its report dialog.
+const SEEN = "2026-12-31T12:00:00.000Z";
+const incident = (over: Partial<ErrorDeskIncident> = {}): ErrorDeskIncident => ({
+  incidentId: "incident-1",
+  fingerprint: "fault-1",
+  episode: 1,
+  subsystem: "server",
+  priorIncidentId: null,
+  source: "thread_start",
+  stage: "prepare_workspace",
+  code: "checkout_drifted",
+  driverOrPlatform: "codex",
+  verdict: "unknown",
+  state: "recorded",
+  occurrenceCount: 3,
+  firstSeenAt: SEEN,
+  lastSeenAt: SEEN,
+  prUrl: null,
+  fixer: null,
+  latestSummary: null,
+  ...over,
+});
+const ERROR_DESK_PAGE = "/settings/jones-code/error-desk";
+
+/** Answers the desk's route over the fake environment and keeps what the page asked. */
+function serveDesk(answer: (request: ErrorDeskRequest) => Response | Promise<Response>) {
+  const environment = installFakeEnvironment([]);
+  const inner = globalThis.fetch;
+  const asked: ErrorDeskRequest[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith(ERROR_DESK_ROUTE)) return inner(input, init);
+    const body = (await new Request(input, init).json()) as ErrorDeskRequest;
+    asked.push(body);
+    return answer(body);
+  };
+  return { asked, [Symbol.dispose]: () => environment[Symbol.dispose]() };
+}
+const incidents = (...rows: ReadonlyArray<ErrorDeskIncident>) => Response.json({ incidents: rows });
+
+it("words every known fault plainly and keeps unknown ones readable", () => {
+  const m = (text: string) => text;
+  const words = (over: Partial<ErrorDeskIncident>) => describeIncident(incident(over), m as never);
+  expect(words({ code: "enospc" }).title).toContain("disk was full");
+  expect(words({ code: "sqlite_5" }).title).toContain("busy");
+  expect(words({ code: "sqlite_11" }).title).toContain("database could not");
+  expect(words({ code: "provider_sign_in_needed", verdict: "needs_owner" }).advice).toContain(
+    "Sign in",
+  );
+  expect(words({ code: "new_code", source: "superwhisper", stage: "paste" }).title).toBe(
+    "Something went wrong in Jones Code.",
+  );
+  expect(words({ code: "new_code", verdict: "needs_owner" }).advice).toContain("needs a person");
+  expect(words({ source: "manual", latestSummary: "The list froze" }).title).toBe("The list froze");
+  expect(stateLabel("pr_open", m as never)).toBe("Pull request open");
+  expect(stateLabel("waiting_review", m as never)).toBe("Waiting review");
+  expect(
+    words({ code: "no_reason", source: "provider_switch", stage: "switch_refused" }).title,
+  ).toContain("could not change its provider");
+});
+
+it("offers Start fixer only when the server would take it", () => {
+  const fixer = (state: string) => ({ threadId: "thread-fixer", startedAt: SEEN, state });
+  expect(fixerAction(incident())).toBe("start");
+  expect(fixerAction(incident({ state: "later_state", fixer: fixer("ended") }))).toBe("start");
+  expect(fixerAction(incident({ fixer: fixer("starting") }))).toBe("finish");
+  expect(fixerAction(incident({ state: "pr_open", fixer: fixer("active") }))).toBe("open");
+  expect(fixerAction(incident({ state: "pr_open" }))).toBe("none");
+  expect(fixerAction(incident({ state: "dismissed" }))).toBe("none");
+  expect(fixerAction(incident({ state: "installed_watching" }))).toBe("none");
+  expect(fixerAction(incident({ state: "unproven" }))).toBe("start");
+  expect(fixerAction(incident({ verdict: "needs_owner" }))).toBe("person");
+  const { fixer: _, ...older } = incident();
+  expect(fixerAction(older)).toBe("none");
+});
+
+it("starts one fixer from a row and shows a refusal beside it", async () => {
+  let refuse = true;
+  let started = false;
+  using desk = serveDesk((request) => {
+    const row = incident(
+      started ? { fixer: { threadId: "thread-fixer", startedAt: SEEN, state: "active" } } : {},
+    );
+    if (request.action !== "start") return incidents(row);
+    if (refuse)
+      return Response.json(
+        { code: "no_allowance", message: "No account has usage left." },
+        { status: 409 },
+      );
+    started = true;
+    return Response.json({ incident: row });
+  });
+  await using _app = await openApp(ERROR_DESK_PAGE);
+  await expect.element(page.getByText("Happened 3 times")).toBeVisible();
+  const start = page.getByRole("button", { name: "Start fixer" });
+  await userEvent.click(start);
+  await expect.element(page.getByText("No account has usage left.")).toBeVisible();
+  refuse = false;
+  await userEvent.click(start);
+  await expect.element(page.getByText("Open fixer")).toBeVisible();
+  expect(desk.asked.filter(({ action }) => action === "start")).toHaveLength(2);
+});
+
+it("shows advice in place of Start fixer when a person must act", async () => {
+  using _desk = serveDesk(() =>
+    incidents(incident({ code: "provider_sign_in_needed", verdict: "needs_owner" })),
+  );
+  await using _app = await openApp(ERROR_DESK_PAGE);
+  await expect.element(page.getByText(/Sign in to the provider/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Dismiss" })).toBeVisible();
+  expect(page.getByRole("button", { name: "Start fixer" }).elements()).toHaveLength(0);
+});
+
+it("explains an older server, a failure and an empty list", async () => {
+  let answer = () => Response.json({}, { status: 404 });
+  using _desk = serveDesk(() => answer());
+  await using _app = await openApp(ERROR_DESK_PAGE);
+  await expect.element(page.getByText(/runs an older version/)).toBeVisible();
+  answer = () =>
+    Response.json(
+      { code: "unavailable", message: "The Error Desk could not be read." },
+      { status: 500 },
+    );
+  refreshErrorDesk(ENVIRONMENT_ID);
+  await expect.element(page.getByText("The Error Desk could not be read.")).toBeVisible();
+  answer = () => incidents();
+  await userEvent.click(page.getByRole("button", { name: "Try again" }));
+  await expect.element(page.getByText("No errors recorded.")).toBeVisible();
+});
+
+it("sends a report only after showing the exact text that is saved", async () => {
+  using desk = serveDesk((request) =>
+    request.action === "preview-report"
+      ? Response.json({ preview: request.summary.replace("/home/me/secret", "[path]") })
+      : request.action === "report"
+        ? Response.json({ incident: incident() })
+        : incidents(),
+  );
+  await using _app = await openApp(ERROR_DESK_PAGE);
+  await expect.element(page.getByText("No errors recorded.")).toBeVisible();
+  openErrorReport({ environmentId: ENVIRONMENT_ID, threadRef: null, text: "" });
+  const send = page.getByRole("button", { name: "Report error", exact: true });
+  await expect.element(send).toBeDisabled();
+  await userEvent.fill(page.getByLabelText("What went wrong?"), "Lost /home/me/secret");
+  await expect.element(page.getByText("Lost [path]")).toBeVisible();
+  await userEvent.click(send);
+  await expect.element(page.getByLabelText("What went wrong?")).not.toBeInTheDocument();
+  expect(desk.asked.find(({ action }) => action === "report")).toMatchObject({
+    summary: "Lost /home/me/secret",
+  });
 });

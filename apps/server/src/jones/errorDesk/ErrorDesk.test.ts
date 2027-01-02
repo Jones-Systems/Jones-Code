@@ -614,8 +614,7 @@ it.live("waits for a refused command to work again, and leaves desk threads out"
     yield* refuse("passing", BUSY);
     yield* refuse("worked after", "", { status: "accepted", minutes: 15 });
     const report = yield* ask({ action: "report", requestId: "seed", summary: "Known" });
-    yield* sql`INSERT INTO jones_error_desk_threads
-      VALUES ('thread:desk', ${report.incident!.incidentId}, '2027-01-01T00:00:00.000Z')`;
+    yield* sql`INSERT INTO jones_error_desk_threads (thread_id, incident_id, created_at) VALUES ('thread:desk', ${report.incident!.incidentId}, '2027-01-01T00:00:00.000Z')`;
     yield* refuse("desk", LOST_CONVERSATION, { thread: "thread:desk" });
     yield* refuse("recent", LOST_CONVERSATION, { minutes: 2 });
     yield* collect;
