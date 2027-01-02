@@ -3027,7 +3027,7 @@ it.effect("a thread's project list counts tracked folders and leaves archived pr
     const projects = [
       row("monorepo", { tracked: true }),
       row("platform", { tracked: true }),
-      row("website"),
+      { ...row("website"), trackedFolders: [] },
       row("infra", { tracked: true }),
       row("old-monorepo", { tracked: true, archived: true }),
       row("old-website", { archived: true }),
@@ -3096,11 +3096,28 @@ it.effect("a thread's project list counts tracked folders and leaves archived pr
         title,
         workspaceRoot,
         repositoryIdentity: { canonicalKey: `github.com/example/${title}` },
-        ...(trackedFolders === undefined ? {} : { trackedFolders }),
+        ...(trackedFolders === undefined || trackedFolders.length === 0 ? {} : { trackedFolders }),
         ...(archivedAt == null ? {} : { archivedAt }),
       })),
       nextCursor: null,
     });
+    // Each opt-in works alone.
+    const foldersOnly = yield* list({ includeTrackedFolders: true });
+    expect(foldersOnly.archivedOmitted).toBe(2);
+    expect((foldersOnly.projects as ReadonlyArray<ProjectRecord>)[0]?.trackedFolders).toHaveLength(
+      39,
+    );
+    const archivedOnly = yield* list({ includeArchived: true });
+    expect(archivedOnly).not.toHaveProperty("archivedOmitted");
+    expect((archivedOnly.projects as ReadonlyArray<Record<string, unknown>>)[4]).toEqual({
+      id: "project:old-monorepo",
+      title: "old-monorepo",
+      workspaceRoot: "/home/dev/work/old-monorepo",
+      repositoryIdentity: { canonicalKey: "github.com/example/old-monorepo" },
+      trackedFolderCount: 39,
+      archivedAt: "2026-06-01T00:00:00.000Z",
+    });
+
     const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
     // Four tracked repositories of 39 folders each and two archived projects: about 95% smaller.
     expect({ before: bytes(full), after: bytes(slim) }).toEqual({ before: 15_677, after: 728 });

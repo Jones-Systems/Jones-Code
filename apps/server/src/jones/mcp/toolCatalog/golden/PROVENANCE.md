@@ -23,6 +23,12 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2027-01-02 CET on
+`work/bd-3p-ws7-eff-mcp-lists-opus` from `main` at `f48aa61ce5`. The catalog
+contains 205 tools. `t3_project_list` gains the `includeTrackedFolders` and
+`includeArchived` opt-ins for a thread's slimmed list. All other entries are
+unchanged.
+
 Regenerated in write mode on 2027-01-02 EST on `main` at `93bfafca19`. The
 catalog contains 205 tools. `t3_errors_list` and `t3_errors_report` let agents
 read and report recorded errors. All other entries are unchanged.

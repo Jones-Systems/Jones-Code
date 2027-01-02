@@ -64,6 +64,13 @@ const isMcpFailure = Schema.is(OrchestratorMcpFailure);
 const isLinkedThreadOriginLink = Schema.is(LinkedThreadOriginLink);
 const decodeLaunchSuccess = Schema.decodeUnknownEffect(ClientLaunchSuccess);
 const encodeDependencyRequest = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+/**
+ * Parameters the calling side applies to the reply itself. They never cross the link: an older
+ * environment there refuses arguments it does not advertise, and answers a linked caller in full.
+ */
+const CALLER_SIDE_PARAMETERS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  t3_project_list: ["includeTrackedFolders", "includeArchived"],
+};
 type Scope = McpInvocationContext.McpInvocationScope;
 export const make = Effect.gen(function* () {
   const linkedThreads = yield* Effect.serviceOption(LinkedThreads.LinkedThreads);
@@ -165,6 +172,7 @@ export const make = Effect.gen(function* () {
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
+    for (const local of CALLER_SIDE_PARAMETERS[toolName] ?? []) delete args[local];
     const validateFresh = Effect.gen(function* () {
       if (isRuntimeMode(args.runtimeMode)) {
         const link = yield* links.get(environmentId).pipe(Effect.mapError(unavailable));

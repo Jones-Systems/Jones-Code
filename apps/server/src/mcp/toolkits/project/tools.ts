@@ -93,7 +93,7 @@ export type ProjectListRow = typeof ProjectListRow.Type;
 const ProjectListTool = Tool.make("t3_project_list", {
   ...shared,
   description:
-    "List registered projects in this environment, or in a linked one with environmentId. Pages use the current project snapshot and may shift between calls. A thread's list counts tracked folders in trackedFolderCount (includeTrackedFolders lists them) and leaves archived projects out, counted in archivedOmitted (includeArchived keeps them).",
+    "List registered projects in this environment, or in a linked one with environmentId. Pages use the current project snapshot and may shift between calls. A thread's list counts tracked folders in trackedFolderCount (includeTrackedFolders lists them) and leaves archived projects out, counted per page in archivedOmitted (includeArchived keeps them). A page may then be short or empty; follow nextCursor until it is null.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     cursor: Schema.optional(NonNegativeInt),
