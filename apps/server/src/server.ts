@@ -188,6 +188,7 @@ import * as PreviewManager from "./preview/Manager.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
+import * as PrivateSignInWake from "./jones/previewPrivacy/PrivateSignInWake.ts";
 import * as BrowserEngine from "./jones/browserEngine/BrowserEngine.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
@@ -1296,6 +1297,7 @@ const layerMakeRoutes = Layer.mergeAll(
         // Jones: server tabs can use the installed Google Chrome.
         Layer.provide(BrowserEngine.layer),
         Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
+        Layer.provide(PrivateSignInWake.layer),
       ),
     ),
     Layer.provide(PreviewBrowser.layer),
