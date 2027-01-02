@@ -1,0 +1,86 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  authScopeRequiredResponse,
+} from "@t3tools/contracts/auth";
+import {
+  ERROR_DESK_ROUTE,
+  type ErrorDeskFailure,
+  ErrorDeskRequest,
+} from "@t3tools/contracts/jones/errorDesk";
+import * as ByteSize from "effect/ByteSize";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+
+import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import * as ErrorDesk from "./ErrorDesk.ts";
+
+const MAX_BODY_BYTES = ByteSize.bytes(32 * 1024);
+const decodeRequest = Schema.decodeUnknownEffect(ErrorDeskRequest);
+
+const respond = (body: unknown, status = 200) =>
+  HttpServerResponse.jsonUnsafe(body, {
+    status,
+    headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
+  });
+const refuse = (status: number, failure: typeof ErrorDeskFailure.Type) => respond(failure, status);
+
+const handlePost = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const auth = yield* EnvironmentAuth.EnvironmentAuth;
+  const session = yield* Effect.option(auth.authenticateHttpRequest(request));
+  if (Option.isNone(session))
+    return refuse(401, { code: "unauthenticated", message: "Authentication required." });
+  const input = yield* request.json.pipe(
+    Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY_BYTES),
+    Effect.flatMap(decodeRequest),
+    Effect.option,
+  );
+  if (Option.isNone(input))
+    return refuse(400, { code: "invalid_request", message: "The request could not be read." });
+  const { action } = input.value;
+  const scope =
+    action === "list" || action === "show" || action === "status"
+      ? AuthOrchestrationReadScope
+      : AuthOrchestrationOperateScope;
+  if (!session.value.scopes.includes(scope))
+    return respond({ code: "scope_required", ...authScopeRequiredResponse(scope) }, 403);
+  const desk = yield* ErrorDesk.ErrorDesk;
+  return yield* desk.handle(input.value).pipe(
+    Effect.map((result) => respond(result)),
+    Effect.catchTags({
+      ErrorDeskRefused: (error) =>
+        Effect.succeed(
+          refuse(error.code === "not_found" ? 404 : 409, {
+            code: error.code,
+            message: error.message,
+          }),
+        ),
+    }),
+    Effect.catch((cause) =>
+      Effect.logWarning("Error Desk request failed", { action, cause }).pipe(
+        Effect.as(
+          refuse(500, { code: "unavailable", message: "The Error Desk could not be read." }),
+        ),
+      ),
+    ),
+  );
+});
+
+export const routeLayer = HttpRouter.use(
+  Effect.fnUntraced(function* (router) {
+    const services = yield* Effect.context<EnvironmentAuth.EnvironmentAuth | ErrorDesk.ErrorDesk>();
+    yield* router.add("POST", ERROR_DESK_ROUTE, Effect.provideContext(handlePost, services));
+  }),
+);
+
+/** The route and the collector share one desk, so `status` shows the running collector. */
+export const layer = Layer.merge(routeLayer, ErrorDesk.collectorLayer).pipe(
+  Layer.provide(ErrorDesk.layer),
+);

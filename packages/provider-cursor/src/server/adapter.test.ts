@@ -2292,6 +2292,45 @@ describe("CursorAdapter", () => {
       }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );
 
+  it.effect("declines a steer that arrives after its turn ended, except on a retry", () =>
+    Effect.gen(function* () {
+      const steered: Array<string> = [];
+      const { harness, thread } = yield* openCursorHarness({
+        agentId: "native-cursor-late-steer",
+        onSend: ({ agentId }) =>
+          Effect.succeed({
+            agentId,
+            runId: "native-cursor-late-steer-run",
+            wait: Effect.succeed(
+              cursorRunResult("finished", { id: "native-cursor-late-steer-run" }),
+            ),
+            cancel: Effect.void,
+            steer: (text) =>
+              Effect.sync(() => {
+                steered.push(text);
+                return "complete_delivered" as const;
+              }),
+          }),
+      });
+      const turn = yield* thread.startTurn("Review the code.");
+      const { providerTurnId } = yield* turn.awaitTerminal();
+      const late = yield* turn.steer("One more thing.", { providerTurnId }).pipe(Effect.flip);
+      assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
+      const retried = yield* harness.session
+        .steerTurn({
+          threadId: turn.threadId,
+          runId: turn.runId,
+          providerThread: turn.providerThread,
+          providerTurnId,
+          message: turn.input.message,
+          retry: true,
+        })
+        .pipe(Effect.flip);
+      assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+      assert.deepEqual(steered, []);
+    }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect("does not load a skill named only in handed-off history", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

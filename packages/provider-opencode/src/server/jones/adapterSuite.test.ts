@@ -3905,6 +3905,51 @@ describe("OpenCodeAdapter", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("declines a steer that arrives after Stop ended its turn, except on a retry", () =>
+    Effect.gen(function* () {
+      const nativeEvents = asyncEventStream();
+      let prompts = 0;
+      const harness = yield* makeOpenCodeRuntimeHarness("steer-inactive", "root", {
+        event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+        session: {
+          create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          get: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          messages: async () => ({ data: [] }),
+          promptAsync: async () => {
+            prompts += 1;
+            return { data: true };
+          },
+          abort: async () => ({ data: true }),
+          children: async () => ({ data: [] }),
+        },
+      });
+      yield* harness.startTurn();
+      const turn = yield* harness.awaitLatestTurn();
+      yield* harness.runtime.interruptTurn({
+        providerThread: harness.providerThread,
+        providerTurnId: turn.id,
+      });
+      const steer = {
+        threadId: harness.threadId,
+        runId: harness.runId,
+        providerThread: harness.providerThread,
+        providerTurnId: turn.id,
+        message: {
+          messageId: MessageId.make("message-opencode-steer-inactive"),
+          text: "also cover the README",
+          attachments: [],
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+        },
+      };
+      const late = yield* harness.runtime.steerTurn(steer).pipe(Effect.flip);
+      assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
+      const retried = yield* harness.runtime.steerTurn({ ...steer, retry: true }).pipe(Effect.flip);
+      assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+      assert.equal(prompts, 1);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("keeps a newly admitted prompt alive across stale idle and delayed busy evidence", () =>
     Effect.gen(function* () {
       const nativeEvents = asyncEventStream();

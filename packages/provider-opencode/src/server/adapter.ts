@@ -5608,13 +5608,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           steerTurn: Effect.fn("OpencodeAdapter.steerTurn")(
             function* (steerInput) {
               const inactive = () =>
-                steerInput.onNativeSteerOutcome === undefined
-                  ? protocolError(`OpenCode turn ${steerInput.providerTurnId} is not active`)
-                  : new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-                      driver: OPENCODE_PROVIDER,
-                      providerThreadId: steerInput.providerThread.id,
-                      providerTurnId: steerInput.providerTurnId,
-                    });
+                ProviderAdapter.inactiveSteerError(
+                  OPENCODE_PROVIDER,
+                  steerInput,
+                  `OpenCode turn ${steerInput.providerTurnId} is not active`,
+                );
               const sessionId = nativeThreadId(steerInput.providerThread);
               const state = threads.get(sessionId);
               const turn = state?.activeTurn;

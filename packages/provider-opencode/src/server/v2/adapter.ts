@@ -7386,18 +7386,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const sessionId = yield* sessionIdOf(steerInput.providerThread);
           const state = threads.get(sessionId);
           const turn = state?.active;
+          const inboxID = steerPromptId(sessionId, steerInput.message.messageId);
+          // An earlier offer of this message that OpenCode may still hold stays unconfirmed.
+          const inactive = (unconfirmed: boolean) =>
+            ProviderAdapter.inactiveSteerError(
+              OPENCODE_PROVIDER,
+              unconfirmed ? { ...steerInput, retry: true } : steerInput,
+              `OpenCode turn ${steerInput.providerTurnId} is not active`,
+            );
           if (
             state === undefined ||
             turn === undefined ||
             turn.providerTurn.id !== steerInput.providerTurnId ||
             turn.interrupted
           ) {
-            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: OPENCODE_PROVIDER,
-              detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
-            });
+            return yield* inactive(state?.strandedSteers.has(inboxID) === true);
           }
-          const inboxID = steerPromptId(sessionId, steerInput.message.messageId);
           const pendingDelivery =
             steerInput.onNativeSteerOutcome === undefined
               ? undefined
@@ -7484,10 +7488,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   }
                   yield* endIfSettled(state, turn);
                 }
-                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: OPENCODE_PROVIDER,
-                  detail: `OpenCode turn ${steerInput.providerTurnId} is not active`,
-                });
+                return yield* inactive(previouslyUnconfirmed);
               }
               // OpenCode can deliver before session.prompt returns.
               if (!previouslyUnconfirmed) yield* emit(steer);

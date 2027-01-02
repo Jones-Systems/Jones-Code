@@ -2736,6 +2736,48 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("declines a steer that arrives after its turn ended, except on a retry", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed([...promptSeq(), execOk()]);
+      const turn = yield* thread.startTurn("hi");
+      const { providerTurnId } = yield* turn.awaitTerminal();
+      const late = yield* turn.steer("follow up", { providerTurnId }).pipe(Effect.flip);
+      assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
+      const retried = yield* harness.session
+        .steerTurn({
+          threadId: turn.threadId,
+          runId: turn.runId,
+          providerThread: turn.providerThread,
+          providerTurnId,
+          message: turn.input.message,
+          retry: true,
+        })
+        .pipe(Effect.flip);
+      assert.equal(retried._tag, "ProviderAdapterProtocolError");
+      assert.deepEqual(harness.eventsOf("steer.updated"), []);
+    }),
+  );
+
+  it.effect("does not decline a repeat of a steer OpenCode may still hold", () =>
+    Effect.gen(function* () {
+      const { thread } = yield* openResumed([
+        ...promptSeq(),
+        execStart(),
+        ...steerSeq(STEER_ID, "follow up"),
+        ...interruptSeq(),
+        execInt(),
+      ]);
+      const turn = yield* thread.startTurn("hi");
+      const messageId = yield* turn.steer("follow up");
+      yield* turn.interrupt();
+      const { providerTurnId } = yield* turn.awaitTerminal();
+      const repeated = yield* turn
+        .steer("follow up", { messageId, providerTurnId })
+        .pipe(Effect.flip);
+      assert.equal(repeated._tag, "ProviderAdapterProtocolError");
+    }),
+  );
+
   it.effect("keeps a steer accepted when moving a Code Mode script fails", () =>
     Effect.gen(function* () {
       const script = toolOk("call-script", "execute", { code: "work()" }, [
@@ -5789,7 +5831,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           const res = yield* Fiber.join(steer);
           assert.isTrue(Exit.isFailure(res));
           if (Exit.isFailure(res))
-            assert.deepInclude(Cause.squash(res.cause), { _tag: "ProviderAdapterProtocolError" });
+            assert.deepInclude(Cause.squash(res.cause), {
+              _tag: "ProviderAdapterSteerDeclinedError",
+            });
         }
         yield* turn.awaitTerminal();
         gate.release("interrupt-reply");

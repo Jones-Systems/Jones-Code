@@ -392,6 +392,7 @@ it.effect.each([providerInstanceId, ProviderInstanceId.make("codex-replacement")
 
 it.effect.each([
   "current",
+  "current_retry",
   "binding_changed",
   "model_changed",
   "batch_changed",
@@ -498,7 +499,8 @@ it.effect.each([
           } else {
             assert.equal(input.message.text, message.text);
           }
-          if (scenario !== "current") return yield* adapterFailure;
+          assert.equal(input.retry, scenario === "current_retry" ? true : undefined);
+          if (!scenario.startsWith("current")) return yield* adapterFailure;
         }),
     } as ProviderAdapter.ProviderAdapterSessionRuntime;
     const layer = ProviderTurnControlService.layer.pipe(
@@ -585,15 +587,16 @@ it.effect.each([
           providerTurnId,
           messageId,
           ...(batch ? { messageIds: messages.map((member) => member.id) } : {}),
+          ...(scenario === "current_retry" ? { retry: true } : {}),
         })
         .pipe(Effect.result);
     }).pipe(Effect.provide(layer));
     const attempted =
-      ["current", "delivery_unknown", "not_delivered"].includes(scenario) ||
+      ["current", "current_retry", "delivery_unknown", "not_delivered"].includes(scenario) ||
       scenario.startsWith("typed_") ||
       scenario.startsWith("generic_");
     assert.equal(sent, attempted ? 1 : 0);
-    if (scenario === "current") assert.equal(result._tag, "Success");
+    if (scenario.startsWith("current")) assert.equal(result._tag, "Success");
     else {
       assert.equal(result._tag, "Failure");
       if (result._tag === "Failure") {

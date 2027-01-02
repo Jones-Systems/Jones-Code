@@ -76,7 +76,7 @@ clients show the account it will use and an edit that never saw the move is refu
 `jones_message_account_choices` records whether a message's account was picked or inherited when
 it was sent or edited, keyed by message, because a steered or returned message has no queued run.
 Each run of a returned batch takes the choice of its own message. Cleanup after 30 days skips
-messages that still wait. Migration 226 fills it from the inherited markers earlier builds kept for
+messages that still wait. Migration 228 fills it from the inherited markers earlier builds kept for
 queued runs.
 `queued-run.edit` carries that fact as `modelSelectionExplicit` and its base version as
 `basedOnUpdatedAt`. Never derive the choice by comparing selections. Clients that omit both keep
@@ -133,7 +133,17 @@ can rejoin the observer without repeating the retirement request.
 Claude and Antigravity run one conversation per session and have no such proof, so
 closing that session retires them once it also confirms that every agent process it
 started exited. This covers the agent process, not a tool it detached into its own
-session. An adapter that cannot confirm this must not claim it: a close that ignores
+session.
+
+Antigravity threads can share one `agy` process, which outlives any one of them. There an
+acknowledged `session/close` retires the thread: it ends the session's turn and the commands
+`agy` tracks. Nothing shows that it ends native subagents, so while any may be at work, or its
+records cannot be read, the switch is refused before detaching and the thread stays on
+Antigravity. The only thread on a process may always leave: that stops the process, and its
+exit is the proof. A refused or unanswered close still waits for the process to exit, and no
+shared process is stopped for one thread.
+
+An adapter that cannot confirm this must not claim it: a close that ignores
 a failed abort proves nothing. The manager refuses to transfer a thread away from
 such a source before interrupting or detaching it. The source keeps the thread, no
 other session opens for it, and a queued switch stays held until that session closes.

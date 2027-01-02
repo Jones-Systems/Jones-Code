@@ -1005,6 +1005,8 @@ export interface ProviderAdapterSteerInput {
    * that could not be submitted as `cancelled`, and tell nobody to resend one dropped unread.
    */
   readonly requeuedIfUnread?: boolean;
+  /** An earlier attempt at this offer ended without a saved outcome and may have been sent. */
+  readonly retry?: boolean;
   /**
    * Called on proof that the provider refused this offer, before `steerTurn` fails or the turn ends.
    * The caller saves the refusal and never offers the steer again, so leave it `pending`: the end of
@@ -1018,6 +1020,24 @@ export interface ProviderAdapterSteerInput {
    */
   readonly onUnconfirmed?: Effect.Effect<boolean>;
 }
+
+/**
+ * A steer whose turn cannot take it, found before anything was sent. The caller queues a declined
+ * steer as the next turn. A retry proves nothing about the attempt before it, so that one stays
+ * unconfirmed, unless the caller tracks native evidence for the offer itself.
+ */
+export const inactiveSteerError = (
+  driver: ProviderDriverKind,
+  input: ProviderAdapterSteerInput,
+  detail: string,
+) =>
+  input.retry === true && input.onNativeSteerOutcome === undefined
+    ? new ProviderAdapterProtocolError({ driver, detail })
+    : new ProviderAdapterSteerDeclinedError({
+        driver,
+        providerThreadId: input.providerThread.id,
+        providerTurnId: input.providerTurnId,
+      });
 
 export interface ProviderAdapterInterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
@@ -1300,11 +1320,16 @@ export interface ProviderAdapterSessionRuntime {
   readonly backgroundTasksEndWithProcess?: true;
   /**
    * After the session closed without an error: whether every native process it started has provably
-   * exited. Waits for one still running; false once that can never be proven. With
-   * `backgroundTasksEndWithProcess`, true then proves the writer retired. Leave it unset if the
-   * close can ignore a failed stop that this does not check.
+   * exited, or provably ended this session if other sessions share it. Waits for one still running;
+   * false once that can never be proven. With `backgroundTasksEndWithProcess`, true then proves the
+   * writer retired. Leave it unset if the close can ignore a failed stop that this does not check.
    */
   readonly closedProcessesExited?: Effect.Effect<boolean>;
+  /**
+   * Whether work of this session may continue after it closes, such as subagents in a process that
+   * other sessions keep up. While true, `closedProcessesExited` may not complete after a close.
+   */
+  readonly closeMayLeaveWork?: Effect.Effect<boolean>;
   /**
    * Whether a network change may now end an idle session before its timeout, or unload the idle
    * thread of a shared one. Set it only if that closes the connection to the model, the agent can

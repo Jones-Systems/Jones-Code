@@ -24,6 +24,7 @@ import * as WorkspaceInspection from "../workspaceInspection/WorkspaceInspection
 import * as WorktreePublishRegistration from "../worktreePublish/registration.ts";
 import * as HistoryMirrorHttp from "../historyMirror/http.ts";
 import * as UiVariationsHttp from "../uiVariations/http.ts";
+import * as ErrorDeskHttp from "../errorDesk/http.ts";
 
 const workspaceSnapshotRouteLayer = WorkspaceSnapshot.routeLayer.pipe(
   Layer.provide(WorkspaceInspection.layer),
@@ -37,6 +38,7 @@ export const provideConversationAndVoiceReview = <A, E, R>(api: Layer.Layer<A, E
     Layer.provide(workspaceSnapshotRouteLayer),
     Layer.provide(HistoryMirrorHttp.routeLayer),
     Layer.provide(UiVariationsHttp.routeLayer),
+    Layer.provide(ErrorDeskHttp.layer.pipe(Layer.provide(ServerEnvironment.layerIdentity))),
     Layer.provide(PersonalWorkstreamsBearerHttp.layer.pipe(Layer.provide(AgentWorkstreams.layer))),
     Layer.provide(voiceReviewResponseHeadersLayer),
     Layer.provide(settlementOriginsHttpApiLayer.pipe(Layer.provide(SettlementOrigins.layer))),

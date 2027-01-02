@@ -10,6 +10,7 @@ import {
 import { AgentDecisionSnapshotAccessEnabled } from "./jones/decisionSnapshotAccess.ts";
 import { DispatcherDefaultModelSelection } from "./jones/dispatcherSettings.ts";
 import { AutoUpdateProviders } from "./jones/providerAutoUpdate.ts";
+import { ErrorDeskSettings, ErrorDeskSettingsPatch } from "./jones/errorDesk.ts";
 import { ServerBrowserUseInstalledChrome } from "./jones/browserEngine.ts";
 import { SidebarButtons, SidebarButtonsPatch } from "./jones/sidebarButtons.ts";
 import { WorkModeEnabled } from "./jones/workMode.ts";
@@ -1643,6 +1644,7 @@ export const ServerSettings = Schema.Struct({
   serverBrowserUseInstalledChrome: ServerBrowserUseInstalledChrome,
   sidebarButtons: SidebarButtons,
   workModeEnabled: WorkModeEnabled,
+  errorDesk: ErrorDeskSettings,
   workstreamAutoRouteEnabled: WorkstreamAutoRouteEnabled,
   workstreamAutoRouteExcludedIds: WorkstreamAutoRouteExcludedIds,
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -2470,6 +2472,7 @@ export const ServerSettingsPatch = Schema.Struct({
   serverBrowserUseInstalledChrome: Schema.optionalKey(Schema.Boolean),
   sidebarButtons: Schema.optionalKey(SidebarButtonsPatch),
   workModeEnabled: Schema.optionalKey(Schema.Boolean),
+  errorDesk: Schema.optionalKey(ErrorDeskSettingsPatch),
   workstreamAutoRouteEnabled: Schema.optionalKey(Schema.Boolean),
   workstreamAutoRouteExcludedIds: Schema.optionalKey(Schema.Array(Schema.String)),
   worktreeCleanup: Schema.optionalKey(

@@ -1066,7 +1066,7 @@ async function readChildTranscript(
   };
 }
 
-class AntigravityChildWorkReadError extends Schema.TaggedError<AntigravityChildWorkReadError>()(
+export class AntigravityChildWorkReadError extends Schema.TaggedError<AntigravityChildWorkReadError>()(
   "AntigravityChildWorkReadError",
   { cause: Schema.Defect() },
 ) {
@@ -1396,7 +1396,7 @@ async function readManagedChildFile(
 
 type ChildMessage = Option.Option.Value<ReturnType<typeof decodeChildMessage>>;
 
-async function listInbox(profileRoot: string, conversationId: string) {
+export async function listInbox(profileRoot: string, conversationId: string) {
   const directory = ["antigravity-acp", "brain", conversationId, ".system_generated", "messages"];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
   if (inbox === undefined) return undefined;
@@ -1440,7 +1440,7 @@ async function forEachInboxMessage(
 }
 
 /** A conversation's inbox. Throws past a bound or on a file it cannot read, so nothing is proven. */
-async function readInbox(
+export async function readInbox(
   profileRoot: string,
   conversationId: string,
 ): Promise<ReadonlyArray<ChildMessage>> {
@@ -1533,7 +1533,7 @@ function parentInboxSummary(inboxPath: string, names: ReadonlyArray<string>): Pa
  * Latest report per child in the parent's inbox (an undated report counts as the latest), and
  * when agy last told the parent that it stopped all of its subagents.
  */
-async function readParentInbox(profileRoot: string, rootSessionId: string) {
+export async function readParentInbox(profileRoot: string, rootSessionId: string) {
   const inbox = await listInbox(profileRoot, rootSessionId);
   if (inbox === undefined) {
     return { reported: new Map<string | undefined, number>(), stoppedAt: undefined };
@@ -1569,7 +1569,7 @@ function parentInboxReader(profileRoot: string, rootSessionId: string) {
  * A reported child is at work again once its parent, or any agent above it, writes to it
  * (e.g. `send_message`) after its report.
  */
-function instructedSinceReport(
+export function instructedSinceReport(
   reported: ReadonlyMap<string | undefined, number>,
   childId: string,
   childInbox: ReadonlyArray<ChildMessage>,
@@ -1624,7 +1624,7 @@ function swarmRoleLabel(descriptorRole: string | undefined): string | undefined 
   return match?.[1] !== undefined ? `@${match[1].trim()}` : undefined;
 }
 
-const decodeSwarmRoster = Schema.decodeUnknownOption(
+export const decodeSwarmRoster = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       members: Schema.optional(
@@ -1728,7 +1728,7 @@ function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStarte
   return live.size > 0;
 }
 
-async function readDiskSwarmMembersByConversationId(
+export async function readDiskSwarmMembersByConversationId(
   profileRoot: string,
   rootSessionId: string,
 ): Promise<ReadonlyMap<string, DiskSwarmMember>> {
@@ -1764,7 +1764,11 @@ async function readDiskSwarmMembersByConversationId(
   return byConversation;
 }
 
-async function readDetachedSubagent(profileRoot: string, rootSessionId: string, childId: string) {
+export async function readDetachedSubagent(
+  profileRoot: string,
+  rootSessionId: string,
+  childId: string,
+) {
   const file = await antigravityManagedPath(
     profileRoot,
     [
@@ -2003,7 +2007,7 @@ async function readLastTranscriptLine(
  * So a child is stopped when its newest step predates the stop notice and nothing woke it since.
  * `created_at` has whole seconds: a step in the notice's second, or an unreadable record, stays at work.
  */
-async function stoppedByNotice(
+export async function stoppedByNotice(
   profileRoot: string,
   childId: string,
   childInbox: ReadonlyArray<ChildMessage>,
@@ -2039,7 +2043,7 @@ async function stoppedByNotice(
 
 // A restart can leave a canceled worker marked working. Board messages alone cannot
 // disprove that roster entry, so require a stop notice and check for a later wake.
-async function stoppedSwarmWorker(
+export async function stoppedSwarmWorker(
   profileRoot: string,
   childId: string,
   getParent: () => Promise<ParentInbox | null>,

@@ -410,6 +410,21 @@ const readers: ReadonlyArray<Reader> = [
       "attentionInbox/AttentionInboxService.test.ts and attentionInbox/ws.test.ts (live updates); catch-up pruning is reasoned from the periodic full read",
   },
   {
+    file: "errorDesk/startCollector.ts",
+    classification: "tolerate",
+    after:
+      "A pruned failure is left out of the Error Desk. The saved position still moves on, and nothing reads the gap as proof that no start failed.",
+    proof: "errorDesk/ErrorDesk.test.ts (pruned failure)",
+  },
+  {
+    file: "errorDesk/fixState.ts",
+    classification: "tolerate",
+    after:
+      "A pruned success is not counted, so a fix is verified later or ends as unproven. Nothing reads the gap as proof that a fix works.",
+    proof:
+      "errorDesk/ErrorDesk.test.ts (ten real starts verify it); pruning is reasoned from the count",
+  },
+  {
     file: "ws/resumeReplay.ts",
     classification: "tolerate",
     after:
