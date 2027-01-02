@@ -233,6 +233,7 @@ const make = Effect.gen(function* () {
     readonly capture: CapturedRuntimeStop | null;
     readonly source: ExclusiveSource | null;
     retirement: CapturedRuntimeRetirement | null;
+    retirementRefused: boolean;
     readonly readRetirement: Effect.Effect<CapturedRuntimeRetirement | null>;
     readonly stage: "interrupt" | "detach";
   }
@@ -259,7 +260,21 @@ const make = Effect.gen(function* () {
       return Exit.isFailure(result) ? yield* Effect.fail(result.cause) : result.value;
     }).pipe(
       // oxlint-disable-next-line t3code/no-unbounded-retry -- legacy Jones retry is bounded by its caller's lifetime
-      Effect.retry({ schedule: Schedule.spaced("1 second") }),
+      Effect.retry({
+        schedule: Schedule.spaced("1 second"),
+        while: (cause) => findTransferRefusal(cause) === undefined,
+      }),
+      Effect.tapError((cause) =>
+        Effect.sync(() => {
+          if (
+            hold !== undefined &&
+            holds.get(id) === hold &&
+            hold.retirement === retirement &&
+            findTransferRefusal(cause) !== undefined
+          )
+            hold.retirementRefused = true;
+        }),
+      ),
       Effect.tap((receipt) =>
         Effect.sync(() => {
           if (
@@ -284,11 +299,14 @@ const make = Effect.gen(function* () {
   ) {
     if (yield* sink.hasStoppedRuntime(binding).pipe(Effect.orElseSucceed(() => false)))
       return release(id);
-    if (hold.retirement !== null) return;
+    if (hold.retirement !== null && !hold.retirementRefused) return;
+    const previous = hold.retirement;
     const retirement = yield* hold.readRetirement;
-    if (hold.retirement !== null) return;
-    if (retirement !== null) {
+    if (hold.retirement !== previous || (hold.retirement !== null && !hold.retirementRefused))
+      return;
+    if (retirement !== null && retirement !== previous) {
       hold.retirement = retirement;
+      hold.retirementRefused = false;
       yield* observeRetirement(id, retirement);
     } else if (hold.source !== null && (yield* hold.source.exited(binding))) release(id);
   });
@@ -573,13 +591,21 @@ const make = Effect.gen(function* () {
                 retirement.awaitRetired.pipe(
                   Effect.timeout("2 minutes"),
                   Effect.catchCause((observationCause) =>
-                    Cause.hasInterruptsOnly(observationCause)
-                      ? Effect.failCause(
-                          Cause.fromReasons<never>(
+                    Effect.failCause(
+                      Cause.hasInterruptsOnly(observationCause)
+                        ? Cause.fromReasons<never>(
                             observationCause.reasons.filter(Cause.isInterruptReason),
-                          ),
-                        )
-                      : Effect.failCause(cause),
+                          )
+                        : findTransferRefusal(observationCause) !== undefined
+                          ? Cause.fail(
+                              new RestartPreparationError({
+                                threadId,
+                                stage: "detach",
+                                cause: observationCause,
+                              }),
+                            )
+                          : cause,
+                    ),
                   ),
                 ),
               );
@@ -714,6 +740,7 @@ const make = Effect.gen(function* () {
               capture,
               source,
               retirement,
+              retirementRefused: false,
               readRetirement: readRetirement.pipe(Effect.catchCause(() => Effect.succeed(null))),
               stage,
             };
