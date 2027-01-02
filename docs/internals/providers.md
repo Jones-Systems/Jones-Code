@@ -142,7 +142,8 @@ Time alone never starts a message whose blocker the server can read. After 30 mi
 server restart, an edit, an archive or a switch to another provider, the message stays held
 until the user resumes it. A held goal always needs the user. Anything that failed after the
 session opened may have reached the agent, so it is never parked or sent again. Subagents and
-scheduled runs fail at once, because their parent or schedule has to hear of it.
+scheduled runs fail at once, because their parent or schedule has to hear of it. So do delegated
+results and notices, which their sender offers again.
 
 A detach acts only on the agent its command was accepted for. If a newer agent has
 since loaded on the same session, that agent is neither interrupted nor detached.
