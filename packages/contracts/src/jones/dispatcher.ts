@@ -141,6 +141,15 @@ export const DispatcherRunRecord = Schema.Struct({
 });
 export type DispatcherRunRecord = typeof DispatcherRunRecord.Type;
 
+/** One retired backing thread that previously held the Dispatcher slot. */
+export const DispatcherHistoryEntry = Schema.Struct({
+  threadId: ThreadId,
+  threadCreatedAt: IsoDateTime,
+  title: Schema.optionalKey(Schema.String),
+  retiredAt: Schema.optionalKey(IsoDateTime),
+});
+export type DispatcherHistoryEntry = typeof DispatcherHistoryEntry.Type;
+
 export const DispatcherSlotState = Schema.Struct({
   slot: DispatcherSlotId,
   revision: NonNegativeInt,
@@ -168,6 +177,8 @@ export const DispatcherSlotState = Schema.Struct({
   heldRequests: Schema.optionalKey(Schema.Array(DispatcherHeldRequest)),
   /** Failed requests that a replacement received, newest first. */
   recoveredRequests: Schema.optionalKey(Schema.Array(DispatcherRecoveredRequest)),
+  /** Retired backing threads for this slot, newest first (excluding the currently bound thread). */
+  history: Schema.optionalKey(Schema.Array(DispatcherHistoryEntry)),
 });
 export type DispatcherSlotState = typeof DispatcherSlotState.Type;
 

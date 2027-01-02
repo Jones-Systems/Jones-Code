@@ -86,6 +86,11 @@ export class IngressProvenanceService extends Context.Service<
     ) => Effect.Effect<MessageOrigin | undefined, IngressProvenanceError>;
     /** The thread bound as this environment's primary Dispatcher, or `null` when unbound. */
     readonly readBoundDispatcherThreadId: Effect.Effect<ThreadId | null, IngressProvenanceError>;
+    /** The bound primary Dispatcher thread and its previous backing thread, or `null` when unbound. */
+    readonly readBoundDispatcherSlot: Effect.Effect<
+      { readonly threadId: ThreadId; readonly previousThreadId: ThreadId | null } | null,
+      IngressProvenanceError
+    >;
     /** Public message origin labels recorded for a thread, keyed by message ID. */
     readonly listMessageOrigins: (
       threadId: ThreadId,
@@ -329,10 +334,18 @@ const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
 
-  const readBoundDispatcherThreadId = readSlot().pipe(
-    Effect.map((slot) => slot.binding?.threadId ?? null),
+  const readBoundDispatcherSlot = readSlot().pipe(
+    Effect.map((slot) =>
+      slot.binding === null
+        ? null
+        : { threadId: slot.binding.threadId, previousThreadId: slot.previousThreadId },
+    ),
     withSql,
     Effect.mapError(storageError),
+  );
+
+  const readBoundDispatcherThreadId = readBoundDispatcherSlot.pipe(
+    Effect.map((slot) => slot?.threadId ?? null),
   );
 
   return IngressProvenanceService.of({
@@ -340,6 +353,7 @@ const make = Effect.gen(function* () {
     recordMessageIngress,
     readMessageOrigin,
     readBoundDispatcherThreadId,
+    readBoundDispatcherSlot,
     listMessageOrigins,
     subscribeMessageOrigins,
     lineageForRun,

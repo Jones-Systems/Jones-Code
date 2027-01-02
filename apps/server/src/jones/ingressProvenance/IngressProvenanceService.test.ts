@@ -40,6 +40,7 @@ import {
   DISPATCHER_JARVIS_CHECK_NOTE,
   DISPATCHER_MOBILE_DEFAULTS_NOTE,
   DISPATCHER_ROUTING_NOTE,
+  formatDispatcherHistoryNote,
   formatMessageOriginNote,
   type MessageOriginReader,
   withMessageOriginNote,
@@ -995,7 +996,116 @@ describe("Dispatcher routing note", () => {
         assert.equal(yield* prompt(service, message), "Clean up storage");
         yield* dispatcherSlotsMigration;
         assert.isNull(yield* service.readBoundDispatcherThreadId);
+        assert.isNull(yield* service.readBoundDispatcherSlot);
         assert.equal(yield* prompt(service, message), "Clean up storage");
+      }),
+    ),
+  );
+
+  it.effect("appends the previous backing thread pointer only when previous_thread_id is set", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const previousThreadId = ThreadId.make("dispatcher:previous");
+        const historyNote = formatDispatcherHistoryNote(previousThreadId);
+        yield* bindDispatcher;
+
+        // With previous_thread_id NULL, no history pointer is appended.
+        assert.deepStrictEqual(yield* service.readBoundDispatcherSlot, {
+          threadId: dispatcherThreadId,
+          previousThreadId: null,
+        });
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-no-history"),
+            threadId: dispatcherThreadId,
+            text: "What did we decide earlier?",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          `${DISPATCHER_ROUTING_NOTE}\n\nWhat did we decide earlier?`,
+        );
+
+        // Once previous_thread_id is set, owner turns in the bound Dispatcher receive the 1-line pointer.
+        yield* sql`
+          UPDATE jones_dispatcher_slots
+          SET previous_thread_id = ${previousThreadId}, revision = 2
+          WHERE slot_id = 'primary'
+        `;
+        assert.deepStrictEqual(yield* service.readBoundDispatcherSlot, {
+          threadId: dispatcherThreadId,
+          previousThreadId,
+        });
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-with-history"),
+            threadId: dispatcherThreadId,
+            text: "What did we decide earlier?",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          `${DISPATCHER_ROUTING_NOTE}\n${historyNote}\n\nWhat did we decide earlier?`,
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("vcp-message-with-history"),
+            threadId: dispatcherThreadId,
+            text: "check that earlier note",
+            createdBy: "user",
+            creationSource: "server",
+          }),
+          `[Jones Code message origin: channel=voice, label="Jarvis"]\n${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}\n${historyNote}\n\ncheck that earlier note`,
+        );
+
+        // Non-Dispatcher threads and non-owner messages never receive the pointer.
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-other-thread-history"),
+            threadId: previousThreadId,
+            text: "Follow up directly",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          "Follow up directly",
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-agent-history"),
+            threadId: dispatcherThreadId,
+            text: "Agent update",
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+          "Agent update",
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-relayed-history"),
+            threadId: dispatcherThreadId,
+            senderThreadId: ThreadId.make("thread-worker"),
+            text: "Relayed update",
+            createdBy: "user",
+            creationSource: "mcp",
+          }),
+          "Relayed update",
+        );
+
+        // Defensive guard: a self-referential previous_thread_id is omitted.
+        yield* sql`
+          UPDATE jones_dispatcher_slots
+          SET previous_thread_id = ${dispatcherThreadId}, revision = 3
+          WHERE slot_id = 'primary'
+        `;
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-self-history"),
+            threadId: dispatcherThreadId,
+            text: "Check status",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          `${DISPATCHER_ROUTING_NOTE}\n\nCheck status`,
+        );
       }),
     ),
   );

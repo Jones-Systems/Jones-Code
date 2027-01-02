@@ -46,6 +46,7 @@ const harness = (options: {
     recordMessageIngress: () => Effect.die("unused"),
     readMessageOrigin: () => Effect.die("unused"),
     readBoundDispatcherThreadId: Effect.die("unused"),
+    readBoundDispatcherSlot: Effect.die("unused"),
     listMessageOrigins: () => Effect.die("unused"),
     subscribeMessageOrigins: () => Stream.die("unused"),
     lineageForRun: () => Effect.die("unused"),

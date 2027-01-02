@@ -20,7 +20,12 @@ const VCP_DIRECT_MESSAGE_PREFIX = "vcp-message-";
 const VCP_CONTINUATION_MARKER = "\n\n[voice-control-plane continuation]\n";
 
 export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "readMessageOrigin"> &
-  Partial<Pick<IngressProvenanceService["Service"], "readBoundDispatcherThreadId">>;
+  Partial<
+    Pick<
+      IngressProvenanceService["Service"],
+      "readBoundDispatcherThreadId" | "readBoundDispatcherSlot"
+    >
+  >;
 
 /**
  * Dispatchers may skip the general startup documents, so every safety and routing rule they need
@@ -47,6 +52,11 @@ export const DISPATCHER_JARVIS_CHECK_NOTE =
 /** The owner's defaults for phone requests. The phone preamble used to carry them. */
 export const DISPATCHER_MOBILE_DEFAULTS_NOTE =
   "[Jones Code Dispatcher phone defaults: launch new threads in Gemini Mode, with the provider instance, model and options verified in the destination catalog. If no Gemini model is available there, hold and report it. Use a low-interruption posture between Standard and Goal Autonomy, and pass it in each new thread's launch message: handle routine and reversible choices autonomously, and ask the owner only for missing intent, a high-stakes preference or a real authority or safety boundary. Explicit owner instructions, Goal Autonomy or no responses mode take precedence.]";
+
+/** Points a freshly rotated Dispatcher at its previous backing thread without loading it eagerly. */
+export function formatDispatcherHistoryNote(previousThreadId: ThreadId): string {
+  return `[Jones Code Dispatcher history: previous backing thread is ${previousThreadId}. Earlier messages shown above the divider in the UI are not in your context; read it with t3_thread_read only if the owner refers to earlier Dispatcher messages.]`;
+}
 
 type MessageOriginPromptMessage = (
   | { readonly messageId: MessageId; readonly id?: unknown }
@@ -153,8 +163,9 @@ function formatDispatcherRoutingNote(input: {
   readonly message: MessageOriginPromptMessage;
   readonly origin: MessageOrigin | undefined;
   readonly dispatcherThreadId: ThreadId | null | undefined;
+  readonly previousThreadId?: ThreadId | null | undefined;
 }): string | undefined {
-  const { message, origin, dispatcherThreadId } = input;
+  const { message, origin, dispatcherThreadId, previousThreadId } = input;
   if (
     dispatcherThreadId === null ||
     dispatcherThreadId === undefined ||
@@ -163,13 +174,22 @@ function formatDispatcherRoutingNote(input: {
   ) {
     return undefined;
   }
-  if (isVoiceMessage(message, origin))
-    return `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}`;
-  const fromPhone =
-    origin !== undefined ? origin.channel === "mobile_ui" : isTypedMobileMessage(message);
-  return fromPhone
-    ? `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_MOBILE_DEFAULTS_NOTE}`
-    : DISPATCHER_ROUTING_NOTE;
+  const parts = [DISPATCHER_ROUTING_NOTE];
+  if (isVoiceMessage(message, origin)) {
+    parts.push(DISPATCHER_JARVIS_CHECK_NOTE);
+  } else {
+    const fromPhone =
+      origin !== undefined ? origin.channel === "mobile_ui" : isTypedMobileMessage(message);
+    if (fromPhone) parts.push(DISPATCHER_MOBILE_DEFAULTS_NOTE);
+  }
+  if (
+    previousThreadId !== null &&
+    previousThreadId !== undefined &&
+    previousThreadId !== dispatcherThreadId
+  ) {
+    parts.push(formatDispatcherHistoryNote(previousThreadId));
+  }
+  return parts.join("\n");
 }
 
 export function applyMessageOriginNote(note: string | undefined, text: string): string {
@@ -190,17 +210,27 @@ export const resolveMessageOriginNote = Effect.fn("IngressProvenance.resolveMess
             .readMessageOrigin(messageId)
             .pipe(Effect.orElseSucceed(() => undefined))
         : undefined;
-    const dispatcherThreadId =
-      message.threadId !== undefined &&
-      isOwnerMessage(message) &&
-      ingressProvenance?.readBoundDispatcherThreadId !== undefined
-        ? yield* ingressProvenance.readBoundDispatcherThreadId.pipe(
-            Effect.orElseSucceed(() => null),
-          )
+    const boundSlot =
+      message.threadId !== undefined && isOwnerMessage(message)
+        ? ingressProvenance?.readBoundDispatcherSlot !== undefined
+          ? yield* ingressProvenance.readBoundDispatcherSlot.pipe(Effect.orElseSucceed(() => null))
+          : ingressProvenance?.readBoundDispatcherThreadId !== undefined
+            ? yield* ingressProvenance.readBoundDispatcherThreadId.pipe(
+                Effect.map((threadId) =>
+                  threadId === null ? null : { threadId, previousThreadId: null },
+                ),
+                Effect.orElseSucceed(() => null),
+              )
+            : null
         : null;
     const notes = [
       formatMessageOriginNote({ message, origin }),
-      formatDispatcherRoutingNote({ message, origin, dispatcherThreadId }),
+      formatDispatcherRoutingNote({
+        message,
+        origin,
+        dispatcherThreadId: boundSlot?.threadId,
+        previousThreadId: boundSlot?.previousThreadId,
+      }),
     ].filter((note): note is string => note !== undefined);
     return notes.length === 0 ? undefined : notes.join("\n");
   },

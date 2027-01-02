@@ -1535,3 +1535,208 @@ it.effect("converges two partitioned host stores after concurrent equal-revision
     });
   }),
 );
+
+describe("Dispatcher slot history", () => {
+  it.effect(
+    "tracks retired backing threads newest-first, streams live updates, and excludes archived or deleted threads",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-20T10:00:00.000Z"));
+        const dispatcher = yield* Dispatcher.DispatcherSlotService;
+        const orchestrator = yield* OrchestratorV2;
+        const projections = yield* ProjectionStoreV2;
+        yield* seedProject;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("history-first-thread"),
+          threadId,
+          projectId,
+          title: "First Dispatcher",
+          modelSelection: selection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "server",
+        });
+
+        const updates = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+        const subscription = yield* dispatcher.subscribe.pipe(
+          Stream.runForEach((state) => Queue.offer(updates, state)),
+          Effect.forkScoped,
+        );
+        const initial = yield* Queue.take(updates);
+        assert.notProperty(initial, "history");
+        assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 1);
+
+        const firstBound = yield* dispatcher.bind({
+          threadId,
+          clientRequestId: "history-bind-first",
+          expectedRevision: 0,
+        });
+        assert.notProperty(firstBound, "history");
+        assert.deepEqual(yield* Queue.take(updates), firstBound);
+
+        yield* TestClock.adjust("1 hour");
+        const secondBound = yield* dispatcher.rotate({
+          expectedRevision: firstBound.revision,
+          clientRequestId: "history-rotate-second",
+        });
+        const secondThreadId = secondBound.binding!.threadId;
+        const firstThread = yield* projections.getThread(threadId);
+        const expectedFirstEntry = {
+          threadId,
+          threadCreatedAt: DateTime.formatIso(firstThread.createdAt),
+          title: "First Dispatcher",
+          retiredAt: secondBound.binding!.updatedAt,
+        };
+        assert.deepEqual(secondBound.history, [expectedFirstEntry]);
+        assert.deepEqual(yield* Queue.take(updates), secondBound);
+
+        yield* TestClock.adjust("1 hour");
+        const thirdBound = yield* dispatcher.rotate({
+          expectedRevision: secondBound.revision,
+          clientRequestId: "history-rotate-third",
+        });
+        const thirdThreadId = thirdBound.binding!.threadId;
+        const secondThread = yield* projections.getThread(secondThreadId);
+        const expectedSecondEntry = {
+          threadId: secondThreadId,
+          threadCreatedAt: DateTime.formatIso(secondThread.createdAt),
+          title: secondThread.title.trim(),
+          retiredAt: thirdBound.binding!.updatedAt,
+        };
+        assert.deepEqual(thirdBound.history, [expectedSecondEntry, expectedFirstEntry]);
+        assert.isFalse(thirdBound.history?.some((entry) => entry.threadId === thirdThreadId));
+        assert.deepEqual(yield* Queue.take(updates), thirdBound);
+
+        // Renaming a retired thread updates its live title in history and notifies subscribers.
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("history-rename-first"),
+          threadId,
+          title: "  Renamed First Dispatcher  ",
+        });
+        const afterRename = yield* Queue.take(updates);
+        assert.deepEqual(afterRename.history, [
+          expectedSecondEntry,
+          { ...expectedFirstEntry, title: "Renamed First Dispatcher" },
+        ]);
+
+        // Archiving a retired thread removes it from history and notifies subscribers.
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("history-archive-second"),
+          threadId: secondThreadId,
+        });
+        const afterArchive = yield* Queue.take(updates);
+        assert.deepEqual(afterArchive.history, [
+          { ...expectedFirstEntry, title: "Renamed First Dispatcher" },
+        ]);
+
+        // Deleting the last retired thread omits `history` completely.
+        yield* orchestrator.dispatch({
+          type: "thread.delete",
+          commandId: CommandId.make("history-delete-first"),
+          threadId,
+        });
+        const afterDelete = yield* Queue.take(updates);
+        assert.notProperty(afterDelete, "history");
+        assert.notProperty(yield* dispatcher.get, "history");
+
+        yield* Fiber.interrupt(subscription);
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "re-binding a retired thread removes it from history and moves the old bound thread into history",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-20T12:00:00.000Z"));
+        const dispatcher = yield* Dispatcher.DispatcherSlotService;
+        const orchestrator = yield* OrchestratorV2;
+        const projections = yield* ProjectionStoreV2;
+        yield* seedProject;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("rebind-first-thread"),
+          threadId,
+          projectId,
+          title: "First Thread",
+          modelSelection: selection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "server",
+        });
+
+        const updates = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+        const subscription = yield* dispatcher.subscribe.pipe(
+          Stream.runForEach((state) => Queue.offer(updates, state)),
+          Effect.forkScoped,
+        );
+        yield* Queue.take(updates);
+        assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 1);
+
+        const rev1 = yield* dispatcher.bind({
+          threadId,
+          clientRequestId: "rebind-1",
+          expectedRevision: 0,
+        });
+        assert.deepEqual(yield* Queue.take(updates), rev1);
+
+        yield* TestClock.adjust("1 hour");
+        const rev2 = yield* dispatcher.rotate({
+          expectedRevision: rev1.revision,
+          clientRequestId: "rebind-2",
+        });
+        const secondThreadId = rev2.binding!.threadId;
+        assert.deepEqual(yield* Queue.take(updates), rev2);
+
+        yield* TestClock.adjust("1 hour");
+        const rev3 = yield* dispatcher.rotate({
+          expectedRevision: rev2.revision,
+          clientRequestId: "rebind-3",
+        });
+        const thirdThreadId = rev3.binding!.threadId;
+        assert.deepEqual(
+          rev3.history?.map((entry) => entry.threadId),
+          [secondThreadId, threadId],
+        );
+        assert.deepEqual(yield* Queue.take(updates), rev3);
+
+        // Re-bind the first thread: it leaves history, and the previously bound third thread enters at the front.
+        yield* TestClock.adjust("1 hour");
+        const rev4 = yield* dispatcher.bind({
+          threadId,
+          expectedRevision: rev3.revision,
+          clientRequestId: "rebind-4",
+        });
+        const secondThread = yield* projections.getThread(secondThreadId);
+        const thirdThread = yield* projections.getThread(thirdThreadId);
+        assert.deepEqual(rev4.history, [
+          {
+            threadId: thirdThreadId,
+            threadCreatedAt: DateTime.formatIso(thirdThread.createdAt),
+            title: thirdThread.title.trim(),
+            retiredAt: rev4.binding!.updatedAt,
+          },
+          {
+            threadId: secondThreadId,
+            threadCreatedAt: DateTime.formatIso(secondThread.createdAt),
+            title: secondThread.title.trim(),
+            retiredAt: rev3.binding!.updatedAt,
+          },
+        ]);
+        assert.deepEqual(yield* Queue.take(updates), rev4);
+        assert.deepEqual(yield* dispatcher.get, rev4);
+
+        yield* Fiber.interrupt(subscription);
+      }).pipe(Effect.provide(layer)),
+  );
+});

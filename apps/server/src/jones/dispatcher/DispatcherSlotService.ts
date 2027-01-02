@@ -64,6 +64,7 @@ import {
   type GuardedReplacement,
   nextSlot,
   readSlot,
+  readSlotHistory,
   replaySlotRequest,
   ROTATION_COMMAND_PREFIX,
   RotationCommit,
@@ -190,15 +191,23 @@ const make = Effect.gen(function* () {
     slot: Effect.Success<ReturnType<typeof readSlot>>,
   ): Effect.fn.Return<
     { state: DispatcherSlotState; worktreePath: string | null },
-    Effect.Error<ReturnType<typeof projections.getThreadShell>>
+    | Effect.Error<ReturnType<typeof projections.getThreadShell>>
+    | Effect.Error<ReturnType<typeof readSlotHistory>>,
+    SqlClient.SqlClient
   > {
+    const history = yield* readSlotHistory(slot);
+    const withHistory = history.length > 0 ? { history } : {};
     if (!slot.binding)
-      return { state: { ...slot, status: "unbound", modelSummary: null }, worktreePath: null };
+      return {
+        state: { ...slot, ...withHistory, status: "unbound", modelSummary: null },
+        worktreePath: null,
+      };
     const shell = yield* projections.getThreadShell(slot.binding.threadId);
     if (!eligible(shell) || DateTime.formatIso(shell.createdAt) !== slot.binding.threadCreatedAt)
       return {
         state: {
           ...slot,
+          ...withHistory,
           status: "needs_reset",
           issueReason: "thread_unavailable",
           modelSummary: null,
@@ -223,6 +232,7 @@ const make = Effect.gen(function* () {
       worktreePath: shell.worktreePath,
       state: {
         ...slot,
+        ...withHistory,
         // A moved thread keeps its identity. Resolve its project from the same live projection.
         binding: {
           ...slot.binding,
@@ -790,11 +800,8 @@ const make = Effect.gen(function* () {
         const initial: VersionedSlotState = { version: 1, state: first };
         yield* Ref.set(watcher.latest, initial);
         yield* Deferred.succeed(watcher.initial, initial);
-        // The feed filters read the latest binding while reads replace it.
-        const boundTo = Effect.map(
-          Ref.get(watcher.latest),
-          (entry) => entry?.state.binding ?? null,
-        );
+        // The feed filters read the latest slot state while reads replace it.
+        const latestState = Effect.map(Ref.get(watcher.latest), (entry) => entry?.state ?? null);
         const periodicCheckPending = yield* Ref.make(false);
         let firstThreadOpen = true;
         const threadEvents = yield* reconnecting(
@@ -815,15 +822,21 @@ const make = Effect.gen(function* () {
               .pipe(
                 Stream.filterEffect(({ event, commandId }) =>
                   Effect.map(
-                    boundTo,
-                    (binding) =>
+                    latestState,
+                    (state) =>
                       (event.type === "thread.created" &&
                         commandId?.startsWith(ROTATION_COMMAND_PREFIX) === true) ||
-                      (event.threadId === binding?.threadId &&
+                      event.type === "thread.unarchived" ||
+                      (event.threadId === state?.binding?.threadId &&
                         (event.type.startsWith("thread.") ||
                           event.type.startsWith("run.") ||
                           event.type === "runtime-request.updated" ||
-                          event.type === "provider-thread.updated")),
+                          event.type === "provider-thread.updated")) ||
+                      ((event.type === "thread.metadata-updated" ||
+                        event.type === "thread.archived" ||
+                        event.type === "thread.deleted") &&
+                        (state?.history?.some((entry) => entry.threadId === event.threadId) ??
+                          false)),
                   ),
                 ),
               );
@@ -855,7 +868,7 @@ const make = Effect.gen(function* () {
               })
               .pipe(
                 Stream.filterEffect(({ projectId }) =>
-                  Effect.map(boundTo, (binding) => projectId === binding?.projectId),
+                  Effect.map(latestState, (state) => projectId === state?.binding?.projectId),
                 ),
               );
           }),
