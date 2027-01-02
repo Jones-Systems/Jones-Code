@@ -83,9 +83,21 @@ if security.SecKeychainGetStatus(keychain, ctypes.byref(status)) != 0:
 print('unlocked' if status.value & 1 else 'locked')
 `;
 
+const KEYCHAIN_UNKNOWN: UnattendedRefusal = {
+  guard: "keychain-unknown",
+  reason: "Whether the login keychain was unlocked could not be confirmed.",
+};
+
+/**
+ * `/usr/bin/python3` is a stub that opens an install dialog on a Mac without the developer tools,
+ * so this runs the interpreter inside them and refuses when there is none.
+ */
 export async function keychainRefusal(run: RunCommand): Promise<UnattendedRefusal | undefined> {
+  const tools = await run("/usr/bin/xcode-select", ["-p"], QUICK_MS);
+  const directory = tools.stdout.trim();
+  if (tools.code !== 0 || !directory.startsWith("/")) return KEYCHAIN_UNKNOWN;
   const result = await run(
-    "/usr/bin/python3",
+    `${directory}/usr/bin/python3`,
     ["-I", "-c", LOGIN_KEYCHAIN_STATUS_SOURCE],
     QUICK_MS,
   );
@@ -97,10 +109,7 @@ export async function keychainRefusal(run: RunCommand): Promise<UnattendedRefusa
         reason:
           "The login keychain was locked, so the restarted app would have asked to unlock it.",
       }
-    : {
-        guard: "keychain-unknown",
-        reason: "Whether the login keychain was unlocked could not be confirmed.",
-      };
+    : KEYCHAIN_UNKNOWN;
 }
 
 export interface SigningIdentity {

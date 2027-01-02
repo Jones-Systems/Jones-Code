@@ -36,12 +36,23 @@ describe("laptop guards", () => {
     expect((await awakeRefusal(answer(awake, null)))?.guard).toBe("wake-unknown");
   });
 
+  const keychain =
+    (stdout: string, code: number | null = 0, tools = "/Library/Developer/CommandLineTools\n") =>
+    async (command: string): Promise<CommandResult> => {
+      if (command === "/usr/bin/xcode-select")
+        return { code: tools === "" ? 2 : 0, stdout: tools, stderr: "" };
+      // The system stub can open an install dialog, so it must never run.
+      expect(command).toBe("/Library/Developer/CommandLineTools/usr/bin/python3");
+      return { code, stdout, stderr: "" };
+    };
+
   it("installs only with a login keychain confirmed unlocked", async () => {
-    expect(await keychainRefusal(answer("unlocked\n"))).toBeUndefined();
-    expect((await keychainRefusal(answer("locked\n")))?.guard).toBe("keychain-locked");
+    expect(await keychainRefusal(keychain("unlocked\n"))).toBeUndefined();
+    expect((await keychainRefusal(keychain("locked\n")))?.guard).toBe("keychain-locked");
     for (const code of [3, 4, 5, null])
-      expect((await keychainRefusal(answer("", code)))?.guard).toBe("keychain-unknown");
-    expect((await keychainRefusal(answer("unlocked\n", 1)))?.guard).toBe("keychain-unknown");
+      expect((await keychainRefusal(keychain("", code)))?.guard).toBe("keychain-unknown");
+    expect((await keychainRefusal(keychain("unlocked\n", 1)))?.guard).toBe("keychain-unknown");
+    expect((await keychainRefusal(keychain("unlocked\n", 0, "")))?.guard).toBe("keychain-unknown");
   });
 
   it("switches keychain prompts off before it names a keychain", () => {

@@ -357,7 +357,8 @@ awake, an unlocked login keychain, no open plan, an admissible recovery prefligh
 Developer ID bundle ID and Team on both builds. An answer it cannot get counts as a
 refusal. Ad-hoc builds never pass, because each has a new identity and macOS would ask for
 approvals again with nobody there. The keychain check turns interaction off in its own
-process first; `security show-keychain-info` can open a dialog, so do not use it here.
+process first; `security show-keychain-info` can open a dialog, so do not use it here. Nor does it
+run `/usr/bin/python3`, a stub that offers to install the developer tools where they are missing.
 
 A build gets one unattended attempt, saved before the commit in
 `runtime/jones-unattended` rather than in the database, which a rollback restores.

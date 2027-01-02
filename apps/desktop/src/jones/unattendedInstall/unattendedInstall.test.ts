@@ -62,6 +62,7 @@ const fixture = () => {
   const log: string[] = [];
   const run: RunCommand = async (command, args) => {
     const ok = (stdout: string, stderr = "") => ({ code: 0, stdout, stderr });
+    if (command.endsWith("xcode-select")) return ok("/Library/Developer/CommandLineTools\n");
     if (command.endsWith("python3")) return ok(laptop.keychain);
     if (command.endsWith("codesign"))
       return ok("", `Identifier=com.example.app\nTeamIdentifier=${laptop.team}\n`);
