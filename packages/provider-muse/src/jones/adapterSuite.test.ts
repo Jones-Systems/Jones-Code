@@ -1083,10 +1083,15 @@ describe("MuseAdapter", () => {
       };
       const late = yield* harness.runtime.steerTurn!(steer).pipe(Effect.flip);
       assert.strictEqual(late._tag, "ProviderAdapterSteerDeclinedError");
-      const retried = yield* harness.runtime.steerTurn!({ ...steer, retry: true }).pipe(
-        Effect.flip,
-      );
-      assert.strictEqual(retried._tag, "ProviderAdapterSteerRunError");
+      // A delegated result's offer also carries a callback, which proves nothing about an earlier send.
+      for (const tracked of [{}, { onNativeSteerOutcome: () => Effect.void }]) {
+        const retried = yield* harness.runtime.steerTurn!({
+          ...steer,
+          ...tracked,
+          retry: true,
+        }).pipe(Effect.flip);
+        assert.strictEqual(retried._tag, "ProviderAdapterSteerRunError");
+      }
       assert.isFalse(fake.calls.some((call) => call.method === "turn/steer"));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );

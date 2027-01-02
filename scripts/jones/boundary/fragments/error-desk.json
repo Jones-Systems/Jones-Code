@@ -1,8 +1,12 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "error-desk",
-  "jonesOwnedPaths": ["apps/server/src/jones/errorDesk/"],
-  "hookPaths": [],
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/errorDesk/",
+    "apps/web/src/jones/errorDesk/",
+    "apps/web/src/routes/_chat.settings.jones-code_.error-desk.tsx"
+  ],
+  "hookPaths": ["apps/web/src/components/chat/ThreadErrorBanner.tsx"],
   "tombstones": [],
   "allowedImports": [
     {
@@ -16,6 +20,30 @@
     {
       "from": "apps/server/src/orchestration-v2/ThreadLaunchService.ts",
       "to": "apps/server/src/jones/errorDesk/preparationFailures.ts"
+    },
+    {
+      "from": "apps/web/src/components/CommandPalette.tsx",
+      "to": "apps/web/src/jones/errorDesk/useErrorDeskPaletteItems.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/ChatBannerLane.tsx",
+      "to": "apps/web/src/jones/errorDesk/ReportErrorButton.tsx"
+    },
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/errorDesk/ErrorReportDialog.tsx"
+    },
+    {
+      "from": "apps/web/src/routeTree.gen.ts",
+      "to": "apps/web/src/routes/_chat.settings.jones-code_.error-desk.tsx"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/errorDesk/mcp.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/errorDesk/ErrorDesk.ts"
     }
   ]
 }

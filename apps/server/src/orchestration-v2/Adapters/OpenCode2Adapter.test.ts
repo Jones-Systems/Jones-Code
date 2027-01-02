@@ -2743,17 +2743,21 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       const { providerTurnId } = yield* turn.awaitTerminal();
       const late = yield* turn.steer("follow up", { providerTurnId }).pipe(Effect.flip);
       assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
-      const retried = yield* harness.session
-        .steerTurn({
-          threadId: turn.threadId,
-          runId: turn.runId,
-          providerThread: turn.providerThread,
-          providerTurnId,
-          message: turn.input.message,
-          retry: true,
-        })
-        .pipe(Effect.flip);
-      assert.equal(retried._tag, "ProviderAdapterProtocolError");
+      // A delegated result's offer also carries a callback, which proves nothing about an earlier send.
+      for (const tracked of [{}, { onNativeSteerOutcome: () => Effect.void }]) {
+        const retried = yield* harness.session
+          .steerTurn({
+            threadId: turn.threadId,
+            runId: turn.runId,
+            providerThread: turn.providerThread,
+            providerTurnId,
+            message: turn.input.message,
+            ...tracked,
+            retry: true,
+          })
+          .pipe(Effect.flip);
+        assert.equal(retried._tag, "ProviderAdapterProtocolError");
+      }
       assert.deepEqual(harness.eventsOf("steer.updated"), []);
     }),
   );

@@ -24,6 +24,14 @@ one tool, sorted by name:
 ## Provenance
 
 Regenerated in write mode on 2027-01-01 EST while merging `main` at
+`9193b6d6b2` into `908c6057d8`. Only `t3_queue` differs from `main`, retaining
+the optional `basedOnUpdatedAt` input for queued edits.
+
+Regenerated in write mode on 2027-01-02 EST on `main` at `93bfafca19`. The
+catalog contains 205 tools. `t3_errors_list` and `t3_errors_report` let agents
+read and report recorded errors. All other entries are unchanged.
+
+Regenerated in write mode on 2027-01-01 EST while merging `main` at
 `52dbdbd3fc` into `6c812602a7`. Only `t3_queue` differs from `main`, retaining
 the optional `basedOnUpdatedAt` input for queued edits.
 

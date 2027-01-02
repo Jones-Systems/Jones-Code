@@ -70,20 +70,41 @@ from the computer it runs on or signs in to, so change it there.
 ### Recorded errors
 
 A running server keeps a list of errors that really happened: threads that could
-not start, and switches of provider, model or account that failed. It only
-records them; nothing starts an agent. Stopped runs, usage limits, and failures
-that work again within 10 minutes are left out, so an error shows about 10
-minutes after it happened.
+not start, and switches of provider, model or account that failed. Stopped runs,
+usage limits, and failures that work again within 10 minutes are left out, so an
+error shows about 10 minutes after it happened. Nothing starts an agent until
+you ask for a fixer.
+
+To see the list in the app, open **Settings → Jones Code → Error Desk**, or
+choose **Open Error Desk** in the command palette. **Report this error**, in the
+palette and on a failed thread's notice, shows the exact text before it is saved.
+
+On a Mac it also records Superwhisper recordings whose words never reached a
+thread, and a recordings folder that is missing or that macOS keeps closed. It
+keeps the reason and the thread, never the words, title or folder. A lost
+recording shows about 3 hours later, because attaching it again can still bring
+its words. Recordings you cancel in Jones Code are left out. Cancelling in
+Superwhisper itself looks the same as a deleted recording, so that one is kept
+with the verdict `unknown`.
 
 ```sh
 t3 errors list
 t3 errors show <incident-id>
 t3 errors report "The sidebar froze after I renamed a project" --code sidebar_freezes
+t3 errors start <incident-id>
 t3 errors link-pr <incident-id> https://github.com/<owner>/<repo>/pull/<number>
 t3 errors link-pr <incident-id> <pull-request-url> --merged <full-commit-id>
 t3 errors dismiss <incident-id>
 t3 errors status
 ```
+
+`start`, like **Start fixer** in the app, opens one new thread in the Error Desk
+workstream. It tries one fix and stops at a pull request without merging it.
+It uses the model your saved model mode picks for repairs, or the server's
+default model when the computer has no saved mode, and an account with usage
+left. It refuses, and says why, when a fixer is already working, a pull request
+is open, a fix has merged, the error was dismissed or needs a person, or no account has usage left.
+To try again after a fixer stops, settle or archive its thread first.
 
 Repeats of one error add to its count. Reports group by `--code`, or by their
 wording without one. Paths, links, addresses and IDs are removed from a report,

@@ -1024,14 +1024,14 @@ export interface ProviderAdapterSteerInput {
 /**
  * A steer whose turn cannot take it, found before anything was sent. The caller queues a declined
  * steer as the next turn. A retry proves nothing about the attempt before it, so that one stays
- * unconfirmed, unless the caller tracks native evidence for the offer itself.
+ * unconfirmed: queueing it could send the message twice.
  */
 export const inactiveSteerError = (
   driver: ProviderDriverKind,
   input: ProviderAdapterSteerInput,
   detail: string,
 ) =>
-  input.retry === true && input.onNativeSteerOutcome === undefined
+  input.retry === true
     ? new ProviderAdapterProtocolError({ driver, detail })
     : new ProviderAdapterSteerDeclinedError({
         driver,

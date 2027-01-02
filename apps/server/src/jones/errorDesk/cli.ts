@@ -43,6 +43,9 @@ export class ErrorDeskCliError extends Schema.TaggedError<ErrorDeskCliError>()(
   }
 }
 
+/** Starting a fixer checks accounts and the base branch first. */
+const START_TIMEOUT = "90 seconds";
+
 const decodeResponse = Schema.decodeUnknownEffect(ErrorDeskResponse);
 const decodeFailure = Schema.decodeUnknownOption(ErrorDeskFailure);
 
@@ -85,11 +88,15 @@ const askServer = Effect.fn("cli.errors.ask")(function* (
           return yield* new ErrorDeskCliError({
             detail: Option.match(decodeFailure(body), {
               onNone: () => "The running Jones Code server does not have the Error Desk yet.",
-              onSome: (failure) => failure.message,
+              onSome: (failure) =>
+                [
+                  failure.message,
+                  ...(failure.threadId === undefined ? [] : [`Thread: ${failure.threadId}`]),
+                ].join("\n"),
             }),
           });
         }).pipe(
-          Effect.timeout("15 seconds"),
+          Effect.timeout(request.action === "start" ? START_TIMEOUT : "15 seconds"),
           Effect.catchTags({
             HttpClientError: () => Effect.fail(unconfirmed),
             SchemaError: () => Effect.fail(unconfirmed),
@@ -158,6 +165,10 @@ const describe = (response: ErrorDeskResponse): string => {
   if (incident === undefined) return "Done.";
   return [
     incidentLine(incident),
+    ...(incident.fixer == null
+      ? []
+      : [`Fixer (${incident.fixer.state}): thread ${incident.fixer.threadId}`]),
+    ...(response.notice === undefined ? [] : [response.notice]),
     ...(incident.priorIncidentId === null ? [] : [`Seen before as ${incident.priorIncidentId}`]),
     ...fixLine(incident),
     ...(occurrences ?? []).map((occurrence) =>
@@ -276,13 +287,26 @@ export const makeErrorsCommand = (ask: typeof askServer) => {
     Command.withDescription("Close an incident. If the error returns, it opens a new one."),
     Command.withHandler((flags) => run(flags, { action: "dismiss", incidentId: flags.incidentId })),
   );
+  const start = Command.make("start", { ...common, incidentId }).pipe(
+    Command.withDescription("Start one new thread that tries one fix for an incident."),
+    Command.withHandler(
+      Effect.fnUntraced(function* (flags) {
+        const threadId = (yield* HostProcess.Environment).T3CODE_THREAD_ID?.trim();
+        yield* run(flags, {
+          action: "start",
+          incidentId: flags.incidentId,
+          ...(threadId ? { threadId } : {}),
+        });
+      }),
+    ),
+  );
   const status = Command.make("status", common).pipe(
     Command.withDescription("Show whether errors are being recorded and the desk's own trouble."),
     Command.withHandler((flags) => run(flags, { action: "status" })),
   );
   return Command.make("errors").pipe(
     Command.withDescription("See and record errors that happened in Jones Code."),
-    Command.withSubcommands([list, show, report, linkPr, dismiss, status]),
+    Command.withSubcommands([list, show, report, start, linkPr, dismiss, status]),
   );
 };
 

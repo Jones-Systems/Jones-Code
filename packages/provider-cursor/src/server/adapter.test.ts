@@ -2316,17 +2316,21 @@ describe("CursorAdapter", () => {
       const { providerTurnId } = yield* turn.awaitTerminal();
       const late = yield* turn.steer("One more thing.", { providerTurnId }).pipe(Effect.flip);
       assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
-      const retried = yield* harness.session
-        .steerTurn({
-          threadId: turn.threadId,
-          runId: turn.runId,
-          providerThread: turn.providerThread,
-          providerTurnId,
-          message: turn.input.message,
-          retry: true,
-        })
-        .pipe(Effect.flip);
-      assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+      // A delegated result's offer also carries a callback, which proves nothing about an earlier send.
+      for (const tracked of [{}, { onNativeSteerOutcome: () => Effect.void }]) {
+        const retried = yield* harness.session
+          .steerTurn({
+            threadId: turn.threadId,
+            runId: turn.runId,
+            providerThread: turn.providerThread,
+            providerTurnId,
+            message: turn.input.message,
+            ...tracked,
+            retry: true,
+          })
+          .pipe(Effect.flip);
+        assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+      }
       assert.deepEqual(steered, []);
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );

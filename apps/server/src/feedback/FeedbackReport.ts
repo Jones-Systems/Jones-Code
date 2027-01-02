@@ -261,6 +261,7 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 errors list",
   "t3 errors show",
   "t3 errors report",
+  "t3 errors start",
   "t3 errors link-pr",
   "t3 errors dismiss",
   "t3 errors status",

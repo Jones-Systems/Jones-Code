@@ -353,7 +353,10 @@ import type { HoldReservation } from "../jones/startRefusal/model.ts";
 import * as NativeStage from "../jones/nativeCreation/NativeCreationStageDispatch.ts";
 import * as NativeRepository from "../jones/nativeCreation/NativeCreationRepository.ts";
 import * as NativeAuthority from "../jones/nativeCreation/NativeCreationAuthority.ts";
-import { isTransientLocalStorageFailure } from "../jones/orchestration/AcceptedTerminalRecovery.ts";
+import {
+  isStorageFailure,
+  isTransientLocalStorageFailure,
+} from "../jones/orchestration/AcceptedTerminalRecovery.ts";
 import * as SubscriberSupervision from "../jones/orchestration/SubscriberSupervision.ts";
 import * as ArmedRelease from "../jones/startRefusal/ArmedRelease.ts";
 import * as StartRefusal from "../jones/startRefusal/Store.ts";
@@ -6484,12 +6487,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* restore;
       } else {
         yield* restore.pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to requeue an unread steer", {
-              threadId,
-              messageId: delivery.message.id,
-              cause,
-            }),
+          // A run's own ending is repeated until the database answers. Steers settled before this
+          // one keep their receipts, and the rest follow it in order.
+          Effect.catchCauseIf(
+            (cause) =>
+              runIds === undefined ||
+              !(isStorageFailure(cause) || isPlanningReadFailure(Cause.squash(cause))),
+            (cause) =>
+              Effect.logWarning("Failed to requeue an unread steer", {
+                threadId,
+                messageId: delivery.message.id,
+                cause,
+              }),
           ),
         );
       }
@@ -28987,12 +28996,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
             latestStartedRunOnly: true,
           });
-          // A newer run that ended since has its own reaction, but not to this run's steers.
-          if (run.status === "failed" && latestStartedRun(runs)?.id === run.id)
-            yield* codexFailover.afterFailedRun(threadId, run.id);
+          // This may run before a newer run's own retry, so settle what that one owes the queue too.
+          const latest = latestStartedRun(runs) ?? run;
+          const ended =
+            latest.id === run.id ||
+            (delegatedTaskTerminalStatus(latest.status) !== null &&
+              !(yield* awaitsCheckpointCapture(latest)));
+          if (ended && latest.status === "failed")
+            yield* codexFailover.afterFailedRun(threadId, latest.id);
           // The user may have stopped the queue since, so a returned steer waits with it.
-          const held = yield* projectionStore.getHeldQueuedRuns(threadId);
-          yield* restoreLiveSteers(threadId, run.id, { hold: held.length > 0 });
+          const hold = (yield* projectionStore.getHeldQueuedRuns(threadId)).length > 0;
+          yield* restoreLiveSteers(threadId, run.id, { hold });
+          if (ended && latest.id !== run.id)
+            yield* restoreLiveSteers(threadId, latest.id, { hold });
           yield* startNextQueuedRun(threadId, { latestRunEnded: true });
         }),
       )
@@ -30599,7 +30615,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId,
         )?.runId;
         if (runId != null)
-          yield* threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [runId]));
+          yield* threadDispatch
+            .withLock(threadId, requeueUnreadSteers(threadId, [runId]))
+            .pipe(Effect.retry({ times: 2 }));
       },
       // The durable marker also admits startup recovery. Never retry the offer on a read failure.
       (effect, threadId, messageId) =>

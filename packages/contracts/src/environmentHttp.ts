@@ -923,6 +923,7 @@ const {
   EnvironmentVoiceReviewHttpApi,
   EnvironmentHostStatusHttpApi,
   EnvironmentWorkQueueMetadataHttpApi: WorkQueueMetadataHttpApi,
+  EnvironmentErrorDeskHttpApi: ErrorDeskHttpApi,
   EnvironmentSettlementOriginsHttpApi: SettlementOriginsHttpApi,
   EnvironmentSettlementRestoreHttpApi: SettlementRestoreHttpApi,
   EnvironmentWorkstreamAppearanceHttpApi,
@@ -1442,6 +1443,7 @@ export class ProviderQueueHttpApi extends HttpApiGroup.make("providerQueue")
 export class EnvironmentWorkQueueMetadataHttpApi extends WorkQueueMetadataHttpApi {}
 export class EnvironmentSettlementOriginsHttpApi extends SettlementOriginsHttpApi {}
 class EnvironmentSettlementRestoreHttpApi extends SettlementRestoreHttpApi {}
+class EnvironmentErrorDeskHttpApi extends ErrorDeskHttpApi {}
 
 /**
  * What a linking environment asks of this one over its link, outside `/mcp`. The handler accepts
@@ -1507,4 +1509,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentPersonalWorkstreamsHttpApi)
   .add(EnvironmentImportedHistoryHttpApi)
   .add(EnvironmentWebhooksHttpApi)
-  .add(EnvironmentPeerLinkHttpApi) {}
+  .add(EnvironmentPeerLinkHttpApi)
+  .add(EnvironmentErrorDeskHttpApi) {}
