@@ -1,0 +1,249 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "picture-numbers",
+  "jonesOwnedPaths": [
+    "apps/mobile-nitro/src/jones/pictureNumbers/PictureNumberBadge.tsx",
+    "apps/mobile-nitro/src/jones/pictureNumbers/draftPictureNumbers.ts",
+    "apps/mobile-nitro/src/jones/pictureNumbers/savedPictureNumbers.ts",
+    "apps/mobile/src/jones/pictureNumbers/PictureNumberBadge.tsx",
+    "apps/mobile/src/jones/pictureNumbers/draftPictureNumbers.ts",
+    "apps/web/src/jones/composer/PictureNumberBadge.tsx",
+    "apps/web/src/jones/composer/pictureNumbers.ts",
+    "packages/client-runtime/src/jones/pictureNumbers.ts",
+    "packages/provider-copilot/src/jones/pictureNumbers.test.ts",
+    "packages/provider-cursor/src/jones/pictureNumbers.test.ts",
+    "packages/provider-muse/src/jones/pictureNumbers.test.ts",
+    "packages/shared/src/jones/pictureNumbers.test.ts",
+    "packages/shared/src/jones/pictureNumbers.ts"
+  ],
+  "hookPaths": [
+    "apps/mobile-nitro/src/features/thread/AttachmentStrip.tsx",
+    "apps/mobile-nitro/src/features/thread/MessageAttachments.tsx",
+    "apps/mobile-nitro/src/state/threadRun.ts",
+    "apps/mobile/src/components/ComposerAttachmentStrip.tsx",
+    "apps/mobile/src/features/threads/ComposerQueuedEdit.tsx",
+    "apps/mobile/src/lib/attachmentUpload.ts",
+    "apps/mobile/src/lib/composer-image-schema.ts",
+    "apps/mobile/src/state/queued-run-edit.ts",
+    "apps/server/src/mcp/toolkits/attachment/input.ts",
+    "apps/server/src/provider/userInputAttachments.test.ts",
+    "apps/server/src/provider/userInputAttachments.ts",
+    "apps/web/src/components/chat/SnapShotAttachmentDetails.tsx",
+    "apps/web/src/components/chat/composerImagePersistence.ts",
+    "apps/web/src/components/desktop/SnapShotCoordinator.tsx",
+    "apps/web/src/lib/discardComposerDraft.test.ts",
+    "apps/web/src/promptStashStore.ts",
+    "packages/provider-core/src/server/attachmentPrompt.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile-nitro/src/features/thread/AttachmentStrip.tsx",
+      "to": "apps/mobile-nitro/src/jones/pictureNumbers/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "apps/mobile-nitro/src/jones/pictureNumbers/draftPictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/MessageAttachments.tsx",
+      "to": "apps/mobile-nitro/src/jones/pictureNumbers/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Timeline.tsx",
+      "to": "apps/mobile-nitro/src/jones/pictureNumbers/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/attachmentCache.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerAttachments.ts",
+      "to": "apps/mobile-nitro/src/jones/pictureNumbers/draftPictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerAttachments.ts",
+      "to": "packages/client-runtime/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerAttachments.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerDrafts.ts",
+      "to": "apps/mobile-nitro/src/jones/pictureNumbers/savedPictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerDrafts.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/threadRun.ts",
+      "to": "packages/client-runtime/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/threadRun.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/components/ComposerAttachmentStrip.tsx",
+      "to": "apps/mobile/src/jones/pictureNumbers/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ComposerQueuedEdit.tsx",
+      "to": "apps/mobile/src/jones/pictureNumbers/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadFeed.tsx",
+      "to": "apps/mobile/src/jones/pictureNumbers/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadQueueControl.tsx",
+      "to": "apps/mobile/src/jones/pictureNumbers/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/new-task-flow-provider.tsx",
+      "to": "apps/mobile/src/jones/pictureNumbers/draftPictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/lib/attachmentUpload.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/lib/composer-image-schema.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/queued-run-edit.ts",
+      "to": "packages/client-runtime/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/queued-run-edit.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-composer-drafts.ts",
+      "to": "apps/mobile/src/jones/pictureNumbers/draftPictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-composer-drafts.ts",
+      "to": "packages/client-runtime/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-composer-drafts.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-thread-composer-state.ts",
+      "to": "apps/mobile/src/jones/pictureNumbers/draftPictureNumbers.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-thread-composer-state.ts",
+      "to": "packages/client-runtime/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/restartSteerPrompt.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/server/src/provider/userInputAttachments.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.logic.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ComposerAttachmentStrip.tsx",
+      "to": "apps/web/src/jones/composer/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/QueuedRunsControl.tsx",
+      "to": "apps/web/src/jones/composer/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/TimelineUserMessageRow.tsx",
+      "to": "apps/web/src/jones/composer/PictureNumberBadge.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/chatViewSend.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/composerImagePersistence.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/queuedMessageEdit.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/useComposerStash.ts",
+      "to": "apps/web/src/jones/composer/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/useComposerStash.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/useQueuedRunEdit.ts",
+      "to": "packages/client-runtime/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/useQueuedRunEdit.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/components/desktop/SnapShotCoordinator.tsx",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/composerDraftStore.ts",
+      "to": "apps/web/src/jones/composer/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/composerDraftStore.ts",
+      "to": "packages/client-runtime/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/composerDraftStore.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/composerDraftStore.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/lib/attachmentUploadQueue.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/lib/composerContextRecords.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "apps/web/src/promptStashStore.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "packages/contracts/src/chatAttachment.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "packages/contracts/src/composerContext.ts",
+      "to": "packages/contracts/src/jones/pictureNumbers.ts"
+    },
+    {
+      "from": "packages/provider-core/src/server/attachmentPrompt.ts",
+      "to": "packages/shared/src/jones/pictureNumbers.ts"
+    }
+  ]
+}

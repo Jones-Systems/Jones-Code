@@ -31,6 +31,7 @@ import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import { mSource, msg, plural as gtPlural, part, select } from "gt-react";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
+import { withLastPictureNumber } from "@t3tools/shared/jones/pictureNumbers";
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
@@ -638,6 +639,7 @@ export function buildMessageContext(input: {
   environmentContexts?: ReadonlyArray<EnvironmentContextRecord>;
   replyTo?: ResponseContextRecord | null;
   attachments?: ReadonlyArray<BoundComposerAttachment>;
+  lastPictureNumber?: number | undefined;
 }): OrchestrationMessageContext | undefined {
   const screenshotAttachmentIds = new Set(
     (input.attachments ?? []).flatMap(({ attachment }) =>
@@ -658,7 +660,11 @@ export function buildMessageContext(input: {
     ),
     ...(input.attachments ?? []).map(attachmentContextRecord),
   ];
-  return records.length === 0 ? undefined : { version: 1, records };
+  return withLastPictureNumber(
+    records.length === 0 ? undefined : { version: 1, records },
+    input.lastPictureNumber,
+    (input.attachments ?? []).map(({ attachment }) => attachment),
+  );
 }
 
 export function asKnownContextRecord(

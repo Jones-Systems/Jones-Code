@@ -1,5 +1,6 @@
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { agentMessageHeaderLinksTo } from "../../jones/agentMessages/header";
+import { PictureNumberBadge } from "../../jones/composer/PictureNumberBadge";
 import { PendingSendStatus } from "../../jones/pendingSends/PendingSendStatus";
 import { UnconfirmedPrompt } from "../../jones/pendingSends/UnconfirmedPrompt";
 import { useMessageOriginBadge } from "../../jones/messageOrigins/atoms";
@@ -1060,7 +1061,7 @@ function UserTimelineRow({
           <div
             key={image.id}
             className={cn(
-              "bg-background/70",
+              "relative bg-background/70",
               image.source?.kind === "snap-shot" && image.previewUrl
                 ? cn(
                     "col-span-2",
@@ -1138,8 +1139,13 @@ function UserTimelineRow({
               <SnapShotAttachmentDetails
                 source={image.source}
                 onCopySnapshot={() => copySnapshot(image.id)}
+                className={image.pictureNumber === undefined ? undefined : "pe-9"}
               />
             ) : null}
+            <PictureNumberBadge
+              picture={image}
+              className={standaloneMedia ? "right-2 bottom-2" : undefined}
+            />
           </div>
         ))}
         {userVideos.map((file) => (

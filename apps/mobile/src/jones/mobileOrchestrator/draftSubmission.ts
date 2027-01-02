@@ -14,6 +14,7 @@ import {
   finishOrchestratorSubmission,
   flushComposerDrafts,
   getComposerDraftSnapshot,
+  raiseLastPictureNumber,
   recoverOrchestratorSubmission,
   stageOrchestratorSubmission,
   waitForComposerDraftsLoaded,
@@ -138,6 +139,7 @@ export async function editSavedOrchestratorRequest(message: QueuedThreadMessage)
       undefined,
       reply,
     );
+    raiseLastPictureNumber(draftKey, message.context?.lastPictureNumber);
     await flushComposerDrafts();
     if (!(await removeThreadOutboxMessage(message, revision, () => isCurrent() === true))) {
       throw new Error("Could not move the request to its dispatcher draft.");
@@ -159,6 +161,7 @@ export function recoverRejectedOrchestratorRequest(message: QueuedThreadMessage,
     reason,
     reply,
   );
+  raiseLastPictureNumber(key, message.context?.lastPictureNumber);
 }
 
 /** An absent row only proves no handoff after a complete read of the durable outbox. */

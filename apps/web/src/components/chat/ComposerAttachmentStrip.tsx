@@ -28,6 +28,10 @@ import {
   type DraftId,
   composerFileNeedsReattach,
 } from "../../composerDraftStore";
+import {
+  PictureNumberBadge,
+  usePictureNumbersReachAgent,
+} from "../../jones/composer/PictureNumberBadge";
 import { retryAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import { textDirection } from "../../textDirection";
 import {
@@ -249,6 +253,7 @@ export function ComposerAttachmentMediaRow({
   const gt = useGT();
   const messages = useMessages();
   const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
+  const showNumbers = usePictureNumbersReachAgent(environmentId);
   const pendingSnapShotIdSet = new Set(pendingSnapShotIds);
   const nonPersistedImageIdSet = new Set(nonPersistedImageIds);
   const tiles: {
@@ -343,6 +348,7 @@ export function ComposerAttachmentMediaRow({
                   source={source}
                   onCopySnapshot={ready ? () => onCopySnapshot(ready.id) : undefined}
                   className={cn(
+                    showNumbers && ready?.pictureNumber !== undefined && "pe-9",
                     upload?.status === "uploading" && "bottom-4",
                     upload?.status === "failed" && "bottom-8",
                   )}
@@ -369,7 +375,12 @@ export function ComposerAttachmentMediaRow({
                 />
               )}
               {(!ready || upload?.status === "uploading") && (
-                <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-background/85 px-1 text-center text-3xs text-foreground">
+                <span
+                  className={cn(
+                    "pointer-events-none absolute inset-x-0 bottom-0 bg-background/85 px-1 text-center text-3xs text-foreground",
+                    showNumbers && ready?.pictureNumber !== undefined && "pe-6",
+                  )}
+                >
                   {upload?.status === "uploading" ? (
                     <ComposerAttachmentUploadProgress id={image.id} upload={upload} />
                   ) : (
@@ -402,6 +413,7 @@ export function ComposerAttachmentMediaRow({
                   <RefreshIcon />
                 </SharedTooltipTrigger>
               )}
+              {ready && showNumbers && <PictureNumberBadge picture={ready} />}
               <span
                 className={cn(
                   "pointer-events-none absolute right-1 top-1 flex",
@@ -685,6 +697,7 @@ export function ComposerFilePreviewDialog({
 
 /** Thumbnails beside the single-line prompt while the composer rests. */
 export function ComposerRestingImagePreviews({
+  environmentId,
   images,
   allImages,
   resolvedTheme,
@@ -693,6 +706,7 @@ export function ComposerRestingImagePreviews({
   onSaveImageEdit,
   onShowMore,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
   readonly allImages: ReadonlyArray<ComposerImageAttachment>;
   readonly resolvedTheme: "light" | "dark";
@@ -702,6 +716,7 @@ export function ComposerRestingImagePreviews({
   readonly onShowMore: () => void;
 }) {
   const gt = useGT();
+  const showNumbers = usePictureNumbersReachAgent(environmentId);
   const counts = getRestingComposerImagePreviewCounts(images.length);
   const visibleImages = images.slice(0, counts.visibleCount);
   return (
@@ -755,6 +770,7 @@ export function ComposerRestingImagePreviews({
               className="m-auto size-3.5"
             />
           )}
+          {showNumbers && <PictureNumberBadge picture={image} size="small" />}
         </button>
       ))}
       {counts.overflowCount > 0 ? (
@@ -831,6 +847,7 @@ export function ComposerQueuedAttachmentRow({
                 {attachment.name}
               </div>
             )}
+            <PictureNumberBadge picture={attachment} />
             <Button
               variant="media-close"
               size="icon-xs"

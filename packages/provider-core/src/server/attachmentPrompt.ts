@@ -6,6 +6,7 @@ import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts/chatAttachment";
+import { pictureNumberOf, pictureNumbersNote } from "@t3tools/shared/jones/pictureNumbers";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 
@@ -151,7 +152,9 @@ function compactAccessibilityForPrompt(
   };
 }
 
-export function isProviderNativeImageAttachment(attachment: ChatAttachment): boolean {
+export function isProviderNativeImageAttachment(
+  attachment: Pick<ChatAttachment, "type" | "mimeType">,
+): boolean {
   return (
     attachment.type === "image" && isProviderSendTurnSupportedImageMimeType(attachment.mimeType)
   );
@@ -187,12 +190,16 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
       path === null || !input.resolveExtractedTextPath
         ? undefined
         : yield* input.resolveExtractedTextPath(path);
+    const number = pictureNumberOf(attachment);
+    const label = `${attachment.type} "${attachment.name}"${number === undefined ? "" : ` (picture ${number})`}`;
     const context =
       path === null
-        ? `[Attached ${attachment.type} "${attachment.name}" is unavailable: could not resolve a saved path for attachment '${attachment.id}'.]`
-        : `[Attached ${attachment.type} "${attachment.name}" is saved at: ${path}${extracted ? ` (text extracted to: ${extracted})` : ""}]`;
+        ? `[Attached ${label} is unavailable: could not resolve a saved path for attachment '${attachment.id}'.]`
+        : `[Attached ${label} is saved at: ${path}${extracted ? ` (text extracted to: ${extracted})` : ""}]`;
     text = text ? `${text}\n\n${context}` : context;
   }
+  const numbersNote = pictureNumbersNote(input.attachments, isProviderNativeImageAttachment);
+  if (numbersNote !== null) text = `${text}\n\n${numbersNote}`;
 
   const truncationNotice =
     "[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]";

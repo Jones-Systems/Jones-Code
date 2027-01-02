@@ -413,6 +413,10 @@
       "types": "./src/jones/queue/queuedSteerBatch.ts",
       "default": "./src/jones/queue/queuedSteerBatch.ts"
     },
+    "./jones/picture-numbers": {
+      "types": "./src/jones/pictureNumbers.ts",
+      "default": "./src/jones/pictureNumbers.ts"
+    },
     "./jones/provider-updates": {
       "types": "./src/jones/providerUpdates/index.ts",
       "default": "./src/jones/providerUpdates/index.ts"

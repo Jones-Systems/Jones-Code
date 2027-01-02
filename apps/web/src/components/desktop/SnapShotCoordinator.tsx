@@ -30,6 +30,7 @@ import {
   beginAttachmentAddition,
   endAttachmentAddition,
 } from "@t3tools/client-runtime/state/attachments";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import { useThreadRouteTarget } from "../../hooks/useThreadRouteTarget";
 import type { ThreadRouteTarget } from "../../threadRoutes";
@@ -246,6 +247,7 @@ async function deliverSnapShotAddition(
     dataUrl: image.previewUrl.startsWith("data:")
       ? image.previewUrl
       : await readFileAsDataUrl(image.file),
+    ...pictureNumberField(image),
     ...(image.source ? { source: image.source } : {}),
   };
   const confirmed = await store.appendPersistedAttachments(target, [image], [persisted]);

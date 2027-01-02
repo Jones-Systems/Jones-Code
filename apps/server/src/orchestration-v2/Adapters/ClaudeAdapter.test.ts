@@ -3155,6 +3155,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
           name: "diagram.png",
           mimeType: "image/png",
           sizeBytes: 4,
+          pictureNumber: 3,
         });
         const document = ChatFileAttachment.make({
           type: "file",
@@ -3194,7 +3195,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
             data: MINIMAL_PDF.toString("base64"),
           },
         } as const;
-        const notes = `\n\n[Attached image "diagram.png" is saved at: ${imagePath}]\n\n[Attached file "requirements.pdf" is saved at: ${documentPath}]`;
+        const notes = `\n\n[Attached image "diagram.png" (picture 3) is saved at: ${imagePath}]\n\n[Attached file "requirements.pdf" is saved at: ${documentPath}]\n\n[The sender sees these numbers on this message's pictures, so "screenshot 2" or "picture 2" means picture 2. A skipped number is a picture removed before sending. Image data is in this order: picture 3.]`;
         const textBlock = { type: "text" as const, text: expectedText + notes };
         const expectedContent = command
           ? [

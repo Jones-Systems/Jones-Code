@@ -231,6 +231,7 @@ import {
 } from "../../lib/clipboardWriteObserver";
 import { useDeadlinePassed } from "../../lib/clock";
 import { copyTextWithHaptic, tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { NumberedPicture, PictureNumberBadge } from "../../jones/pictureNumbers/PictureNumberBadge";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import { splitMarkdownDetails } from "../../lib/markdownDetails";
@@ -1077,6 +1078,7 @@ function UserMessageMedia(props: {
       const image = isImageAttachment(attachment);
       return {
         image,
+        number: <PictureNumberBadge picture={attachment} offset={8} />,
         content:
           image && attachment.uploadedAttachmentId ? (
             <MessageAttachmentImage
@@ -1116,6 +1118,7 @@ function UserMessageMedia(props: {
     }),
     ...props.attachments.map((attachment, index) => ({
       image: isImageAttachment(attachment),
+      number: <PictureNumberBadge picture={attachment} offset={8} />,
       content: isImageAttachment(attachment) ? (
         <MessageAttachmentImage
           environmentId={props.environmentId}
@@ -1148,10 +1151,17 @@ function UserMessageMedia(props: {
         <View className="flex-row" style={{ gap: StyleSheet.hairlineWidth }}>
           <View className="min-w-0" style={{ flex: 3 }}>
             {media[0]!.content}
+            {media[0]!.number}
           </View>
           <View className="min-w-0" style={{ flex: 2, gap: StyleSheet.hairlineWidth }}>
-            {media[1]!.content}
-            {media[2]!.content}
+            <View>
+              {media[1]!.content}
+              {media[1]!.number}
+            </View>
+            <View>
+              {media[2]!.content}
+              {media[2]!.number}
+            </View>
           </View>
         </View>
       ) : (
@@ -1160,9 +1170,15 @@ function UserMessageMedia(props: {
           .map((item, index) => (
             // oxlint-disable-next-line react/no-array-index-key -- delivery re-ids attachments; position is the stable identity
             <View key={index} className="flex-row" style={{ gap: StyleSheet.hairlineWidth }}>
-              <View className="min-w-0 flex-1">{item.content}</View>
+              <View className="min-w-0 flex-1">
+                {item.content}
+                {item.number}
+              </View>
               {media[index * 2 + 1] ? (
-                <View className="min-w-0 flex-1">{media[index * 2 + 1]!.content}</View>
+                <View className="min-w-0 flex-1">
+                  {media[index * 2 + 1]!.content}
+                  {media[index * 2 + 1]!.number}
+                </View>
               ) : null}
             </View>
           ))
@@ -1179,6 +1195,7 @@ function UserMessageMedia(props: {
           style={{ width: item.image ? undefined : 320, maxWidth: "100%" }}
         >
           {item.content}
+          {item.number}
           {/* A lone video draws its own edge; its frame can be narrower than its actions. */}
           {loneVideo ? null : (
             <View
@@ -2992,37 +3009,47 @@ function renderFeedEntry(
                 >
                   {pendingBubbleAttachments.map((attachment) =>
                     attachment.type === "image" && attachment.uploadedAttachmentId ? (
-                      <MessageAttachmentImage
+                      <NumberedPicture
                         key={attachment.id}
-                        environmentId={props.environmentId}
-                        attachmentId={attachment.uploadedAttachmentId}
-                        name={attachment.name}
-                        mimeType={attachment.mimeType}
-                        className="h-[140px] w-[180px] rounded-[14px]"
-                        onPressPreview={props.onPressPreview}
-                      />
-                    ) : attachment.type === "image" ? (
-                      <Pressable
-                        key={attachment.id}
-                        accessibilityRole="imagebutton"
-                        accessibilityLabel={m(msg`Open ${{ name: attachment.name }}`)}
-                        onPress={() => {
-                          const source = composerImageGallery([attachment])[0];
-                          if (source)
-                            props.onPressPreview({
-                              ...source,
-                              gallery: composerImageGallery(
-                                entry.pendingMessage?.attachments ?? [],
-                                props.environmentId,
-                              ),
-                            });
-                        }}
+                        picture={attachment}
+                        className="self-start"
                       >
-                        <Image
-                          source={{ uri: attachment.previewUri }}
-                          style={{ width: 180, height: 140, borderRadius: 14 }}
+                        <MessageAttachmentImage
+                          environmentId={props.environmentId}
+                          attachmentId={attachment.uploadedAttachmentId}
+                          name={attachment.name}
+                          mimeType={attachment.mimeType}
+                          className="h-[140px] w-[180px] rounded-[14px]"
+                          onPressPreview={props.onPressPreview}
                         />
-                      </Pressable>
+                      </NumberedPicture>
+                    ) : attachment.type === "image" ? (
+                      <NumberedPicture
+                        key={attachment.id}
+                        picture={attachment}
+                        className="self-start"
+                      >
+                        <Pressable
+                          accessibilityRole="imagebutton"
+                          accessibilityLabel={m(msg`Open ${{ name: attachment.name }}`)}
+                          onPress={() => {
+                            const source = composerImageGallery([attachment])[0];
+                            if (source)
+                              props.onPressPreview({
+                                ...source,
+                                gallery: composerImageGallery(
+                                  entry.pendingMessage?.attachments ?? [],
+                                  props.environmentId,
+                                ),
+                              });
+                          }}
+                        >
+                          <Image
+                            source={{ uri: attachment.previewUri }}
+                            style={{ width: 180, height: 140, borderRadius: 14 }}
+                          />
+                        </Pressable>
+                      </NumberedPicture>
                     ) : voiceMessageDuration(attachment) !== null ? (
                       <ThreadInlineFilePreview
                         key={attachment.id}
@@ -3041,19 +3068,20 @@ function renderFeedEntry(
                     >
                       {visibleAttachments.map((attachment) => {
                         return isImageAttachment(attachment) ? (
-                          <MessageAttachmentImage
-                            key={attachment.id}
-                            environmentId={props.environmentId}
-                            attachmentId={attachment.id}
-                            name={attachment.name}
-                            mimeType={attachment.mimeType}
-                            className={
-                              inlineAttachmentIds.size
-                                ? "h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
-                                : "aspect-[1.3] w-full rounded-[14px] bg-user-bubble-foreground/15"
-                            }
-                            onPressPreview={props.onPressPreview}
-                          />
+                          <NumberedPicture key={attachment.id} picture={attachment}>
+                            <MessageAttachmentImage
+                              environmentId={props.environmentId}
+                              attachmentId={attachment.id}
+                              name={attachment.name}
+                              mimeType={attachment.mimeType}
+                              className={
+                                inlineAttachmentIds.size
+                                  ? "h-24 w-24 rounded-[14px] bg-user-bubble-foreground/15"
+                                  : "aspect-[1.3] w-full rounded-[14px] bg-user-bubble-foreground/15"
+                              }
+                              onPressPreview={props.onPressPreview}
+                            />
+                          </NumberedPicture>
                         ) : isFileAttachment(attachment) ? (
                           <MessageAttachmentFile
                             key={attachment.id}

@@ -3704,6 +3704,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const collapsedComposerImagePreviews =
     standaloneComposerImages.length > 0 ? (
       <ComposerRestingImagePreviews
+        environmentId={environmentId}
         images={standaloneComposerImages}
         allImages={composerImages}
         resolvedTheme={resolvedTheme}

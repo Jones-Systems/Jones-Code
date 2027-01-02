@@ -16,6 +16,7 @@ import {
   type UploadChatImageAttachment,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
 } from "@t3tools/contracts/chatAttachment";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -155,7 +156,7 @@ function uploadedReference(
     sizeBytes: attachment.sizeBytes,
   };
   return isComposerImageAttachment(attachment)
-    ? { type: "image", ...fields }
+    ? { type: "image", ...fields, ...pictureNumberField(attachment) }
     : {
         type: "file",
         ...fields,
@@ -180,6 +181,7 @@ async function toUploadChatImageAttachments(
       mimeType: attachment.mimeType,
       sizeBytes: attachment.sizeBytes,
       dataUrl: await composerImageAttachmentDataUrl(attachment),
+      ...pictureNumberField(attachment),
     })),
   );
 }

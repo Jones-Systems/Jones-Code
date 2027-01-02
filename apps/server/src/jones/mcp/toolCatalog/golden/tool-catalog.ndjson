@@ -145,7 +145,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"c24a177333ff33d2498537def1b80cce27b6184f9da5e4775d6568c991090502","name":"t3_thread_goal"}
 {"enabledWhen":"hiddenWhileThreadGroupsOff","inputSchemaSha256":"b76f153fd51b1cbd8889983ef8dbef6ab6f0fb40104747060ec7a0cad2c88a1e","name":"t3_thread_group"}
 {"enabledWhen":"always","inputSchemaSha256":"25fe8fc94e82bfa339f40f6f62738b5a1d1e3ea87552251ead7160982752a11e","name":"t3_thread_handoff"}
-{"enabledWhen":"linkedCallersOnly","inputSchemaSha256":"cd29faf3c31d3d497d4291d0f6670d00ce12c10445b1095a02a9cab553c8d5d7","name":"t3_thread_import"}
+{"enabledWhen":"linkedCallersOnly","inputSchemaSha256":"374a1b29441d511309389675680dc27c8786180fff6f8e22a95d80e6d31169ae","name":"t3_thread_import"}
 {"enabledWhen":"always","inputSchemaSha256":"8ad9ec3e908cb460beb5e0c22eea93e900fbb8ccff0833476fd7d08d981455ef","name":"t3_thread_interrupt"}
 {"enabledWhen":"always","inputSchemaSha256":"6eda938567006d5badc5c5898a4aa0ced43f32878e5d89118ee21808b82fc666","name":"t3_thread_launch"}
 {"enabledWhen":"always","inputSchemaSha256":"f8bd84bacac400129ec8ffc6f1d3dbf290f4df524ea4ac79a8e8a1614e71865b","name":"t3_thread_launch_fence"}

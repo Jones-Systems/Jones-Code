@@ -44,7 +44,14 @@ export async function sendKeptMessage<Result extends AtomCommandResult<unknown, 
   const unanswered = earlier?.content === content ? earlier : { id: randomUUID(), content };
   const { draftKey, text, context, draftAttachments } = message;
   const records = context?.records ?? [];
-  const answered = keepUnsentMessage(draftKey, text, records, draftAttachments, unanswered);
+  const answered = keepUnsentMessage(
+    draftKey,
+    text,
+    records,
+    draftAttachments,
+    unanswered,
+    context?.lastPictureNumber,
+  );
   // Saved before it leaves, so a restart finds the message with its ID.
   if (!(await flushComposerDrafts())) return { saved: false as const, answered, unanswered };
   onSaved();

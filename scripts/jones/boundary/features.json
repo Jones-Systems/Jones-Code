@@ -5756,6 +5756,21 @@
         "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx"
       ],
       "scope": "An opt-in server setting, off by default, installs new builds inside an overnight window. The desktop-mode server checks, downloads and applies the owner's rules, then hands the ordinary staged install to the desktop behind the update admission fence, with no install plan. The desktop telemetry protocol gains a read-only unattended-readiness request and an unattended commit flag, and the desktop refuses either unless its power, wake, keychain, recovery and Developer ID guards pass. An unattended-replace request swaps a stage the overnight pass selected, after its one attempt failed, for a newer build through background preparation's recorded replacement. A following host may use the same rules inside its own window. Each build gets one recorded attempt, and install diagnostics report every skip reason. DesktopRemoteUpdates, DesktopTelemetryReceiver, server.ts, the settings schema and the Maintenance settings panel each hold one small hook. server.ts and the web catalogs are resolution anchors, so their hashes are refreshed; neither loader changed."
+    },
+    {
+      "id": "picture-numbers",
+      "tests": [
+        "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
+        "apps/server/src/orchestration-v2/QueueCompatibility.test.ts",
+        "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx",
+        "apps/web/src/jones/composer/attachmentCapacity.test.ts",
+        "packages/contracts/src/jones/pictureNumbers.test.ts",
+        "packages/provider-copilot/src/jones/pictureNumbers.test.ts",
+        "packages/provider-cursor/src/jones/pictureNumbers.test.ts",
+        "packages/provider-muse/src/jones/pictureNumbers.test.ts",
+        "packages/shared/src/jones/pictureNumbers.test.ts"
+      ],
+      "scope": "Each picture attached to a message keeps one number until the message is sent or its draft is cleared, and removal leaves a gap. packages/contracts holds the optional wire fields and the pictureNumbers capability, packages/shared the numbering rule and the text agents read, packages/client-runtime the queued-edit floor. Web, mobile and nitro hold small hooks where drafts gain, lose, restore and send pictures, and one badge each. Upstream tests change only where their exact expectations now include the number. The translation hashes in the GT loader anchor are refreshed for one new label."
     }
   ]
 }

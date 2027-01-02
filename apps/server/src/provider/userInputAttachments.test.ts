@@ -51,6 +51,21 @@ describe("userInputAttachments", () => {
         attachmentsDir: config.attachmentsDir,
         attachmentsByQuestionId: { ["__proto__"]: [attachment] },
       });
+      const picture = {
+        ...attachment,
+        type: "image" as const,
+        id: attachment.id.replace(/txt$/, "png"),
+        name: "chart.png",
+        mimeType: "image/png",
+        pictureNumber: 3,
+      };
+      NodeFS.writeFileSync(NodePath.join(config.attachmentsDir, `${picture.id}.png`), "png");
+      const numbered = yield* appendUserInputAttachmentPaths({
+        answers: {},
+        attachmentsDir: config.attachmentsDir,
+        attachmentsByQuestionId: { q: [picture] },
+      });
+      expect(numbered.q).toContain("Attached image (picture 3) ");
       expect(Object.keys(specialKey)).toEqual(["__proto__"]);
       expect(specialKey["__proto__"]).toContain(JSON.stringify(path));
     }).pipe(Effect.provide(layer)),

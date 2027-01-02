@@ -15682,6 +15682,7 @@
   "29f0307625286219": "Unavailable Workstream",
   "254be81ff6dd7759": ["Workstream: ", ["label"]],
   "39dbcc8db3218281": "Remove saved Workstream",
+  "b5949d9079210d14": ["Изображение ", ["number"]],
   "c65a9fd7d6faa469": "Thread started, but Always show failed",
   "3ecf62d4a3fbb6d6": [["description"], " Use Always show on the thread to recover."],
   "62787dfc0d7753b7": "Always show is unavailable in this environment.",

@@ -5505,8 +5505,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const attachmentsDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3 oc2 #images-" });
         const [screenshot, chart, missing, unsupported] = [
-          imgAttach("12345678", "screen shot.png"),
-          imgAttach("abcdefab", "chart.webp", "image/webp"),
+          { ...imgAttach("12345678", "screen shot.png"), pictureNumber: 3 },
+          { ...imgAttach("abcdefab", "chart.webp", "image/webp"), pictureNumber: 3 },
           imgAttach("23456789", "missing.png"),
           imgAttach("34567890", "diagram.svg", "image/svg+xml"),
         ];
@@ -5560,10 +5560,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           assert.deepInclude(prompts[i], {
             text: [
               i === 0 ? "What is in this image?" : "And this one?",
-              `[Attached image "${attachment.name}" is saved at: ${path}]`,
+              `[Attached image "${attachment.name}" (picture 3) is saved at: ${path}]`,
               `[Attached image "missing.png" is saved at: ${attachmentsDir}/${missing.id}.png]`,
               `[Attached image "diagram.svg" is saved at: ${attachmentsDir}/${unsupported.id}.svg]`,
               `[Attached file "requirements.pdf" is saved at: ${attachmentsDir}/${doc.id}.pdf]`,
+              `[The sender sees these numbers on this message's pictures, so "screenshot 2" or "picture 2" means picture 2. A skipped number is a picture removed before sending. Image data is in this order: picture 3, an unnumbered picture.]`,
             ].join("\n\n"),
           });
           if (external) assert.notProperty(prompts[i], "files");

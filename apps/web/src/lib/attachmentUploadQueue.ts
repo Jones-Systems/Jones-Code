@@ -41,6 +41,7 @@ import { attachmentEnvironment } from "../state/attachments";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
 import { transferWithRefusalRetry, watchUploadOrigin } from "../jones/attachmentUploadRecovery";
+import { pictureNumberField } from "@t3tools/shared/jones/pictureNumbers";
 import { forgetVoiceRecording, readVoiceRecording } from "./voiceRecordingStore";
 
 const UPLOAD_STALL_TIMEOUT_MS = 5 * 60_000;
@@ -690,6 +691,7 @@ export function getUploadedAttachments(input: {
       name: image.name,
       mimeType: image.mimeType,
       sizeBytes: image.sizeBytes,
+      ...pictureNumberField(image),
       ...(image.source ? { source: image.source } : {}),
     });
   }

@@ -91,6 +91,7 @@ import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { NitroMessageOriginMeta } from "../../jones/messageOrigins/NitroMessageOriginMeta.tsx";
 import { openScheduledTask } from "../../navigation/rootNavigation.ts";
 import { copyText, openUrl } from "../../platform/native.ts";
+import { PictureNumberBadge } from "../../jones/pictureNumbers/PictureNumberBadge.tsx";
 import type { DetailRoutes } from "../../routes.ts";
 import type { DraftAttachment } from "../../state/composerAttachments.ts";
 import { environmentPresentations } from "../../state/environments.ts";
@@ -583,23 +584,25 @@ function UserMessageBubbleContent(props: {
       ) : null}
       {props.bubbleAttachments.map((attachment) =>
         isImageAttachment(attachment) ? (
-          <AttachmentImage
-            key={attachment.id}
-            threadRef={props.threadRef}
-            attachment={attachment}
-            gallery={bubbleImages}
-            views={props.bubbleViews}
-            size={
-              props.inlineAttachmentIds.size > 0
-                ? { width: 96, height: 96 }
-                : {
-                    width: props.mediaWidth - 28,
-                    height: Math.round((props.mediaWidth - 28) / 1.3),
-                  }
-            }
-            cornerRadius={14}
-            background={colorWithAlpha(theme.userBubbleForeground, 0x26 / 255)}
-          />
+          <View key={attachment.id} layout={{ alignSelf: "flex-start" }}>
+            <AttachmentImage
+              threadRef={props.threadRef}
+              attachment={attachment}
+              gallery={bubbleImages}
+              views={props.bubbleViews}
+              size={
+                props.inlineAttachmentIds.size > 0
+                  ? { width: 96, height: 96 }
+                  : {
+                      width: props.mediaWidth - 28,
+                      height: Math.round((props.mediaWidth - 28) / 1.3),
+                    }
+              }
+              cornerRadius={14}
+              background={colorWithAlpha(theme.userBubbleForeground, 0x26 / 255)}
+            />
+            <PictureNumberBadge picture={attachment} offset={8} />
+          </View>
         ) : (
           <AttachmentFileCard
             key={attachment.id}

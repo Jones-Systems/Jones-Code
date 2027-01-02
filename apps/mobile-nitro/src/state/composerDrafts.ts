@@ -13,6 +13,7 @@ import {
   type ComposerContextRecord,
 } from "@t3tools/contracts/composerContext";
 import { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import { LastPictureNumberFields } from "@t3tools/contracts/jones/pictureNumbers";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
@@ -39,6 +40,7 @@ import {
   savedThreadFiles,
 } from "../jones/savedDrafts/draftFiles.ts";
 import { m } from "../i18n/messages.ts";
+import { numberSavedDrafts } from "../jones/pictureNumbers/savedPictureNumbers.ts";
 import { readDocumentFileMovedFromCache } from "../platform/documentFile.ts";
 import { t3Platform } from "../platform/native.ts";
 import {
@@ -94,6 +96,8 @@ export interface ComposerDraft {
   readonly newChatPicks?: typeof NewChatPicks.Type;
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
+  /** The highest number given to a picture of this draft, including removed ones. */
+  readonly lastPictureNumber?: number | undefined;
   /** Kept until the draft changes, because an edited draft is another message. */
   readonly unanswered?: UnansweredSend;
 }
@@ -121,6 +125,7 @@ export function isEmptyComposerDraft(draft: ComposerDraft | undefined): boolean 
 const SavedDraft = Schema.Struct({
   text: Schema.String,
   context: Schema.optional(OrchestrationMessageContext),
+  ...LastPictureNumberFields,
   files: Schema.optionalKey(DraftFiles),
   newChat: Schema.optionalKey(NewChat),
   newChatPicks: Schema.optionalKey(NewChatPicks),
@@ -176,6 +181,7 @@ const unsentMessages = new Set<{
   readonly records: ReadonlyArray<ComposerContextRecord>;
   readonly attachments: ReadonlyArray<DraftFile>;
   readonly unanswered: UnansweredSend | undefined;
+  readonly lastPictureNumber: number | undefined;
 }>();
 
 /** Files that left a draft, by path, until a save deletes them. */
@@ -274,8 +280,11 @@ function load(): Promise<boolean> {
             draft.files?.attachments ?? [],
           );
           const newChatPicks = mergeNewChatPicks(existing?.newChatPicks, draft.newChatPicks);
+          const { lastPictureNumber } = draft;
           saved[key] = {
-            ...(existing ? putAhead(existing, draft.text, records) : { text: draft.text, records }),
+            ...(existing
+              ? putAhead(existing, draft.text, records, undefined, lastPictureNumber)
+              : { text: draft.text, records, ...(lastPictureNumber ? { lastPictureNumber } : {}) }),
             ...(newChat ? { newChat, newChatFromCache: true } : {}),
             ...(newChatPicks ? { newChatPicks } : {}),
             ...(draft.unanswered && !existing ? { unanswered: draft.unanswered } : {}),
@@ -333,8 +342,9 @@ function load(): Promise<boolean> {
       }
       // Text and files arrive together, so nothing moves or saves one without the other.
       Atom.batch(() => {
-        restoreDraftFiles(savedFiles);
-        appAtomRegistry.set(state, { drafts, ready: true });
+        const numbered = numberSavedDrafts(savedFiles, drafts);
+        restoreDraftFiles(numbered.files);
+        appAtomRegistry.set(state, { drafts: numbered.drafts, ready: true });
         if (dropRemovedComputers()) scheduleSave();
       });
       discardDraftFiles(droppedFiles);
@@ -371,8 +381,15 @@ function save() {
         files.set(key, mergeSavedDraftAttachments(attachments, files.get(key) ?? []));
       }
       // Newest first, because each goes on top of the one before.
-      for (const { key, text, records, attachments, unanswered } of [...unsentMessages].reverse()) {
-        current[key] = putAhead(current[key] ?? EMPTY_DRAFT, text, records, unanswered);
+      for (const message of [...unsentMessages].reverse()) {
+        const { key, text, records, attachments, unanswered, lastPictureNumber } = message;
+        current[key] = putAhead(
+          current[key] ?? EMPTY_DRAFT,
+          text,
+          records,
+          unanswered,
+          lastPictureNumber,
+        );
         files.set(key, mergeSavedDraftAttachments(attachments, files.get(key) ?? []));
       }
       for (const key of files.keys()) current[key] ??= EMPTY_DRAFT;
@@ -388,6 +405,9 @@ function save() {
                   key,
                   {
                     text: draft.text,
+                    ...(draft.lastPictureNumber
+                      ? { lastPictureNumber: draft.lastPictureNumber }
+                      : {}),
                     ...(draft.newChat ? { newChat: draft.newChat } : {}),
                     ...(draft.newChatPicks ? { newChatPicks: draft.newChatPicks } : {}),
                     // Documents-aware Jones and T3 v1 readers use different field names.
@@ -502,6 +522,19 @@ function update(key: string, transform: (draft: ComposerDraft) => ComposerDraft)
   scheduleSave();
 }
 
+/** Sets the highest number this draft's pictures have used. The draft's text is still the same. */
+export function setLastPictureNumber(key: string, last: number | undefined): void {
+  const current = appAtomRegistry.get(state);
+  const draft = current.drafts[key] ?? EMPTY_DRAFT;
+  // A draft made before the saved ones are read would hide the saved one, which counts on itself.
+  if (draft.lastPictureNumber === last || !current.ready) return;
+  appAtomRegistry.set(state, {
+    ...current,
+    drafts: { ...current.drafts, [key]: { ...draft, lastPictureNumber: last } },
+  });
+  scheduleSave();
+}
+
 export function readComposerDraft(key: string): ComposerDraft {
   const draft = appAtomRegistry.get(state).drafts[key] ?? EMPTY_DRAFT;
   const files = draft.newChat ? undefined : savedThreadFiles(key);
@@ -573,7 +606,10 @@ export function composerDraftContext(
 export function clearComposerDraft(key: string): void {
   const draft = readComposerDraft(key);
   if (draft.text === "" && draft.records.length === 0) return;
-  update(key, ({ text: _text, records: _records, ...newChat }) => ({ ...EMPTY_DRAFT, ...newChat }));
+  update(key, ({ text: _text, records: _records, lastPictureNumber: _last, ...newChat }) => ({
+    ...EMPTY_DRAFT,
+    ...newChat,
+  }));
 }
 
 /**
@@ -586,8 +622,9 @@ export function keepUnsentMessage(
   records: ReadonlyArray<ComposerContextRecord>,
   attachments: ReadonlyArray<DraftFile> = [],
   unanswered?: UnansweredSend,
+  lastPictureNumber?: number,
 ): () => void {
-  const message = { key, text, records, attachments, unanswered };
+  const message = { key, text, records, attachments, unanswered, lastPictureNumber };
   unsentMessages.add(message);
   scheduleSave();
   return () => {
@@ -614,10 +651,13 @@ function putAhead(
   text: string,
   records: ReadonlyArray<ComposerContextRecord>,
   unanswered?: UnansweredSend,
+  lastPictureNumber = 0,
 ): ComposerDraft {
   const { unanswered: _unanswered, ...rest } = draft;
+  const last = Math.max(draft.lastPictureNumber ?? 0, lastPictureNumber);
   return {
     ...rest,
+    ...(last > 0 ? { lastPictureNumber: last } : {}),
     // With other text behind it, it is no longer the message that was sent.
     ...(unanswered && draft.text === "" ? { unanswered } : {}),
     text:

@@ -1,4 +1,5 @@
 import { PastedTextAttachmentSource } from "@t3tools/contracts/chatAttachment";
+import { PictureNumberFields } from "@t3tools/contracts/jones/pictureNumbers";
 import type { PickedAttachment } from "app-t3uikit";
 import * as Schema from "effect/Schema";
 
@@ -12,6 +13,7 @@ export const SavedDraftAttachment = Schema.Struct({
   name: Schema.String,
   mimeType: Schema.String,
   sizeBytes: Schema.Number,
+  ...PictureNumberFields,
   width: Schema.Number,
   height: Schema.Number,
   thumbnailPath: Schema.String,

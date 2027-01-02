@@ -277,6 +277,7 @@ vi.mock("./use-composer-drafts", async () => {
     composerDraftsAtom: Atom.make({}),
     removeDeliveredCloudQueuedMessage: async () => {},
     appendComposerDraftAttachments: vi.fn(),
+    raiseLastPictureNumber: vi.fn(),
     finishOrchestratorSubmission: state.finishOrchestratorSubmission,
     clearComposerDraft: vi.fn(),
     clearComposerDraftContent: vi.fn(),

@@ -1119,6 +1119,31 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
         yield* a.thread.startTurn(`\n${fragment}\n`);
         assert.deepEqual(sent, [[{ type: "text", text: fragment }]]);
 
+        // Jones: a picture keeps the number its sender saw.
+        const numbered: Array<ReadonlyArray<{ text?: string }>> = [];
+        const pictures = yield* openHarness({
+          suffix: "picture-numbers",
+          session: {
+            promptAsync: async (i: { parts: ReadonlyArray<{ text?: string }> }) => (
+              numbered.push(i.parts),
+              ok(true)
+            ),
+          },
+        });
+        yield* pictures.thread.startTurn("Use screenshot 3", {
+          attachments: [
+            {
+              type: "image",
+              id: "picture-3",
+              name: "image.svg",
+              mimeType: "image/svg+xml",
+              sizeBytes: 1,
+              pictureNumber: 3,
+            },
+          ],
+        });
+        assert.match(numbered[0]?.[0]?.text ?? "", /\(picture 3\) is saved at: \S+picture-3\]/);
+
         const updates: Array<{ sessionID: string; permission: unknown }> = [];
         const [full, sup] = [
           policyOf("full-access", { cwd: "/workspace" }),

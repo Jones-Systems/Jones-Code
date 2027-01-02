@@ -216,7 +216,7 @@ export function SnapShotAttachmentDetails({
 }: {
   source: SnapShotSource;
   onCopySnapshot?: (() => Promise<void>) | undefined;
-  className?: string;
+  className?: string | undefined;
 }) {
   const gt = useGT();
   return (

@@ -5787,6 +5787,7 @@ describe("AcpAdapter", () => {
         name: "screenshot.png",
         mimeType: "image/png",
         sizeBytes: 8,
+        pictureNumber: 3,
       } as const;
       const screenshotPath = host.resolveAttachmentPath(screenshot);
       if (screenshotPath === null) return assert.fail("expected screenshot path");
@@ -5843,7 +5844,10 @@ describe("AcpAdapter", () => {
       const text = blocks
         .flatMap((block) => (block.type === "text" ? [block.text] : []))
         .join("\n");
-      assert.include(text, `[Attached image "screenshot.png" is saved at: ${screenshotPath}]`);
+      assert.include(
+        text,
+        `[Attached image "screenshot.png" (picture 3) is saved at: ${screenshotPath}]`,
+      );
       assert.include(text, `[Attached file "voice.wav" is saved at: ${recordingPath}]`);
       assert.include(text, `[Attached file "empty.wav" is saved at: ${emptyPath}]`);
     }).pipe(Effect.provide(layerTest)),

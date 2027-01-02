@@ -289,6 +289,7 @@ import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import {
   appendComposerDraftAttachments,
   captureComposerDraftInsertion,
+  removeComposerDraftAttachment,
   countComposerDraftAttachmentsAfterSelection,
   getComposerDraftAfterSelection,
   archiveCloudComposerDrafts,
@@ -712,7 +713,7 @@ describe("mobile composer drafts", () => {
     ).toEqual(restored);
     appAtomRegistry.set(composerDraftsAtom, { thread: restored! });
     setComposerDraftText("thread", "Review these");
-    expect(getComposerDraftSnapshot("thread").attachments).toEqual([image, video]);
+    expect(getComposerDraftSnapshot("thread").attachments).toMatchObject([image, video]);
     await releaseUnusedComposerAttachmentFiles([file]);
   });
   it.each([true])(
@@ -1047,9 +1048,9 @@ describe("mobile composer drafts", () => {
         getComposerDraftSnapshot(key).context!.records[0]!,
       );
       setComposerDraftText(key, `${fileLink} ${fileLink}`);
-      expect(getComposerDraftSnapshot(key).attachments).toEqual([file, image]);
+      expect(getComposerDraftSnapshot(key).attachments).toMatchObject([file, image]);
       setComposerDraftText(key, fileLink);
-      expect(getComposerDraftSnapshot(key).attachments).toEqual([file, image]);
+      expect(getComposerDraftSnapshot(key).attachments).toMatchObject([file, image]);
       expect(
         countComposerDraftAttachmentsAfterSelection(key, {
           text: fileLink,
@@ -1058,7 +1059,7 @@ describe("mobile composer drafts", () => {
         }),
       ).toBe(1);
       setComposerDraftText(key, "plain text");
-      expect(getComposerDraftSnapshot(key).attachments).toEqual([image]);
+      expect(getComposerDraftSnapshot(key).attachments).toMatchObject([image]);
       await cleanup.promise;
     },
   );
@@ -1134,7 +1135,7 @@ describe("mobile composer drafts", () => {
       expect(empty.text).toBe(
         "[clip.mp4](t3-context://v1/file/clip) [notes.txt](t3-context://v1/file/notes) ",
       );
-      expect(empty.attachments).toEqual([image, pickedImage, video, notes]);
+      expect(empty.attachments).toMatchObject([image, pickedImage, video, notes]);
 
       const textKey = "environment-1:image-with-text-draft";
       setComposerDraftText(textKey, "Look at ");
@@ -1181,13 +1182,13 @@ describe("mobile composer drafts", () => {
 
     expect(moveQuestionAttachmentsToThread(questionKey, threadKey)).toBe(false);
     expect(getComposerDraftSnapshot(threadKey)).toEqual(thread);
-    expect(getComposerDraftSnapshot(questionKey).attachments).toEqual(images);
+    expect(getComposerDraftSnapshot(questionKey).attachments).toMatchObject(images);
     await releaseUnusedComposerAttachmentFiles(images);
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
 
     // A stopped question has nowhere else to keep them, so they go past the caps.
     expect(appendUnsentQuestionAttachments(threadKey, images, { uncapped: true })).toBe(0);
-    expect(getComposerDraftSnapshot(threadKey).attachments).toEqual(images);
+    expect(getComposerDraftSnapshot(threadKey).attachments).toMatchObject(images);
 
     appAtomRegistry.set(composerDraftsAtom, {
       [threadKey]: thread,
@@ -1195,7 +1196,7 @@ describe("mobile composer drafts", () => {
     });
     setComposerDraftText(threadKey, "");
     expect(moveQuestionAttachmentsToThread(questionKey, threadKey)).toBe(true);
-    expect(getComposerDraftSnapshot(threadKey).attachments).toEqual(images);
+    expect(getComposerDraftSnapshot(threadKey).attachments).toMatchObject(images);
     expect(getComposerDraftSnapshot(questionKey).attachments).toEqual([]);
   });
 
@@ -1289,6 +1290,32 @@ describe("mobile composer drafts", () => {
     expect(getComposerDraftSnapshot(draftKey).context).toBeUndefined();
   });
 
+  it("keeps a removed picture's number unused after the draft is saved and read again", () => {
+    const key = "environment-1:numbered-pictures";
+    const photo = (id: string) => ({
+      type: "image" as const,
+      id,
+      name: `${id}.png`,
+      mimeType: "image/png",
+      sizeBytes: 1,
+      fileUri: `file:///${id}.png`,
+      previewUri: `file:///${id}.png`,
+    });
+    setComposerDraftText(key, "Use screenshot 3");
+    appendComposerDraftAttachments(key, ["a", "b", "c"].map(photo));
+    removeComposerDraftAttachment(key, "b");
+    removeComposerDraftAttachment(key, "c");
+    const saved = JSON.parse(
+      JSON.stringify({ schemaVersion: 1, drafts: { [key]: getComposerDraftSnapshot(key) } }),
+    );
+    appAtomRegistry.set(composerDraftsAtom, decodePersistedComposerState(saved).drafts);
+    appendComposerDraftAttachments(key, [photo("d")]);
+    expect(getComposerDraftSnapshot(key).attachments).toMatchObject([
+      { id: "a", pictureNumber: 1 },
+      { id: "d", pictureNumber: 4 },
+    ]);
+  });
+
   it("keeps one photo when its cut chip is pasted back into the draft", () => {
     const key = "environment-1:cut-photo";
     const photo = {
@@ -1305,7 +1332,7 @@ describe("mobile composer drafts", () => {
     const [chip] = getComposerDraftSnapshot(key).context!.records;
     // Cutting the chip leaves the photo in the strip.
     setComposerDraftText(key, "Main five ");
-    expect(getComposerDraftSnapshot(key).attachments).toEqual([photo]);
+    expect(getComposerDraftSnapshot(key).attachments).toMatchObject([photo]);
 
     // The copied chip names the draft's photo, so the paste reuses it instead of importing a copy.
     const environmentId = EnvironmentId.make("environment-1");
@@ -1317,7 +1344,7 @@ describe("mobile composer drafts", () => {
       context: { version: 1, records: [record] },
     });
 
-    expect(getComposerDraftSnapshot(key).attachments).toEqual([photo]);
+    expect(getComposerDraftSnapshot(key).attachments).toMatchObject([photo]);
     expect(getComposerDraftSnapshot(key).context?.records).toEqual([record]);
     // A pasted chip that names this photo by its uploaded id reuses it too.
     expect(
@@ -1589,7 +1616,11 @@ describe("mobile composer drafts", () => {
       await restoreCloudComposerDrafts("account-a");
       expect(getComposerDraftSnapshot(key)).toEqual(
         type === "image"
-          ? { text: "Unsent notes", attachments: [file] }
+          ? {
+              text: "Unsent notes",
+              attachments: [{ ...file, pictureNumber: 1 }],
+              lastPictureNumber: 1,
+            }
           : {
               text: "Unsent notes [notes.pdf](t3-context://v1/file/local-notes) ",
               attachments: [file],
@@ -1620,7 +1651,7 @@ describe("mobile composer drafts", () => {
       const persisted = decodePersistedComposerState(
         JSON.parse(composerDraftFileMocks.getDocument()),
       );
-      expect(persisted.drafts[key]?.attachments).toEqual([file]);
+      expect(persisted.drafts[key]?.attachments).toMatchObject([file]);
       expect(persisted.cloudDrafts.accountId).toBe("account-a");
     },
   );
@@ -2692,7 +2723,7 @@ describe("mobile composer drafts", () => {
       projectId: ProjectId.make("project-2"),
     });
 
-    expect(getComposerDraftSnapshot(key).attachments).toEqual([
+    expect(getComposerDraftSnapshot(key).attachments).toMatchObject([
       {
         id: "image-1",
         type: "image",

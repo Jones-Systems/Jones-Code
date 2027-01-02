@@ -196,7 +196,7 @@ it("shows a thread draft's photos again after the app was closed", async () => {
   const after = await launch();
 
   expect(after.readComposerDraft(key).text).toBe("What is wrong here?");
-  expect(after.readDraftAttachments(key)).toEqual([photo("second")]);
+  expect(after.readDraftAttachments(key)).toMatchObject([photo("second")]);
 });
 
 it("keeps a photo saved on its own, and forgets it once it was removed", async () => {
@@ -205,7 +205,7 @@ it("keeps a photo saved on its own, and forgets it once it was removed", async (
   await before.flushComposerDrafts();
 
   const after = await launch();
-  expect(after.readDraftAttachments(key)).toEqual([photo("only")]);
+  expect(after.readDraftAttachments(key)).toMatchObject([photo("only")]);
   after.clearDraftAttachments(key, environmentId);
   await after.flushComposerDrafts();
 
@@ -222,12 +222,12 @@ it("returns a message that never left with its photos, and not one that did", as
 
   const interrupted = await launch();
   expect(interrupted.readComposerDraft(key).text).toBe("Look at this");
-  expect(interrupted.readDraftAttachments(key)).toEqual([photo("sent"), photo("next")]);
+  expect(interrupted.readDraftAttachments(key)).toMatchObject([photo("sent"), photo("next")]);
 
   left();
   release();
   await before.flushComposerDrafts();
-  expect((await launch()).readDraftAttachments(key)).toEqual([photo("next")]);
+  expect((await launch()).readDraftAttachments(key)).toMatchObject([photo("next")]);
 });
 
 it("keeps the saved photo when a photo and text are added before it was read", async () => {
@@ -241,8 +241,8 @@ it("keeps the saved photo when a photo and text are added before it was read", a
 
   const both = [photo("yesterday"), photo("today")];
   expect(app.readComposerDraft(key).text).toBe("Written today");
-  expect(app.readDraftAttachments(key)).toEqual(both);
-  expect((await launch()).readDraftAttachments(key)).toEqual(both);
+  expect(app.readDraftAttachments(key)).toMatchObject(both);
+  expect((await launch()).readDraftAttachments(key)).toMatchObject(both);
 });
 
 it("has the photos as soon as the drafts count as read, so a moved thread takes them", async () => {
@@ -278,7 +278,7 @@ it("moves a photo to one other draft, also in the saved drafts", async () => {
 
   const after = await launch();
   expect(after.readDraftAttachments("env:from")).toEqual([]);
-  expect(after.readDraftAttachments("other:to")).toEqual([photo("source")]);
+  expect(after.readDraftAttachments("other:to")).toMatchObject([photo("source")]);
   expect(after.readComposerDraft("other:to").text).toBe("Look");
 });
 
@@ -291,7 +291,7 @@ it("restores the photos when the saved drafts can only be read later", async () 
   disk.beforeRead = Promise.resolve();
   expect(await app.waitForComposerDraftsLoaded()).toBe(true);
 
-  expect(app.readDraftAttachments(key)).toEqual([photo("only")]);
+  expect(app.readDraftAttachments(key)).toMatchObject([photo("only")]);
 });
 
 it("deletes the photos of a queued message's edit that has no composer to return to", async () => {
@@ -303,7 +303,7 @@ it("deletes the photos of a queued message's edit that has no composer to return
   const app = await launch();
 
   expect(app.readDraftAttachments(key)).toEqual([]);
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("edit").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("edit").path]));
   expect(disk.savedAtRemoval[0]).toContain("Unsent");
   expect(disk.savedAtRemoval[0]).not.toContain("edit");
 });
@@ -314,7 +314,7 @@ it("deletes a photo only once the saved drafts no longer name it", async () => {
 
   app.clearDraftAttachments(key, environmentId);
 
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("only").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("only").path]));
   expect(disk.savedAtRemoval[0]).not.toContain("only");
 });
 
@@ -328,11 +328,11 @@ it("keeps a photo the saved drafts still name when they cannot be saved", async 
   await app.flushComposerDrafts();
 
   expect(disk.removed).toEqual([]);
-  expect((await launch()).readDraftAttachments(key)).toEqual([photo("only")]);
+  expect((await launch()).readDraftAttachments(key)).toMatchObject([photo("only")]);
 
   disk.full = false;
   await app.flushComposerDrafts();
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("only").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("only").path]));
 });
 
 it("saves a photo added while the disk was full once there is room, without another edit", async () => {
@@ -344,7 +344,7 @@ it("saves a photo added while the disk was full once there is room, without anot
   disk.full = false;
   await app.flushComposerDrafts();
 
-  expect((await launch()).readDraftAttachments(key)).toEqual([photo("new")]);
+  expect((await launch()).readDraftAttachments(key)).toMatchObject([photo("new")]);
 });
 
 it("does not delete a photo that another draft has taken", async () => {
@@ -359,7 +359,7 @@ it("does not delete a photo that another draft has taken", async () => {
   await app.flushComposerDrafts();
 
   expect(disk.removed).toEqual([]);
-  expect((await launch()).readDraftAttachments("other:to")).toEqual([photo("shared")]);
+  expect((await launch()).readDraftAttachments("other:to")).toMatchObject([photo("shared")]);
 });
 
 it("keeps a photo removed during a save that still names it until the next one", async () => {
@@ -372,7 +372,7 @@ it("keeps a photo removed during a save that still names it until the next one",
 
   await app.flushComposerDrafts();
 
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("only").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("only").path]));
   expect(disk.savedAtRemoval[0]).not.toContain("only");
 });
 
@@ -389,7 +389,7 @@ it("does not delete a photo put back while the save without it runs", async () =
   await app.flushComposerDrafts();
 
   expect(disk.removed).toEqual([]);
-  expect((await launch()).readDraftAttachments(key)).toEqual([photo("back")]);
+  expect((await launch()).readDraftAttachments(key)).toMatchObject([photo("back")]);
 });
 
 it("forgets the drafts of a removed computer also when they could not be read then", async () => {
@@ -405,12 +405,12 @@ it("forgets the drafts of a removed computer also when they could not be read th
   await app.waitForComposerDraftsLoaded();
   await app.flushComposerDrafts();
 
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("old").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("old").path]));
   const after = await launch();
   expect(after.readComposerDraft(key).text).toBe("");
   expect(after.readDraftAttachments(key)).toEqual([]);
   expect(after.readComposerDraft("other:thread").text).toBe("Keep");
-  expect(after.readDraftAttachments("other:thread")).toEqual([photo("kept")]);
+  expect(after.readDraftAttachments("other:thread")).toMatchObject([photo("kept")]);
 });
 
 it("does not send files that moved to another computer while they uploaded", async () => {
@@ -449,7 +449,7 @@ it("still has a message and its photo when the app closes before the server answ
 
   const app = await launch();
   expect(app.readComposerDraft(key).text).toBe("Look at this");
-  expect(app.readDraftAttachments(key)).toEqual([photo("sent")]);
+  expect(app.readDraftAttachments(key)).toMatchObject([photo("sent")]);
 
   // Sending it again is the same message to the server, which takes it once.
   const again = vi.fn(async (_id: string) => AsyncResult.success(null));
@@ -627,7 +627,7 @@ it("forgets what a removed computer left when the app closed before it was clear
   expect(after.readDraftAttachments(key)).toEqual([]);
   expect(after.readPendingReviewComments(thread)).toEqual([]);
   expect(after.readComposerDraft("other:thread").text).toBe("Keep");
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("old").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("old").path]));
   expect(disk.files.get("composer-drafts.json")).not.toContain("Old");
   expect(disk.files.get("review-comments.json")).not.toContain("Why four?");
 });
@@ -657,7 +657,7 @@ it("does not take a photo that finishes importing after its computer was removed
   await importing;
 
   expect(app.readDraftAttachments(key)).toEqual([]);
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("late").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("late").path]));
 });
 
 it("does not keep what late work adds for a removed computer", async () => {
@@ -671,7 +671,7 @@ it("does not keep what late work adds for a removed computer", async () => {
 
   expect(app.readDraftAttachments(key)).toEqual([]);
   expect(app.readComposerDraft(key).text).toBe("");
-  await vi.waitFor(() => expect(disk.removed).toEqual([photo("late").path]));
+  await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("late").path]));
   expect(disk.files.get("composer-drafts.json")).not.toContain("Late");
 });
 
@@ -717,16 +717,16 @@ it("upgrades both v1 formats and preserves files, comments and send identity for
     [key, jones],
     [second, upstream],
   ] as const) {
-    expect(document.drafts[draftKey].attachments).toEqual([file]);
-    expect(document.drafts[draftKey].files).toEqual({ environmentId, attachments: [file] });
+    expect(document.drafts[draftKey].attachments).toMatchObject([file]);
+    expect(document.drafts[draftKey].files).toMatchObject({ environmentId, attachments: [file] });
   }
   expect(document.drafts[key].unanswered).toEqual(unanswered);
   const reopened = await launch();
   expect(reopened.readComposerDraft(key).unanswered).toEqual(unanswered);
-  expect(reopened.readDraftAttachments(key)).toEqual([jones]);
-  expect(reopened.readDraftAttachments(second)).toEqual([upstream]);
+  expect(reopened.readDraftAttachments(key)).toMatchObject([jones]);
+  expect(reopened.readDraftAttachments(second)).toMatchObject([upstream]);
   expect(reopened.readComposerDraft("env:queued").text).toBe("Edited");
-  expect(reopened.readDraftAttachments("env:queued")).toEqual([photo("edit")]);
+  expect(reopened.readDraftAttachments("env:queued")).toMatchObject([photo("edit")]);
   expect(reopened.readPendingReviewComments(thread)).toHaveLength(1);
   await removeComputer();
   expect(disk.backed.size).toBe(0);
@@ -746,7 +746,7 @@ it("refuses to replace the document until the original and thumbnail are durable
   disk.copyFailed = false;
   expect(await phone.flushComposerDrafts()).toBe(true);
   expect(disk.backed).toEqual(new Set([attachment.path, attachment.thumbnailPath]));
-  expect((await launch()).readDraftAttachments(key)).toEqual([attachment]);
+  expect((await launch()).readDraftAttachments(key)).toMatchObject([attachment]);
 });
 
 function queuedChat(): import("../../state/threadOutbox.ts").QueuedNewChat {
@@ -818,5 +818,36 @@ it("holds one confirmation, recognizes a lost send reply during deletion and kee
   release?.();
   expect(appAtomRegistry.get(threadOutboxAtom)).toEqual([]);
   expect(await removeQueuedChat(chat)).toBe("sent");
-  expect(disk.removed).toEqual([photo("queued").path]);
+  expect(disk.removed).toMatchObject([photo("queued").path]);
+});
+
+it("keeps each photo's number after one is removed, the app is closed and a send fails", async () => {
+  const numbers = (app: Awaited<ReturnType<typeof start>>) =>
+    app.readDraftAttachments(key).map(({ id, pictureNumber }) => [id, pictureNumber]);
+  const before = await launch();
+  const notes = { ...photo("notes"), kind: "file" as const, name: "notes.txt" };
+  before.restoreDraftAttachments(key, environmentId, [photo("a"), notes, photo("b"), photo("c")]);
+  before.removeDraftAttachment(key, environmentId, "c");
+  before.removeDraftAttachment(key, environmentId, "a");
+  await before.flushComposerDrafts();
+
+  const after = await launch();
+  after.restoreDraftAttachments(key, environmentId, [photo("d")]);
+  // Attachments that come back go in front.
+  const sent = [
+    ["d", 4],
+    ["notes", undefined],
+    ["b", 2],
+  ];
+  expect(numbers(after)).toEqual(sent);
+
+  const taken = after.readDraftAttachments(key);
+  after.takeDraftAttachments(key, environmentId, taken);
+  after.clearComposerDraft(key);
+  after.restoreDraftAttachments(key, environmentId, taken);
+  expect(numbers(after)).toEqual(sent);
+
+  after.clearDraftAttachments(key, environmentId);
+  after.restoreDraftAttachments(key, environmentId, [photo("next")]);
+  expect(numbers(after)).toEqual([["next", 1]]);
 });

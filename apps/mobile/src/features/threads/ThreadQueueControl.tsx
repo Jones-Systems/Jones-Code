@@ -62,6 +62,7 @@ import { useEnvironmentSubscription } from "../../state/query";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useModelMentions } from "../../state/model-mentions";
+import { PictureNumberBadge } from "../../jones/pictureNumbers/PictureNumberBadge";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -760,6 +761,7 @@ function QueueAttachmentThumbnail(props: {
           accessibilityIgnoresInvertColors
         />
       )}
+      <PictureNumberBadge picture={props.attachment} size="small" />
     </Pressable>
   );
 }

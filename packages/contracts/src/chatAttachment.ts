@@ -10,6 +10,7 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { PictureNumberFields } from "./jones/pictureNumbers.ts";
 
 export const PROVIDER_SEND_TURN_MAX_INPUT_CHARS = 120_000;
 export const PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 100;
@@ -155,6 +156,7 @@ export const ChatImageAttachment = Schema.Struct({
   mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100), Schema.isPattern(/^image\//i)),
   sizeBytes: NonNegativeInt.check(Schema.isLessThanOrEqualTo(PROVIDER_SEND_TURN_MAX_IMAGE_BYTES)),
   source: Schema.optional(SnapShotSource),
+  ...PictureNumberFields,
 });
 export type ChatImageAttachment = typeof ChatImageAttachment.Type;
 
@@ -231,6 +233,7 @@ export const UploadChatImageAttachment = Schema.Struct({
     Schema.isMaxLength(PROVIDER_SEND_TURN_MAX_IMAGE_DATA_URL_CHARS),
   ),
   source: Schema.optional(SnapShotSource),
+  ...PictureNumberFields,
 });
 export type UploadChatImageAttachment = typeof UploadChatImageAttachment.Type;
 
