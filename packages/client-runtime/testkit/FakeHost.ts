@@ -65,11 +65,18 @@ const encodeDefect = Schema.encodeSync(Schema.Defect());
 const decodeActivityReport = Schema.decodeUnknownSync(
   Schema.toCodecJson(ClientActivityReportInput),
 );
-const isRecord = (u: unknown): u is Record<string, unknown> => typeof u === "object" && u !== null;
+const isRecord = (u: unknown): u is Record<string, unknown> =>
+  typeof u === "object" && u !== null && !Array.isArray(u);
 const isRequestId = (u: unknown): u is string | number =>
   typeof u === "string" || typeof u === "number";
 const isRpcRequest = (u: unknown): u is FakeRpcRequestFrame =>
-  isRecord(u) && u._tag === "Request" && isRequestId(u.id) && typeof u.tag === "string";
+  isRecord(u) &&
+  u._tag === "Request" &&
+  isRequestId(u.id) &&
+  typeof u.tag === "string" &&
+  (u.traceId === undefined || typeof u.traceId === "string") &&
+  (u.spanId === undefined || typeof u.spanId === "string") &&
+  (u.sampled === undefined || typeof u.sampled === "boolean");
 const isRpcAck = (u: unknown): u is FakeRpcAckFrame =>
   isRecord(u) && u._tag === "Ack" && isRequestId(u.requestId);
 const isRpcInterrupt = (

@@ -3234,25 +3234,29 @@ describe("streamed feed updates", () => {
   // Closures on activities are not part of what a row shows.
   const values = (rows: ReadonlyArray<ThreadFeedEntry>) => JSON.parse(JSON.stringify(rows));
   const normalizeJsonValue = (value: unknown): unknown =>
-    value === undefined || typeof value === "function" ? null : value;
+    value === undefined || typeof value === "function" || typeof value === "symbol" ? null : value;
   const sameFeedValues = (left: unknown, right: unknown): boolean => {
+    if (typeof left === "bigint" || typeof right === "bigint") return false;
     if (Object.is(left, right)) return true;
     if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
       return false;
     }
-    const leftToJson =
-      "toJSON" in left && typeof (left as { toJSON?: unknown }).toJSON === "function"
-        ? (left as { toJSON: () => unknown }).toJSON
-        : undefined;
-    const rightToJson =
-      "toJSON" in right && typeof (right as { toJSON?: unknown }).toJSON === "function"
-        ? (right as { toJSON: () => unknown }).toJSON
-        : undefined;
-    if (leftToJson !== undefined || rightToJson !== undefined) {
-      return sameFeedValues(
-        leftToJson ? leftToJson.call(left) : left,
-        rightToJson ? rightToJson.call(right) : right,
+    const leftProto = Object.getPrototypeOf(left);
+    const rightProto = Object.getPrototypeOf(right);
+    if (leftProto === Date.prototype || rightProto === Date.prototype) {
+      return (
+        leftProto === Date.prototype &&
+        rightProto === Date.prototype &&
+        !Object.hasOwn(left, "toJSON") &&
+        !Object.hasOwn(right, "toJSON") &&
+        Object.is((left as Date).getTime(), (right as Date).getTime())
       );
+    }
+    if (
+      ("toJSON" in left && typeof (left as { toJSON?: unknown }).toJSON === "function") ||
+      ("toJSON" in right && typeof (right as { toJSON?: unknown }).toJSON === "function")
+    ) {
+      return false;
     }
     if (Array.isArray(left) || Array.isArray(right)) {
       if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
@@ -3265,22 +3269,40 @@ describe("streamed feed updates", () => {
       }
       return true;
     }
+    if (
+      (leftProto !== Object.prototype && leftProto !== null) ||
+      (rightProto !== Object.prototype && rightProto !== null)
+    ) {
+      return false;
+    }
     const leftObj = left as Record<string, unknown>;
     const rightObj = right as Record<string, unknown>;
     let leftCount = 0;
     for (const key of Object.keys(leftObj)) {
       const value = leftObj[key];
-      if (value === undefined || typeof value === "function") continue;
+      if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+        continue;
+      }
       leftCount += 1;
+      if (!Object.prototype.propertyIsEnumerable.call(rightObj, key)) {
+        return false;
+      }
       const other = rightObj[key];
-      if (other === undefined || typeof other === "function" || !sameFeedValues(value, other)) {
+      if (
+        other === undefined ||
+        typeof other === "function" ||
+        typeof other === "symbol" ||
+        !sameFeedValues(value, other)
+      ) {
         return false;
       }
     }
     let rightCount = 0;
     for (const key of Object.keys(rightObj)) {
       const value = rightObj[key];
-      if (value === undefined || typeof value === "function") continue;
+      if (value === undefined || typeof value === "function" || typeof value === "symbol") {
+        continue;
+      }
       rightCount += 1;
     }
     return leftCount === rightCount;
