@@ -9,6 +9,7 @@ const CANONICAL_REPOSITORY = "Jones-Systems/Jones-Code";
 const CANONICAL_REMOTE = "https://github.com/Jones-Systems/Jones-Code.git";
 
 const SPLIT_PACKAGES = {
+  test_swap_cli: "@jones/server-swap-cli",
   test_desktop: "@t3tools/desktop",
   test_mobile: "@t3tools/mobile",
   test_client_runtime: "@t3tools/client-runtime",

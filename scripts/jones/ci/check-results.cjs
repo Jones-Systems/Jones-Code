@@ -2,6 +2,7 @@ const LINUX_GATES = {
   typecheck: "typecheck",
   typecheck_writer: "typecheck_writer",
   build: "build",
+  test_swap_cli: "test_swap_cli",
   test_web: "test_web",
   test_web_install_rehearsal: "test_web_install_rehearsal",
   test_desktop: "test_desktop",
@@ -31,6 +32,7 @@ const REQUIRED_JOBS = [
 // are not, and Typecheck has its own main cache writer route, so neither belongs here.
 const FULL_MAIN_GATES = new Set([
   "build",
+  "test_swap_cli",
   "test_web",
   "test_server",
   "test_desktop",

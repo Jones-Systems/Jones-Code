@@ -129,6 +129,7 @@ test("Check requires the active Typecheck route and authorizes a skip from the c
 // The suites a main push or manual run must run in full, and the jobs that carry them.
 const FULL_MAIN_JOBS = [
   "build",
+  "test_swap_cli",
   "test_web",
   "test_server",
   "test_desktop",
@@ -357,6 +358,16 @@ test("workflow enrolls every required job in Check and keeps timing and cache jo
   );
   assert.match(jobs.test, /if: \$\{\{ !cancelled\(\) \}\}/);
   assert.match(jobs.test, /node --test scripts\/jones\/ci\/\*\.node-test\.\*/);
+  assert.match(
+    jobs.linux_changes,
+    /^      test_swap_cli: \$\{\{ steps\.detect\.outputs\.test_swap_cli \}\}$/m,
+  );
+  assert.match(jobs.test, /- &test_checkout\n        name: Checkout/);
+  assert.match(jobs.test_swap_cli, /- \*test_checkout\n/);
+  assert.match(
+    jobs.test_swap_cli,
+    /working-directory: apps\/server-swap-cli\n        run: npm test$/m,
+  );
   for (const [job, packageName] of [
     ["test_desktop", "desktop"],
     ["test_mobile", "mobile"],

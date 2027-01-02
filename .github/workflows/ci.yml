@@ -72,6 +72,7 @@ jobs:
       typecheck_writer: ${{ steps.typecheck_writer.outputs.enabled || 'false' }}
       build: ${{ steps.detect.outputs.build }}
       test_packages: ${{ steps.detect.outputs.test_packages }}
+      test_swap_cli: ${{ steps.detect.outputs.test_swap_cli }}
       test_web: ${{ steps.detect.outputs.test_web }}
       test_web_install_rehearsal: ${{ steps.detect.outputs.test_web_install_rehearsal }}
       test_server: ${{ steps.detect.outputs.test_server }}
@@ -533,7 +534,8 @@ jobs:
     # A full run takes about 15 minutes; the server-swap-cli suite alone takes over 10.
     timeout-minutes: 25
     steps:
-      - name: Checkout
+      - &test_checkout
+        name: Checkout
         shell: bash
         env:
           GITHUB_REPOSITORY: Jones-Systems/Jones-Code
@@ -635,6 +637,23 @@ jobs:
         env:
           TEST_PACKAGES: ${{ needs.linux_changes.outputs.test_packages }}
         run: node scripts/jones/ci/run-packages.cjs
+
+  test_swap_cli:
+    name: Test Swap CLI
+    needs: linux_changes
+    if: ${{ !cancelled() && needs.linux_changes.outputs.test_swap_cli != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *test_checkout
+      - *pnpm_lockfile_verification
+
+      - name: Setup Vite+
+        uses: ./.github/actions/jones-setup-vp
+
+      - name: Test swap CLI
+        working-directory: apps/server-swap-cli
+        run: npm test
 
   test_desktop:
     needs: linux_changes
@@ -2348,6 +2367,7 @@ jobs:
         typecheck_writer,
         build,
         test,
+        test_swap_cli,
         test_web,
         test_web_install_rehearsal,
         test_desktop,

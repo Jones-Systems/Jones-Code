@@ -601,6 +601,9 @@ suite unless the classifier declared a replay, which only a push can do. The mac
 retirement or zsh case skips instead of passing. No branch
 protection or ruleset enforces it today; this contract does.
 
+`Test Swap CLI` runs the serial `@jones/server-swap-cli` suite alongside `Test`
+when Linux selection includes that package. `Check` requires the result from each job.
+
 Every other check is advisory:
 
 - [Jones PR visuals](../../.github/workflows/jones-pr-visuals.yml);
@@ -777,7 +780,10 @@ and the native jobs. All of these must hold, or main runs full qualification:
   when its base commit passed `Check` on main.
 
 A run that selected every suite needs no qualified base, but it may have tested
-only some packages, so main still runs the affected-package batch in Test.
+only some packages. Main runs the package batch in `Test` and the swap CLI
+suite in `Test Swap CLI` after a full replay. After a partial replay, the
+qualified base covers those package tests and only the standalone steps in
+`Test` run.
 
 `linux_changes` reports the decision as `main_tree_replay` and logs the pull
 request, run and tree. `Check` accepts a skipped full suite on a push only when
@@ -789,8 +795,8 @@ to `off` to restore full qualification on every main push.
 
 #### Node modules image
 
-The nine Linux jobs that run a full workspace install (Lint, Typecheck, Build,
-Test, Test Desktop, Test Mobile, Test Client Runtime, Test Web and Test Server)
+The ten Linux jobs that run a full workspace install (Lint, Typecheck, Build,
+Test, Test Swap CLI, Test Desktop, Test Mobile, Test Client Runtime, Test Web and Test Server)
 set up dependencies through
 [`jones-setup-vp`](../../.github/actions/jones-setup-vp/action.yml). On a
 GitHub-hosted Linux runner it restores one SquashFS image of every pnpm
