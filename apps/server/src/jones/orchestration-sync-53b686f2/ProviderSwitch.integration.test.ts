@@ -1,9 +1,10 @@
 // Jones coverage from the Jones version of orchestration-v2/testkit/ProviderSwitch.integration.test.ts, which upstream
 // deleted in fe5a0bc67c. Upstream-unchanged cases moved to orchestration-v2/story; the cases
 // here assert Jones behavior.
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { vi } from "vite-plus/test";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
@@ -33,6 +34,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -58,6 +60,7 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { CLAUDE_MODEL_SELECTION, CODEX_MODEL_SELECTION } from "../../../testkit/fixtures/shared.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -625,7 +628,30 @@ function makeTestAdapter(input: {
   };
 }
 
-describe("orchestration v2 provider switching", () => {
+// None of these provider-switch tests exercise git checkpoints or file diffs.
+// Supplying an isolated non-git scratch directory per scenario preserves every
+// checkpoint scope and outbox effect while avoiding thousands of git spawns on
+// an unchanged dummy README.
+beforeAll(() =>
+  Effect.gen(function* () {
+    const original = ReplayWorkspace.checkpointWorkspace;
+    const makeScratchWorkspace = Effect.fn("ProviderSwitch.scratchWorkspace")(function* (
+      name: string,
+    ) {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+    }, Effect.provide(NodeServices.layer));
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : original(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  }),
+);
+
+describe.concurrent("orchestration v2 provider switching", () => {
   it.live.each([
     "compact-native",
     "compact-legacy",
@@ -648,7 +674,6 @@ describe("orchestration v2 provider switching", () => {
     "delivery-write-failure",
   ] as const)("preserves handoffs through %s", (scenario) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`handoff-${scenario}`);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const reasoningScenario = scenario.includes("reasoning-change");
@@ -1231,7 +1256,6 @@ describe("orchestration v2 provider switching", () => {
             {
               name: `handoff-${scenario}`,
               runtimePolicyOverride: {
-                cwd,
                 approvalPolicy: "never",
                 sandboxPolicy: { type: "readOnly" },
               },
@@ -1253,7 +1277,6 @@ describe("orchestration v2 provider switching", () => {
   ] as const)("preserves the native Codex conversation after rejected history: %s", (scenario) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace("codex-rejected-history");
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
         const generation = yield* Ref.make(0);
@@ -1440,7 +1463,6 @@ describe("orchestration v2 provider switching", () => {
               {
                 name: "codex-rejected-history",
                 runtimePolicyOverride: {
-                  cwd,
                   approvalPolicy: "never",
                   sandboxPolicy: { type: "readOnly" },
                 },
@@ -1473,70 +1495,66 @@ describe("orchestration v2 provider switching", () => {
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace(name);
-        return yield* Effect.gen(function* () {
-          const orchestrator = yield* Orchestrator.OrchestratorV2;
-          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-          yield* orchestrator.dispatch({
-            type: "thread.create",
-            commandId: CommandId.make("unverified-replacement:create"),
-            threadId,
-            projectId,
-            createdBy: "user",
-            creationSource: "web",
-            title: "Unverified replacement",
-            modelSelection: CLAUDE_MODEL_SELECTION,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-          });
-          return yield* body({
-            orchestrator,
-            worker,
-            dispatchRequest: (ordinal, selection) =>
-              orchestrator.dispatch({
-                type: "message.dispatch",
-                commandId: CommandId.make(`unverified-replacement:${ordinal}`),
-                threadId,
-                messageId: MessageId.make(`unverified-replacement:${ordinal}`),
-                createdBy: "user",
-                creationSource: "web",
-                text: `Request ${ordinal}`,
-                attachments: [],
-                modelSelection: selection,
-                dispatchMode: { type: "start_immediately" },
-              }),
-            awaitSettled: (ordinal) =>
-              orchestrator.streamStoredEvents.pipe(
-                Stream.filter(
-                  ({ event }) =>
-                    event.type === "run.updated" &&
-                    event.payload.ordinal === ordinal &&
-                    (event.payload.status === "completed" ||
-                      event.payload.status === "failed" ||
-                      event.payload.status === "interrupted"),
-                ),
-                Stream.runHead,
-                Effect.andThen(worker.drain()),
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("unverified-replacement:create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: "Unverified replacement",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        return yield* body({
+          orchestrator,
+          worker,
+          dispatchRequest: (ordinal, selection) =>
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`unverified-replacement:${ordinal}`),
+              threadId,
+              messageId: MessageId.make(`unverified-replacement:${ordinal}`),
+              createdBy: "user",
+              creationSource: "web",
+              text: `Request ${ordinal}`,
+              attachments: [],
+              modelSelection: selection,
+              dispatchMode: { type: "start_immediately" },
+            }),
+          awaitSettled: (ordinal) =>
+            orchestrator.streamStoredEvents.pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  (event.payload.status === "completed" ||
+                    event.payload.status === "failed" ||
+                    event.payload.status === "interrupted"),
               ),
-          });
-        }).pipe(
-          Effect.provide(
-            ProviderReplayHarness.layerWithRegistry(
-              {
-                name,
-                runtimePolicyOverride: {
-                  cwd,
-                  approvalPolicy: "never",
-                  sandboxPolicy: { type: "readOnly" },
-                },
-              },
-              ProviderAdapterRegistry.layerFromAdapters(adapters),
+              Stream.runHead,
+              Effect.andThen(worker.drain()),
             ),
+        });
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name,
+              runtimePolicyOverride: {
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            ProviderAdapterRegistry.layerFromAdapters(adapters),
           ),
-        );
-      }),
+        ),
+      ),
     );
   // Replacement bookkeeping is a full-thread summary handoff plus a resume-fallback transfer.
   const replacementRecordsFor = (projection: OrchestrationV2ThreadProjection, runId: string) => [
@@ -1800,7 +1818,6 @@ describe("orchestration v2 provider switching", () => {
         // A run that fails before its provider turn starts is retried as a missed request.
         const missed = older === "a missed request";
         const name = `resume-fallback-handoff-order${missed ? "-missed" : ""}`;
-        const cwd = yield* checkpointWorkspace(name);
         const failStartOnce = yield* Ref.make(false);
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
@@ -1906,7 +1923,6 @@ describe("orchestration v2 provider switching", () => {
               {
                 name,
                 runtimePolicyOverride: {
-                  cwd,
                   approvalPolicy: "never",
                   sandboxPolicy: { type: "readOnly" },
                 },
@@ -1928,7 +1944,6 @@ describe("orchestration v2 provider switching", () => {
     "retries a busy continued Claude session once when it %s",
     ([, prePrompt, refusals, status, refusalsLeft]) =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace(`busy-session-retry-${refusals}-${prePrompt}`);
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const refuseStarts = yield* Ref.make(0);
         const busy = new NativeSessionIdentityRejected({
@@ -2016,7 +2031,6 @@ describe("orchestration v2 provider switching", () => {
               {
                 name: `busy-session-retry-${refusals}-${prePrompt}`,
                 runtimePolicyOverride: {
-                  cwd,
                   approvalPolicy: "never",
                   sandboxPolicy: { type: "readOnly" },
                 },
@@ -2033,7 +2047,6 @@ describe("orchestration v2 provider switching", () => {
   // retry also reads the run's stop request for Stop paths that leave the run running.
   it.live("does not retry a refused Claude start after Stop reaches the run", () =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("busy-session-stop");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const refuseStarts = yield* Ref.make(0);
       const pendingBackgroundWork = yield* Ref.make(false);
@@ -2140,7 +2153,6 @@ describe("orchestration v2 provider switching", () => {
             {
               name: "busy-session-stop",
               runtimePolicyOverride: {
-                cwd,
                 approvalPolicy: "never",
                 sandboxPolicy: { type: "readOnly" },
               },
@@ -2172,7 +2184,6 @@ describe("orchestration v2 provider switching", () => {
     ),
   )("hands off %s", ([, { status, queued, returning, native, broken }]) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace(`handoff-${status}-${queued}-${returning}`);
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const started = yield* Deferred.make<void>();
@@ -2346,7 +2357,6 @@ describe("orchestration v2 provider switching", () => {
             {
               name: `handoff-${status}-${queued}-${returning}`,
               runtimePolicyOverride: {
-                cwd,
                 approvalPolicy: "never",
                 sandboxPolicy: {
                   type: "readOnly",
@@ -3558,7 +3568,8 @@ describe("orchestration v2 provider switching", () => {
     "handles a queued PR update on the current provider through %s (%s)",
     ([delivery, target]) =>
       Effect.gen(function* () {
-        const cwd = yield* checkpointWorkspace(`pr-wake-${delivery}`);
+        const scenarioName = `pr-wake-${delivery}-${target}`.replace(/[^a-z0-9_-]+/gi, "-");
+        const cwd = yield* checkpointWorkspace(scenarioName);
         const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const started = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -3793,7 +3804,7 @@ describe("orchestration v2 provider switching", () => {
         }).pipe(
           Effect.provide(
             ProviderReplayHarness.layerWithRegistry(
-              { name: `pr-wake-${delivery}`, runtimePolicyOverride: { cwd } },
+              { name: scenarioName, runtimePolicyOverride: { cwd } },
               layerRegistry,
             ),
           ),
