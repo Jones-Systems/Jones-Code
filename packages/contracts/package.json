@@ -103,7 +103,6 @@
     "./jones/routingIndex": "./src/jones/routingIndex.ts",
     "./jones/runtimeStop": "./src/jones/runtimeStop.ts",
     "./jones/scheduledTaskDiagnostics": "./src/jones/scheduledTaskDiagnostics.ts",
-    "./jones/settlementJournal": "./src/jones/settlementJournal.ts",
     "./jones/settlementOrigins": "./src/jones/settlementOrigins.ts",
     "./jones/settlementRestore": "./src/jones/settlementRestore.ts",
     "./jones/shellDestinationFence": "./src/jones/shellDestinationFence.ts",
