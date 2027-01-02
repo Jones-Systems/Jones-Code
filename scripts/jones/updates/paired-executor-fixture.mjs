@@ -8,16 +8,23 @@ function literal(source) {
   return source.slice(start + marker.length, source.lastIndexOf("`;"));
 }
 
-/** Reads one exported literal; the signing source exports two. */
-function exportedLiteral(source, name) {
-  const marker = "export const " + name + " = String.raw`";
-  NodeAssert.equal(source.split(marker).length, 2, "Expected one " + name + " literal.");
-  const start = source.indexOf(marker) + marker.length;
-  const end = source.indexOf("`", start);
-  NodeAssert.ok(end > start && source.startsWith("`;", end), "Unterminated " + name + " literal.");
-  const value = source.slice(start, end);
-  NodeAssert.ok(!value.includes("${"), name + " must be literal.");
-  return value;
+/** Reads the signing source's exported literals and refuses any other code beside them. */
+function signingLiterals(source) {
+  const literals = {};
+  const rest = source.replace(
+    /export const (\w+) = String\.raw`([^`]*)`;/g,
+    (_declaration, name, value) => {
+      NodeAssert.ok(!value.includes("${"), name + " must be literal.");
+      literals[name] = value;
+      return "";
+    },
+  );
+  NodeAssert.equal(rest.replace(/\/\*[\s\S]*?\*\//g, "").trim(), "", "Unexpected signing source.");
+  NodeAssert.deepEqual(Object.keys(literals), [
+    "jonesSigningSource",
+    "jonesIdentityBootstrapSource",
+  ]);
+  return literals;
 }
 
 function pairedFragments(pairedSource) {
@@ -55,10 +62,9 @@ export function materializePairedExecutor(executorSource, pairedSource, signingS
     ),
   );
   let executor = literal(executorSource);
-  for (const name of ["jonesSigningSource", "jonesIdentityBootstrapSource"]) {
+  for (const [name, fragment] of Object.entries(signingLiterals(signingSource))) {
     const reference = "${" + name + "}";
     NodeAssert.equal(executor.split(reference).length, 2);
-    const fragment = exportedLiteral(signingSource, name);
     executor = executor.replace(reference, () => fragment);
   }
   for (const [name, fragment] of Object.entries(pairedFragments(pairedSource))) {
