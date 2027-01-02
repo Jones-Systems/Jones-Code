@@ -124,7 +124,9 @@ export async function openThreads(
   const needsFresh =
     options.fresh === true ||
     !isDefaultThreadPath ||
-    (mountedApp !== null && sidebarEnabled !== nextSidebar);
+    (mountedApp !== null &&
+      (sidebarEnabled !== nextSidebar ||
+        mountedApp.router.state.location.pathname === initialPath));
   if (needsFresh && mountedApp) {
     await disposeMountedApp();
   }
@@ -136,37 +138,44 @@ export async function openThreads(
       "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; }";
     document.head.append(style);
     const env = installFakeEnvironment(threads);
-    const router = getRouter(createMemoryHistory({ initialEntries: [initialPath] }));
-    await router.load();
-    const screen = await render(<AppRoot router={router} />, { router: false, locale: false });
-    await refreshFakeShell();
-    if (options.onOpen) {
-      await act(() => {
-        options.onOpen?.();
-      });
+    let screen: Screen | null = null;
+    try {
+      const router = getRouter(createMemoryHistory({ initialEntries: [initialPath] }));
+      await router.load();
+      screen = await render(<AppRoot router={router} />, { router: false, locale: false });
+      await refreshFakeShell();
+      if (options.onOpen) {
+        await act(() => {
+          options.onOpen?.();
+        });
+      }
+      mountedApp = { router, screen, env, style };
+    } catch (error) {
+      await Promise.resolve(screen?.[Symbol.asyncDispose]()).catch(() => {});
+      style.remove();
+      env[Symbol.dispose]();
+      throw error;
     }
-    mountedApp = { router, screen, env, style };
   } else {
     const { router } = mountedApp;
     await act(() => {
       installFakeEnvironment(threads);
       options.onOpen?.();
-      return router.state.location.pathname !== initialPath
-        ? router.navigate({ to: initialPath, replace: true })
-        : undefined;
+      return router.navigate({ to: initialPath, replace: true });
     });
   }
 
   const { router, screen } = mountedApp;
+  const hasVisibleToast = () =>
+    document.querySelector(
+      '[data-slot="toast-viewport"] [data-slot="toast-close"], [data-slot="toast-viewport-anchored"] [data-slot="toast-popup"]',
+    ) !== null;
   stack.defer(async () => {
-    const hasToast =
-      document.querySelector('[data-slot="toast-viewport"] [data-slot="toast-close"]') !== null;
+    const hadToast = hasVisibleToast();
     await act(() => {
       options.onDispose?.();
-      if (hasToast) {
-        toastManager.close();
-        anchoredToastManager.close();
-      }
+      toastManager.close();
+      anchoredToastManager.close();
       for (const thread of threads) {
         const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
         if (isRightPanelOpen(ref)) {
@@ -174,13 +183,10 @@ export async function openThreads(
         }
       }
     });
-    if (hasToast) {
+    if (hadToast || hasVisibleToast()) {
       await vi.waitFor(
         () => {
-          if (
-            document.querySelector('[data-slot="toast-viewport"] [data-slot="toast-close"]') !==
-            null
-          ) {
+          if (hasVisibleToast()) {
             throw new Error("Waiting for toast to close");
           }
         },

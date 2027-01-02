@@ -94,7 +94,7 @@ export const click = (target: Locator | Element) => userEvent.click(target);
 export const keys = (typed: string) => userEvent.keyboard(typed);
 export const pressEnter = () => keys("{Enter}");
 /** One press held down: the browser repeats the key until it is released. */
-export const holdEnter = () => keys("{Enter>3/}");
+export const holdEnter = () => keys("{Enter>4/}");
 export const inComposer = () => click(composer());
 export const inAnswer = () => click(answerField());
 export const onMessages: Go = ({ thread }) => click(messages(thread));
@@ -302,7 +302,11 @@ const noticeTitlePattern =
 export const state = () => ({
   sent: sent(),
   picked: [...document.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]')]
-    .filter((el) => /^Option/.test(el.textContent?.trim() ?? "") && el.checkVisibility())
+    .filter(
+      (el) =>
+        /^Option/.test(el.textContent?.trim() ?? "") &&
+        el.checkVisibility({ visibilityProperty: true }),
+    )
     .map((el) => el.textContent),
   shown: texts(text(/^(\d\/\d|Clicked \d+)$/)),
   toggle: cardToggle()?.dataset.pendingUserInputToggle,
@@ -310,8 +314,11 @@ export const state = () => ({
     ...document.querySelectorAll(
       '[data-slot="toast-title"], [data-slot="superwhisper-enter-cue"] p',
     ),
-  ].filter((el) => noticeTitlePattern.test(el.textContent?.trim() ?? "") && el.checkVisibility())
-    .length,
+  ].filter(
+    (el) =>
+      noticeTitlePattern.test(el.textContent?.trim() ?? "") &&
+      el.checkVisibility({ visibilityProperty: true }),
+  ).length,
 });
 
 /** Enter, pressed twice, records for `arms` alone or shows one `notice`, and does nothing else. */
@@ -371,11 +378,10 @@ function mountRecorder(router: AnyRouter) {
 export async function startApp(
   threads: readonly [FakeThread, ...ReadonlyArray<FakeThread>],
   desktop = bridgeFixture({ questionTargets: true }),
-  options?: { readonly fresh?: boolean },
 ) {
   await using stack = new AsyncDisposableStack();
   const { router } = stack.use(
-    await openThreads(threads, undefined, undefined, { sidebar: false, ...options }),
+    await openThreads(threads, undefined, undefined, { sidebar: false }),
   );
   stack.use(desktopShell(desktop.bridge));
   await visible(messages(threads[0]));

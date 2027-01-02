@@ -875,6 +875,8 @@ export function installFakeEnvironment(
     };
   }
   dispatched = [];
+  pendingDispatches = [];
+  pendingAssetUrls = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
     { ...project, repositoryIdentity: options?.repositoryIdentity ?? null },
