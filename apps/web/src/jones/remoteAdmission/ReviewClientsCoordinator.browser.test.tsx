@@ -16,7 +16,13 @@ import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { ReviewClientsCoordinator } from "./ReviewClientsCoordinator";
-import { installReviewClient, reviewControllerFor } from "./reviewRuntime";
+import {
+  installReviewClient,
+  retryReviewCapabilities,
+  reviewCapabilitiesProbeState,
+  reviewControllerFor,
+  reviewSupportKnownMissing,
+} from "./reviewRuntime";
 import { admissionFixture, deferred } from "./testFixtures";
 
 const { capabilities, refresh } = vi.hoisted(() => ({ capabilities: vi.fn(), refresh: vi.fn() }));
@@ -160,6 +166,79 @@ it("restarts the feed on the new connection even if the old poll has not settled
   } finally {
     old.reject(new Error("fixture closed"));
     controller.stopResults();
+    environment.environmentId = receiver;
+  }
+});
+
+it("recovers from a transient initial capabilities failure via explicit retry without letting stale failures overwrite success", async () => {
+  const id = EnvironmentId.make("review-transient-retry");
+  environment.environmentId = id;
+  refresh.mockClear();
+  const initialFailure = deferred<RemoteAdmissionReviewCapabilities>();
+  capabilities.mockReset().mockReturnValueOnce(initialFailure.promise);
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ReviewClientsCoordinator />
+    </AppAtomRegistryProvider>,
+  );
+  try {
+    await vi.waitFor(() => expect(reviewCapabilitiesProbeState(id)).toBe("pending"));
+    expect(reviewControllerFor(id)).toBeNull();
+    expect(reviewSupportKnownMissing(id)).toBe(false);
+
+    await act(() => initialFailure.reject(new Error("transient gateway timeout")));
+    await vi.waitFor(() => expect(reviewCapabilitiesProbeState(id)).toBe("failed"));
+    expect(reviewControllerFor(id)).toBeNull();
+    expect(reviewSupportKnownMissing(id)).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
+
+    const staleRetry = deferred<RemoteAdmissionReviewCapabilities>();
+    const recovered = deferred<RemoteAdmissionReviewCapabilities>();
+    capabilities
+      .mockReturnValueOnce(staleRetry.promise)
+      .mockReturnValueOnce(recovered.promise)
+      .mockResolvedValue(supported);
+
+    await act(() => retryReviewCapabilities(id));
+    await vi.waitFor(() => expect(reviewCapabilitiesProbeState(id)).toBe("pending"));
+
+    await act(() => retryReviewCapabilities(id));
+    await act(() => recovered.resolve(supported));
+    await vi.waitFor(() => expect(reviewControllerFor(id)).not.toBeNull());
+    expect(reviewCapabilitiesProbeState(id)).toBeNull();
+
+    await act(() => staleRetry.reject(new Error("stale failure")));
+    expect(reviewControllerFor(id)).not.toBeNull();
+    expect(reviewCapabilitiesProbeState(id)).toBeNull();
+  } finally {
+    environment.environmentId = receiver;
+  }
+});
+
+it("marks support known missing on initial unsupported capabilities and clears it once a later reconnect supports V2", async () => {
+  const id = EnvironmentId.make("review-initial-unsupported");
+  environment.environmentId = id;
+  refresh.mockClear();
+  capabilities
+    .mockReset()
+    .mockRejectedValueOnce({ _tag: "RemoteEnvironmentAuthUndeclaredStatusError", status: 404 });
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <ReviewClientsCoordinator />
+    </AppAtomRegistryProvider>,
+  );
+  try {
+    await vi.waitFor(() => expect(reviewSupportKnownMissing(id)).toBe(true));
+    expect(reviewControllerFor(id)).toBeNull();
+    expect(reviewCapabilitiesProbeState(id)).toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
+
+    capabilities.mockResolvedValue(supported);
+    await act(() => appAtomRegistry.set(connection, connected(7)));
+    await vi.waitFor(() => expect(reviewControllerFor(id)).not.toBeNull());
+    expect(reviewSupportKnownMissing(id)).toBe(false);
+    expect(reviewCapabilitiesProbeState(id)).toBeNull();
+  } finally {
     environment.environmentId = receiver;
   }
 });

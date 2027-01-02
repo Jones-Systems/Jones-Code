@@ -3,7 +3,14 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ReviewState } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
-import { reviewControllersFor, useReviewRegistry } from "./reviewRuntime";
+import {
+  retryReviewCapabilities,
+  reviewCapabilitiesProbeState,
+  reviewControllersFor,
+  reviewSupportKnownMissing,
+  subscribeReviewCapabilitiesProbe,
+  useReviewRegistry,
+} from "./reviewRuntime";
 import { hasTerminalLoadFailure, type AdmissionState } from "./store";
 import { admissionStoreFor } from "./useAdmission";
 
@@ -36,18 +43,25 @@ export function useScreeningReceivers(environmentIds: readonly EnvironmentId[]) 
   );
   const source = {
     subscribe: (listener: () => void) => {
-      const stops = receivers.flatMap(({ controller, store }) => [
-        store.subscribe(listener),
-        ...(controller ? [controller.subscribe(listener)] : []),
-      ]);
+      const stops = [
+        subscribeReviewCapabilitiesProbe(listener),
+        ...receivers.flatMap(({ controller, store }) => [
+          store.subscribe(listener),
+          ...(controller ? [controller.subscribe(listener)] : []),
+        ]),
+      ];
       return () => {
         for (const stop of stops) stop();
       };
     },
     getSnapshot: () => {
       const busy = receivers.some(({ store }) => store.getSnapshot().busy);
-      const loading = receivers.some(({ controller, store, manages }) =>
-        controller && !manages() ? controller.getSnapshot().loading : store.getSnapshot().loading,
+      const loading = receivers.some(
+        ({ environmentId, controller, store, manages }) =>
+          reviewCapabilitiesProbeState(environmentId) === "pending" ||
+          (controller && !manages()
+            ? controller.getSnapshot().loading
+            : store.getSnapshot().loading),
       );
       const managed = receivers.map(({ manages }) => (manages() ? "1" : "0")).join("");
       return `${busy ? "saving" : loading ? "loading" : "idle"}:${managed}`;
@@ -62,8 +76,23 @@ export function useScreeningReceivers(environmentIds: readonly EnvironmentId[]) 
     manageable,
     elsewhere: environmentIds.filter((_, index) => managed[index] !== "1"),
     refresh: () => {
-      for (const { controller, store, manages } of receivers)
-        void (controller && !manages() ? controller.load() : store.refresh());
+      for (const { environmentId, controller, store, manages } of receivers) {
+        const probeState = reviewCapabilitiesProbeState(environmentId);
+        const retryReconnectProbe =
+          controller !== null &&
+          probeState === "failed" &&
+          !reviewSupportKnownMissing(environmentId);
+        if (controller && !manages()) {
+          if (retryReconnectProbe) retryReviewCapabilities(environmentId);
+          else void controller.load();
+          continue;
+        }
+        const canRetryV2 = !controller && !reviewSupportKnownMissing(environmentId);
+        if (canRetryV2 || retryReconnectProbe) retryReviewCapabilities(environmentId);
+        if (manages() || !canRetryV2 || probeState === null) {
+          void store.refresh();
+        }
+      }
     },
   };
 }

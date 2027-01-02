@@ -143,13 +143,14 @@ export function createAdmissionStore(
     })();
     return reading;
   };
-  const mutate = async (input: Exclude<Request, { action: "snapshot" }>) => {
-    if (state.policyBusy || state.loadFailed || !state.snapshot) return;
-    if (input.action === "policy" && state.busy) return;
-    if (input.action === "decide" && state.deciding.has(admissionBindingKey(input.input))) return;
-    if (input.action === "policy" && state.loading) return;
+  const mutate = async (input: Exclude<Request, { action: "snapshot" }>): Promise<boolean> => {
+    if (state.policyBusy || state.loadFailed || !state.snapshot) return false;
+    if (input.action === "policy" && state.busy) return false;
+    if (input.action === "decide" && state.deciding.has(admissionBindingKey(input.input)))
+      return false;
+    if (input.action === "policy" && state.loading) return false;
     if (input.action === "decide") {
-      if (options && !options.canDecide()) return;
+      if (options && !options.canDecide()) return false;
       const record = state.snapshot.pending.find(
         (record) =>
           record.id === input.input.id && record.bindingDigest === input.input.bindingDigest,
@@ -161,13 +162,14 @@ export function createAdmissionStore(
         (input.input.decision === "approve" &&
           record.envelope.receiverPolicy.revision !== state.snapshot.policy.revision)
       )
-        return;
+        return false;
     }
     ++epoch;
     const key = input.action === "decide" ? admissionBindingKey(input.input) : null;
     const deciding = new Set(state.deciding);
     if (key !== null) deciding.add(key);
     publish({ busy: true, deciding, policyBusy: input.action === "policy", error: null });
+    let succeeded = false;
     try {
       const result = await request(input);
       if (input.action === "policy") {
@@ -185,6 +187,7 @@ export function createAdmissionStore(
         decisions.set(admissionBindingKey(result), result);
         if (state.snapshot) publish({ snapshot: accept(state.snapshot) });
       }
+      succeeded = true;
     } catch (error) {
       const failure = normalizeRemoteAdmissionError(error).kind;
       const unconfirmed = new Set(state.unconfirmed);
@@ -209,6 +212,7 @@ export function createAdmissionStore(
       if (state.loadFailure !== "unauthorized" && state.loadFailure !== "unsupported")
         await refresh();
     }
+    return succeeded;
   };
   return {
     getSnapshot: () => state,

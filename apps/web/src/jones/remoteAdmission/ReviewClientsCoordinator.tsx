@@ -15,13 +15,16 @@ import {
   installReviewClient,
   restoreReviewSupport,
   retainedReviewControllerFor,
+  reviewCapabilitiesRetry,
   reviewControllerFor,
+  setReviewCapabilitiesProbeState,
+  useReviewCapabilitiesRetry,
 } from "./reviewRuntime";
 import { createReviewTransport } from "./reviewTransport";
 import { admissionStoreFor, hasLegacyReviewBarrier } from "./useAdmission";
 
 /** Capability discovery uses the existing authenticated environment runtime.
- * Reconnection/configuration events own refresh; no feature-level retry timer.
+ * Reconnection/configuration events and explicit Refresh own refresh; no feature-level retry timer.
  */
 function ReceiverClient({ environment }: { environment: EnvironmentPresentation }) {
   const {
@@ -35,16 +38,21 @@ function ReceiverClient({ environment }: { environment: EnvironmentPresentation 
     stateAtom,
     (state) => AsyncResult.getOrElse(state, () => null)?.generation,
   );
+  const retryNonce = useReviewCapabilitiesRetry(environmentId);
   const version = serverConfig?.environment.serverVersion;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Bind capability discovery to the mounted authenticated connection/configuration and fence its pending reply when that binding changes or unmounts.
   useEffect(() => {
-    if (phase !== "connected") return;
+    if (phase !== "connected") {
+      setReviewCapabilitiesProbeState(environmentId, null);
+      return;
+    }
     let current = true;
     const isCurrent = () => {
       const latest = readEnvironment(environmentId);
       const connection = AsyncResult.getOrElse(appAtomRegistry.get(stateAtom), () => null);
       return (
         current &&
+        reviewCapabilitiesRetry(environmentId) === retryNonce &&
         latest?.entry === entry &&
         latest.serverConfig?.environment.serverVersion === version &&
         connection?.phase === "connected" &&
@@ -56,16 +64,21 @@ function ReceiverClient({ environment }: { environment: EnvironmentPresentation 
       if (fallBackToLegacyReview(environmentId)) void admissionStoreFor(environmentId).refresh();
       else void reviewControllerFor(environmentId)?.load();
     };
+    setReviewCapabilitiesProbeState(environmentId, "pending");
     const client = createCanonicalReviewClient(createReviewTransport(environmentId));
     void client
       .capabilities()
       .then((capabilities) => {
         if (!isCurrent()) return;
+        setReviewCapabilitiesProbeState(environmentId, null);
         if (!capabilities.features.has("reviewV2")) {
           unsupported();
           return;
         }
-        if (hasLegacyReviewBarrier(environmentId)) return;
+        if (hasLegacyReviewBarrier(environmentId)) {
+          if (!retainedReviewControllerFor(environmentId)) restoreReviewSupport(environmentId);
+          return;
+        }
         if (retainedReviewControllerFor(environmentId)) restoreReviewSupport(environmentId);
         else installReviewClient(environmentId, client);
         const controller = reviewControllerFor(environmentId);
@@ -73,14 +86,20 @@ function ReceiverClient({ environment }: { environment: EnvironmentPresentation 
         void controller?.watchResults();
       })
       .catch((error: unknown) => {
+        if (!isCurrent()) return;
         // Only the capabilities endpoint can establish that V2 is unsupported.
-        if (normalizeRemoteAdmissionError(error).kind === "unsupported") unsupported();
+        if (normalizeRemoteAdmissionError(error).kind === "unsupported") {
+          unsupported();
+          return;
+        }
+        setReviewCapabilitiesProbeState(environmentId, "failed");
       });
     return () => {
       current = false;
+      setReviewCapabilitiesProbeState(environmentId, null);
       retainedReviewControllerFor(environmentId)?.invalidateConnection();
     };
-  }, [environmentId, entry, phase, version, stateAtom, generation]);
+  }, [environmentId, entry, phase, version, stateAtom, generation, retryNonce]);
   return null;
 }
 export function ReviewClientsCoordinator() {

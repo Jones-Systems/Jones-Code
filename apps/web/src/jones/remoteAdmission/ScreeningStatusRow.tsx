@@ -4,7 +4,7 @@ import type { ReviewState } from "@t3tools/client-runtime/jones/remoteAdmission/
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { Badge } from "../../components/ui/badge";
 import { SettingsRow } from "../../components/settings/settingsLayout";
-import type { reviewControllerFor } from "./reviewRuntime";
+import type { ReviewCapabilitiesProbeState, reviewControllerFor } from "./reviewRuntime";
 import { hasTerminalLoadFailure, type AdmissionState } from "./store";
 
 export type ScreeningStatus = "on" | "off" | "checking" | "offline" | "unread" | "unreported";
@@ -17,15 +17,18 @@ export function screeningStatus(
   phase: EnvironmentConnectionPhase | undefined,
   review: Pick<ReviewState, "capabilities" | "loadFailed" | "loading"> | null,
   legacy: Pick<AdmissionState, "loadFailure"> | null,
+  probeState: ReviewCapabilitiesProbeState = null,
 ): ScreeningStatus {
   if (phase === "connecting") return "checking";
   if (phase !== "connected") return "offline";
-  if (review)
-    return review.capabilities
-      ? (review.capabilities.screening ?? "unreported")
-      : review.loadFailed && !review.loading
-        ? "unread"
-        : "checking";
+  if (review) {
+    if (review.capabilities) return review.capabilities.screening ?? "unreported";
+    if (review.loading) return "checking";
+    if (review.loadFailed || probeState === "failed") return "unread";
+    return "checking";
+  }
+  if (probeState === "pending") return "checking";
+  if (probeState === "failed") return "unread";
   if (!legacy?.loadFailure) return "checking";
   return hasTerminalLoadFailure(legacy) ? "unreported" : "unread";
 }
@@ -71,15 +74,22 @@ export function ReportedScreening({
   controller,
   phase,
   review,
+  probeState = null,
 }: {
   readonly computer: string;
   readonly controller: NonNullable<ReturnType<typeof reviewControllerFor>>;
   readonly phase: EnvironmentConnectionPhase | undefined;
   readonly review: ReviewState;
+  readonly probeState?: ReviewCapabilitiesProbeState;
 }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the controller-owned status when this row appears; a non-owner session has no change feed.
   useEffect(() => {
     void controller.load();
   }, [controller]);
-  return <ScreeningStatusRow computer={computer} status={screeningStatus(phase, review, null)} />;
+  return (
+    <ScreeningStatusRow
+      computer={computer}
+      status={screeningStatus(phase, review, null, probeState)}
+    />
+  );
 }
