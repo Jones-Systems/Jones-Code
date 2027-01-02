@@ -16,6 +16,7 @@ const sharedFiles = [
   "jones/server-shard-weights/envelope.test.ts",
   "jones/signing/profile.test.ts",
   "jones/updates/packaged-picker-scenario.test.ts",
+  "jones/updates/rescue-laptop-update.test.ts",
   "lib/cli-external-packages.test.ts",
   "lib/dev-runner-lock.test.ts",
   "lib/dev-share.test.ts",
