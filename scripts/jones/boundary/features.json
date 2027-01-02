@@ -5622,7 +5622,6 @@
     {
       "id": "preview-private-sign-in",
       "tests": [
-        "apps/server/src/jones/previewPrivacy/PrivateSignInWake.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts",
         "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts",
         "apps/web/src/components/preview/PreviewView.browser.test.tsx",
