@@ -1,9 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Git index stat data needs bigint lstat, which FileSystem lacks.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 
 import { GitCommandError } from "@t3tools/contracts/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -103,6 +106,93 @@ function parentDirectories(paths: Iterable<string>): Set<string> {
   }
   return directories;
 }
+
+interface EntryStatStamp {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly mode: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly birthtimeNs: bigint;
+}
+
+type PlacedSnapshot =
+  | {
+      readonly kind: "file";
+      readonly stamp: EntryStatStamp;
+    }
+  | {
+      readonly kind: "symlink";
+      readonly stamp: EntryStatStamp;
+      readonly linkTarget: string;
+    }
+  | {
+      readonly kind: "directory";
+      readonly stamp: EntryStatStamp;
+      readonly children: ReadonlyMap<string, PlacedSnapshot>;
+    };
+
+const entryStatStamp = (stat: NodeFS.BigIntStats): EntryStatStamp => ({
+  dev: stat.dev,
+  ino: stat.ino,
+  mode: stat.mode,
+  size: stat.size,
+  mtimeNs: stat.mtimeNs,
+  ctimeNs: stat.ctimeNs,
+  birthtimeNs: stat.birthtimeNs,
+});
+
+const statStampsEqual = (left: EntryStatStamp, right: EntryStatStamp): boolean =>
+  left.dev === right.dev &&
+  left.ino === right.ino &&
+  left.mode === right.mode &&
+  left.size === right.size &&
+  left.mtimeNs === right.mtimeNs &&
+  left.ctimeNs === right.ctimeNs &&
+  left.birthtimeNs === right.birthtimeNs;
+
+const isEexistError = (error: unknown): boolean => {
+  const seen = new Set<unknown>();
+  const pending: Array<unknown> = [error];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (
+      current === null ||
+      current === undefined ||
+      typeof current !== "object" ||
+      seen.has(current)
+    ) {
+      continue;
+    }
+    seen.add(current);
+    const candidate = current as {
+      readonly code?: unknown;
+      readonly errno?: unknown;
+      readonly reason?: unknown;
+      readonly cause?: unknown;
+    };
+    if (candidate.code === "EEXIST" || candidate.reason === "AlreadyExists") return true;
+    if (
+      typeof candidate.reason === "object" &&
+      candidate.reason !== null &&
+      "_tag" in candidate.reason &&
+      candidate.reason._tag === "AlreadyExists"
+    ) {
+      return true;
+    }
+    if (
+      typeof candidate.errno === "number" &&
+      (candidate.errno === NodeOS.constants.errno.EEXIST ||
+        candidate.errno === -NodeOS.constants.errno.EEXIST)
+    ) {
+      return true;
+    }
+    if (candidate.cause !== undefined) pending.push(candidate.cause);
+    if (candidate.reason !== undefined) pending.push(candidate.reason);
+  }
+  return false;
+};
 
 class WorktreeCheckoutCacheError extends Schema.TaggedError<WorktreeCheckoutCacheError>()(
   "WorktreeCheckoutCacheError",
@@ -362,12 +452,45 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     return index === null ? null : { index, paths, stats };
   });
 
-  const writeIndex = (target: string, index: Uint8Array) => {
+  const writeIndex = (
+    target: string,
+    index: Uint8Array,
+    options?: { readonly overwrite?: boolean },
+  ) => {
     const temporary = `${target}.t3-${NodeCrypto.randomUUID()}`;
+    if (options?.overwrite) {
+      return Effect.uninterruptible(
+        fileSystem.writeFile(temporary, index).pipe(
+          Effect.andThen(fileSystem.rename(temporary, target)),
+          Effect.onError(() => fileSystem.remove(temporary).pipe(Effect.ignore)),
+        ),
+      );
+    }
     return Effect.uninterruptible(
-      fileSystem
-        .writeFile(temporary, index)
-        .pipe(Effect.andThen(fileSystem.rename(temporary, target))),
+      fileSystem.writeFile(temporary, index).pipe(
+        Effect.andThen(
+          Effect.tryPromise({
+            try: async () => {
+              const locked = await NodeFSP.lstat(`${target}.lock`).then(
+                () => true,
+                (error: NodeJS.ErrnoException) => {
+                  if (error.code === "ENOENT") return false;
+                  throw error;
+                },
+              );
+              if (locked) {
+                throw new Error(`index lock exists at ${target}.lock`);
+              }
+              await NodeFSP.link(temporary, target);
+            },
+            catch: (cause) =>
+              new WorktreeCheckoutCacheError({
+                detail: `could not publish index ${target}: ${cause}`,
+              }),
+          }),
+        ),
+        Effect.ensuring(fileSystem.remove(temporary).pipe(Effect.ignore)),
+      ),
     );
   };
 
@@ -512,12 +635,19 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
   const writesWithFilter = Effect.fn("WorktreeCheckoutCache.writesWithFilter")(function* (
     cwd: string,
     files: ReadonlyArray<string>,
+    workTree?: string,
   ) {
     if (files.length === 0) return false;
     const output = yield* execute({
       operation: "WorktreeCheckoutCache.git.filters",
       cwd,
-      args: ["check-attr", "--all", "-z", "--stdin"],
+      args: [
+        ...(workTree === undefined ? [] : [`--work-tree=${workTree}`]),
+        "check-attr",
+        "--all",
+        "-z",
+        "--stdin",
+      ],
       stdin: files.map((file) => `${file}\0`).join(""),
       allowNonZeroExit: true,
       maxOutputBytes: MAX_LIST_BYTES,
@@ -638,6 +768,361 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
     return Fiber.join(fiber) satisfies PreparedCheckout;
   });
 
+  const hasCaseCollision = (
+    populated: {
+      readonly paths: ReadonlyArray<string>;
+      readonly stats: ReadonlyArray<IndexEntryStat | undefined>;
+    },
+    changes: {
+      readonly added: ReadonlyArray<string>;
+      readonly deleted: ReadonlyArray<string>;
+    },
+  ) => {
+    if (changes.added.length === 0) return false;
+    // On a case-insensitive volume an added path can land on a file the cached tree kept.
+    const deleted = new Set(changes.deleted);
+    const kept = populated.paths.filter((file) => !deleted.has(file));
+    const names = new Set(kept.map((file) => foldCase(file)));
+    // A new folder whose name differs only in case would keep the cached spelling.
+    const keptFolders = parentDirectories(kept);
+    for (const [index, file] of populated.paths.entries()) {
+      if (populated.stats[index]?.kind === "directory" && !deleted.has(file)) keptFolders.add(file);
+    }
+    const spellings = new Map(
+      [...keptFolders].map((directory) => [foldCase(directory), directory]),
+    );
+    for (const file of changes.added) {
+      if (names.has(foldCase(file))) return true;
+      names.add(foldCase(file));
+      for (const directory of parentDirectories([file])) {
+        const existing = spellings.get(foldCase(directory));
+        if (existing !== undefined && existing !== directory) return true;
+        spellings.set(foldCase(directory), directory);
+      }
+    }
+    return false;
+  };
+
+  const isOutsideWorktree = (relative: string) =>
+    relative === "" ||
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative);
+
+  const hasIndexHook = Effect.fn("WorktreeCheckoutCache.hasIndexHook")(function* (
+    worktreePath: string,
+    stagedRoot: string,
+    hookPath: string,
+  ) {
+    if (yield* fileSystem.exists(hookPath)) return true;
+    const relative = path.relative(worktreePath, hookPath);
+    if (isOutsideWorktree(relative)) {
+      return false;
+    }
+    const stagedHook = path.join(stagedRoot, relative);
+    if (yield* fileSystem.exists(stagedHook)) return true;
+    const parts = relative.split(path.sep).filter(Boolean);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        let cursor = stagedRoot;
+        for (let index = 0; index < parts.length; index++) {
+          cursor = path.join(cursor, parts[index]!);
+          const stat = await NodeFSP.lstat(cursor).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+            throw error;
+          });
+          if (stat === null) return false;
+          // A symlink inside the staged tree could resolve once moved into worktreePath.
+          if (stat.isSymbolicLink() || index === parts.length - 1) return true;
+        }
+        return false;
+      },
+      catch: (cause) =>
+        new WorktreeCheckoutCacheError({
+          detail: `could not inspect staged hook ${stagedHook}: ${cause}`,
+        }),
+    });
+  });
+
+  const lstatEntry = (target: string) =>
+    Effect.tryPromise({
+      try: () =>
+        NodeFSP.lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        }),
+      catch: (cause) =>
+        new WorktreeCheckoutCacheError({ detail: `could not stat ${target}: ${cause}` }),
+    });
+
+  const capturePlacedSnapshot = (
+    target: string,
+    source: string,
+  ): Effect.Effect<PlacedSnapshot, WorktreeCheckoutCacheError> =>
+    Effect.tryPromise({
+      try: async () => {
+        const visit = async (
+          currentTarget: string,
+          currentSource: string,
+        ): Promise<PlacedSnapshot> => {
+          const stat = await NodeFSP.lstat(currentTarget, { bigint: true });
+          const sourceStat = await NodeFSP.lstat(currentSource, { bigint: true });
+          const stamp = entryStatStamp(stat);
+          if (stat.isFile()) {
+            if (
+              !sourceStat.isFile() ||
+              stat.size !== sourceStat.size ||
+              stat.mtimeNs !== sourceStat.mtimeNs ||
+              (stat.mode & 0o777n) !== (sourceStat.mode & 0o777n)
+            ) {
+              throw new Error(`cloned file diverged from source at ${currentTarget}`);
+            }
+            return { kind: "file", stamp };
+          }
+          if (stat.isSymbolicLink()) {
+            if (!sourceStat.isSymbolicLink()) {
+              throw new Error(`cloned symlink diverged from source at ${currentTarget}`);
+            }
+            const linkTarget = await NodeFSP.readlink(currentTarget);
+            const sourceLinkTarget = await NodeFSP.readlink(currentSource);
+            if (linkTarget !== sourceLinkTarget) {
+              throw new Error(`cloned symlink target diverged from source at ${currentTarget}`);
+            }
+            return { kind: "symlink", stamp, linkTarget };
+          }
+          if (stat.isDirectory()) {
+            if (!sourceStat.isDirectory() || (stat.mode & 0o777n) !== (sourceStat.mode & 0o777n)) {
+              throw new Error(`cloned directory diverged from source at ${currentTarget}`);
+            }
+            const sourceNames = new Set(await NodeFSP.readdir(currentSource));
+            const childNames = await NodeFSP.readdir(currentTarget);
+            if (
+              childNames.length !== sourceNames.size ||
+              !childNames.every((childName) => sourceNames.has(childName))
+            ) {
+              throw new Error(`cloned directory children diverged from source at ${currentTarget}`);
+            }
+            const children = new Map<string, PlacedSnapshot>();
+            for (const childName of childNames) {
+              children.set(
+                childName,
+                await visit(
+                  path.join(currentTarget, childName),
+                  path.join(currentSource, childName),
+                ),
+              );
+            }
+            return { kind: "directory", stamp, children };
+          }
+          throw new Error(`unexpected filesystem entry type at ${currentTarget}`);
+        };
+        return await visit(target, source);
+      },
+      catch: (cause) =>
+        new WorktreeCheckoutCacheError({
+          detail: `could not snapshot placed entry ${target}: ${cause}`,
+        }),
+    });
+
+  const verifyPlacedSnapshot = (
+    target: string,
+    expected: PlacedSnapshot,
+  ): Effect.Effect<boolean, WorktreeCheckoutCacheError> =>
+    Effect.tryPromise({
+      try: async () => {
+        const visit = async (current: string, snapshot: PlacedSnapshot): Promise<boolean> => {
+          const stat = await NodeFSP.lstat(current, { bigint: true }).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+              throw error;
+            },
+          );
+          if (stat === null) return false;
+          const stamp = entryStatStamp(stat);
+          if (snapshot.kind === "file") {
+            return stat.isFile() && statStampsEqual(stamp, snapshot.stamp);
+          }
+          if (snapshot.kind === "symlink") {
+            if (!stat.isSymbolicLink() || !statStampsEqual(stamp, snapshot.stamp)) {
+              return false;
+            }
+            const linkTarget = await NodeFSP.readlink(current);
+            return linkTarget === snapshot.linkTarget;
+          }
+          if (!stat.isDirectory() || !statStampsEqual(stamp, snapshot.stamp)) {
+            return false;
+          }
+          const childNames = await NodeFSP.readdir(current);
+          if (childNames.length !== snapshot.children.size) return false;
+          for (const childName of childNames) {
+            const expectedChild = snapshot.children.get(childName);
+            if (expectedChild === undefined) return false;
+            if (!(await visit(path.join(current, childName), expectedChild))) return false;
+          }
+          return true;
+        };
+        return await visit(target, expected);
+      },
+      catch: (cause) =>
+        new WorktreeCheckoutCacheError({
+          detail: `could not verify placed entry ${target}: ${cause}`,
+        }),
+    });
+
+  const verifyPartialInFlight = (entry: {
+    readonly source: string;
+    readonly target: string;
+  }): Effect.Effect<"absent" | "present" | "invalid", WorktreeCheckoutCacheError> =>
+    Effect.tryPromise({
+      try: async () => {
+        const readLstat = (file: string) =>
+          NodeFSP.lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+            throw error;
+          });
+        const targetStat = await readLstat(entry.target);
+        if (targetStat === null) return "absent";
+        const openFlags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
+        const readExact = async (
+          handle: NodeFSP.FileHandle,
+          buffer: Uint8Array,
+          length: number,
+        ): Promise<boolean> => {
+          let offset = 0;
+          while (offset < length) {
+            const { bytesRead } = await handle.read(buffer, offset, length - offset, null);
+            if (bytesRead === 0) return false;
+            offset += bytesRead;
+          }
+          return true;
+        };
+        const isFilePrefix = async (
+          currentTarget: string,
+          currentSource: string,
+          currentStat: NodeFS.BigIntStats,
+          sourceStat: NodeFS.BigIntStats,
+        ): Promise<boolean> => {
+          if (!sourceStat.isFile() || currentStat.size > sourceStat.size) return false;
+          const targetHandle = await NodeFSP.open(currentTarget, openFlags).catch(() => null);
+          if (targetHandle === null) return false;
+          const sourceHandle = await NodeFSP.open(currentSource, openFlags).catch(() => null);
+          if (sourceHandle === null) {
+            await targetHandle.close().catch(() => {});
+            return false;
+          }
+          try {
+            const [targetFstat, sourceFstat] = await Promise.all([
+              targetHandle.stat({ bigint: true }),
+              sourceHandle.stat({ bigint: true }),
+            ]);
+            if (
+              !targetFstat.isFile() ||
+              !sourceFstat.isFile() ||
+              targetFstat.dev !== currentStat.dev ||
+              targetFstat.ino !== currentStat.ino ||
+              targetFstat.size !== currentStat.size ||
+              sourceFstat.dev !== sourceStat.dev ||
+              sourceFstat.ino !== sourceStat.ino ||
+              sourceFstat.size !== sourceStat.size
+            ) {
+              return false;
+            }
+            const chunkBytes = 64 * 1024;
+            const targetBuffer = Buffer.allocUnsafe(chunkBytes);
+            const sourceBuffer = Buffer.allocUnsafe(chunkBytes);
+            let remaining = currentStat.size;
+            while (remaining > 0n) {
+              const step = Number(remaining < BigInt(chunkBytes) ? remaining : BigInt(chunkBytes));
+              if (
+                !(await readExact(targetHandle, targetBuffer, step)) ||
+                !(await readExact(sourceHandle, sourceBuffer, step))
+              ) {
+                return false;
+              }
+              if (!targetBuffer.subarray(0, step).equals(sourceBuffer.subarray(0, step))) {
+                return false;
+              }
+              remaining -= BigInt(step);
+            }
+            const extra = Buffer.allocUnsafe(1);
+            const { bytesRead } = await targetHandle.read(extra, 0, 1, null);
+            return bytesRead === 0;
+          } finally {
+            await Promise.allSettled([targetHandle.close(), sourceHandle.close()]);
+          }
+        };
+        const visit = async (
+          currentTarget: string,
+          currentSource: string,
+          existingTargetStat?: NodeFS.BigIntStats,
+        ): Promise<boolean> => {
+          const currentStat = existingTargetStat ?? (await readLstat(currentTarget));
+          const sourceStat = await readLstat(currentSource);
+          if (currentStat === null || sourceStat === null) return false;
+          if (currentStat.isFile()) {
+            return await isFilePrefix(currentTarget, currentSource, currentStat, sourceStat);
+          }
+          if (currentStat.isSymbolicLink()) {
+            if (!sourceStat.isSymbolicLink()) return false;
+            const targetLink = await NodeFSP.readlink(currentTarget);
+            const sourceLink = await NodeFSP.readlink(currentSource);
+            return targetLink === sourceLink;
+          }
+          if (currentStat.isDirectory()) {
+            if (!sourceStat.isDirectory()) return false;
+            const sourceNames = new Set(await NodeFSP.readdir(currentSource));
+            const childNames = await NodeFSP.readdir(currentTarget);
+            for (const childName of childNames) {
+              if (!sourceNames.has(childName)) return false;
+              if (
+                !(await visit(
+                  path.join(currentTarget, childName),
+                  path.join(currentSource, childName),
+                ))
+              ) {
+                return false;
+              }
+            }
+            return true;
+          }
+          return false;
+        };
+        return (await visit(entry.target, entry.source, targetStat)) ? "present" : "invalid";
+      },
+      catch: (cause) =>
+        new WorktreeCheckoutCacheError({
+          detail: `could not verify partial entry ${entry.target}: ${cause}`,
+        }),
+    });
+
+  const hasTreeIndexHook = Effect.fn("WorktreeCheckoutCache.hasTreeIndexHook")(function* (
+    worktreePath: string,
+    tree: string,
+    hookPath: string,
+  ) {
+    if (yield* fileSystem.exists(hookPath)) return true;
+    const relative = path.relative(worktreePath, hookPath);
+    if (isOutsideWorktree(relative)) {
+      return false;
+    }
+    const parts = relative.split(path.sep).filter(Boolean);
+    const prefixes: Array<string> = [];
+    for (let index = 0; index < parts.length; index++) {
+      prefixes.push(parts.slice(0, index + 1).join("/"));
+    }
+    const stdout = yield* git("hookTree", worktreePath, ["ls-tree", "-z", tree, "--", ...prefixes]);
+    if (stdout === null) return true;
+    const targetPath = prefixes.at(-1);
+    for (const record of stdout.split("\0").filter(Boolean)) {
+      const tab = record.indexOf("\t");
+      if (tab < 0) continue;
+      const mode = record.slice(0, record.indexOf(" "));
+      const entryPath = record.slice(tab + 1);
+      if (entryPath === targetPath || mode === "120000") return true;
+    }
+    return false;
+  });
+
   // Replaces the folder Git registered in one rename, which keeps every file's stat data as
   // staged; renaming the files one by one would change it.
   const place = Effect.fn("WorktreeCheckoutCache.place")(function* (
@@ -715,84 +1200,255 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       );
       if (closest === null) return null;
       const { entry: base, changes } = closest;
-      let populated: {
-        readonly paths: ReadonlyArray<string>;
-        readonly stats: ReadonlyArray<IndexEntryStat | undefined>;
-      };
       if (managed !== undefined) {
-        // Managed worktrees track the checkout folder's inode; clone in place rather than renaming over it.
+        // Managed worktrees track the checkout folder's inode, so entries clone in place.
+        // Validate everything we can before touching `worktreePath`, and move back out only
+        // verified entries we placed if any later step fails so `managed.checkoutEmpty` sees
+        // an untouched empty checkout.
         if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
-        yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
         const files = path.join(base.directory, "files");
-        yield* managed.verifyCreated;
-        // The worktree folder already holds Git's `.git` file, so its entries are cloned one by one.
-        yield* Effect.forEach(
-          yield* fileSystem.readDirectory(files),
-          (name) =>
-            clone(path.join(files, name), path.join(worktreePath, name)).pipe(
-              // Interrupting the wait cannot prove a native clone stopped writing.
-              Effect.onInterrupt(() => managed.preserve),
-            ),
-          { discard: true },
-        );
-        // Checked again: a file added during the clone would otherwise come along unnoticed.
-        if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
-        // A tracked hooks folder only exists once the files do; Git would have run this hook.
-        if (yield* fileSystem.exists(target.indexHook)) return null;
-        yield* managed.verifyCreated;
-        const restated = yield* restate({
+        const baseChecked = yield* restate({
           source: path.join(base.directory, "index"),
-          root: worktreePath,
+          root: files,
           verify: true,
         });
-        if (restated === null) return yield* reject(base);
-        yield* writeIndex(path.join(yield* gitDirOf(worktreePath), "index"), restated.index);
-        populated = restated;
-      } else {
+        if (baseChecked === null) return yield* reject(base);
+        if (yield* hasIndexHook(worktreePath, files, target.indexHook)) return null;
+        if (changes !== null) {
+          if (yield* hasTreeIndexHook(worktreePath, target.tree, target.indexHook)) return null;
+          if (hasCaseCollision(baseChecked, changes)) return null;
+          // A smudge filter run here would see the cached index, not the one Git builds from scratch.
+          if (yield* writesWithFilter(worktreePath, changes.written, files)) return null;
+        }
         yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
-        const staged = isPrepared(base)
-          ? prepared
-          : yield* Effect.acquireRelease(
-              stage(base),
-              (own) => (own === null ? Effect.void : inBackground(discard(own.directory))),
-              { interruptible: true },
+        yield* managed.verifyCreated;
+        const indexPath = path.join(yield* gitDirOf(worktreePath), "index");
+        const existingEntries = yield* fileSystem.readDirectory(worktreePath);
+        if (
+          existingEntries.length !== 1 ||
+          existingEntries[0] !== ".git" ||
+          (yield* lstatEntry(indexPath)) !== null ||
+          (yield* lstatEntry(`${indexPath}.lock`)) !== null
+        ) {
+          return yield* new WorktreeCheckoutCacheError({
+            detail: `managed worktree ${worktreePath} is not empty`,
+          });
+        }
+        const names = yield* fileSystem.readDirectory(files);
+        if (names.includes(".git")) {
+          return yield* new WorktreeCheckoutCacheError({
+            detail: `cached checkout ${files} unexpectedly contains .git`,
+          });
+        }
+
+        const placed: Array<{
+          readonly name: string;
+          readonly target: string;
+          readonly snapshot: PlacedSnapshot;
+        }> = [];
+        let inFlight: {
+          readonly name: string;
+          readonly source: string;
+          readonly target: string;
+          eexist: boolean;
+        } | null = null;
+        let custodyLost = false;
+        let ranReadTree = false;
+
+        const cleanupPlaced = Effect.uninterruptible(
+          Effect.suspend(() => {
+            if (ranReadTree || custodyLost || inFlight?.eexist === true) {
+              return managed.preserve;
+            }
+            const trashDir = path.join(
+              requested.bucket,
+              `.trash-managed-${NodeCrypto.randomUUID()}`,
             );
-        if (staged === null) return null;
-        yield* place(staged, worktreePath);
-        // A tracked hooks folder only exists once the files do; Git would have run this hook.
-        if (yield* fileSystem.exists(target.indexHook)) return null;
-        populated = staged;
-      }
-      if (changes === null) return { commit: target.commit, wroteFiles: false };
-      if (changes.added.length > 0) {
-        // On a case-insensitive volume an added path can land on a file the cached tree kept.
-        const deleted = new Set(changes.deleted);
-        const kept = populated.paths.filter((file) => !deleted.has(file));
-        const names = new Set(kept.map((file) => foldCase(file)));
-        // A new folder whose name differs only in case would keep the cached spelling.
-        const keptFolders = parentDirectories(kept);
-        for (const [index, file] of populated.paths.entries()) {
-          if (populated.stats[index]?.kind === "directory" && !deleted.has(file))
-            keptFolders.add(file);
-        }
-        const spellings = new Map(
-          [...keptFolders].map((directory) => [foldCase(directory), directory]),
+            return Effect.gen(function* () {
+              yield* managed.verifyCreated;
+              const topLevel = yield* fileSystem.readDirectory(worktreePath);
+              const placedNames = new Set(placed.map((entry) => entry.name));
+              const allowedPartialName = inFlight?.name;
+              if (!topLevel.includes(".git")) {
+                return yield* new WorktreeCheckoutCacheError({
+                  detail: `managed worktree ${worktreePath} lost .git before cleanup`,
+                });
+              }
+              for (const name of topLevel) {
+                if (name === ".git" || placedNames.has(name) || name === allowedPartialName) {
+                  continue;
+                }
+                return yield* new WorktreeCheckoutCacheError({
+                  detail: `unexpected top-level entry in ${worktreePath}: ${name}`,
+                });
+              }
+
+              // Verify full custody of every entry before creating trashDir or moving anything.
+              let hasPartial = false;
+              if (inFlight !== null) {
+                const verifiedPartial = yield* verifyPartialInFlight(inFlight);
+                if (verifiedPartial === "invalid") {
+                  return yield* new WorktreeCheckoutCacheError({
+                    detail: `partial entry could not be verified: ${inFlight.target}`,
+                  });
+                }
+                hasPartial = verifiedPartial === "present";
+              }
+              for (const entry of placed) {
+                const verified = yield* verifyPlacedSnapshot(entry.target, entry.snapshot);
+                if (!verified) {
+                  return yield* new WorktreeCheckoutCacheError({
+                    detail: `placed entry changed before cleanup: ${entry.target}`,
+                  });
+                }
+              }
+
+              if (placed.length === 0 && !hasPartial) {
+                return;
+              }
+
+              yield* fileSystem.makeDirectory(trashDir);
+              yield* Effect.gen(function* () {
+                if (hasPartial && inFlight !== null) {
+                  yield* fileSystem.rename(inFlight.target, path.join(trashDir, "partial"));
+                }
+                for (const [index, entry] of placed.toReversed().entries()) {
+                  yield* fileSystem.rename(entry.target, path.join(trashDir, `placed-${index}`));
+                }
+              }).pipe(Effect.ensuring(inBackground(discard(trashDir))));
+            }).pipe(Effect.catch(() => managed.preserve));
+          }),
         );
-        for (const file of changes.added) {
-          if (names.has(foldCase(file))) return null;
-          names.add(foldCase(file));
-          for (const directory of parentDirectories([file])) {
-            const existing = spellings.get(foldCase(directory));
-            if (existing !== undefined && existing !== directory) return null;
-            spellings.set(foldCase(directory), directory);
+
+        return yield* Effect.gen(function* () {
+          // The worktree folder already holds Git's `.git` file, so its entries are cloned one by one.
+          for (const name of names) {
+            const source = path.join(files, name);
+            const destination = path.join(worktreePath, name);
+            if ((yield* lstatEntry(destination)) !== null) {
+              return yield* new WorktreeCheckoutCacheError({
+                detail: `destination entry already exists at ${destination}`,
+              });
+            }
+            const currentInFlight = { name, source, target: destination, eexist: false };
+            inFlight = currentInFlight;
+            yield* clone(source, destination).pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  if (isEexistError(error)) {
+                    currentInFlight.eexist = true;
+                  }
+                }),
+              ),
+              // Interrupting the wait cannot prove a native clone stopped writing.
+              Effect.onInterrupt(() => managed.preserve),
+            );
+            const snapshot = yield* capturePlacedSnapshot(destination, source).pipe(
+              Effect.tapError(() =>
+                Effect.sync(() => {
+                  custodyLost = true;
+                }),
+              ),
+            );
+            inFlight = null;
+            placed.push({ name, target: destination, snapshot });
           }
-        }
+          // Checked again: a file added during the clone would otherwise come along unnoticed.
+          if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
+          // A tracked hooks folder only exists once the files do; Git would have run this hook.
+          if (yield* fileSystem.exists(target.indexHook)) return null;
+          yield* managed.verifyCreated;
+          const restated = yield* restate({
+            source: path.join(base.directory, "index"),
+            root: worktreePath,
+            verify: true,
+          });
+          if (restated === null) {
+            const baseStillValid =
+              (yield* directoriesUnchanged(base)) &&
+              (yield* restate({
+                source: path.join(base.directory, "index"),
+                root: files,
+                verify: true,
+              }).pipe(Effect.orElseSucceed(() => null))) !== null;
+            if (!baseStillValid) return yield* reject(base);
+            return null;
+          }
+          if (changes === null) {
+            yield* writeIndex(indexPath, restated.index);
+            return { commit: target.commit, wroteFiles: false };
+          }
+          const stagingIndex = path.join(
+            requested.bucket,
+            `.managed-index-${NodeCrypto.randomUUID()}`,
+          );
+          return yield* Effect.gen(function* () {
+            yield* writeIndex(stagingIndex, restated.index);
+            yield* managed.verifyCreated;
+            ranReadTree = true;
+            // Hooks off: a hook the move adds runs with Git's checkout environment there, so its
+            // presence afterwards means the caller falls back to that checkout.
+            const moved = yield* git(
+              "update",
+              worktreePath,
+              [
+                "-c",
+                `checkout.workers=${input.checkoutWorkers}`,
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "submodule.recurse=false",
+                "read-tree",
+                "-m",
+                "-u",
+                base.tree,
+                target.tree,
+              ],
+              { GIT_INDEX_FILE: stagingIndex },
+            );
+            if (moved === null || (yield* fileSystem.exists(target.indexHook))) return null;
+            const finalIndex = yield* fileSystem.readFile(stagingIndex);
+            yield* managed.verifyCreated;
+            yield* writeIndex(indexPath, finalIndex);
+            return { commit: target.commit, wroteFiles: true };
+          }).pipe(
+            Effect.ensuring(
+              Effect.all(
+                [
+                  fileSystem.remove(stagingIndex).pipe(Effect.ignore),
+                  fileSystem.remove(`${stagingIndex}.lock`).pipe(Effect.ignore),
+                ],
+                { discard: true },
+              ),
+            ),
+          );
+        }).pipe(
+          Effect.onExit((exit) => {
+            if (Exit.isSuccess(exit) && exit.value !== null) return Effect.void;
+            if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)) return managed.preserve;
+            return cleanupPlaced;
+          }),
+        );
       }
+
+      yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
+      const staged = isPrepared(base)
+        ? prepared
+        : yield* Effect.acquireRelease(
+            stage(base),
+            (own) => (own === null ? Effect.void : inBackground(discard(own.directory))),
+            { interruptible: true },
+          );
+      if (staged === null) return null;
+      yield* place(staged, worktreePath);
+      // A tracked hooks folder only exists once the files do; Git would have run this hook.
+      if (yield* fileSystem.exists(target.indexHook)) return null;
+      if (changes === null) return { commit: target.commit, wroteFiles: false };
+      if (hasCaseCollision(staged, changes)) return null;
       // A smudge filter run here would see the cached index, not the one Git builds from scratch.
       if (yield* writesWithFilter(worktreePath, changes.written)) return null;
       // Hooks off: a hook the move adds runs with Git's checkout environment there, so its
       // presence afterwards means the caller falls back to that checkout.
-      if (input.managed) yield* input.managed.verifyCreated;
       const moved = yield* git("update", worktreePath, [
         "-c",
         `checkout.workers=${input.checkoutWorkers}`,
@@ -977,7 +1633,7 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
           detail: "the cache index has an unsupported format or colliding paths",
         });
       }
-      yield* writeIndex(stagingIndex, recorded.index);
+      yield* writeIndex(stagingIndex, recorded.index, { overwrite: true });
       yield* recordDirectories(staging, recorded);
       if (generation !== generationAtStart) {
         return yield* new WorktreeCheckoutCacheError({ detail: "the cache was cleared" });
