@@ -53,7 +53,7 @@ const FIXED: ReadonlySet<string> = new Set([
   "installed_watching",
   "verified_installed",
 ]);
-export const ERROR_DESK_WORKSTREAM_ID = "jones-error-desk";
+const ERROR_DESK_WORKSTREAM_ID = "jones-error-desk";
 const PROJECT_PAGE = 100;
 
 export class FixerRefused extends Schema.TaggedError<FixerRefused>()("FixerRefused", {

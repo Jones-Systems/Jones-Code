@@ -249,6 +249,7 @@ function IncidentRow({
           ) : action === "start" || action === "finish" ? (
             <Button
               size="sm"
+              variant="outline"
               disabled={disabled || busy !== null}
               onClick={() => void run("start")}
             >
@@ -285,7 +286,7 @@ function IncidentRow({
       )}
       <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger
-          className="group/details -ms-1 flex min-h-8 items-center gap-1 rounded-md px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="group/details -ms-1 mt-1 flex min-h-8 items-center gap-1 rounded-md px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           aria-label={gt`Details for ${{ error: title }}`}
         >
           <ChevronRightIcon className="size-3.5 transition-transform group-data-panel-open/details:rotate-90 motion-reduce:transition-none" />
@@ -315,10 +316,12 @@ function IncidentDetails({
     [gt`Error ID`, incident.incidentId],
     [gt`Code`, incident.code],
     [gt`Where`, `${incident.source} / ${incident.stage}`],
-    [gt`Provider`, incident.driverOrPlatform],
+    ...(incident.driverOrPlatform === "none"
+      ? []
+      : [[gt`Provider`, incident.driverOrPlatform] as const]),
   ] as const;
   return (
-    <div className="space-y-3 pb-3 text-xs">
+    <div className="space-y-3 pt-1 pb-3 text-xs">
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
         {facts.map(([label, value]) => (
           <div key={label} className="contents">

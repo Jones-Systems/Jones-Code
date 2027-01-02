@@ -52,7 +52,7 @@ const FAMILIES: ReadonlyMap<string, AutoRoutingFamily> = new Map([
   ["gemini", "antigravity"],
 ]);
 
-export class FixerModelUnavailable extends Schema.TaggedError<FixerModelUnavailable>()(
+class FixerModelUnavailable extends Schema.TaggedError<FixerModelUnavailable>()(
   "FixerModelUnavailable",
   {
     reason: Schema.Literals(["failed", "unreadable", "unsupported_family"]),

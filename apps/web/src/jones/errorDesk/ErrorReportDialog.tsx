@@ -46,7 +46,7 @@ export function ErrorReportDialogHost() {
   );
 }
 
-export function ErrorReportDialog({
+function ErrorReportDialog({
   draft,
   onClose,
 }: {

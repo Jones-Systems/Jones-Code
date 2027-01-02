@@ -21,10 +21,12 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
+import { ThreadErrorBanner } from "~/components/chat/ThreadErrorBanner";
 import { HtmlRenderDocument } from "~/components/files/BrowserDocumentFrame";
 import "~/index.css";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
   ENVIRONMENT_ID,
@@ -35,6 +37,7 @@ import {
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
 import { AssistantSelectionToolbar } from "../../components/chat/AssistantSelectionToolbar";
+import { ReportErrorButton } from "../errorDesk/ReportErrorButton";
 import { fixerAction, openErrorReport, refreshErrorDesk } from "../errorDesk/errorDeskState";
 import { describeIncident, stateLabel } from "../errorDesk/errorText";
 
@@ -353,5 +356,44 @@ it("sends a report only after showing the exact text that is saved", async () =>
   await expect.element(page.getByLabelText("What went wrong?")).not.toBeInTheDocument();
   expect(desk.asked.find(({ action }) => action === "report")).toMatchObject({
     summary: "Lost /home/me/secret",
+  });
+});
+
+it("fills a report from a failed run's notice, but not from a usage limit", async () => {
+  const threadRef = { environmentId: ENVIRONMENT_ID, threadId: ThreadId.make("failed-thread") };
+  using desk = serveDesk((request) =>
+    request.action === "preview-report"
+      ? Response.json({ preview: request.summary })
+      : request.action === "report"
+        ? Response.json({ incident: incident() })
+        : incidents(),
+  );
+  await using _app = await openApp("/settings/general");
+  await expect.element(page.getByText("Manage order")).toBeVisible();
+  const notice = (errorClass: "usage_limit" | null) => (
+    <RegistryContext value={appAtomRegistry}>
+      <ThreadErrorBanner
+        error="The agent stopped early."
+        errorClass={errorClass}
+        onDismiss={() => {}}
+        reportAction={<ReportErrorButton threadRef={threadRef} error="The agent stopped early." />}
+      />
+    </RegistryContext>
+  );
+  await using limited = await render(notice("usage_limit"));
+  await expect.element(limited.getByText("The agent stopped early.")).toBeInTheDocument();
+  expect(limited.getByText("Report this error").elements()).toHaveLength(0);
+  await limited.rerender(notice(null));
+  const report = limited.getByText("Report this error");
+  await expect.element(report).toBeInTheDocument();
+  // The open Settings window covers this separately mounted notice.
+  (report.element() as HTMLElement).click();
+  await expect
+    .element(page.getByLabelText("What went wrong?"))
+    .toHaveValue("The agent stopped early.");
+  await userEvent.click(page.getByRole("button", { name: "Report error", exact: true }));
+  await expect.element(page.getByLabelText("What went wrong?")).not.toBeInTheDocument();
+  expect(desk.asked.find(({ action }) => action === "report")).toMatchObject({
+    threadId: "failed-thread",
   });
 });

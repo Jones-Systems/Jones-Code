@@ -31,7 +31,7 @@ const decodeResponse = Schema.decodeUnknownEffect(ErrorDeskResponse);
 const decodeFailure = Schema.decodeUnknownOption(ErrorDeskFailure);
 
 /** `outdated` is a server without this part of the Error Desk. */
-export class ErrorDeskRequestError extends Schema.TaggedError<ErrorDeskRequestError>()(
+class ErrorDeskRequestError extends Schema.TaggedError<ErrorDeskRequestError>()(
   "ErrorDeskRequestError",
   {
     code: Schema.String,
@@ -48,7 +48,7 @@ const outdated = () =>
   });
 
 /** What the desk's answer means. A server without the route sends something that is not its JSON. */
-export const readAnswer = Effect.fn("errorDesk.readAnswer")(function* (answer: {
+const readAnswer = Effect.fn("errorDesk.readAnswer")(function* (answer: {
   readonly status: number;
   readonly body: unknown;
 }) {
