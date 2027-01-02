@@ -32,7 +32,10 @@ import type * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as SupersededTerminalTrace from "./SupersededTerminalTrace.ts";
 import * as RestartPreparation from "./RestartPreparation.ts";
 import { CurrentTransferSource } from "../providerRetirement/transferSource.ts";
-import { ProviderTransferRefused } from "../providerRetirement/transferPreflight.ts";
+import {
+  findTransferRefusal,
+  ProviderTransferRefused,
+} from "../providerRetirement/transferPreflight.ts";
 import { SteerOutcomeUnknown } from "./LateSteer.ts";
 import {
   ProviderAdapterCloseSessionError,
@@ -963,6 +966,217 @@ it.effect("a transfer refused before anything was detached leaves no hold", () =
     assert.isTrue(Exit.isFailure(result));
     yield* f.preparation.assertThreadOpen(f.target.threadId);
   }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect.each(["wrapped", "direct"] as const)(
+  "a late transfer refusal from the retirement observer after detach timeout leaves no hold (%s)",
+  (delivery) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const entered = yield* Deferred.make<void>();
+      const observing = yield* Deferred.make<void>();
+      const settled = yield* Deferred.make<
+        RuntimeRetirementReceipt,
+        ProviderAdapterCloseSessionError
+      >();
+      const refused = new ProviderTransferRefused({
+        providerSessionId: f.binding.providerSessionId,
+        reason: "exit_unprovable",
+      });
+      const calls: string[] = [];
+      let detaching = false;
+      const worker = yield* f.preparation
+        .run({
+          effect: f.effect,
+          interrupt: f.completeOld,
+          detach: Effect.gen(function* () {
+            detaching = true;
+            calls.push("detach");
+            yield* Deferred.succeed(entered, undefined);
+            return yield* Effect.never;
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: "10 seconds",
+              orElse: () => failedDetach(f.target.threadId, "synthetic_detach_pending_timeout"),
+            }),
+          ),
+          captureRetirement: () =>
+            Effect.sync(() =>
+              detaching
+                ? {
+                    binding: f.binding,
+                    awaitRetired: Deferred.succeed(observing, undefined).pipe(
+                      Effect.andThen(Deferred.await(settled)),
+                    ),
+                  }
+                : null,
+            ),
+          start: Effect.sync(() => {
+            calls.push("start");
+          }),
+        })
+        .pipe(Effect.exit, Effect.forkScoped);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust("10 seconds");
+      yield* Deferred.await(observing);
+      yield* TestClock.adjust("1 second");
+      assert.isUndefined(worker.pollUnsafe());
+      if (delivery === "wrapped") {
+        yield* Deferred.fail(
+          settled,
+          new ProviderAdapterCloseSessionError({
+            driver: f.binding.driver,
+            providerSessionId: f.binding.providerSessionId,
+            cause: refused,
+          }),
+        );
+      } else {
+        yield* Deferred.die(settled, refused);
+      }
+      const result = yield* Fiber.join(worker);
+      assert.isTrue(Exit.isFailure(result));
+      if (Exit.isFailure(result)) assert.strictEqual(findTransferRefusal(result.cause), refused);
+      assert.deepEqual(calls, ["detach"]);
+      yield* f.preparation.assertThreadOpen(f.target.threadId);
+      const rows = yield* f.projections.getThreadRecords(f.target.threadId, ["turnItems"]);
+      const errorItem = rows.turnItems.find((item) => item.type === "error");
+      assert.equal(errorItem?.type, "error");
+      if (errorItem?.type === "error") {
+        assert.include(errorItem.failure.message, refused.message);
+        assert.include(errorItem.failure.message, "The replacement was not started.");
+        assert.notInclude(
+          errorItem.failure.message,
+          "Stop the previous runtime before trying again.",
+        );
+      }
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "a held retirement observer stops polling after a permanent transfer refusal and still allows source exit or a replacement retirement to release the hold",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const settled = yield* Deferred.make<
+        RuntimeRetirementReceipt,
+        ProviderAdapterCloseSessionError
+      >();
+      let observations = 0;
+      let published = false;
+      let sourceExited = false;
+      const refused = new ProviderTransferRefused({
+        providerSessionId: f.binding.providerSessionId,
+        reason: "exit_unprovable",
+      });
+      const retirement = {
+        binding: f.binding,
+        awaitRetired: Effect.sync(() => {
+          observations += 1;
+        }).pipe(Effect.andThen(Deferred.await(settled))),
+      };
+      yield* f.preparation
+        .run({
+          effect: f.effect,
+          interrupt: f.completeOld,
+          detach: failedDetach(f.target.threadId),
+          captureRetirement: () => Effect.sync(() => (published ? retirement : null)),
+          captureSource: Effect.succeed({
+            isLive: Effect.succeed(true),
+            exited: () => Effect.sync(() => sourceExited),
+          }),
+          start: Effect.die("the failed successor must not start"),
+        })
+        .pipe(Effect.exit);
+      published = true;
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
+      );
+      yield* Deferred.fail(
+        settled,
+        new ProviderAdapterCloseSessionError({
+          driver: f.binding.driver,
+          providerSessionId: f.binding.providerSessionId,
+          cause: refused,
+        }),
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(observations, 1);
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
+      );
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
+      );
+      assert.equal(observations, 1, "recheck must not re-observe the same refused handle");
+      sourceExited = true;
+      yield* f.preparation.assertThreadOpen(f.target.threadId);
+    }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect(
+  "a replacement retirement published after a permanent refusal still releases the hold",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const firstSettled = yield* Deferred.make<
+        RuntimeRetirementReceipt,
+        ProviderAdapterCloseSessionError
+      >();
+      const secondSettled = yield* Deferred.make<RuntimeRetirementReceipt>();
+      let firstObservations = 0;
+      let secondObservations = 0;
+      const firstRetirement = {
+        binding: f.binding,
+        awaitRetired: Effect.sync(() => {
+          firstObservations += 1;
+        }).pipe(Effect.andThen(Deferred.await(firstSettled))),
+      };
+      const secondRetirement = {
+        binding: f.binding,
+        awaitRetired: Effect.sync(() => {
+          secondObservations += 1;
+        }).pipe(Effect.andThen(Deferred.await(secondSettled))),
+      };
+      let current: typeof firstRetirement | typeof secondRetirement | null = null;
+      yield* f.preparation
+        .run({
+          effect: f.effect,
+          interrupt: f.completeOld,
+          detach: failedDetach(f.target.threadId),
+          captureRetirement: () => Effect.sync(() => current),
+          start: Effect.die("the failed successor must not start"),
+        })
+        .pipe(Effect.exit);
+      current = firstRetirement;
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
+      );
+      yield* Deferred.fail(
+        firstSettled,
+        new ProviderAdapterCloseSessionError({
+          driver: f.binding.driver,
+          providerSessionId: f.binding.providerSessionId,
+          cause: new ProviderTransferRefused({
+            providerSessionId: f.binding.providerSessionId,
+            reason: "exit_unprovable",
+          }),
+        }),
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(firstObservations, 1);
+      current = secondRetirement;
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(f.preparation.assertThreadOpen(f.target.threadId))),
+      );
+      yield* Deferred.succeed(secondSettled, {
+        binding: f.binding,
+        evidence: "producer_exited" as const,
+      });
+      yield* TestClock.adjust("1 second");
+      yield* f.preparation.assertThreadOpen(f.target.threadId);
+      assert.equal(firstObservations, 1);
+      assert.equal(secondObservations, 1);
+    }).pipe(Effect.provide(testLayer)),
 );
 
 /** Holds a switch whose detach failed before it began; later detaches publish a retirement. */
