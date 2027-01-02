@@ -4219,12 +4219,13 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(hostStartAdmission === undefined ? {} : { hostStartAdmission }),
-        providers: providers.map((provider) => {
+        providers: providers.flatMap((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const constraints = providerConstraints(
             enabledForCaller(provider) ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
+          const canRunChildTask = constraints.length === 0;
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -4232,59 +4233,76 @@ const make = Effect.gen(function* () {
                 resolveModelFavoriteSlug([provider], favorite) === model.slug,
             );
           const preferences = settings.providerModelPreferences;
-          const { listed, omitted } = listCapabilityModels({
-            provider,
-            preferences:
-              preferences != null && Object.hasOwn(preferences, provider.instanceId)
-                ? preferences[provider.instanceId]
-                : undefined,
-            searchTerms,
-            isPinned: (model) =>
-              model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
-          });
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              // The tier a child gets when its target names none, as resolveTarget picks it.
-              const childOptions =
-                inherited !== undefined && selectsModel(inherited, provider, model.slug)
-                  ? inherited.options
-                  : isAgentCaller(scope)
-                    ? withoutUnrequestedFastTier(
-                        savedModelOptions(callerSettings, provider, model.slug),
-                        options,
-                      )
-                    : undefined;
-              const serviceTier = childOptions?.find(
-                ({ id }) => id === STANDARD_SERVICE_TIER.id,
-              )?.value;
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0
-                  ? {}
-                  : {
-                      options: options.map((option) => capabilityModelOption(option, serviceTier)),
-                    }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
-              ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
-          };
+          // Jones: omit models/runtimeModes for constrained providers and drop non-matching empty providers on search.
+          const { listed, omitted } = canRunChildTask
+            ? listCapabilityModels({
+                provider,
+                preferences:
+                  preferences != null && Object.hasOwn(preferences, provider.instanceId)
+                    ? preferences[provider.instanceId]
+                    : undefined,
+                searchTerms,
+                isPinned: (model) =>
+                  model.isCustom ||
+                  (inherited?.instanceId === provider.instanceId &&
+                    inherited.model === model.slug) ||
+                  isFavorite(model),
+              })
+            : { listed: [], omitted: 0 };
+          if (searchTerms.length > 0 && listed.length === 0) {
+            const providerText = foldSearchText(
+              `${provider.instanceId} ${provider.driver} ${provider.displayName ?? ""}`,
+            );
+            if (!searchTerms.every((term) => providerText.includes(term))) {
+              return [];
+            }
+          }
+          return [
+            {
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              displayName: provider.displayName ?? null,
+              models: listed.map((model) => {
+                const options = model.capabilities?.optionDescriptors ?? [];
+                // The tier a child gets when its target names none, as resolveTarget picks it.
+                const childOptions =
+                  inherited !== undefined && selectsModel(inherited, provider, model.slug)
+                    ? inherited.options
+                    : isAgentCaller(scope)
+                      ? withoutUnrequestedFastTier(
+                          savedModelOptions(callerSettings, provider, model.slug),
+                          options,
+                        )
+                      : undefined;
+                const serviceTier = childOptions?.find(
+                  ({ id }) => id === STANDARD_SERVICE_TIER.id,
+                )?.value;
+                return {
+                  id: model.slug,
+                  ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                    ? {}
+                    : { label: model.name }),
+                  ...(options.length === 0
+                    ? {}
+                    : {
+                        options: options.map((option) =>
+                          capabilityModelOption(option, serviceTier),
+                        ),
+                      }),
+                  ...(isFavorite(model) ? { favorite: true as const } : {}),
+                };
+              }),
+              ...(omitted === 0 ? {} : { omittedModels: omitted }),
+              ...(!canRunChildTask ||
+              provider.supportedRuntimeModes === undefined ||
+              provider.supportedRuntimeModes.length === 0
+                ? {}
+                : { runtimeModes: [...provider.supportedRuntimeModes] }),
+              canRunChildTask,
+              canRunCrossProviderChildTask: canRunChildTask,
+              constraints: [...constraints],
+            },
+          ];
         }),
         ...(accountRoutingEpochs === undefined ? {} : { accountRoutingEpochs }),
         features: {

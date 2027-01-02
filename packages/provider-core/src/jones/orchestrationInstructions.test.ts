@@ -226,3 +226,18 @@ it("inherits delegated modes unless the user explicitly asks for supervision", (
     "never add the flag automatically after a refusal",
   );
 });
+
+it("keeps ACP fallback guidance out of shared orchestration instructions and single-copy in ACP prompts", () => {
+  const countAcpFallback = (text: string) => (text.match(/ACP fallback:/g) ?? []).length;
+  assert.equal(countAcpFallback(T3_CODE_ORCHESTRATION_INSTRUCTIONS), 0);
+  const injected = t3AcpPromptWithInstructions({
+    prompt: "Inspect the repository.",
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+    },
+  });
+  assert.equal(countAcpFallback(injected), 1);
+});
