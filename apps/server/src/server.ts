@@ -26,6 +26,7 @@ import * as LinkedThreads from "./jones/linkedThreads/LinkedThreads.ts";
 import * as ProcessPlacementRuntime from "./jones/processPlacement/processPlacementRuntime.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as FleetUpdates from "./jones/fleetUpdates/service.ts";
+import * as UnattendedUpdates from "./jones/unattendedUpdates/service.ts";
 import { fleetUpdatesHttpApiLayer } from "./jones/fleetUpdates/http.ts";
 import { importedHistoryHttpApiLayer } from "./jones/importedHistory/http.ts";
 import * as DeviceDirectGrants from "./jones/device/DeviceDirectGrants.ts";
@@ -1353,7 +1354,13 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
     Layer.provide(layerServerSettings),
     Layer.provide(PreviewAutomationBroker.layer),
-    Layer.provide(FleetUpdates.layer.pipe(Layer.provide(JonesSourceRelation.layer))),
+    Layer.provide(
+      Layer.merge(
+        FleetUpdates.layer.pipe(Layer.provide(JonesSourceRelation.layer)),
+        // Jones: opt-in overnight installs of the desktop app that hosts this server.
+        UnattendedUpdates.layer,
+      ).pipe(Layer.provide(ProjectionStoreV2.layer), Layer.provide(layerServerSettings)),
+    ),
     Layer.provide(layerJonesUpdates),
     // Jones's updater owns `autoUpdateProviders`; upstream's ProviderAutoUpdate.layer is not also
     // wired, so one sweep (behind the update admission fence) installs each release.

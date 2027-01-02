@@ -198,13 +198,16 @@ export class DesktopTelemetryReceiver extends Context.Service<
       target?:
         | DesktopUpdateTarget
         | {
-            readonly action: "check" | "download";
+            readonly action: "check" | "download" | "unattended-readiness";
             readonly artifactId?: number;
             readonly sourceSha?: string;
+            readonly stagedHandle?: string;
           },
     ) => Effect.Effect<void, DesktopTelemetryControlError>;
     readonly commitDesktopUpdate: (
       requestId: string,
+      // Jones: an install nobody confirmed, which the desktop holds to its own guards.
+      options?: { readonly unattended: true },
     ) => Effect.Effect<void, DesktopTelemetryControlError>;
     readonly cancelDesktopUpdate: (
       requestId: string,
@@ -778,8 +781,13 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
       },
     ),
     commitDesktopUpdate: Effect.fn("DesktopTelemetryReceiver.commitDesktopUpdate")(
-      function (requestId) {
-        return sendControlMessage({ version: 1, type: "commitDesktopUpdate", requestId });
+      function (requestId, options) {
+        return sendControlMessage({
+          version: 1,
+          type: "commitDesktopUpdate",
+          requestId,
+          ...options,
+        });
       },
     ),
     cancelDesktopUpdate: Effect.fn("DesktopTelemetryReceiver.cancelDesktopUpdate")(

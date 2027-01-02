@@ -55,7 +55,7 @@ describe("automatic activation decision", () => {
       ready: false,
       inputIdleMs: 60_000,
       notBefore: quiet.now - 60_000 + QUIET_INPUT_IDLE_MS,
-      reason: "Waiting until no client has had input for 30 minutes (29 minutes left).",
+      reason: "Waiting until no client has had input for 10 minutes (9 minutes left).",
     });
     const recentActivation = automaticActivationDecision({
       ...quiet,

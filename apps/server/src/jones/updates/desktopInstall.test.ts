@@ -299,6 +299,9 @@ const withDesktopInstall = <A, E>(
       readonly continueRunningThreads: boolean;
     };
     readonly committed: string[];
+    /** The options of each commit that was sent. */
+    readonly commitOptions: unknown[];
+    readonly fence: UpdateAdmissionFence.UpdateAdmissionFence["Service"];
     /** Commits the desktop refused because they did not name its pending preparation. */
     readonly refused: string[];
     readonly commitAttempts: () => number;
@@ -374,9 +377,11 @@ const withDesktopInstall = <A, E>(
     let attempts = 0;
     const committed: string[] = [];
     const refused: string[] = [];
+    const commitOptions: unknown[] = [];
+    const fence = yield* UpdateAdmissionFence.make;
     const dependencies = Layer.mergeAll(
       ServerConfig.layer({ ...config, mode: "desktop" }),
-      UpdateAdmissionFence.layer,
+      Layer.succeed(UpdateAdmissionFence.UpdateAdmissionFence, fence),
       Layer.succeed(HostProcess.Platform, "darwin"),
       Layer.succeed(HostProcess.Architecture, "arm64"),
       Layer.mock(SelfUpdate.ServerSelfUpdate)({
@@ -415,9 +420,10 @@ const withDesktopInstall = <A, E>(
                 : { requestId: id, preparedRequestId: prepared };
             prepared ??= id;
           }),
-        commitDesktopUpdate: (id) =>
+        commitDesktopUpdate: (id, commit) =>
           Effect.suspend(() => {
             attempts += 1;
+            commitOptions.push(commit);
             if (remainingFailures > 0) {
               remainingFailures -= 1;
               return Effect.fail(
@@ -458,6 +464,8 @@ const withDesktopInstall = <A, E>(
           continueRunningThreads: true,
         },
         committed,
+        commitOptions,
+        fence,
         refused,
         commitAttempts: () => attempts,
         report: (id, phase, outcome) => {
@@ -532,6 +540,40 @@ it.effect("resets the reservation and phase when the commit cannot be sent", () 
       // The retry commits the preparation the desktop still holds, so the desktop accepts it.
       expect(committed).toHaveLength(1);
       expect(refused).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("marks an unattended install for the desktop and keeps new work out until it ends", () =>
+  withDesktopInstall({}, ({ updates, input, committed, commitOptions, fence, report, settle }) =>
+    Effect.gen(function* () {
+      const ended: string[] = [];
+      const install = updates.desktopUnattended!.install(input, {
+        finalCheck: Effect.undefined,
+        beginAttempt: Effect.succeed(true),
+        onEnded: (reason) =>
+          Effect.sync(() => {
+            ended.push(reason);
+          }),
+      });
+      // Without an event sink behind the fence, new work could start unseen.
+      expect(yield* install).toMatchObject({ code: "admission-unavailable" });
+      expect(committed).toEqual([]);
+      expect((yield* updates.state(-1))?.phase).toBe("staged");
+
+      yield* fence.attach;
+      expect(yield* install).toBeUndefined();
+      expect(commitOptions).toEqual([{ unattended: true }]);
+      expect(yield* fence.isOpen).toBe(false);
+      yield* settle;
+      yield* report(committed[0], "staged", "failed");
+      yield* settle;
+      expect(ended).toHaveLength(1);
+      expect(yield* fence.isOpen).toBe(true);
+
+      // An install someone confirmed is not marked.
+      yield* updates.install(input);
+      expect(commitOptions).toEqual([{ unattended: true }, undefined]);
     }),
   ),
 );

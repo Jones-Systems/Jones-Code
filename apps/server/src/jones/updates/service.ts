@@ -120,6 +120,11 @@ import {
 } from "./preparation/supervisor.ts";
 import { adoptPreparedStage, adoptVerifiedStage } from "./preparation/rebind.ts";
 import * as UpdateAdmissionFence from "./UpdateAdmissionFence.ts";
+import {
+  makeDesktopUnattended,
+  type BeforeDesktopCommit,
+  type DesktopUnattended,
+} from "../unattendedUpdates/desktopInstall.ts";
 import { awaitHandoffOutcome, correlatedLauncherRejection } from "./handoffOutcome.ts";
 import { createFleetHostStore, type FleetFollowerRecord } from "../fleetUpdates/store.ts";
 import * as ServerConfig from "../../config.ts";
@@ -183,6 +188,8 @@ export class JonesUpdates extends Context.Service<
     readonly prepareQuit: Effect.Effect<JonesQuitPreparation>;
     readonly download: (input: JonesUpdateDownloadInput) => Effect.Effect<JonesUpdateState>;
     readonly install: (input: JonesUpdateInstallInput) => Effect.Effect<JonesUpdateState>;
+    /** Only a desktop's own server can install its app with nobody confirming. */
+    readonly desktopUnattended?: DesktopUnattended;
     readonly reconcile: (input: JonesUpdateReconcileInput) => Effect.Effect<JonesUpdateState>;
     readonly recordRetired: (
       input: JonesUpdateRecordRetiredInput,
@@ -637,6 +644,87 @@ export const layer = Layer.effect(
             }),
           ),
       );
+      // Nobody confirmed an install that brings `beforeCommit`, so the desktop applies its guards.
+      const installDesktop = (
+        input: JonesUpdateInstallInput,
+        beforeCommit?: BeforeDesktopCommit,
+      ): Effect.Effect<JonesUpdateState> =>
+        Effect.suspend(() => {
+          if (installPending)
+            return Effect.succeed(blocked("A native installation is already reserved."));
+          installPending = true;
+          return Effect.gen(function* () {
+            if (
+              state.stagedHandle !== input.stagedHandle ||
+              !state.capability.install ||
+              state.environmentId !== input.environmentId ||
+              state.currentVersion !== input.currentVersion ||
+              state.phase === "preparing" ||
+              state.phase === "installing"
+            )
+              return blocked("This desktop installation is not prepared for this environment.");
+            // A host restart or expired preparation must rebind this same staged handle,
+            // rather than forcing the user to download a different candidate.
+            const provenance = state.provenance;
+            if (provenance === undefined)
+              return blocked("The staged build has no qualified provenance.");
+            const prior = tokens.get(input.stagedHandle);
+            if (prior !== undefined) yield* receiver.cancelDesktopUpdate(prior).pipe(Effect.orDie);
+            tokens.delete(input.stagedHandle);
+            const refreshed = yield* action({
+              action: "download",
+              artifactId: provenance.artifactId,
+              sourceSha: provenance.sourceSha,
+            });
+            const token = tokens.get(input.stagedHandle);
+            if (
+              token === undefined ||
+              refreshed.stagedHandle !== input.stagedHandle ||
+              refreshed.phase !== "staged"
+            )
+              return blocked("The fixed desktop stage could not be prepared for installation.");
+            const withdrawn = beforeCommit === undefined ? undefined : yield* beforeCommit(token);
+            if (withdrawn !== undefined) {
+              tokens.delete(input.stagedHandle);
+              yield* receiver.cancelDesktopUpdate(token).pipe(Effect.orDie);
+              return blocked(withdrawn);
+            }
+            // The desktop controller claims this selection before asking the prepare endpoint
+            // to mark continuations. Committing here only hands it the selected request token.
+            const before = state;
+            const installing = { ...state, phase: "installing" as const };
+            state = installing;
+            revision += 1;
+            committedRequestId = token;
+            const sent = yield* receiver
+              .commitDesktopUpdate(
+                token,
+                beforeCommit === undefined ? undefined : { unattended: true },
+              )
+              .pipe(Effect.result);
+            tokens.delete(input.stagedHandle);
+            if (sent._tag === "Failure") {
+              // Nothing reached the desktop, so nothing can report for this request.
+              committedRequestId = undefined;
+              // A desktop report that arrived during the send is newer than this state.
+              if (state === installing) {
+                state = before;
+                revision += 1;
+              }
+              return blocked(
+                "The desktop host did not accept the installation. Try Install again.",
+              );
+            }
+            return snapshot();
+          }).pipe(
+            // A committed request keeps the latch until the desktop reports on it.
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (committedRequestId === undefined) releaseInstall();
+              }),
+            ),
+          );
+        });
       return JonesUpdates.of({
         ...unsupportedOperations,
         prepareQuit,
@@ -660,74 +748,22 @@ export const layer = Layer.effect(
         downloadExact: Effect.fn("JonesUpdates.downloadExact")(() =>
           Effect.succeed(blocked("Exact-source download is unavailable for the desktop updater.")),
         ),
-        install: Effect.fn("JonesUpdates.install")((input) =>
-          Effect.suspend(() => {
-            if (installPending)
-              return Effect.succeed(blocked("A native installation is already reserved."));
-            installPending = true;
-            return Effect.gen(function* () {
-              if (
-                state.stagedHandle !== input.stagedHandle ||
-                !state.capability.install ||
-                state.environmentId !== input.environmentId ||
-                state.currentVersion !== input.currentVersion ||
-                state.phase === "preparing" ||
-                state.phase === "installing"
-              )
-                return blocked("This desktop installation is not prepared for this environment.");
-              // A host restart or expired preparation must rebind this same staged handle,
-              // rather than forcing the user to download a different candidate.
-              const provenance = state.provenance;
-              if (provenance === undefined)
-                return blocked("The staged build has no qualified provenance.");
-              const prior = tokens.get(input.stagedHandle);
-              if (prior !== undefined)
-                yield* receiver.cancelDesktopUpdate(prior).pipe(Effect.orDie);
-              tokens.delete(input.stagedHandle);
-              const refreshed = yield* action({
-                action: "download",
-                artifactId: provenance.artifactId,
-                sourceSha: provenance.sourceSha,
-              });
-              const token = tokens.get(input.stagedHandle);
-              if (
-                token === undefined ||
-                refreshed.stagedHandle !== input.stagedHandle ||
-                refreshed.phase !== "staged"
-              )
-                return blocked("The fixed desktop stage could not be prepared for installation.");
-              // The desktop controller claims this selection before asking the prepare endpoint
-              // to mark continuations. Committing here only hands it the selected request token.
-              const before = state;
-              const installing = { ...state, phase: "installing" as const };
-              state = installing;
-              revision += 1;
-              committedRequestId = token;
-              const sent = yield* receiver.commitDesktopUpdate(token).pipe(Effect.result);
-              tokens.delete(input.stagedHandle);
-              if (sent._tag === "Failure") {
-                // Nothing reached the desktop, so nothing can report for this request.
-                committedRequestId = undefined;
-                // A desktop report that arrived during the send is newer than this state.
-                if (state === installing) {
-                  state = before;
-                  revision += 1;
-                }
-                return blocked(
-                  "The desktop host did not accept the installation. Try Install again.",
-                );
-              }
-              return snapshot();
-            }).pipe(
-              // A committed request keeps the latch until the desktop reports on it.
-              Effect.ensuring(
-                Effect.sync(() => {
-                  if (committedRequestId === undefined) releaseInstall();
-                }),
+        install: Effect.fn("JonesUpdates.install")((input) => installDesktop(input)),
+        desktopUnattended: makeDesktopUnattended({
+          receiver,
+          fence: admissionFence,
+          install: installDesktop,
+          reopened: Option.isNone(orchestrator)
+            ? Effect.void
+            : orchestrator.value.resumeQueuedRuns.pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Could not restart queued runs after an update stopped", {
+                    cause,
+                  }),
+                ),
+                Effect.asVoid,
               ),
-            );
-          }),
-        ),
+        }),
       });
     }
 

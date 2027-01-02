@@ -722,6 +722,26 @@ export class JonesDesktopUpdateController {
           version: this.#staged.version,
         };
   }
+  /** Both bundles and the recovery binding an install nobody confirmed has to prove first. */
+  get unattendedTarget() {
+    const staged = this.#staged;
+    const active = this.#bootstrap;
+    return staged === undefined || active === undefined
+      ? undefined
+      : {
+          handle: staged.handle,
+          version: staged.version,
+          sourceSha: staged.sourceSha,
+          installedApp: active.appPath,
+          stagedApp: staged.appPath,
+          recovery: {
+            environmentId: decodeEnvironmentId(active.environmentId),
+            stagedHandle: staged.handle,
+            currentVersion: this.#state.currentVersion,
+            expectedInstalledSource: active.sourceSha,
+          },
+        };
+  }
   /** Why automatic preparation must not touch the stage; a claimed install pins it. */
   get preparationHold(): PreparationHold | undefined {
     const phase = this.#state.jones?.phase;
@@ -3459,6 +3479,8 @@ export class JonesDesktopUpdateController {
       readonly extendedMigration?: boolean;
       readonly migrationSeconds?: number;
     },
+    /** A direct install with no plan that still has to prove its recovery copy. */
+    unattended?: { readonly recovery: RecoveryReview },
   ): Promise<{
     accepted: boolean;
     completed: boolean;
@@ -3470,6 +3492,7 @@ export class JonesDesktopUpdateController {
       | "recovery-capacity";
   }> {
     const staged = this.#staged;
+    const recovery = plan?.recovery ?? unattended?.recovery;
     const expected = this.#bootstrap;
     if (
       this.#busy !== null ||
@@ -3485,7 +3508,7 @@ export class JonesDesktopUpdateController {
     }
     await this.refreshStageAvailability();
     // Refuse an inadmissible review before claims, preparation, or any activation effect.
-    if (plan?.recovery !== undefined) {
+    if (recovery !== undefined) {
       try {
         await this.validateRecoveryReview(
           {
@@ -3494,7 +3517,7 @@ export class JonesDesktopUpdateController {
             currentVersion: this.#state.currentVersion,
             expectedInstalledSource: expected.sourceSha,
           },
-          plan.recovery,
+          recovery,
         );
       } catch (cause) {
         if (cause instanceof RecoveryPreflightRefused)
@@ -3648,10 +3671,10 @@ export class JonesDesktopUpdateController {
           tx,
           new Error("Native continuation preparation is required."),
         );
-      if (plan?.recovery !== undefined) {
+      if (recovery !== undefined) {
         try {
           this.#recoveryPreflights.require(
-            plan.recovery,
+            recovery,
             await this.#recoveryBinding(
               {
                 environmentId: decodeEnvironmentId(expected.environmentId),
@@ -3673,7 +3696,7 @@ export class JonesDesktopUpdateController {
         staged,
         expected,
         continuationReceipt,
-        ...(plan?.recovery?.policy === "clone-required"
+        ...(recovery?.policy === "clone-required"
           ? { stateRecovery: "clone-required" as const }
           : {}),
         processes: captured.processes,

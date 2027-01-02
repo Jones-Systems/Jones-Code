@@ -169,10 +169,13 @@ export function FleetEnrollmentStatus({
                 </T>
               </p>
               <p>
-                A host that updates itself prepares this laptop’s installed build as soon as it
-                learns of it, and installs it only after no client has had input for 30 minutes and
-                nothing a restart would cut is running. Automatic installs are at least 15 minutes
-                apart.
+                <T>
+                  A host that updates itself prepares this laptop’s installed build as soon as it
+                  learns of it, and installs it only after no client has had input for 10 minutes
+                  and nothing a restart would cut is running. Automatic installs are at least 15
+                  minutes apart. Its own “Install updates overnight” setting can also let it install
+                  overnight while up to three agents run.
+                </T>
               </p>
               <p>
                 <T>

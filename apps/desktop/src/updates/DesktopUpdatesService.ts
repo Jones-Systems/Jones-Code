@@ -20,6 +20,7 @@ import type {
   JonesDesktopDownloadSelection,
   JonesDesktopDownloadResult,
 } from "../jones/updates/JonesDesktopUpdates.ts";
+import type { DesktopUnattendedInstall } from "../jones/unattendedInstall/unattendedInstall.ts";
 import type { DesktopUpdateSetChannelError } from "./DesktopUpdates.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -85,6 +86,8 @@ export class DesktopUpdates extends Context.Service<
       expectedVersion: string,
       stagedHandle?: string,
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
+    /** An install nobody confirmed; absent where the desktop cannot prove its guards. */
+    readonly unattended?: DesktopUnattendedInstall;
   }
   // oxlint-disable-next-line effecttsgo/deterministic-keys -- Preserve the production service key across extraction.
 >()("@t3tools/desktop/updates/DesktopUpdates") {}

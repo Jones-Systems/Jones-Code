@@ -1213,6 +1213,15 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "unattended-overnight-installs",
+    title: msg("Install updates overnight"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("unattended automatic jones code app update install night window time zone while asleep"),
+    ],
+  },
+  {
     id: "keep-awake-while-agents-work",
     title: msg("Keep awake while agents work"),
     to: "/settings/maintenance",
@@ -2051,7 +2060,11 @@ const SETTINGS_SUBSECTIONS = {
   },
   updates: {
     title: msg("Updates"),
-    rows: ["provider-update-checks", "continue-threads-after-server-update"],
+    rows: [
+      "provider-update-checks",
+      "continue-threads-after-server-update",
+      "unattended-overnight-installs",
+    ],
   },
   background: {
     title: msg("Background activity"),

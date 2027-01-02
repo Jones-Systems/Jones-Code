@@ -1,0 +1,33 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "unattended-overnight-installs",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/unattendedUpdates/",
+    "apps/desktop/src/jones/unattendedInstall/",
+    "apps/web/src/jones/unattendedUpdates/"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/unattendedUpdates.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/unattendedUpdates/service.ts"
+    },
+    {
+      "from": "apps/desktop/src/updates/DesktopRemoteUpdates.ts",
+      "to": "apps/desktop/src/jones/unattendedInstall/unattendedInstall.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/unattendedUpdates/model.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/unattendedUpdates/UnattendedUpdatesRow.tsx"
+    }
+  ]
+}

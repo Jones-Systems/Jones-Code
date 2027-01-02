@@ -455,6 +455,39 @@ unclaimed download, but an active plan keeps its Laptop download pinned. Stopped
 background; use an explicit Download when it becomes safe to proceed. A build you
 discard is not prepared again; the next newer build is.
 
+### Install updates overnight
+
+Jones Code can install new builds while you sleep. This is off until you turn on
+**Settings → Maintenance → Install updates overnight**. The window is 1:00 to 5:00 a.m.
+unless you change it, in the time zone you choose. Each computer has its own setting.
+
+- With nothing running, it installs after 10 minutes without input.
+- With one to three agents running, it installs after 30 minutes without a
+  message from you, if the last install was more than six hours ago. The agents resume
+  afterwards, so **Continue threads after restarts** must be on.
+- With more than three agents, it waits.
+
+Queued agents and subagents count too, and the count has to stay at three or fewer for 10
+minutes. Terminal commands, approvals, subagents inside a provider and anything else a
+restart would lose always hold the install. On a laptop, so does a queued agent. A command an agent is running
+stops with the restart, and the agent picks up from there.
+
+A laptop must also be awake and plugged in, with its login keychain unlocked and at least
+30 minutes of the window left. Jones Code never wakes it. Both the installed and the new
+build must be signed with the same Developer ID, so unsigned and locally signed builds are
+never installed this way.
+
+Each build gets one try. If it fails or is rolled back, install it yourself from **Install
+status**. A downloaded build that failed stays selected until you replace it there, unless
+builds are prepared in the background.
+
+A server that follows your laptop installs the laptop's build by itself after 10 minutes
+without input, once nothing is running. Turn this setting on for that server to let it
+also install with up to three agents running, inside its own window.
+
+To find out why nothing was installed, ask an agent to read the install status, or run
+`t3 jones updates inspect`. It lists each reason from the last window.
+
 ## Before you update
 
 Server updates restart the connection and can interrupt active agents and

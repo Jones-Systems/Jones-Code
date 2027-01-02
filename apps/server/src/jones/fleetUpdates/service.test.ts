@@ -34,6 +34,7 @@ import {
   QUIET_INPUT_IDLE_MS,
   type HostWorkSnapshot,
 } from "../updates/followerPolicy.ts";
+import type { OvernightDecision } from "../unattendedUpdates/policy.ts";
 import { fleetUpdatesHttpApiLayer } from "./http.ts";
 import { FollowerLauncherAdmission, guardFollowerLauncher } from "./launcherAdmission.ts";
 import type { FleetQuietSignals } from "./quietSignals.ts";
@@ -111,6 +112,7 @@ const fixture = (
     readonly store?: FleetHostStore;
     readonly readWork?: FleetQuietSignals["work"];
     readonly resolveDispatch?: Parameters<typeof makeFleetUpdates>[0]["resolveDispatch"];
+    readonly overnight?: Parameters<typeof makeFleetUpdates>[0]["overnight"];
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -238,6 +240,7 @@ const fixture = (
           ? {}
           : { resolveDispatch: options.resolveDispatch }),
         ...(options.relation === undefined ? {} : { relation: options.relation }),
+        ...(options.overnight === undefined ? {} : { overnight: options.overnight }),
         operationId: () => `33333333-3333-4333-8333-${String(++nextOperation).padStart(12, "0")}`,
       });
     return {
@@ -992,7 +995,7 @@ describe("automatic activation quiet window", () => {
         f.quiet.set({ lastInputAt: 0 });
         expect((yield* f.service.activate(input)).operation).toMatchObject({
           phase: "install-blocked",
-          reason: expect.stringContaining("30 minutes left"),
+          reason: expect.stringContaining("10 minutes left"),
         });
         yield* TestClock.adjust(QUIET_INPUT_IDLE_MS);
         f.quiet.set({ runningTerminals: 1 });
@@ -1024,6 +1027,67 @@ describe("automatic activation quiet window", () => {
       }),
   );
 
+  const window = { startsAt: 0, endsAt: 1 };
+  const overnight = (
+    kind: "off" | "closed" | "open",
+    decision: OvernightDecision,
+    skips: string[] = [],
+  ): Parameters<typeof makeFleetUpdates>[0]["overnight"] => ({
+    state: Effect.succeed(kind === "off" ? { kind } : { kind, window }),
+    decide: Effect.succeed(decision),
+    noteSkip: ({ code }) =>
+      Effect.sync(() => {
+        skips.push(code);
+      }),
+  });
+  const runningTurn = { ...idleWork, activeRuns: 1 };
+
+  it.effect.each(["off", "closed"] as const)(
+    "holds for any running work while this host's overnight setting or window is %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const f = yield* fixture({ overnight: overnight(kind, { ready: true, agents: 1 }) });
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        yield* f.service.stage(input);
+        f.quiet.setWork(runningTurn);
+        expect((yield* f.service.activate(input)).operation?.reason).toBe(
+          "Waiting for running turns or delegated tasks (1) to finish.",
+        );
+        expect(f.install).not.toHaveBeenCalled();
+      }),
+  );
+
+  it.effect("installs beside running agents once this host's own overnight rules allow it", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture({ overnight: overnight("open", { ready: true, agents: 1 }) });
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.stage(input);
+      f.quiet.setWork(runningTurn);
+      expect((yield* f.service.activate(input)).operation?.phase).toBe("pending");
+      expect(f.install).toHaveBeenCalledOnce();
+    }),
+  );
+
+  it.effect("explains and records the overnight rule that holds this host", () =>
+    Effect.gen(function* () {
+      const skips: string[] = [];
+      const reason = "4 agents were running or queued. The limit is 3.";
+      const f = yield* fixture({
+        overnight: overnight(
+          "open",
+          { ready: false, agents: 4, code: "too-many-agents", reason },
+          skips,
+        ),
+      });
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.stage(input);
+      f.quiet.setWork({ ...idleWork, activeRuns: 4 });
+      expect((yield* f.service.activate(input)).operation?.reason).toBe(reason);
+      expect(skips).toContain("too-many-agents");
+      expect(f.install).not.toHaveBeenCalled();
+    }),
+  );
+
   it.effect("rechecks admission just before the handoff and keeps a withdrawn stage ready", () =>
     Effect.gen(function* () {
       const f = yield* fixture();
@@ -1046,7 +1110,7 @@ describe("automatic activation quiet window", () => {
       );
       const withdrawn = yield* f.service.activate(input);
       expect(admissions[0]).toBeUndefined();
-      expect(admissions[1]).toContain("30 minutes");
+      expect(admissions[1]).toContain("10 minutes");
       expect(withdrawn.operation).toMatchObject({
         phase: "install-blocked",
         reason: expect.stringContaining("withdrawn"),

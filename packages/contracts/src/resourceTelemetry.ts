@@ -465,6 +465,8 @@ export const DesktopUpdateStatusReport = Schema.Struct({
   preparedRequestId: Schema.optionalKey(TrimmedNonEmptyString),
   outcome: Schema.optionalKey(DesktopUpdateRemoteOutcome),
   reason: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Which laptop guard held an unattended install, before it had any effect. */
+  unattendedGuard: Schema.optionalKey(TrimmedNonEmptyString),
   state: DesktopUpdateStateSchema,
 });
 export type DesktopUpdateStatusReport = typeof DesktopUpdateStatusReport.Type;
@@ -573,7 +575,9 @@ export type DesktopTelemetrySetHostPowerIntervals =
 export const DesktopTelemetryRequestDesktopUpdate = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("requestDesktopUpdate"),
-  action: Schema.optionalKey(Schema.Literals(["check", "download"])),
+  /** `unattended-readiness` only reads the laptop's guards for `stagedHandle`. */
+  action: Schema.optionalKey(Schema.Literals(["check", "download", "unattended-readiness"])),
+  stagedHandle: Schema.optionalKey(Schema.String),
   artifactId: Schema.optionalKey(Schema.Number),
   sourceSha: Schema.optionalKey(Schema.String),
   requestId: TrimmedNonEmptyString,
@@ -587,6 +591,8 @@ export const DesktopTelemetryCommitDesktopUpdate = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("commitDesktopUpdate"),
   requestId: TrimmedNonEmptyString,
+  /** Nobody confirmed this install, so the desktop applies its own guards before any effect. */
+  unattended: Schema.optionalKey(Schema.Literal(true)),
 });
 export type DesktopTelemetryCommitDesktopUpdate = typeof DesktopTelemetryCommitDesktopUpdate.Type;
 

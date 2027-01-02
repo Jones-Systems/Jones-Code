@@ -55,6 +55,7 @@ t3 settings list --writable-only
 t3 settings get sidebarButtons
 t3 settings set sidebarButtons '{"bar":["pullRequests","usage","prompts"],"more":["requests","wrapped"],"hidden":["uiVariations"]}'
 t3 settings reset sidebarButtons
+t3 settings set unattendedUpdates '{"enabled":true,"timeZone":"America/Detroit"}'
 ```
 
 Add `--environment-id <id>` to change a linked computer, or `--project <id>` for
@@ -66,6 +67,10 @@ in the bar, `more` in its More menu, and `hidden` nowhere. Include all three. Th
 buttons are `pullRequests`, `usage`, `uiVariations`, `requests`, `prompts` and
 `wrapped`. A button you leave out returns to its usual place. The app reads this
 from the computer it runs on or signs in to, so change it there.
+
+`unattendedUpdates` is the [overnight install](./updating.md#install-updates-overnight)
+switch and window: `enabled`, `windowStart`, `windowEnd` (24-hour `HH:MM`) and `timeZone`.
+Fields you leave out keep their value. Nothing installs until a time zone is set.
 
 ### Recorded errors
 

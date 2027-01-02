@@ -50,6 +50,8 @@ import {
 } from "./diagnosticsEvidence.ts";
 import { readJonesUpdateProgress, readJonesUpdateProgressHistory } from "./progress.ts";
 import { JonesUpdates } from "./service.ts";
+import { formatUnattendedUpdates } from "../unattendedUpdates/report.ts";
+import { readUnattendedRecord } from "../unattendedUpdates/store.ts";
 
 const isPlanResponse = Schema.is(JonesInstallPlanCliResponse);
 const decodeEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
@@ -429,6 +431,14 @@ export const readHostInstallDiagnostics = Effect.fn("InstallDiagnostics.readHost
         () => readPreparationJobs(readers.baseDir, linkedJobIds, readers.probePid),
         "Preparation lifecycle evidence could not be read.",
       )) ?? [];
+    const unattendedUpdates =
+      (await read(
+        async () =>
+          (await evidenceDirectory(readers.baseDir, "jones-unattended"))
+            ? readUnattendedRecord(readers.baseDir)
+            : null,
+        "The unattended install record could not be read.",
+      )) ?? undefined;
     const hasRetained =
       fleet !== null ||
       active !== undefined ||
@@ -468,6 +478,7 @@ export const readHostInstallDiagnostics = Effect.fn("InstallDiagnostics.readHost
         (receipt) => projectInstallDiagnostics(JonesDiagnosticOperation, receipt) ?? [],
       ),
       preparationJobs,
+      unattendedUpdates,
       peerDiagnostics:
         peerTarget === undefined || peerTarget === environmentId
           ? undefined
@@ -687,6 +698,8 @@ export function formatHostInstallDiagnostics(report: JonesInstallDiagnosticsRepo
     lines.push(
       `Fleet: ${report.fleet.enrollment?.enabled === true ? "enrolled" : "not enrolled"} · ${report.fleet.follower?.state ?? "follower state unavailable"}${report.fleet.follower?.planDirective === undefined ? "" : ` · directive ${report.fleet.follower.planDirective.directiveId}`}`,
     );
+  if (report.unattendedUpdates !== undefined)
+    lines.push(...formatUnattendedUpdates(report.unattendedUpdates));
   for (const receipt of report.operations)
     lines.push(
       `- Operation ${receipt.operationId} · ${receipt.action.kind} · ${receipt.phase}${receipt.code === undefined ? "" : ` · ${receipt.code}`}${receipt.message === undefined ? "" : ` · ${receipt.message}`}`,

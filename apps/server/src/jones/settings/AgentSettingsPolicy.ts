@@ -119,6 +119,7 @@ export const agentSettingsPolicy = {
   textGenerators: "read_write",
   threadGroupsEnabled: "read_write",
   threadTitleInstructions: "read_write",
+  unattendedUpdates: "read_write",
   usageHistoryRetentionDays: "read_write",
   usageLimitSources: "excluded",
   usageModelAliases: "read_write",
