@@ -300,7 +300,7 @@ const withCheckpointWorker = <A, E>(
     return yield* use(() => workers.at(-1)!);
   }).pipe(Effect.scoped);
 
-describe("checkpoint worker exit recovery", () => {
+describe("checkpoint worker exit recovery", { concurrent: false }, () => {
   it.effect.each([true, false])(
     "keeps writing when the checkpoint worker exits during a lost transaction (writerWorker=%s)",
     (writerWorker) =>

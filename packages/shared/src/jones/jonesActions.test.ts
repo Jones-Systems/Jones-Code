@@ -272,7 +272,7 @@ async function available(
   return result.candidate;
 }
 
-describe("Jones Actions qualification", () => {
+describe("Jones Actions qualification", { concurrent: false }, () => {
   it("lists only packages that pass the existing artifact qualification", async () => {
     const input = { installedSource: OLD, platform: "linux", architecture: "x64" } as const;
     const current = fixture();
@@ -2971,7 +2971,7 @@ describe.concurrent("Jones artifact metadata envelope", () => {
   });
 });
 
-describe("gh archive downloads from a loopback server", () => {
+describe("gh archive downloads from a loopback server", { concurrent: false }, () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -3170,7 +3170,7 @@ describe("gh archive downloads from a loopback server", () => {
   });
 });
 
-describe("gh transport shutdown", () => {
+describe("gh transport shutdown", { concurrent: false }, () => {
   const endpoint = `${ROOT}/commits/main`;
   afterEach(() => {
     vi.useRealTimers();

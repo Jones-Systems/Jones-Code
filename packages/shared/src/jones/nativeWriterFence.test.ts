@@ -40,6 +40,10 @@ function execAsync(
           resolve({ status: 0, signal: null, stdout, stderr });
           return;
         }
+        if (error.killed) {
+          reject(error);
+          return;
+        }
         const status = typeof error.code === "number" ? error.code : null;
         const signal = error.signal ?? null;
         if (status === null && signal === null) {

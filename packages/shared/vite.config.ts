@@ -27,10 +27,39 @@ function heavyPriority(spec: TestSpecification): number {
   return index === -1 ? heavyTestSuffixes.length : index;
 }
 
+function shuffleDeterministically<T>(items: readonly T[], seed: number): T[] {
+  const result = items.slice();
+  let state = seed >>> 0 || 1;
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    // Mulberry32 step for reproducible --sequence.shuffle file ordering.
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const j = ((t ^ (t >>> 14)) >>> 0) % (i + 1);
+    const tmp = result[i]!;
+    result[i] = result[j]!;
+    result[j] = tmp;
+  }
+  return result;
+}
+
+const shuffleFilesRequested = process.argv.some(
+  (arg) =>
+    arg === "--sequence.shuffle" ||
+    arg === "--sequence.shuffle.files" ||
+    arg === "--sequence.shuffle.files=true",
+);
+
 class SharedTestSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]) {
-    if (this.ctx.config.sequence.shuffle) {
-      return super.sort(files);
+    if (this.ctx.config.sequence.shuffle || shuffleFilesRequested) {
+      const canonical = [...files].sort(
+        (left, right) =>
+          left.project.name.localeCompare(right.project.name) ||
+          left.moduleId.localeCompare(right.moduleId) ||
+          left.pool.localeCompare(right.pool),
+      );
+      return shuffleDeterministically(canonical, this.ctx.config.sequence.seed);
     }
     const sorted = await super.sort(files);
     return [...sorted].sort((left, right) => heavyPriority(left) - heavyPriority(right));
@@ -70,10 +99,6 @@ export default defineConfig({
         : [
             {
               extends: "../../vite.config.ts",
-              test: { name: "shared-reused", exclude: isolatedTests, isolate: false, maxWorkers },
-            },
-            {
-              extends: "../../vite.config.ts",
               test: { name: "shared-isolated", isolate: true, maxWorkers },
               // Vite concatenates inherited include arrays. Replace the root glob
               // so this project runs only the files excluded from the other one.
@@ -85,6 +110,10 @@ export default defineConfig({
                   },
                 },
               ],
+            },
+            {
+              extends: "../../vite.config.ts",
+              test: { name: "shared-reused", exclude: isolatedTests, isolate: false, maxWorkers },
             },
           ],
   },
