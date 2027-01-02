@@ -221,6 +221,16 @@ function createWorkerPool(maxWorkers) {
     worker.on("error", failWorker);
     worker.on("exit", (code, signal) => {
       removeWorker(worker);
+      if (worker.pid) {
+        try {
+          fs.rmSync(path.join(TEMP_ROOT, `server-swap-slot-${worker.pid}`), {
+            recursive: true,
+            force: true,
+          });
+        } catch {
+          // Best-effort cleanup if the worker exited abnormally (e.g. SIGKILL/SIGTERM).
+        }
+      }
       if (!closed && (active || code !== 0 || signal !== null)) {
         rejectActive(
           new Error(
@@ -301,16 +311,43 @@ const TARGET = "4.5.6";
 const SEED_MTIME = new Date("2025-01-01T00:00:00.000Z");
 const { platform, arch } = readHostProcess();
 // On Linux CI runners /tmp is often ext4 where hundreds of thousands of fsync() calls dominate
-// runtime. Prefer tmpfs (/dev/shm) when available with >= 2 GiB free (capacity() reserves 1 GiB +
-// 2x stateBytes), while still executing every real fsync and Linux F_SETLEASE syscall.
+// runtime. Prefer tmpfs (/dev/shm) when mounted executable+writable with >= 2 GiB free (capacity()
+// reserves 1 GiB + 2x stateBytes), while still executing every real fsync and Linux F_SETLEASE.
+function isExecutableTmpfsMount(targetPath) {
+  const mounts = fs.readFileSync("/proc/self/mounts", "utf8").split("\n");
+  let matched = null;
+  for (const line of mounts) {
+    if (!line) continue;
+    const fields = line.split(" ");
+    if (fields.length < 4) continue;
+    const mountpoint = fields[1].replace(/\\([0-7]{3})/g, (_, oct) =>
+      String.fromCharCode(parseInt(oct, 8)),
+    );
+    const isMatch =
+      mountpoint === targetPath || mountpoint === "/" || targetPath.startsWith(`${mountpoint}/`);
+    if (!isMatch) continue;
+    if (!matched || mountpoint.length >= matched.mountpoint.length) {
+      matched = { mountpoint, fstype: fields[2], options: fields[3].split(",") };
+    }
+  }
+  return (
+    matched !== null &&
+    matched.fstype === "tmpfs" &&
+    !matched.options.includes("noexec") &&
+    !matched.options.includes("ro")
+  );
+}
 const TEMP_ROOT = (() => {
   if (platform === "linux") {
     try {
-      fs.accessSync("/dev/shm", fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
-      const { bavail, bsize } = fs.statfsSync("/dev/shm", { bigint: true });
-      if (bavail * bsize >= 2n * 1024n ** 3n) return fs.realpathSync("/dev/shm");
+      const shmPath = fs.realpathSync("/dev/shm");
+      fs.accessSync(shmPath, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+      if (isExecutableTmpfsMount(shmPath)) {
+        const { bavail, bsize } = fs.statfsSync(shmPath, { bigint: true });
+        if (bavail * bsize >= 2n * 1024n ** 3n) return shmPath;
+      }
     } catch {
-      // Fall back to os.tmpdir() when /dev/shm is unavailable, read-only, or small (e.g. Docker).
+      // Fall back to os.tmpdir() when /dev/shm is unavailable, read-only, noexec, or small.
     }
   }
   return fs.realpathSync(os.tmpdir());
@@ -364,7 +401,11 @@ function writeSeedDatabase(userdata, journalMode, wal) {
     }
     INITIAL_DB_TEMPLATES.set(key, template);
   }
-  for (const { name, data } of template) fs.writeFileSync(path.join(userdata, name), data);
+  for (const { name, data } of template) {
+    const dest = path.join(userdata, name);
+    fs.writeFileSync(dest, data);
+    fs.utimesSync(dest, SEED_MTIME, SEED_MTIME);
+  }
 }
 const PLAIN = ["userdata/settings.json", "userdata/keybindings.json"];
 function attachFixture(t, root, options, initial) {
@@ -446,7 +487,10 @@ function attachFixture(t, root, options, initial) {
   const came = () =>
     fs.writeFileSync(runtimeFile, JSON.stringify({ version: running, boot: ++boots }));
   const wentCleanly = () => fs.rmSync(runtimeFile, { force: true });
-  if (!initial.restored) came();
+  if (!initial.restored) {
+    came();
+    fs.utimesSync(runtimeFile, SEED_MTIME, SEED_MTIME);
+  }
   const forbidden = [];
   t.after(() => assert.deepEqual(forbidden, []));
   const starts = (config) =>
@@ -809,6 +853,11 @@ function captureSnapshot(f, extra) {
   let stoppedFileMatches = null;
   if (fs.existsSync(path.join(f.root, journalRel))) {
     const journal = F.readJson(path.join(f.root, journalRel));
+    assert.equal(
+      journal.outgoing?.length ?? 0,
+      0,
+      "Unexpected journal.outgoing in cached snapshot",
+    );
     if (Array.isArray(journal.stoppedFiles)) {
       stoppedFileMatches = new Map();
       for (const entry of journal.stoppedFiles) {
@@ -838,13 +887,13 @@ function captureSnapshot(f, extra) {
 function materializeSnapshot(t, snap, options) {
   assert.equal(workerSlotInUse, false, "Worker slot already in use");
   workerSlotInUse = true;
+  t.after(() => {
+    workerSlotInUse = false;
+    fs.rmSync(WORKER_SLOT_ROOT, { recursive: true, force: true });
+  });
   fs.rmSync(WORKER_SLOT_ROOT, { recursive: true, force: true });
   fs.mkdirSync(WORKER_SLOT_ROOT, { recursive: true });
   const root = fs.realpathSync(WORKER_SLOT_ROOT);
-  t.after(() => {
-    workerSlotInUse = false;
-    fs.rmSync(root, { recursive: true, force: true });
-  });
   for (const { rel, mode } of snap.dirs) {
     const full = path.join(root, rel);
     fs.mkdirSync(full, { mode });
@@ -886,13 +935,13 @@ async function withSnapshot(t, key, options, build) {
   const existing = SNAPSHOTS.get(key);
   if (existing) return materializeSnapshot(t, existing, options);
   workerSlotInUse = true;
+  t.after(() => {
+    workerSlotInUse = false;
+    fs.rmSync(WORKER_SLOT_ROOT, { recursive: true, force: true });
+  });
   fs.rmSync(WORKER_SLOT_ROOT, { recursive: true, force: true });
   fs.mkdirSync(WORKER_SLOT_ROOT, { recursive: true });
   const root = fs.realpathSync(WORKER_SLOT_ROOT);
-  t.after(() => {
-    workerSlotInUse = false;
-    fs.rmSync(root, { recursive: true, force: true });
-  });
   const built = await build({ ...options, _root: root });
   SNAPSHOTS.set(key, captureSnapshot(built.f, built.extra));
   return built;
