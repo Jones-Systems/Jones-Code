@@ -4,6 +4,7 @@ import { assert, expect, it } from "@effect/vitest";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
+  CommandId,
   EnvironmentId,
   ProviderTurnId,
   RunAttemptId,
@@ -17,6 +18,7 @@ import {
   type ErrorDeskResponse,
   type SuperwhisperLossReport,
 } from "@t3tools/contracts/jones/errorDesk";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
@@ -26,6 +28,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -36,15 +39,26 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as TestConsole from "effect/testing/TestConsole";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import { layerAuthenticatedAuth } from "../../auth/http.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSwitchService from "../../orchestration-v2/ProviderSwitchService.ts";
+import {
+  BACKGROUND_WORK_REFUSALS,
+  userFacingDatabaseErrorMessage,
+  userFacingDispatchErrorMessage,
+} from "../../orchestration-v2/UserFacingErrors.ts";
 import { layerEnvironmentAuth } from "../../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
+  complete,
+  dispatch,
   harness,
   providerTurn,
   readRun,
@@ -54,15 +68,19 @@ import {
   threadId,
 } from "../orchestration/queuedRuns.testkit.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
+import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
 import { makeRefusedStarts } from "../provider/RefusedStarts.ts";
 import * as ErrorDesk from "./ErrorDesk.ts";
 import { classifyStartFailure, safeDriver, type StartFailureFacts } from "./classifier.ts";
 import { makeErrorsCommand } from "./cli.ts";
+import { makeFixTracker, SUCCESSFUL_RUNS_SQL } from "./fixState.ts";
 import * as ErrorDeskHttp from "./http.ts";
 import { makePreparationFailureRecorder } from "./preparationFailures.ts";
 import { redactSummary } from "./redaction.ts";
+import { classifyRefusal } from "./refusals.ts";
 import { FAILED_START_SQL } from "./startCollector.ts";
 import { makeStore, type RecordedOccurrence } from "./store.ts";
+import { REFUSAL_CONTEXT_SQL } from "./switchCollector.ts";
 
 const environment = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
   getEnvironmentId: Effect.succeed(EnvironmentId.make("env-1")),
@@ -90,13 +108,22 @@ type Failure = Parameters<typeof makeProviderFailure>[0];
 const failStart = (
   name: string,
   failure: Failure,
-  options: { readonly minutes?: number; readonly signal?: string } = {},
+  options: {
+    readonly minutes?: number;
+    readonly signal?: string;
+    readonly account?: ProviderInstanceId;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const { derive } = yield* IdAllocator.IdAllocatorV2;
     const at = yield* ago(options.minutes ?? 20);
     const run = yield* readRun((yield* send(name, "the owner")).id);
-    const failed = { ...run, status: "failed" as const, completedAt: at };
+    const failed = {
+      ...run,
+      ...(options.account === undefined ? {} : { providerInstanceId: options.account }),
+      status: "failed" as const,
+      completedAt: at,
+    };
     yield* record(
       [
         {
@@ -432,14 +459,497 @@ it.live("carries on past a pruned failure", () =>
   }).pipe(Effect.provide(layer)),
 );
 
-it.live("reads one failed start through indexes", () =>
+// Switches and launches that never became a run
+
+const second = ProviderInstanceId.make("codex_second");
+
+/** What the receipt store keeps when a command is turned down. */
+const refuse = (
+  name: string,
+  error: string,
+  options: {
+    readonly type?: string;
+    readonly minutes?: number;
+    readonly status?: "accepted" | "rejected";
+    readonly thread?: string;
+  } = {},
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const plan = yield* sql.unsafe<{ readonly detail: string }>(
-      `EXPLAIN QUERY PLAN ${FAILED_START_SQL}`,
-      ["run", "attempt", "a", "b"],
+    const at = DateTime.formatIso(yield* ago(options.minutes ?? 20));
+    yield* sql`INSERT INTO orchestration_command_receipts
+      (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence,
+        status, error)
+      VALUES (${name}, 'thread', ${options.thread ?? threadId}, ${options.type ?? "provider.switch"},
+        ${at}, 0, ${options.status ?? "rejected"}, ${error})`;
+  });
+const LOST_CONVERSATION =
+  "Cannot switch Codex accounts without a valid saved conversation. Check that both accounts share the Codex sessions directory.";
+const BUSY = userFacingDatabaseErrorMessage(
+  new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause: { errcode: 5 } }) }),
+)!;
+
+it.live("counts the first failed start after a switch once, as a failed switch", () =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    yield* complete((yield* send("worked", "the owner")).id);
+    yield* collect;
+    yield* failStart("same account", stale);
+    yield* failStart("other account", stale, { account: second });
+    // The switch has still never worked, so its retry is the same trouble.
+    yield* failStart("other account again", stale, { account: second });
+    yield* collect;
+    yield* collect;
+    assert.deepEqual(
+      (yield* incidents).map((row) => [row.source, row.code, row.occurrenceCount]).toSorted(),
+      [
+        ["provider_switch", "runtime_use_workspace_replaced", 2],
+        ["thread_start", "runtime_use_workspace_replaced", 1],
+      ],
     );
-    for (const { detail } of plan) assert.notMatch(detail, /^SCAN (?!CONSTANT)/);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("a switch that works, or that the app turns down on purpose, leaves nothing", () =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    yield* collect;
+    // A real refusal from the real decider.
+    const gone = yield* Effect.exit(
+      dispatch({
+        type: "provider.switch",
+        commandId: CommandId.make("to nowhere"),
+        threadId,
+        modelSelection: { instanceId: second, model: "gpt-5.1-codex" },
+      }),
+    );
+    assert.equal(gone._tag, "Failure");
+    const sql = yield* SqlClient.SqlClient;
+    assert.lengthOf(
+      yield* sql`SELECT 1 FROM orchestration_command_receipts
+        WHERE command_id = 'to nowhere' AND status = 'rejected'`,
+      1,
+    );
+    yield* sql`UPDATE orchestration_command_receipts
+      SET accepted_at = ${DateTime.formatIso(yield* ago(20))} WHERE command_id = 'to nowhere'`;
+    yield* refuse("worked", "", { status: "accepted" });
+    yield* refuse(
+      "busy turn",
+      "Thread thread:a has an active turn. Wait for it to finish, then retry the provider selection change.",
+    );
+    yield* refuse("background", BACKGROUND_WORK_REFUSALS.providerSwitch);
+    yield* refuse("other command", BUSY, { type: "thread.archive" });
+    yield* refuse("designed", "Answer each question before sending.", { type: "message.dispatch" });
+    yield* collect;
+    assert.deepEqual(yield* incidents, []);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("records refused switches and launches by code, without their words", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedThread();
+    yield* refuse("before the desk", LOST_CONVERSATION);
+    yield* collect;
+    yield* refuse("lost", LOST_CONVERSATION);
+    yield* refuse("lost in a send", LOST_CONVERSATION, { type: "message.dispatch" });
+    yield* refuse("odd", "jane.doe's account exploded", { type: "thread.model-selection.set" });
+    yield* refuse("launch", BUSY, { type: "message.dispatch" });
+    yield* refuse("no words", "Failed to dispatch orchestration command thread.create (x).", {
+      type: "thread.create",
+      thread: "never created",
+    });
+    yield* collect;
+    // Compacting the database can renumber the receipts.
+    yield* sql`UPDATE orchestration_command_receipts SET rowid = rowid + 1000
+      WHERE command_id = (SELECT receipt_command_id FROM jones_error_desk_switch_cursor)`;
+    yield* collect;
+    const recorded = yield* incidents;
+    assert.deepEqual(
+      recorded
+        .map((row) => [row.subsystem, row.stage, row.code, row.verdict, row.occurrenceCount])
+        .toSorted(),
+      [
+        ["launch", "create_thread", "no_reason", "unknown", 1],
+        ["launch", "send_message", "sqlite_5", "fault", 1],
+        ["selection", "switch_refused", "codex_session_missing", "fault", 2],
+        ["selection", "switch_refused", "unlisted_refusal", "unknown", 1],
+      ],
+    );
+    const launch = recorded.find((row) => row.code === "sqlite_5")!;
+    assert.equal(launch.source, "thread_start");
+    const shown = yield* ask({ action: "show", incidentId: launch.incidentId });
+    assert.equal(shown.occurrences![0]!.deliveryCertainty, "confirmed_unsent");
+    for (const table of ["incidents", "occurrences"])
+      assert.notInclude(
+        JSON.stringify(yield* sql`SELECT * FROM ${sql(`jones_error_desk_${table}`)}`),
+        "jane",
+      );
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("waits for a refused command to work again, and leaves desk threads out", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedThread();
+    yield* collect;
+    yield* refuse("passing", BUSY);
+    yield* refuse("worked after", "", { status: "accepted", minutes: 15 });
+    const report = yield* ask({ action: "report", requestId: "seed", summary: "Known" });
+    yield* sql`INSERT INTO jones_error_desk_threads
+      VALUES ('thread:desk', ${report.incident!.incidentId}, '2027-01-01T00:00:00.000Z')`;
+    yield* refuse("desk", LOST_CONVERSATION, { thread: "thread:desk" });
+    yield* refuse("recent", LOST_CONVERSATION, { minutes: 2 });
+    yield* collect;
+    assert.lengthOf(yield* incidents, 1);
+    yield* sql`UPDATE orchestration_command_receipts
+      SET accepted_at = ${DateTime.formatIso(yield* ago(11))} WHERE command_id = 'recent'`;
+    yield* collect;
+    assert.lengthOf(yield* incidents, 2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("records a Codex failover that never carried on, once", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedThread();
+    const origins = yield* Effect.forEach(
+      ["stuck", "refused", "dropped", "continued", "recent"],
+      (name) => send(name, "the owner"),
+    );
+    yield* collect;
+    yield* sql`UPDATE jones_error_desk_switch_cursor
+      SET steps_through = ${DateTime.formatIso(yield* ago(60))}`;
+    const statuses = ["switched", "abandoned", "abandoned", "continued", "switched"];
+    for (const [index, run] of origins.entries()) {
+      const at = DateTime.formatIso(yield* ago(index === 4 ? 2 : 20));
+      yield* sql`INSERT INTO jones_codex_failover_steps ${sql.insert({
+        switch_command_id: `switch:${index}`,
+        thread_id: threadId,
+        chain_root_run_id: run.id,
+        origin_run_id: run.id,
+        origin_provider_turn_id: `turn:${index}`,
+        source_instance_id: "codex",
+        source_failure: "usage_limit",
+        source_reset_at: null,
+        target_instance_id: second,
+        saved_selection_json: "{}",
+        continuation_selection_json: "{}",
+        continue_command_id: `continue:${index}`,
+        continue_message_id: `message:${index}`,
+        status: statuses[index]!,
+        created_at: at,
+        updated_at: at,
+      })}`;
+    }
+    // The continuation's own refusal is the same trouble and is not counted again.
+    yield* refuse("continue:1", BUSY, { type: "message.dispatch" });
+    yield* collect;
+    // A restart gives up on the step that was stuck.
+    yield* sql`UPDATE jones_codex_failover_steps
+      SET status = 'abandoned', updated_at = ${DateTime.formatIso(yield* ago(10.001))}
+      WHERE switch_command_id = 'switch:0'`;
+    yield* collect;
+    assert.deepEqual(
+      (yield* incidents).map((row) => [row.code, row.verdict, row.occurrenceCount]).toSorted(),
+      [
+        ["continuation_abandoned", "unknown", 1],
+        ["continuation_refused", "fault", 1],
+        ["switch_never_continued", "fault", 1],
+      ],
+    );
+
+    // Someone carried on in the thread, so a later stuck step did no harm.
+    yield* complete((yield* send("carried on", "the owner")).id);
+    yield* sql`UPDATE jones_codex_failover_steps
+      SET updated_at = ${DateTime.formatIso(yield* ago(10.0005))} WHERE switch_command_id = 'switch:4'`;
+    yield* collect;
+    assert.lengthOf(yield* incidents, 3);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("knows the sentence a real account switch is refused with", () =>
+  Effect.gen(function* () {
+    const metadata = (continuationKey: string) => ({
+      driver: ProviderDriverKind.make("codex"),
+      continuationKey,
+      enabled: true,
+      capabilities: CodexProviderCapabilities,
+    });
+    const codes = [];
+    for (const keys of [
+      ["shared", "shared"],
+      ["one", "two"],
+    ] as const) {
+      const registry = Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+        list: () => Effect.succeed([second]),
+        get: (instanceId) =>
+          Effect.fail(
+            new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+          ),
+        getMetadata: (instanceId) => Effect.succeed(metadata(keys[instanceId === second ? 1 : 0])),
+      });
+      const fixture = workModeFixture();
+      const refused = yield* ProviderSwitchService.ProviderSwitchServiceV2.pipe(
+        Effect.flatMap((service) =>
+          service.plan({
+            projection: {
+              ...fixture,
+              providerSessions: [],
+              providerThreads: fixture.providerThreads.map((row) => ({
+                ...row,
+                appThreadId: fixture.thread.id,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+              })),
+            },
+            targetModelSelection: { instanceId: second, model: "gpt-5.1-codex" },
+          }),
+        ),
+        Effect.flip,
+        Effect.provide(ProviderSwitchService.layer.pipe(Layer.provide(registry))),
+      );
+      codes.push(
+        classifyRefusal("provider.switch", userFacingDispatchErrorMessage(refused) ?? null)?.code,
+      );
+    }
+    assert.deepEqual(codes, ["codex_session_missing", "codex_session_incompatible"]);
+  }),
+);
+
+// Proving a fix
+
+const FIX = "f".repeat(40);
+const OLD_BUILD = "a".repeat(40);
+const NEW_BUILD = "b".repeat(40);
+const fixUrl = "https://github.com/Jones-Systems/Jones-Code/pull/1";
+
+/** The tracker as each build runs it. Only `NEW_BUILD`, installed ten minutes ago, holds the fix. */
+const onBuild = (installedSha: string | null, answers = true) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const store = makeStore(sql);
+    const asked: string[] = [];
+    const tracker = makeFixTracker(sql, store, {
+      installed: { environmentId: "env-1", installedVersion: `v-${installedSha}`, installedSha },
+      serverStartedAt: DateTime.formatIso(yield* ago(installedSha === NEW_BUILD ? 10 : 60)),
+      relation: ({ base, head }) =>
+        Effect.sync(() => {
+          asked.push(head);
+          const relation = !answers ? "unknown" : head === NEW_BUILD ? "ahead" : "behind";
+          return { repository: "Jones-Systems/Jones-Code", base, head, relation, observedAt: "" };
+        }),
+    });
+    yield* tracker.noteBuild();
+    return {
+      ...tracker,
+      store,
+      asked,
+      state: (id: string) => Effect.map(store.find(id), (row) => row!.state),
+      /** A failure of the same kind, while this build ran. */
+      fail: (name: string, kind: Partial<RecordedOccurrence> = {}) =>
+        Effect.gen(function* () {
+          const occurredAt = DateTime.formatIso(yield* ago(installedSha === NEW_BUILD ? 5 : 30));
+          return (yield* tracker.record({
+            ...storedOccurrence(name),
+            subsystem: "provider",
+            ...kind,
+            occurredAt,
+          }))!;
+        }),
+    };
+  });
+const watchedFor = (incidentId: string, duration: Duration.Input) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const since = DateTime.formatIso(DateTime.subtractDuration(yield* DateTime.now, duration));
+    yield* sql`UPDATE jones_error_desk_fixes SET watching_since = ${since}
+      WHERE incident_id = ${incidentId}`;
+  });
+
+it.live("a merged fix waits for its build, then ten real starts verify it", () =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    const old = yield* onBuild(OLD_BUILD);
+    const { incidentId } = yield* old.fail("one");
+    yield* old.link(incidentId, fixUrl, undefined);
+    assert.equal(yield* old.state(incidentId), "pr_open");
+    yield* old.link(incidentId, fixUrl, FIX);
+    yield* old.fail("two");
+    yield* old.advance();
+    yield* old.advance();
+    assert.deepInclude(yield* old.store.find(incidentId), {
+      state: "merged_waiting_install",
+      occurrenceCount: 2,
+    });
+    assert.deepEqual(old.asked, [OLD_BUILD]);
+
+    yield* complete((yield* send("before the install", "the owner")).id);
+    const installed = yield* onBuild(NEW_BUILD);
+    yield* installed.advance();
+    yield* installed.advance();
+    assert.equal(yield* installed.state(incidentId), "installed_watching");
+    for (let index = 0; index < 10; index++) {
+      assert.equal(yield* installed.state(incidentId), "installed_watching");
+      yield* complete((yield* send(`works ${index}`, "the owner")).id);
+      yield* installed.advance();
+      yield* installed.advance();
+    }
+    assert.equal(yield* installed.state(incidentId), "verified_installed");
+    const [shown] = yield* installed.describe([(yield* installed.store.find(incidentId))!]);
+    assert.deepInclude(shown!.fix, { mergedSha: FIX, successes: 10 });
+    assert.equal((yield* installed.store.totals()).open, 0);
+
+    // A failure from before the install that is read late still belongs to the old build.
+    const sql = yield* SqlClient.SqlClient;
+    const [before] = yield* sql<{ at: string }>`
+      SELECT min(started_at) AS at FROM jones_error_desk_builds`;
+    yield* installed.record({
+      ...storedOccurrence("late"),
+      subsystem: "provider",
+      occurredAt: before!.at,
+    });
+    yield* installed.advance();
+    assert.deepInclude(yield* installed.store.find(incidentId), {
+      state: "verified_installed",
+      occurrenceCount: 3,
+    });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("a repeat on a build with the fix opens the next episode for a person", () =>
+  Effect.gen(function* () {
+    const old = yield* onBuild(OLD_BUILD);
+    const { incidentId } = yield* old.fail("one");
+    yield* old.link(incidentId, fixUrl, FIX);
+    // GitHub cannot be reached at first, so the repeat only counts until the answer comes.
+    const offline = yield* onBuild(NEW_BUILD, false);
+    yield* offline.fail("two");
+    yield* offline.advance();
+    yield* offline.advance();
+    assert.deepEqual(offline.asked, [NEW_BUILD, OLD_BUILD]);
+    assert.equal(yield* offline.state(incidentId), "merged_waiting_install");
+
+    const online = yield* onBuild(NEW_BUILD);
+    yield* online.advance();
+    yield* online.advance();
+    const all = yield* online.store.list({ includeDismissed: true, limit: 10 });
+    assert.lengthOf(all, 2);
+    const prior = all.find((row) => row.incidentId === incidentId)!;
+    const next = all.find((row) => row.incidentId !== incidentId)!;
+    assert.deepInclude(prior, { state: "regressed", occurrenceCount: 1 });
+    assert.deepInclude(next, {
+      episode: 2,
+      verdict: "needs_owner",
+      state: "recorded",
+      occurrenceCount: 1,
+      prUrl: null,
+      priorIncidentId: incidentId,
+    });
+    assert.equal((yield* online.fail("three")).incidentId, next.incidentId);
+    assert.lengthOf(yield* online.store.list({ includeDismissed: false, limit: 10 }), 1);
+    const closed = yield* online.link(incidentId, fixUrl, OLD_BUILD);
+    assert.equal(closed!.state, "regressed");
+    const refused = yield* Effect.flip(ask({ action: "link-pr", incidentId, prUrl: fixUrl }));
+    assert.equal(refused._tag === "ErrorDeskRefused" && refused.code, "regressed");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("silence ends as unproven, and a rare path needs three days and one success", () =>
+  Effect.gen(function* () {
+    yield* seedThread();
+    const desk = yield* onBuild(NEW_BUILD);
+    const old = "2026-12-01T00:00:00.000Z";
+    const save = (name: string, kind: Partial<RecordedOccurrence>) =>
+      Effect.map(
+        desk.store.record({ ...storedOccurrence(name), ...kind, occurredAt: old }),
+        (incident) => incident!.incidentId,
+      );
+    const quiet = yield* save("quiet", { subsystem: "provider" });
+    const manual = yield* save("manual", { source: "manual", driverOrPlatform: "none" });
+    const workspace = yield* save("workspace", {});
+    const switched = yield* save("switch", { source: "provider_switch", subsystem: "provider" });
+    const all = [quiet, manual, workspace, switched];
+    for (const id of all) yield* desk.link(id, fixUrl, FIX);
+    yield* desk.advance();
+    for (const id of all) yield* watchedFor(id, "73 hours");
+    // Starts on one account. None is a switch, and none prepared a workspace.
+    yield* complete((yield* send("first", "the owner")).id);
+    yield* desk.advance();
+    for (const id of all) assert.equal(yield* desk.state(id), "installed_watching");
+
+    const moved = yield* send("moved", "the owner");
+    const at = yield* DateTime.now;
+    yield* record(
+      [
+        {
+          type: "run.updated",
+          payload: {
+            ...moved,
+            providerInstanceId: second,
+            workspacePreparation: { type: "root" },
+            status: "completed",
+            startedAt: at,
+            completedAt: at,
+          },
+        },
+      ],
+      moved.id,
+    );
+    yield* desk.advance();
+    assert.equal(yield* desk.state(switched), "verified_installed");
+    const [prepared] = yield* desk.describe([(yield* desk.store.find(workspace))!]);
+    assert.equal(prepared!.fix!.successes, 1);
+    for (const id of [quiet, manual, workspace]) yield* watchedFor(id, "15 days");
+    yield* desk.advance();
+    for (const id of [quiet, manual, workspace]) assert.equal(yield* desk.state(id), "unproven");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("an older build or a pause in recording starts the watch again", () =>
+  Effect.gen(function* () {
+    const desk = yield* onBuild(NEW_BUILD);
+    const old = yield* onBuild(OLD_BUILD);
+    const { incidentId } = yield* old.fail("one");
+    yield* old.link(incidentId, fixUrl, FIX);
+    yield* desk.advance();
+    assert.equal(yield* desk.state(incidentId), "installed_watching");
+    // Naming the same fix again keeps what it has shown.
+    yield* desk.link(incidentId, fixUrl, FIX);
+    yield* desk.link(incidentId, fixUrl, undefined);
+    assert.equal(yield* desk.state(incidentId), "installed_watching");
+    yield* old.advance();
+    assert.equal(yield* desk.state(incidentId), "merged_waiting_install");
+    yield* desk.advance();
+    yield* desk.pause();
+    const [paused] = yield* desk.describe([(yield* desk.store.find(incidentId))!]);
+    assert.equal(paused!.state, "merged_waiting_install");
+    assert.equal(paused!.fix!.watchingSince, null);
+    // A build without a known commit proves nothing.
+    const unknown = yield* onBuild(null);
+    yield* unknown.advance();
+    assert.equal(yield* desk.state(incidentId), "merged_waiting_install");
+    // Another pull request is another fix.
+    yield* desk.link(incidentId, `${fixUrl}2`, undefined);
+    assert.equal(yield* desk.state(incidentId), "pr_open");
+    assert.isUndefined((yield* desk.describe([(yield* desk.store.find(incidentId))!]))[0]!.fix);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.live("reads one failed start, refusal and success through indexes", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const [query, parameters] of [
+      [FAILED_START_SQL, ["run", "attempt", "a", "b"]],
+      [REFUSAL_CONTEXT_SQL, ["command", "thread", "type", "a", "b"]],
+      [SUCCESSFUL_RUNS_SQL, [0, 1, "a", "codex", "provider", "provider_switch", 0]],
+    ] as const) {
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${query}`,
+        parameters,
+      );
+      for (const { detail } of plan) assert.notMatch(detail, /^SCAN (?!CONSTANT)/);
+    }
   }).pipe(Effect.provide(layer)),
 );
 
@@ -868,6 +1378,8 @@ it.live("leaves out captures that lost nothing, whatever their desktop says", ()
       lostCapture("unsent", { failureCode: "delivery_unacknowledged", deliveryId: "missing" }),
       lostCapture("access", { failureCode: "macos_access_missing", hadAudio: false }),
       lostCapture("newer", { failureCode: "from_the_future", phase: "dreaming" }),
+      // Cancelling in Superwhisper itself also deletes the folder.
+      lostCapture("folder", { failureCode: "recording_folder_missing" }),
     );
     const recorded = (yield* incidents).filter(({ source }) => source === "superwhisper");
     assert.sameDeepMembers(
@@ -876,6 +1388,7 @@ it.live("leaves out captures that lost nothing, whatever their desktop says", ()
         ["delivery_unacknowledged", "recording", "fault"],
         ["macos_access_missing", "recording", "needs_owner"],
         ["unlisted", "unlisted", "unknown"],
+        ["recording_folder_missing", "recording", "unknown"],
       ],
     );
   }).pipe(Effect.provide(layer)),
@@ -955,6 +1468,9 @@ it.effect("each command sends one request, and a report names the thread it came
     yield* run(["show", incidentId]);
     yield* run(["report", "It froze", "--code", "sidebar_freezes", "--request-id", "one"]);
     yield* run(["link-pr", incidentId, prUrl]);
+    // This stand-in answers like a server that cannot follow a fix.
+    const older = yield* Effect.flip(run(["link-pr", incidentId, prUrl, "--merged", FIX]));
+    assert.include(String(older), "cannot follow a merged fix yet");
     yield* run(["dismiss", incidentId]);
     yield* run(["status", "--json"]);
     assert.deepEqual(sent, [
@@ -968,11 +1484,13 @@ it.effect("each command sends one request, and a report names the thread it came
         threadId: "thread:me",
       },
       { action: "link-pr", incidentId, prUrl },
+      { action: "link-pr", incidentId, prUrl, mergedSha: FIX },
       { action: "dismiss", incidentId },
       { action: "status" },
     ]);
     yield* Effect.flip(run(["show", "not-an-incident"]));
-    assert.lengthOf(sent, 6);
+    yield* Effect.flip(run(["link-pr", incidentId, prUrl, "--merged", "abc123"]));
+    assert.lengthOf(sent, 7);
   }).pipe(
     Effect.provideService(HostProcess.Environment, { T3CODE_THREAD_ID: "thread:me" }),
     Effect.provide(

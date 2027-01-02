@@ -146,6 +146,7 @@ import JonesMigration0222 from "./Migrations/222_JonesAnswerRecovery.ts";
 import JonesMigration0223 from "./Migrations/223_JonesRefusedStarts.ts";
 import JonesMigration0224 from "./Migrations/224_JonesThreadChecklistSubtasks.ts";
 import JonesMigration0225 from "./Migrations/225_JonesErrorDesk.ts";
+import JonesMigration0226 from "./Migrations/226_JonesErrorDeskFixes.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -266,6 +267,7 @@ export const jonesMigrationEntries = [
   [223, "RefusedStarts", JonesMigration0223],
   [224, "ThreadChecklistSubtasks", JonesMigration0224],
   [225, "ErrorDesk", JonesMigration0225],
+  [226, "ErrorDeskFixes", JonesMigration0226],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

@@ -90,11 +90,12 @@ export type SuperwhisperArmState = typeof SuperwhisperArmStateSchema.Type;
 
 /**
  * Every way a capture can end without its words reaching the app. A `fault` is only a loss when the
- * recording had audio. `needs_owner` needs a person. `expected` is never recorded.
+ * recording had audio, and so is an `unknown`, which may have been meant. `needs_owner` needs a
+ * person. `expected` is never recorded.
  */
 const SUPERWHISPER_FAILURES = {
   // Superwhisper also deletes the folder when its own user cancels, which looks the same.
-  recording_folder_missing: "fault",
+  recording_folder_missing: "unknown",
   recording_folder_changed: "fault",
   recording_file_invalid: "fault",
   recording_unverified: "fault",

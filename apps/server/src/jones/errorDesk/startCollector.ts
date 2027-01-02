@@ -12,7 +12,8 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { classifyStartFailure, safeDriver } from "./classifier.ts";
 import { isDeskThread } from "./provenance.ts";
-import type { ErrorDeskStore } from "./store.ts";
+import { ACCEPTED_TURN, FIRST_RUN_AFTER_SWITCH } from "./startEvidence.ts";
+import type { ErrorDeskStore, Installed } from "./store.ts";
 
 /** A start that works within this long of failing was not a fault, so judging waits for it. */
 const RETRY_WAIT = Duration.minutes(10);
@@ -28,27 +29,6 @@ interface FailedRunEvent {
   readonly attempt_id: string | null;
   readonly failed_at: string | null;
 }
-
-interface Installed {
-  readonly environmentId: string;
-  readonly installedVersion: string;
-  readonly installedSha: string | null;
-}
-
-// Codex records a turn before it has accepted the prompt and fills in the native ID once it has.
-// A refused start can also leave a turn behind, and the refusal proves nothing was sent.
-const ACCEPTED_TURN = `(
-  turn.status = 'completed'
-  OR json_extract(turn.payload_json, '$.nativeTurnRef') IS NOT NULL
-  OR (
-    SELECT json_extract(provider.payload_json, '$.driver')
-    FROM orchestration_v2_projection_provider_threads provider
-    WHERE provider.provider_thread_id = turn.provider_thread_id
-  ) IS NOT 'codex'
-) AND NOT EXISTS (
-  SELECT 1 FROM jones_refused_starts refused
-  WHERE refused.thread_id = turn.thread_id AND refused.attempt_id = turn.run_attempt_id
-)`;
 
 /** Exported so a test can check that reading one failure uses indexes only. */
 export const FAILED_START_SQL = `
@@ -90,6 +70,7 @@ export const FAILED_START_SQL = `
       WHERE refused.thread_id = run.thread_id AND refused.run_id = run.run_id
         AND refused.attempt_id = ?2 AND refused.state = 'refused'
     ) AS refused,
+    ${FIRST_RUN_AFTER_SWITCH} AS switched,
     item.turn_item_id AS item_id,
     json_extract(item.payload_json, '$.failure.class') AS failure_class,
     json_extract(item.payload_json, '$.failure.code') AS failure_code,
@@ -121,6 +102,7 @@ interface FailedStartRow {
   readonly stopped: number;
   readonly recovered: number;
   readonly refused: number;
+  readonly switched: number;
   readonly item_id: string | null;
   readonly failure_class: string | null;
   readonly failure_code: string | null;
@@ -187,7 +169,8 @@ export const makeStartCollector = (
       preparing || row.refused === 1 ? "confirmed_unsent" : "uncertain";
     yield* store.record({
       ...installed,
-      source: "thread_start",
+      // A checkout that cannot be prepared has nothing to do with the provider.
+      source: row.switched === 1 && !preparing ? "provider_switch" : "thread_start",
       subsystem: preparing ? "workspace" : "provider",
       stage: found.stage,
       code: found.code,

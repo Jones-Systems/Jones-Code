@@ -38,7 +38,12 @@ export const ErrorDeskSettingsPatch = Schema.Struct({ mode: ErrorDeskMode });
 export const ErrorDeskVerdict = Schema.Literals(["fault", "needs_owner", "unknown"]);
 export type ErrorDeskVerdict = typeof ErrorDeskVerdict.Type;
 
-export const ErrorDeskSource = Schema.Literals(["thread_start", "manual", "superwhisper"]);
+export const ErrorDeskSource = Schema.Literals([
+  "thread_start",
+  "provider_switch",
+  "manual",
+  "superwhisper",
+]);
 export type ErrorDeskSource = typeof ErrorDeskSource.Type;
 
 /** Missing evidence of a provider turn leaves delivery `uncertain`. */
@@ -57,6 +62,23 @@ const PullRequestUrl = Schema.String.check(
   Schema.isPattern(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/u),
 );
 
+/** A full commit ID, as `git rev-parse` prints it. */
+export const ErrorDeskCommit = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u));
+
+/** How far a merged fix has come. Only real use on a build that contains it proves it. */
+const ErrorDeskFix = Schema.Struct({
+  mergedSha: Schema.String,
+  /** When a build with the fix was first seen running, while it still is. */
+  watchingSince: Schema.NullOr(Schema.String),
+  /** Uses of the same path that worked since then. Counting stops once they prove the fix. */
+  successes: Schema.Int,
+});
+
+/**
+ * `state` is `recorded`, `pr_open`, `merged_waiting_install`, `installed_watching`,
+ * `verified_installed`, `unproven` (watched for long without enough real use), `regressed` (it
+ * returned on a build with the fix, and a newer incident took over) or `dismissed`.
+ */
 const ErrorDeskIncident = Schema.Struct({
   incidentId: Schema.String,
   fingerprint: Schema.String,
@@ -73,6 +95,8 @@ const ErrorDeskIncident = Schema.Struct({
   lastSeenAt: Schema.String,
   prUrl: Schema.NullOr(Schema.String),
   priorIncidentId: Schema.NullOr(Schema.String),
+  /** Present once a merged fix was named. Older servers never send it. */
+  fix: Schema.optionalKey(ErrorDeskFix),
 });
 export type ErrorDeskIncident = typeof ErrorDeskIncident.Type;
 
@@ -106,6 +130,8 @@ export const ErrorDeskRequest = Schema.Union([
     action: Schema.Literal("link-pr"),
     incidentId: ErrorDeskIncidentId,
     prUrl: PullRequestUrl,
+    /** The commit on main that holds the fix, once the pull request has merged. */
+    mergedSha: Schema.optionalKey(ErrorDeskCommit),
   }),
   Schema.Struct({ action: Schema.Literal("dismiss"), incidentId: ErrorDeskIncidentId }),
   Schema.Struct({ action: Schema.Literal("status") }),
