@@ -65,6 +65,7 @@ on:
       - packages/shared/src/jones/buildTime*
       - scripts/stamp-jones-build*
       - scripts/build-desktop-artifact*
+      - scripts/jones/signing/policy*
       - scripts/jones/updates/**
       - scripts/jones/boundary/fragments/qualified-updates.json
       - scripts/jones/boundary/fragments/update-continuity.json
@@ -308,6 +309,7 @@ jobs:
             'packages/shared/src/jones/buildTime*'
             'scripts/stamp-jones-build*'
             'scripts/build-desktop-artifact*'
+            'scripts/jones/signing/policy*'
             'scripts/jones/updates/**'
             'scripts/jones/boundary/fragments/qualified-updates.json'
             'scripts/jones/boundary/fragments/update-continuity.json'

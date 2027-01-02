@@ -8,6 +8,18 @@ function literal(source) {
   return source.slice(start + marker.length, source.lastIndexOf("`;"));
 }
 
+/** Reads one exported literal; the signing source exports two. */
+function exportedLiteral(source, name) {
+  const marker = "export const " + name + " = String.raw`";
+  NodeAssert.equal(source.split(marker).length, 2, "Expected one " + name + " literal.");
+  const start = source.indexOf(marker) + marker.length;
+  const end = source.indexOf("`", start);
+  NodeAssert.ok(end > start && source.startsWith("`;", end), "Unterminated " + name + " literal.");
+  const value = source.slice(start, end);
+  NodeAssert.ok(!value.includes("${"), name + " must be literal.");
+  return value;
+}
+
 function pairedFragments(pairedSource) {
   const declaration = "export const jonesPairedStateSource = Object.freeze({";
   NodeAssert.equal(pairedSource.split(declaration).length, 2);
@@ -38,14 +50,17 @@ export function materializePairedExecutor(executorSource, pairedSource, signingS
     ),
   );
   NodeAssert.ok(
-    executorSource.includes('import { jonesSigningSource } from "./jonesSigningSource.ts";'),
+    executorSource.includes(
+      'import { jonesIdentityBootstrapSource, jonesSigningSource } from "./jonesSigningSource.ts";',
+    ),
   );
   let executor = literal(executorSource);
-  const signingReference = "${jonesSigningSource}";
-  NodeAssert.equal(executor.split(signingReference).length, 2);
-  const signing = literal(signingSource);
-  NodeAssert.ok(!signing.includes("${") && !signing.includes("`"));
-  executor = executor.replace(signingReference, () => signing);
+  for (const name of ["jonesSigningSource", "jonesIdentityBootstrapSource"]) {
+    const reference = "${" + name + "}";
+    NodeAssert.equal(executor.split(reference).length, 2);
+    const fragment = exportedLiteral(signingSource, name);
+    executor = executor.replace(reference, () => fragment);
+  }
   for (const [name, fragment] of Object.entries(pairedFragments(pairedSource))) {
     const reference = "${jonesPairedStateSource." + name + "}";
     NodeAssert.equal(executor.split(reference).length, 2);
