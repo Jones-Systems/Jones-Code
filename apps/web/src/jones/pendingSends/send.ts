@@ -10,16 +10,200 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  decodePreparedThreadTurn,
+  encodePreparedThreadTurn,
+} from "@t3tools/client-runtime/jones/preparedThreadTurn";
+import {
+  CommandId,
+  type EnvironmentId,
+  type MessageId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { readPreparedThreadTurnDeliveryEvidence } from "@t3tools/client-runtime/jones/deliveryEvidence";
-import { markSavedSend } from "./savedSends";
-import { pendingSends, type createPendingSendStore } from "./store";
+import { newMessageId, randomUUID } from "~/lib/utils";
+import { markSavedSend, preparedMessage, savedChatMessage } from "./savedSends";
+import { pendingSends, type DeliveryEvidence, type createPendingSendStore } from "./store";
 
 /** Calls `onIssuing` right before the request can leave this device. */
 type DispatchPrepared<A, D> = (
   prepared: PreparedThreadTurn,
   onIssuing?: () => void,
 ) => Promise<AtomCommandResult<A, D>>;
+
+type SavePrepared = (prepared: PreparedThreadTurn, createdAt: string) => string | null;
+
+/**
+ * Whether a confirmed-rejected prepared turn can safely be sent as a fresh attempt without
+ * risking duplicate thread creation.
+ */
+function canResendRejectedPreparedTurn(
+  prepared: PreparedThreadTurn,
+  evidence: DeliveryEvidence | undefined,
+  issued: boolean,
+): boolean {
+  if (prepared.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) return true;
+  if (prepared.payload.accountRouting !== undefined) return false;
+  if (evidence?.kind === "launch") {
+    return evidence.creation.status === "accepted" || evidence.creation.status === "rejected";
+  }
+  return !issued;
+}
+
+/**
+ * Builds a deliberate fresh attempt (new commandId and messageId) after a confirmed rejection.
+ * When a thread launch created the thread and only its initial message was rejected, targets
+ * the proven thread with `message.dispatch` instead of launching again.
+ */
+export function freshPreparedTurnAfterRejection(
+  prepared: PreparedThreadTurn,
+  evidence: DeliveryEvidence | undefined,
+  issued: boolean,
+): PreparedThreadTurn | null {
+  if (!canResendRejectedPreparedTurn(prepared, evidence, issued)) return null;
+  if (prepared.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand) {
+    const encoded = encodePreparedThreadTurn(prepared) as {
+      method: typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand;
+      payload: Record<string, unknown>;
+    };
+    return decodePreparedThreadTurn({
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      payload: {
+        ...encoded.payload,
+        commandId: CommandId.make(randomUUID()),
+        messageId: newMessageId(),
+      },
+    });
+  }
+  const encoded = encodePreparedThreadTurn(prepared) as {
+    method: typeof ORCHESTRATION_V2_WS_METHODS.launchThread;
+    payload: Record<string, unknown> & {
+      creationSource: string;
+      runtimeMode: string;
+      interactionMode: string;
+      modelSelection: unknown;
+      initialMessage: Record<string, unknown> & {
+        text: string;
+        attachments: unknown;
+        context?: unknown;
+      };
+    };
+  };
+  if (evidence?.kind === "launch" && evidence.creation.status === "accepted") {
+    return decodePreparedThreadTurn({
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      payload: {
+        type: "message.dispatch",
+        commandId: CommandId.make(randomUUID()),
+        createdBy: "user",
+        creationSource: encoded.payload.creationSource,
+        threadId: evidence.creation.threadId,
+        messageId: newMessageId(),
+        text: encoded.payload.initialMessage.text,
+        attachments: encoded.payload.initialMessage.attachments,
+        ...(encoded.payload.initialMessage.context !== undefined
+          ? { context: encoded.payload.initialMessage.context }
+          : {}),
+        dispatchMode: { type: "start_immediately" },
+        modelSelection: encoded.payload.modelSelection,
+        runtimeMode: encoded.payload.runtimeMode,
+        interactionMode: encoded.payload.interactionMode,
+      },
+    });
+  }
+  return decodePreparedThreadTurn({
+    method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+    payload: {
+      ...encoded.payload,
+      commandId: CommandId.make(randomUUID()),
+      initialMessage: {
+        ...encoded.payload.initialMessage,
+        messageId: newMessageId(),
+      },
+    },
+  });
+}
+
+function attachRejectedResend<A, D>(args: {
+  store: ReturnType<typeof createPendingSendStore>;
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  messageId: MessageId;
+  key: string;
+  prepared: PreparedThreadTurn;
+  dispatch: DispatchPrepared<A, D>;
+  save?: SavePrepared | undefined;
+}) {
+  const { store, environmentId, threadId, messageId, key, prepared, dispatch, save } = args;
+  const entry = store.get(environmentId, threadId, messageId);
+  if (
+    !entry ||
+    entry.delivery !== "failed" ||
+    entry.restored ||
+    !canResendRejectedPreparedTurn(prepared, entry.deliveryEvidence, entry.issued)
+  ) {
+    return;
+  }
+  let started = false;
+  store.resendWith(key, async () => {
+    if (started) return;
+    const current = store.get(environmentId, threadId, messageId);
+    if (!current || current.delivery !== "failed" || current.restored) return;
+    const nextPrepared = freshPreparedTurnAfterRejection(
+      prepared,
+      current.deliveryEvidence,
+      current.issued,
+    );
+    if (!nextPrepared) return;
+    started = true;
+    const createdAt = new Date().toISOString();
+    const { threadId: nextThreadId, messageId: nextMessageId } = preparedMessage(nextPrepared);
+    const nextMessage = savedChatMessage({
+      version: 1,
+      phase: "prepared",
+      environmentId,
+      createdAt,
+      prepared: nextPrepared,
+    });
+    const nextKey = store.admit(environmentId, nextThreadId, nextMessage);
+    if (current.sidebarThread) {
+      store.attachThread(environmentId, nextThreadId, current.sidebarThread);
+    }
+    store.dismiss(current.key);
+    if (save) {
+      const saved = await settlePromise(async () => save(nextPrepared, createdAt));
+      if (saved._tag === "Failure") {
+        store.prepared(nextKey, nextPrepared, async () => undefined);
+        store.forgetSaved(nextKey);
+        store.failBeforeDispatch(environmentId, nextThreadId, nextMessageId);
+        attachRejectedResend({
+          store,
+          environmentId,
+          threadId: nextThreadId,
+          messageId: nextMessageId,
+          key: nextKey,
+          prepared: nextPrepared,
+          dispatch,
+          save,
+        });
+        return AsyncResult.failure<A, D>(saved.cause);
+      }
+      if (saved.value) store.savedAs(nextKey, saved.value);
+    }
+    const nextSend = bindPreparedTurn({
+      store,
+      environmentId,
+      threadId: nextThreadId,
+      messageId: nextMessageId,
+      key: nextKey,
+      prepared: nextPrepared,
+      dispatch,
+      save,
+    });
+    return nextSend(true);
+  });
+}
 
 function bindPreparedTurn<A, D>(args: {
   store: ReturnType<typeof createPendingSendStore>;
@@ -29,6 +213,7 @@ function bindPreparedTurn<A, D>(args: {
   key: string;
   prepared: PreparedThreadTurn;
   dispatch: DispatchPrepared<A, D>;
+  save?: SavePrepared | undefined;
 }) {
   const { store, key, prepared } = args;
   const savedKey = store.get(args.environmentId, args.threadId, args.messageId)?.savedKey;
@@ -48,6 +233,7 @@ function bindPreparedTurn<A, D>(args: {
           ? "rejected"
           : readPreparedThreadTurnDeliveryEvidence(error, prepared),
       );
+      attachRejectedResend(args);
     }
     return result;
   };
@@ -66,8 +252,25 @@ export function bindRecoveredPendingTurn<A, D>(args: {
   key: string;
   prepared: PreparedThreadTurn;
   dispatch: DispatchPrepared<A, D>;
+  save?: SavePrepared | undefined;
 }) {
   return bindPreparedTurn({ ...args, store: pendingSends });
+}
+
+export function bindRecoveredRejectedTurn<A, D>(args: {
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  messageId: MessageId;
+  key: string;
+  prepared: PreparedThreadTurn;
+  dispatch: DispatchPrepared<A, D>;
+  save?: SavePrepared | undefined;
+  store?: ReturnType<typeof createPendingSendStore>;
+}) {
+  const store = args.store ?? pendingSends;
+  store.prepared(args.key, args.prepared, async () => undefined);
+  store.restoreRejected(args.key);
+  attachRejectedResend({ ...args, store });
 }
 
 export async function sendPendingTurn<A, P, D>(args: {
@@ -126,6 +329,7 @@ export async function sendPendingTurn<A, P, D>(args: {
     key,
     prepared: prepared.value,
     dispatch: args.dispatch,
+    save: args.save,
   });
   return send(firstAttempt);
 }

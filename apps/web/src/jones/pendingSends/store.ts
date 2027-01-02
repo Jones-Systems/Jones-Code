@@ -26,6 +26,12 @@ export interface PendingSend {
   readonly working: boolean;
   readonly prepared?: PreparedThreadTurn;
   readonly retry?: (() => Promise<unknown>) | undefined;
+  /** Sends a fresh attempt after confirmed rejection when the draft was not restored. */
+  readonly resend?: (() => Promise<unknown>) | undefined;
+  /** Copies a kept failed message using its in-memory draft attachments. */
+  readonly copy?: (() => void) | undefined;
+  /** The rejected message was restored back into its composer draft. */
+  readonly restored?: boolean;
   readonly inFlight: boolean;
   readonly visible: boolean;
   readonly sidebarThread?: EnvironmentThreadShell;
@@ -103,6 +109,8 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
       (entry.delivery === "accepted" &&
         !entry.onAccepted &&
         !entry.retry &&
+        !entry.resend &&
+        !entry.copy &&
         !entry.onRejected &&
         !entry.savedKey)
     )
@@ -113,6 +121,8 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
       ...entry,
       delivery: "accepted",
       retry: undefined,
+      resend: undefined,
+      copy: undefined,
       onAccepted: undefined,
       onRejected: undefined,
       savedKey: undefined,
@@ -225,6 +235,33 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
       forgetSavedSend(savedKey);
       update(entryKey, (entry) => ({ ...entry, durable: false, savedKey: undefined }));
     },
+    /** The rejected message is back in its composer draft, so the kept row needs no Retry or Copy. */
+    markRestored(entryKey: string) {
+      const savedKey = entries.find((entry) => entry.key === entryKey)?.savedKey;
+      if (savedKey) forgetSavedSend(savedKey);
+      update(entryKey, (entry) => ({
+        ...entry,
+        durable: false,
+        savedKey: undefined,
+        restored: true,
+        resend: undefined,
+        copy: undefined,
+      }));
+    },
+    resendWith(entryKey: string, resend: (() => Promise<unknown>) | undefined) {
+      update(entryKey, (entry) =>
+        resend === undefined || (entry.delivery === "failed" && !entry.restored)
+          ? { ...entry, resend }
+          : entry,
+      );
+    },
+    copyWith(entryKey: string, copy: (() => void) | undefined) {
+      update(entryKey, (entry) =>
+        copy === undefined || (entry.delivery === "failed" && !entry.restored)
+          ? { ...entry, copy }
+          : entry,
+      );
+    },
     resumeWith(entryKey: string, resume: () => Promise<unknown>) {
       update(entryKey, (entry) => ({ ...entry, resume }));
     },
@@ -235,6 +272,26 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
         issued: true,
         delivery: "uncertain",
       }));
+    },
+    restoreRejected(entryKey: string) {
+      update(entryKey, (entry) =>
+        entry.delivery === "accepted"
+          ? entry
+          : {
+              ...entry,
+              issued: true,
+              delivery: "failed",
+              working: false,
+              inFlight: false,
+              retry: undefined,
+            },
+      );
+      const entry = entries.find((entry) => entry.key === entryKey);
+      if (entry?.delivery === "failed" && entry.onRejected) {
+        const callback = entry.onRejected;
+        update(entryKey, (entry) => ({ ...entry, onRejected: undefined }));
+        callback(entry);
+      }
     },
     confirmThreadCreation(environmentId: EnvironmentId, threadId: ThreadId, messageId: MessageId) {
       const entry = get(environmentId, threadId, messageId);

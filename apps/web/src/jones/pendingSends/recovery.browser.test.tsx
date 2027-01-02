@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -646,3 +647,133 @@ describe("a renderer killed before its send is confirmed", () => {
     },
   );
 });
+
+it("offers Retry and Copy on a kept rejected row and resends a fresh identity without overwriting the new draft", async () => {
+  const previous = useComposerDraftStore.getState();
+  using _draftCleanup = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(previous, true),
+  };
+  const existing = threadWithHistory("kept-rejected-row", 1);
+  const targetRef = scopeThreadRef(ENVIRONMENT_ID, existing.id);
+  using scenario = await openRecoveryScenario([existing], `/${ENVIRONMENT_ID}/${existing.id}`);
+  const { delivery } = scenario;
+  await expect.element(page.getByText(`Answer 0 for ${existing.id}.`)).toBeVisible();
+
+  // Attach a non-inline reply target so Copy alone cannot reproduce the full message and the row is kept.
+  useComposerDraftStore.getState().setReplyTo(targetRef, {
+    version: 1,
+    kind: "response",
+    contextId: ComposerContextId.make("reply-kept-row"),
+    label: "Earlier answer",
+    itemId: TurnItemId.make("turn-item-kept-row"),
+    citation: {
+      version: 1,
+      environmentId: ENVIRONMENT_ID,
+      threadId: existing.id,
+      messageId: MessageId.make("assistant-kept-row"),
+      text: "Answer 0",
+      start: 0,
+      end: 8,
+      prefix: "",
+      suffix: "",
+    },
+  });
+  await fillEmptyEditor("Message with reply context");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
+  const original = delivery.requests[0]!;
+  expect(original.method).toBe("orchestration.dispatchCommand");
+
+  // Type a newer draft before the server rejects the first send.
+  await fillEmptyEditor("Newer draft stays in composer");
+  original.reject();
+
+  await expect.element(page.getByText("Couldn't send", { exact: true })).toBeVisible();
+  await expect.element(composerEditor).toHaveTextContent("Newer draft stays in composer");
+  await expect
+    .element(page.getByRole("button", { name: "Copy", exact: true }).first())
+    .toBeVisible();
+  const retryButton = page.getByRole("button", { name: "Retry sending this message" });
+  await expect.element(retryButton).toBeVisible();
+
+  await userEvent.click(retryButton);
+  await vi.waitFor(() => expect(delivery.requests).toHaveLength(2), WAIT_OPTIONS);
+  const retried = delivery.requests[1]!;
+  expect(retried.method).toBe("orchestration.dispatchCommand");
+  expect(retried.payload.commandId).not.toBe(original.payload.commandId);
+  if (
+    !("messageId" in original.payload) ||
+    !("messageId" in retried.payload) ||
+    !("text" in original.payload)
+  ) {
+    throw new Error("Expected messageId and text on dispatch commands");
+  }
+  expect(retried.payload.messageId).not.toBe(original.payload.messageId);
+  expect(retried.payload).toMatchObject({
+    threadId: existing.id,
+    text: original.payload.text,
+  });
+  await expect.element(composerEditor).toHaveTextContent("Newer draft stays in composer");
+
+  await retried.commit();
+  retried.acknowledge();
+  await vi.waitFor(
+    () =>
+      expect(pendingSends.getSnapshot().filter((entry) => entry.threadId === existing.id)).toEqual(
+        [],
+      ),
+    WAIT_OPTIONS,
+  );
+  await expect.element(composerEditor).toHaveTextContent("Newer draft stays in composer");
+});
+
+it.each([false, true])(
+  "notifies with Open thread when switching threads before an existing-thread rejection; keptNewDraft: %s",
+  async (keptNewDraft) => {
+    const previous = useComposerDraftStore.getState();
+    using _draftCleanup = {
+      [Symbol.dispose]: () => useComposerDraftStore.setState(previous, true),
+    };
+    const threadA = threadWithHistory(`switch-before-reject-a-${keptNewDraft}`, 1);
+    const threadB = threadWithHistory(`switch-before-reject-b-${keptNewDraft}`, 1);
+    using scenario = await openRecoveryScenario(
+      [threadA, threadB],
+      `/${ENVIRONMENT_ID}/${threadA.id}`,
+    );
+    const { delivery, router } = scenario;
+    await expect.element(page.getByText(`Answer 0 for ${threadA.id}.`)).toBeVisible();
+
+    await fillEmptyEditor("Sent before switching");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
+    if (keptNewDraft) {
+      await fillEmptyEditor("New draft kept on thread A");
+    }
+
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: threadB.id },
+    });
+    await expect.element(page.getByText(`Answer 0 for ${threadB.id}.`)).toBeVisible();
+
+    delivery.requests[0]!.reject();
+
+    await expect.element(page.getByText("Message not sent", { exact: true })).toBeVisible();
+    const openThreadButton = page.getByRole("button", { name: "Open thread", exact: true });
+    await expect.element(openThreadButton).toBeVisible();
+
+    await userEvent.click(openThreadButton);
+    await vi.waitFor(
+      () => expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${threadA.id}`),
+      WAIT_OPTIONS,
+    );
+    await expect
+      .element(composerEditor)
+      .toHaveTextContent(keptNewDraft ? "New draft kept on thread A" : "Sent before switching");
+    if (keptNewDraft) {
+      await expect
+        .element(page.getByRole("button", { name: "Retry sending this message" }))
+        .toBeVisible();
+    }
+  },
+);

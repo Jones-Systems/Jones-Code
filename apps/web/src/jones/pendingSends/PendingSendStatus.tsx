@@ -1,7 +1,7 @@
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import { usePendingSends } from "./hooks";
-import { copyPendingMessage } from "./composerRecovery";
+import { canCopyPendingMessage, copyPendingMessage } from "./composerRecovery";
 import { pendingSends } from "./store";
 
 export function PendingSendStatus(props: {
@@ -19,6 +19,16 @@ export function PendingSendStatus(props: {
   );
   if (!entry || entry.delivery === "accepted") return null;
   const actionable = entry.delivery !== "sending" || entry.resume !== undefined;
+  const retryAction =
+    entry.delivery === "failed"
+      ? entry.resend
+      : entry.delivery !== "sending"
+        ? entry.retry
+        : undefined;
+  const canCopy =
+    actionable &&
+    (entry.savedKey !== undefined ||
+      (entry.delivery === "failed" && !entry.restored && canCopyPendingMessage(entry)));
   const label =
     entry.delivery === "sending"
       ? gt`Sending`
@@ -45,20 +55,20 @@ export function PendingSendStatus(props: {
             : gt`Kept in this window`}
         </span>
       ) : null}
-      {entry.retry && entry.delivery !== "sending" ? (
+      {retryAction ? (
         <button
           type="button"
           aria-label={gt`Retry sending this message`}
           disabled={entry.inFlight}
           className="underline"
           onClick={() => {
-            void entry.retry?.();
+            void retryAction();
           }}
         >
           <T>Retry</T>
         </button>
       ) : null}
-      {actionable && entry.savedKey ? (
+      {canCopy ? (
         <button type="button" className="underline" onClick={() => copyPendingMessage(entry, m)}>
           <T>Copy</T>
         </button>
