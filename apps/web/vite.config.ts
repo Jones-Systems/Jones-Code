@@ -4,6 +4,7 @@ import {
   localVitestWorkers,
   webBrowserChromiumLaunchOptions,
 } from "../../scripts/jones/ci/local-vitest-workers.ts";
+import { webTestSequence } from "../../scripts/jones/ci/web-shard-sequencer.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { readableFunctionNamesPlugin } from "../../scripts/jones/readable-function-names.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
@@ -624,6 +625,7 @@ export default defineConfig(({ command, mode }) => {
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
       ...localVitestWorkers(),
+      sequence: webTestSequence(),
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

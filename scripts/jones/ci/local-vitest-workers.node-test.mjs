@@ -6,6 +6,18 @@ import {
   localVitestWorkers,
   webBrowserChromiumLaunchOptions,
 } from "./local-vitest-workers.ts";
+import {
+  DEFAULT_WEB_BROWSER_SECONDS,
+  DEFAULT_WEB_UNIT_SECONDS,
+  WEB_BROWSER_FILE_OVERHEAD_SECONDS,
+  WEB_UNIT_FILE_OVERHEAD_SECONDS,
+  WebWeightedShardSequencer,
+  cliFileShuffleOverride,
+  partitionWebSpecifications,
+  resolveWebSpecificationWeight,
+  webTestSequence,
+} from "./web-shard-sequencer.ts";
+import webShardWeights from "./web-shard-weights.json" with { type: "json" };
 
 const run = (changes = {}) =>
   localVitestWorkers({
@@ -358,5 +370,303 @@ NodeTest.test(
       serial.map(({ maxWorkers }) => maxWorkers),
       [1, 1, 1],
     );
+  },
+);
+
+NodeTest.test(
+  "WebWeightedShardSequencer partitions unit, chromium, and touch specs completely, deterministically, and evenly across shards",
+  async () => {
+    const root = "/repo/apps/web";
+    const makeSpec = (file, projectName, browserEnabled, groupOrder = 0) => ({
+      moduleId: `${root}/${file}`,
+      pool: browserEnabled ? "browser" : "forks",
+      project: {
+        name: projectName,
+        config: {
+          root,
+          isolate: true,
+          browser: { enabled: browserEnabled },
+          sequence: { groupOrder },
+        },
+      },
+    });
+
+    const recordedFiles = Object.keys(webShardWeights);
+    NodeAssert.ok(recordedFiles.length > 500, "expected checked-in web shard weights");
+    for (const [file, seconds] of Object.entries(webShardWeights)) {
+      NodeAssert.equal(
+        typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0,
+        true,
+        `invalid weight for ${file}: ${String(seconds)}`,
+      );
+    }
+
+    const allSpecs = [
+      ...recordedFiles.map((file) => {
+        if (/\.touch\.browser\.test\.tsx?$/.test(file)) {
+          return makeSpec(file, "browser (chromium touch)", true);
+        }
+        if (/\.browser\.test\.tsx?$/.test(file)) {
+          return makeSpec(file, "browser (chromium)", true);
+        }
+        return makeSpec(file, "unit", false);
+      }),
+      makeSpec("src/jones/newFeature/unrecorded.browser.test.tsx", "browser (chromium)", true),
+      makeSpec("src/jones/newFeature/unrecorded.test.ts", "unit", false),
+    ];
+
+    const runShards = async (specs, count) =>
+      Promise.all(
+        Array.from({ length: count }, async (_, i) => {
+          const ctx = {
+            config: { root, shard: { index: i + 1, count }, sequence: { seed: 1, shuffle: false } },
+          };
+          const picked = await new WebWeightedShardSequencer(ctx).shard(specs);
+          return picked.map(
+            (spec) => `${spec.project.name}:${spec.moduleId.slice(root.length + 1)}`,
+          );
+        }),
+      );
+
+    for (const count of [1, 2, 4, 8]) {
+      const shards = await runShards(allSpecs, count);
+      const flat = shards.flat();
+      const expected = allSpecs
+        .map((spec) => `${spec.project.name}:${spec.moduleId.slice(root.length + 1)}`)
+        .toSorted();
+      NodeAssert.equal(new Set(flat).size, flat.length, `no duplicates for ${count} shards`);
+      NodeAssert.deepEqual(flat.toSorted(), expected, `exact union for ${count} shards`);
+    }
+
+    // Input-order independence: reversed and rotated inputs yield identical shard assignments.
+    const baseline4 = await runShards(allSpecs, 4);
+    const reversed4 = await runShards(allSpecs.toReversed(), 4);
+    const rotated4 = await runShards([...allSpecs.slice(41), ...allSpecs.slice(0, 41)], 4);
+    NodeAssert.deepEqual(reversed4, baseline4);
+    NodeAssert.deepEqual(rotated4, baseline4);
+
+    // 4-shard balance: top 4 browser files land on 4 distinct shards and browser totals stay balanced.
+    const browserTotals = baseline4.map((shard) =>
+      shard
+        .filter((entry) => entry.startsWith("browser"))
+        .reduce((sum, entry) => {
+          const key = entry.slice(entry.indexOf(":") + 1);
+          return sum + resolveWebSpecificationWeight(key, true);
+        }, 0),
+    );
+    const maxBrowser = Math.max(...browserTotals);
+    const minBrowser = Math.min(...browserTotals);
+    NodeAssert.ok(
+      maxBrowser - minBrowser < 10,
+      `expected balanced 4-shard browser load, got ${browserTotals.map((n) => n.toFixed(1)).join(", ")}`,
+    );
+
+    // Unknown files and prototype keys fall back safely to browser/unit medians + overhead.
+    NodeAssert.equal(
+      resolveWebSpecificationWeight("src/unknown.browser.test.tsx", true),
+      DEFAULT_WEB_BROWSER_SECONDS + WEB_BROWSER_FILE_OVERHEAD_SECONDS,
+    );
+    NodeAssert.equal(
+      resolveWebSpecificationWeight("src/unknown.test.ts", false),
+      DEFAULT_WEB_UNIT_SECONDS + WEB_UNIT_FILE_OVERHEAD_SECONDS,
+    );
+    NodeAssert.equal(
+      resolveWebSpecificationWeight("constructor", true),
+      DEFAULT_WEB_BROWSER_SECONDS + WEB_BROWSER_FILE_OVERHEAD_SECONDS,
+    );
+    NodeAssert.equal(
+      resolveWebSpecificationWeight("toString", false),
+      DEFAULT_WEB_UNIT_SECONDS + WEB_UNIT_FILE_OVERHEAD_SECONDS,
+    );
+    NodeAssert.deepEqual(
+      partitionWebSpecifications(allSpecs.slice(0, 3), { index: 2, count: 1, root }),
+      [],
+    );
+  },
+);
+
+NodeTest.test(
+  "WebWeightedShardSequencer.sort schedules heaviest files first and preserves groupOrder, failures, and shuffle flags",
+  async () => {
+    const root = "/repo/apps/web";
+    const makeSpec = (
+      file,
+      projectName,
+      browserEnabled,
+      { groupOrder = 0, isolate = true } = {},
+    ) => ({
+      moduleId: `${root}/${file}`,
+      pool: browserEnabled ? "browser" : "forks",
+      project: {
+        name: projectName,
+        config: {
+          root,
+          isolate,
+          browser: { enabled: browserEnabled },
+          sequence: { groupOrder },
+        },
+      },
+    });
+
+    const heavyWrapper = makeSpec(
+      "src/jones/questionAnswer/questionNavigation.browser.test.tsx",
+      "browser (chromium)",
+      true,
+      { groupOrder: 2 },
+    );
+    const mediumBrowser = makeSpec(
+      "src/components/ChatView.browser.test.tsx",
+      "browser (chromium)",
+      true,
+      { groupOrder: 2 },
+    );
+    const lightBrowser = makeSpec(
+      "src/lib/pressPointer.browser.test.ts",
+      "browser (chromium)",
+      true,
+      { groupOrder: 2 },
+    );
+    const failedLightBrowser = makeSpec(
+      "src/shortcutModifierState.browser.test.ts",
+      "browser (chromium)",
+      true,
+      { groupOrder: 2 },
+    );
+    const heavyUnit = makeSpec(
+      "src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
+      "unit",
+      false,
+      { groupOrder: 0 },
+    );
+    const lightUnit = makeSpec("src/bootstrap.test.ts", "unit", false, { groupOrder: 0 });
+
+    const cache = {
+      getTestSpecificationResult(spec) {
+        if (spec === failedLightBrowser) return { failed: true, duration: 200 };
+        return undefined;
+      },
+    };
+    const ctx = {
+      config: { root, sequence: { seed: 42, shuffle: false } },
+      cache,
+    };
+    const sorted = await new WebWeightedShardSequencer(ctx).sort([
+      lightBrowser,
+      lightUnit,
+      mediumBrowser,
+      failedLightBrowser,
+      heavyWrapper,
+      heavyUnit,
+    ]);
+    NodeAssert.deepEqual(
+      sorted.map((spec) => spec.moduleId.slice(root.length + 1)),
+      [
+        // groupOrder 0 (unit) runs before groupOrder 2 (browser), heaviest first
+        "src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
+        "src/bootstrap.test.ts",
+        // groupOrder 2 (browser): cached failure first, then heaviest recorded weights first
+        "src/shortcutModifierState.browser.test.ts",
+        "src/jones/questionAnswer/questionNavigation.browser.test.tsx",
+        "src/components/ChatView.browser.test.tsx",
+        "src/lib/pressPointer.browser.test.ts",
+      ],
+    );
+
+    // Seeded file shuffling is deterministic for a fixed seed and independent of input order.
+    const shuffleSpecs = [
+      heavyWrapper,
+      mediumBrowser,
+      lightBrowser,
+      failedLightBrowser,
+      heavyUnit,
+      lightUnit,
+    ];
+    const shuffleCtx = { config: { root, sequence: { seed: 12345, shuffle: true } } };
+    const shuffledA = await new WebWeightedShardSequencer(shuffleCtx).sort(shuffleSpecs);
+    const shuffledB = await new WebWeightedShardSequencer(shuffleCtx).sort(
+      shuffleSpecs.toReversed(),
+    );
+    NodeAssert.deepEqual(
+      shuffledA.map((spec) => spec.moduleId),
+      shuffledB.map((spec) => spec.moduleId),
+    );
+    NodeAssert.deepEqual(
+      shuffledA.map((spec) => spec.moduleId).toSorted(),
+      shuffleSpecs.map((spec) => spec.moduleId).toSorted(),
+    );
+
+    // CLI shuffle flag parsing and webTestSequence() handoff.
+    NodeAssert.equal(cliFileShuffleOverride(["node", "vitest", "run"]), undefined);
+    NodeAssert.equal(cliFileShuffleOverride(["node", "vitest", "run", "--sequence.shuffle"]), true);
+    NodeAssert.equal(
+      cliFileShuffleOverride(["node", "vitest", "run", "--sequence.shuffle.files"]),
+      true,
+    );
+    NodeAssert.equal(
+      cliFileShuffleOverride(["node", "vitest", "run", "--sequence.shuffle.tests"]),
+      false,
+    );
+    NodeAssert.equal(
+      cliFileShuffleOverride([
+        "node",
+        "vitest",
+        "run",
+        "--sequence.shuffle",
+        "--sequence.shuffle=false",
+      ]),
+      false,
+    );
+    NodeAssert.deepEqual(webTestSequence({ argv: ["node", "vitest", "run"] }), {
+      sequencer: WebWeightedShardSequencer,
+    });
+    NodeAssert.deepEqual(
+      webTestSequence({ argv: ["node", "vitest", "run", "--sequence.shuffle"] }),
+      {},
+    );
+    NodeAssert.deepEqual(
+      webTestSequence({ argv: ["node", "vitest", "run", "--shard=1/4", "--sequence.shuffle"] }),
+      { sequencer: WebWeightedShardSequencer },
+    );
+    NodeAssert.deepEqual(
+      webTestSequence({ argv: ["node", "vitest", "run", "--sequence.shuffle.tests"] }),
+      { sequencer: WebWeightedShardSequencer },
+    );
+
+    // Vitest resolveConfig keeps WebWeightedShardSequencer on root and groupOrder: 2 on hosted browser project.
+    const { parseCLI, resolveConfig } = await import("vite-plus/test/node");
+    const hostedEnv = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
+    const argv = ["node", "/bin/vitest.mjs", "run", "--shard=2/4"];
+    const { options } = parseCLI(["vitest", "run", "--shard=2/4"]);
+    const { test } = await resolveConfig(
+      { ...options, config: false },
+      {
+        envDir: false,
+        test: {
+          sequence: webTestSequence({ argv }),
+          projects: [
+            { extends: true, test: { name: "unit" } },
+            {
+              extends: true,
+              test: {
+                name: "browser",
+                ...hostedLinuxBrowserWorkers({
+                  argv,
+                  env: hostedEnv,
+                  platform: "linux",
+                  parallelism: () => 8,
+                }),
+              },
+            },
+          ],
+        },
+      },
+    );
+    NodeAssert.equal(test.sequence.sequencer, WebWeightedShardSequencer);
+    NodeAssert.deepEqual(test.shard, { index: 2, count: 4 });
+    const browserProject = test.resolvedProjects.find(
+      ({ projectConfig }) => projectConfig.name === "browser",
+    );
+    NodeAssert.equal(browserProject?.projectConfig.sequence.groupOrder, 2);
+    NodeAssert.equal(browserProject?.projectConfig.maxWorkers, 3);
   },
 );
