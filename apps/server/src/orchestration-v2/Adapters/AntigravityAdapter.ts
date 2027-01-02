@@ -1,3 +1,4 @@
+import { antigravitySubagentsMayOutliveClose } from "../../jones/providerRetirement/antigravitySubagents.ts";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -611,6 +612,8 @@ export function makeAntigravityAcpAdapterFlavor(
           toolMayChangeOutlivingSubagents: antigravityToolMayChangeOutlivingSubagents,
           outlivingSubagentsAtWork: ({ sessionId }) =>
             readAntigravityDetachedChildrenAtWork({ profileDirectory, rootSessionId: sessionId }),
+          subagentsMayOutliveClose: ({ sessionId }) =>
+            antigravitySubagentsMayOutliveClose({ profileDirectory, sessionId }),
           readSubagentTranscript: wrapSubagentTranscriptReader(
             profileDirectory,
             readAntigravitySubagentTranscript,

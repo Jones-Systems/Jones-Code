@@ -7464,8 +7464,8 @@ export const layerWithOptions = (
           if (entry.attachedThreadIds.has(input.threadId)) {
             if (transferSourceReplaced(originals, bindings))
               return yield* refuse("source_replaced");
-            if (!TransferPreflight.canProveTransfer(entry, input.threadId))
-              return yield* refuse("exit_unprovable");
+            const obstacle = yield* TransferPreflight.transferObstacle(entry, input.threadId);
+            if (obstacle !== undefined) return yield* refuse(obstacle);
           }
           const loadedKey =
             options === undefined
@@ -8014,13 +8014,13 @@ export const layerWithOptions = (
           ),
         canProveThreadTransfer: (input) =>
           Ref.get(sessions).pipe(
-            Effect.map((entries) => {
+            Effect.flatMap((entries) => {
               const entry = entries.get(sessionKey(input.providerSessionId));
-              return (
-                entry === undefined ||
-                !entry.attachedThreadIds.has(input.threadId) ||
-                TransferPreflight.canProveTransfer(entry, input.threadId)
-              );
+              return entry?.attachedThreadIds.has(input.threadId) === true
+                ? TransferPreflight.transferObstacle(entry, input.threadId).pipe(
+                    Effect.map((obstacle) => obstacle === undefined),
+                  )
+                : Effect.succeed(true);
             }),
           ),
         captureCurrentThreadRuntimeStop,
@@ -9211,7 +9211,8 @@ export const layerWithOptions = (
                   new ProviderSessionReleaseError({
                     providerSessionId: input.providerSessionId,
                     reason: "manual_shutdown",
-                    cause,
+                    // Jones: a start shows its direct cause's message, so a refusal stays readable.
+                    cause: TransferPreflight.findTransferRefusal(cause) ?? cause,
                   }),
                 );
               }),
