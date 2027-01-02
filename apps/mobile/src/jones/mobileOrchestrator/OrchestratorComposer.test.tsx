@@ -3068,6 +3068,47 @@ describe("Dispatcher failure and selection", () => {
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ConnectionsNew", { routeFor: mini });
   });
 
+  it("opens an earlier Dispatcher session directly from the Dispatcher sheet", async () => {
+    const previousThreadId = ThreadId.make("dispatcher-retired-1");
+    mocks.dispatcherSlot = {
+      slot: "primary",
+      revision: 4,
+      binding: {
+        threadId: target.threadId,
+        projectId: ProjectId.make("project"),
+        threadCreatedAt: "2026-12-25T10:00:00Z",
+        updatedAt: "2026-12-25T10:00:00Z",
+        threadTitle: "Dispatcher",
+      },
+      previousThreadId,
+      status: "ready",
+      modelSummary: null,
+      history: [
+        {
+          threadId: previousThreadId,
+          threadCreatedAt: "2026-12-24T10:00:00Z",
+          title: "Yesterday Dispatcher",
+          retiredAt: "2026-12-25T09:00:00Z",
+        },
+      ],
+    };
+    using screen = mountScreen();
+    await act(async () =>
+      button(screen.container, "Change First-Party Dispatcher, currently Dispatcher")!.click(),
+    );
+    act(() => button(screen.container, "Previous sessions")!.click());
+    expect(screen.container.textContent).toContain("Yesterday Dispatcher");
+    act(() =>
+      button(screen.container, "Open earlier Dispatcher session: Yesterday Dispatcher")!.click(),
+    );
+    expect(mocks.dispatch).toHaveBeenCalledWith(
+      StackActions.push(dispatcherRoute, {
+        environmentId: target.environmentId,
+        threadId: previousThreadId,
+      }),
+    );
+  });
+
   it("opens the exact retained destination from one answer without exposing its launch ID", () => {
     const destination = {
       ...routedTarget,
