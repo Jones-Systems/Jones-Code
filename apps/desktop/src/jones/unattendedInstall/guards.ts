@@ -136,7 +136,7 @@ async function claimedIdentity(run: RunCommand, app: string): Promise<SigningIde
 }
 
 /** Apple's chain for a Developer ID application, pinned to one bundle ID and one Team. */
-export const developerIdRequirement = ({ bundleId, team }: SigningIdentity): string =>
+const developerIdRequirement = ({ bundleId, team }: SigningIdentity): string =>
   `identifier "${bundleId}" and anchor apple generic ` +
   "and certificate 1[field.1.2.840.113635.100.6.2.6] exists " +
   "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists " +

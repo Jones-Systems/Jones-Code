@@ -20,13 +20,13 @@ import type { OvernightWindow } from "./window.ts";
  * What unattended installs have done on this host. It lives beside the updater's own records, not
  * in the database: a rolled-back update restores the database, and that must not forget an attempt.
  */
-export const UnattendedRecord = Schema.Struct({
+const UnattendedRecord = Schema.Struct({
   schema: Schema.Literal(1),
   ...UnattendedUpdatesStatus.fields,
   /** The build running here and when this host first ran it, which dates the last install. */
   installed: Schema.optionalKey(Schema.Struct({ version: Schema.String, since: Schema.String })),
 });
-export type UnattendedRecord = typeof UnattendedRecord.Type;
+type UnattendedRecord = typeof UnattendedRecord.Type;
 
 const decodeRecord = Schema.decodeUnknownSync(UnattendedRecord);
 const RECORD_LIMIT = 64 * 1024;
@@ -44,7 +44,7 @@ export async function readUnattendedRecord(baseDir: string): Promise<UnattendedR
   return raw === null ? null : decodeRecord(raw);
 }
 
-export class UnattendedRecordError extends Schema.TaggedError<UnattendedRecordError>()(
+class UnattendedRecordError extends Schema.TaggedError<UnattendedRecordError>()(
   "UnattendedRecordError",
   { cause: Schema.Defect() },
 ) {

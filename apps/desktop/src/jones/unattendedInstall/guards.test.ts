@@ -1,6 +1,11 @@
+// oxlint-disable effecttsgo/node-builtin-import -- The sleep hold is a plain child process, replaced here by an emitter.
+import type * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  AWAKE_HOLD_SECONDS,
   awakeRefusal,
+  holdAwake,
   identityRefusal,
   keychainRefusal,
   LOGIN_KEYCHAIN_STATUS_SOURCE,
@@ -134,5 +139,33 @@ describe("signing identity guard", () => {
   ])("refuses %s", async (_name, installed, staged, guard) => {
     const { run } = codesign(installed, staged);
     expect((await identityRefusal(run, apps))?.guard).toBe(guard);
+  });
+});
+
+describe("sleep hold", () => {
+  const hold = async (event: "spawn" | "error") => {
+    const calls: unknown[] = [];
+    const child = Object.assign(new NodeEvents.EventEmitter(), {
+      unref: () => calls.push("unref"),
+      kill: () => calls.push("kill"),
+    });
+    const spawn = ((command: string, args: readonly string[]) => {
+      calls.push([command, ...args]);
+      queueMicrotask(() => child.emit(event, new Error("no caffeinate")));
+      return child;
+    }) as unknown as typeof NodeChildProcess.spawn;
+    return { calls, release: await holdAwake(spawn) };
+  };
+
+  it("holds sleep off for a bounded time, without waking the laptop, until it is released", async () => {
+    const { calls, release } = await hold("spawn");
+    expect(AWAKE_HOLD_SECONDS).toBe(45 * 60);
+    expect(calls).toEqual([["/usr/bin/caffeinate", "-i", "-s", "-t", "2700"], "unref"]);
+    release?.();
+    expect(calls.at(-1)).toBe("kill");
+  });
+
+  it("reports when the laptop cannot be held awake", async () => {
+    expect((await hold("error")).release).toBeUndefined();
   });
 });
