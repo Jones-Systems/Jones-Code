@@ -596,7 +596,7 @@ const advanceUntil = <A>(
     return yield* Effect.die("expected TestClock-driven Dispatcher transition did not occur");
   });
 
-const subscribeBound = (worktreePath: string | null = null) =>
+const subscribeBound = (worktreePath: string | null = null, initialAge?: Duration.Input) =>
   Effect.gen(function* () {
     const dispatcher = yield* Dispatcher.DispatcherSlotService;
     const orchestrator = yield* OrchestratorV2;
@@ -616,6 +616,7 @@ const subscribeBound = (worktreePath: string | null = null) =>
       creationSource: "server",
     });
     const bound = yield* dispatcher.bind({ threadId, clientRequestId: "bind-resilience" });
+    if (initialAge !== undefined) yield* TestClock.adjust(initialAge);
     const updates = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
     const subscription = yield* dispatcher.subscribe.pipe(
       Stream.runForEach((state) => Queue.offer(updates, state)),
@@ -1063,8 +1064,7 @@ it.effect("rotates an old Dispatcher only after completion and queued work clear
 
 it.effect("rotates by itself once a well used Dispatcher has been quiet for 30 minutes", () =>
   Effect.gen(function* () {
-    const { dispatcher, updates, bound } = yield* subscribeBound();
-    yield* TestClock.adjust("24 hours");
+    const { dispatcher, updates, bound } = yield* subscribeBound(null, "24 hours");
     yield* completeRuns(3);
     yield* dispatcher.observeRuns.pipe(Effect.forkScoped);
     assert.equal(yield* Queue.take((yield* Faults).openedFeeds), 2);
@@ -1745,22 +1745,23 @@ it.effect(
   "keeps running automatic rotation after an evaluation inherits an interrupt, until shutdown",
   () =>
     Effect.gen(function* () {
-      const { dispatcher, updates, bound } = yield* subscribeBound();
-      yield* TestClock.adjust("24 hours");
+      const { dispatcher, updates, subscription, bound } = yield* subscribeBound(null, "24 hours");
       yield* completeRuns(3);
       const realClock = yield* Clock.Clock;
+      const started = yield* Deferred.make<void>();
       let armed = false;
       let interrupted = 0;
       let clockCalls = 0;
       const flakyClock: Clock.Clock = {
         ...realClock,
-        currentTimeMillis: Effect.suspend(() => {
+        currentTimeMillis: Effect.gen(function* () {
           clockCalls++;
+          if (clockCalls === 1) yield* Deferred.succeed(started, undefined);
           if (armed) {
             interrupted++;
-            return Effect.interrupt;
+            return yield* Effect.interrupt;
           }
-          return realClock.currentTimeMillis;
+          return yield* realClock.currentTimeMillis;
         }),
       };
       const observer = yield* dispatcher.observeRuns.pipe(
@@ -1768,6 +1769,7 @@ it.effect(
         Effect.forkScoped,
       );
       assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 2);
+      yield* Deferred.await(started);
 
       // Arm interrupts during a periodic evaluation tick: evaluateRotation catches its own
       // interrupt, while keepRunRecords reads Clock.currentTimeMillis outside step(...) and
@@ -1778,14 +1780,18 @@ it.effect(
       assert.isAtLeast(interrupted, 2);
 
       yield* TestClock.adjust("30 minutes");
-      const rotated = yield* dispatcher.get;
+      // Automatic rotation checks workspace availability with async FileSystem.stat, which can
+      // complete after TestClock.adjust returns; await the subscriber update before reading get.
+      let rotated = yield* Queue.take(updates);
+      while (rotated.revision === bound.revision) rotated = yield* Queue.take(updates);
       assert.strictEqual(rotated.revision, bound.revision + 1);
       assert.strictEqual(rotated.previousThreadId, threadId);
+      assert.deepEqual(yield* dispatcher.get, rotated);
 
       yield* Fiber.interrupt(observer);
+      yield* Fiber.interrupt(subscription);
       const callsAfterClose = clockCalls;
       yield* TestClock.adjust("1 hour");
       assert.strictEqual(clockCalls, callsAfterClose);
-      yield* Queue.takeAll(updates);
     }).pipe(Effect.provide(layer)),
 );
