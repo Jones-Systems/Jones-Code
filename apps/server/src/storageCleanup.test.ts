@@ -716,7 +716,15 @@ beforeAll(() =>
       yield* fs.writeFileString(`${cleanupRepo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
       yield* command(cleanupRepo, ["add", "."]);
       yield* command(cleanupRepo, ["commit", "-m", "initial"]);
-      yield* command(cleanupRepo, ["worktree", "add", "-b", "feature", cleanupWorktree]);
+      yield* command(cleanupRepo, [
+        "-c",
+        "worktree.useRelativePaths=false",
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        cleanupWorktree,
+      ]);
       cleanupWorktree = yield* fs.realPath(cleanupWorktree);
     }).pipe(Effect.provide(cleanupTestLayer));
   }),

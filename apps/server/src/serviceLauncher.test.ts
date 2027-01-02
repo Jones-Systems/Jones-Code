@@ -287,19 +287,23 @@ const DATABASE_LOCK_WAIT_MS = 5_000;
 
 const useAcceleratedTimers = (options: { readonly includeIntervals?: boolean } = {}) =>
   Effect.gen(function* () {
-    yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        vi.useFakeTimers({
-          toFake: [
-            "setTimeout",
-            "clearTimeout",
-            "performance",
-            ...(options.includeIntervals ? (["setInterval", "clearInterval"] as const) : []),
-          ],
-        }),
-      ),
-      () => Effect.sync(() => vi.useRealTimers()),
-    );
+    let restored = false;
+    let installed: { mockRestore(): void } | undefined;
+    const restore = () => {
+      if (restored) return;
+      restored = true;
+      installed?.mockRestore();
+      vi.useRealTimers();
+    };
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "performance",
+        ...(options.includeIntervals ? (["setInterval", "clearInterval"] as const) : []),
+      ],
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(restore));
     const fakeSetTimeout = globalThis.setTimeout;
     const counts = new Map<number, number>();
     const waiters = new Map<number, Array<() => void>>();
@@ -311,28 +315,23 @@ const useAcceleratedTimers = (options: { readonly includeIntervals?: boolean } =
       return deferred.promise;
     };
     const countFor = (delayMs: number) => counts.get(delayMs) ?? 0;
-    yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-          ...args: Parameters<typeof setTimeout>
-        ) => {
-          const delay = typeof args[1] === "number" ? args[1] : undefined;
-          // oxlint-disable-next-line effecttsgo/global-timers -- hands the launcher's own call to the fake clock.
-          const result = fakeSetTimeout(...args);
-          if (delay !== undefined) {
-            counts.set(delay, (counts.get(delay) ?? 0) + 1);
-            const list = waiters.get(delay);
-            if (list && list.length > 0) {
-              waiters.delete(delay);
-              for (const resolve of list) resolve();
-            }
-          }
-          return result;
-        }) as typeof setTimeout),
-      ),
-      (installed) => Effect.sync(() => installed.mockRestore()),
-    );
-    return { armWaiter, countFor };
+    installed = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      ...args: Parameters<typeof setTimeout>
+    ) => {
+      const delay = typeof args[1] === "number" ? args[1] : undefined;
+      // oxlint-disable-next-line effecttsgo/global-timers -- hands the launcher's own call to the fake clock.
+      const result = fakeSetTimeout(...args);
+      if (delay !== undefined) {
+        counts.set(delay, (counts.get(delay) ?? 0) + 1);
+        const list = waiters.get(delay);
+        if (list && list.length > 0) {
+          waiters.delete(delay);
+          for (const resolve of list) resolve();
+        }
+      }
+      return result;
+    }) as typeof setTimeout);
+    return { armWaiter, countFor, restore };
   });
 
 // A stop before the launcher acquires its lease cancels recovery. A child spawn
@@ -3074,7 +3073,7 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
           Object.defineProperty(process, "platform", platform);
         }),
       );
-      const { armWaiter } = yield* useAcceleratedTimers();
+      const { armWaiter, restore } = yield* useAcceleratedTimers();
       const handoffArmed = armWaiter(HANDOFF_DELAY_MS);
       const launcher = new Launcher(
         root,
@@ -3100,7 +3099,7 @@ process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: databaseP
       };
       yield* Effect.addFinalizer(() =>
         Effect.promise(() => {
-          vi.useRealTimers();
+          restore();
           return stop();
         }),
       );
@@ -3381,7 +3380,7 @@ process.send("ready");
         },
       } as const;
       yield* Effect.promise(() => writeServiceState(statePath, pending));
-      const { armWaiter } = yield* useAcceleratedTimers({ includeIntervals: true });
+      const { armWaiter, restore } = yield* useAcceleratedTimers({ includeIntervals: true });
       const firstLockArmed = armWaiter(DATABASE_LOCK_POLL_MS);
       const waiting = Promise.withResolvers<"waiting">();
       const ready = Promise.withResolvers<"ready">();
@@ -3402,7 +3401,7 @@ process.send("ready");
       );
       yield* Effect.addFinalizer(() =>
         Effect.promise(async () => {
-          vi.useRealTimers();
+          restore();
           await launcher.stop("SIGTERM");
           await ended;
         }),
