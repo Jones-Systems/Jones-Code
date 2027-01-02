@@ -75,8 +75,17 @@ import {
   dispatchSuperwhisperTranscript,
   sendLateTranscriptAlone,
 } from "./dispatchSuperwhisperTranscript";
-import { rehydrateLateTranscripts, useLateTranscripts } from "./lateTranscriptReview";
+import {
+  countHandSendsOfStartsForTests,
+  rehydrateLateTranscripts,
+  useLateTranscripts,
+} from "./lateTranscriptReview";
+import type {
+  SuperwhisperForgetLossesRequest,
+  SuperwhisperLoss,
+} from "@t3tools/contracts/jones/superwhisper";
 import { chooseCuts, splitTranscript, type QuestionMark } from "./splitTranscript";
+import { lossReportingEnvironmentsAtom, reportSuperwhisperLosses } from "./superwhisperLosses";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 import {
   armFixture,
@@ -655,6 +664,7 @@ describe("a recording that outlives its message", () => {
       sendByHand(draftId);
       armed.resolve(armFixture(target));
       await arming;
+      expect(countHandSendsOfStartsForTests()).toBe(0);
       store.markDraftThreadPromoting(draftId, ref);
       store.finalizePromotedDraftThread(draftId);
       store.setPrompt(ref, "Message B");
@@ -784,6 +794,105 @@ describe("a recording that outlives its message", () => {
       }),
     );
     expect(late()).toEqual([]);
+  });
+
+  it.each(["rejected", "ended"] as const)(
+    "forgets a hand-send tracked during arming when bridge.arm settles as %s",
+    async (outcome) => {
+      const { store, draftId, target } = newDraft();
+      const options = createOptions();
+      const armed = Promise.withResolvers<ReturnType<typeof armFixture>>();
+      options.bridge.arm.mockReturnValue(armed.promise);
+      vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+
+      const arming = armSuperwhisperTarget(target);
+      store.setPrompt(draftId, "Message A");
+      sendByHand(draftId);
+      expect(countHandSendsOfStartsForTests()).toBe(1);
+
+      if (outcome === "rejected") {
+        armed.reject(new Error("Desktop arm failed"));
+      } else {
+        armed.resolve({ ...armFixture(target, "ended-arm"), state: "held", reason: "Unavailable" });
+      }
+      await arming;
+      expect(countHandSendsOfStartsForTests()).toBe(0);
+    },
+  );
+});
+
+describe("Superwhisper loss reporting for drafts", () => {
+  it("reports a live draft loss without environmentId to its draft session's server and leaves discarded unbound losses alone", async () => {
+    const { store, draftId } = newDraft(localId);
+    store.retainDraftThread(draftId);
+    const promotedDraftId = DraftId.make("promoted-loss-draft");
+    const promotedThreadId = ThreadId.make("promoted-loss-thread");
+    const promotedRef = scopeThreadRef(localId, promotedThreadId);
+    store.setProjectDraftThreadId(
+      scopeProjectRef(localId, projectFixture(localId).id),
+      promotedDraftId,
+      { threadId: promotedThreadId, createdAt },
+    );
+    store.markDraftThreadPromoting(promotedDraftId, promotedRef);
+    store.finalizePromotedDraftThread(promotedDraftId);
+
+    const baseLoss: Omit<SuperwhisperLoss, "captureId" | "draftId"> = {
+      environmentId: null,
+      threadId: null,
+      failureCode: "recording_stalled",
+      phase: "recording",
+      hadAudio: true,
+      ageMs: 500,
+      deliveryId: null,
+      appVersion: "1.2.3",
+    };
+    const kept: SuperwhisperLoss[] = [
+      { ...baseLoss, captureId: "live-draft-loss", draftId },
+      { ...baseLoss, captureId: "promoted-draft-loss", draftId: promotedDraftId },
+      { ...baseLoss, captureId: "discarded-unbound-loss", draftId: "gone-draft" },
+    ];
+    const { bridge } = bridgeFixture();
+    const forgotten: string[] = [];
+    const listLosses = vi.fn(async () => kept);
+    const forgetLosses = vi.fn(async ({ captureIds }: SuperwhisperForgetLossesRequest) => {
+      forgotten.push(...captureIds);
+    });
+    const fullBridge = { ...bridge, listLosses, forgetLosses };
+    const send = vi.fn(async () => true);
+
+    const originalGet = appAtomRegistry.get.bind(appAtomRegistry);
+    using _registryGet = vi.spyOn(appAtomRegistry, "get").mockImplementation((atom) => {
+      if (atom === lossReportingEnvironmentsAtom) return JSON.stringify([localId]) as never;
+      return originalGet(atom);
+    });
+
+    await reportSuperwhisperLosses(fullBridge, send);
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(localId, {
+      losses: [
+        {
+          captureId: "live-draft-loss",
+          threadId: null,
+          failureCode: "recording_stalled",
+          phase: "recording",
+          hadAudio: true,
+          ageMs: 500,
+          deliveryId: null,
+          appVersion: "1.2.3",
+        },
+        {
+          captureId: "promoted-draft-loss",
+          threadId: promotedThreadId,
+          failureCode: "recording_stalled",
+          phase: "recording",
+          hadAudio: true,
+          ageMs: 500,
+          deliveryId: null,
+          appVersion: "1.2.3",
+        },
+      ],
+    });
+    expect(forgotten).toEqual(["live-draft-loss", "promoted-draft-loss"]);
   });
 });
 

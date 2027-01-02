@@ -8,7 +8,11 @@ import type {
   SuperwhisperLoss,
 } from "@t3tools/contracts/jones/superwhisper";
 import * as Atom from "effect/reactivity/Atom";
-import { DraftId, resolveLiveComposerDraftTarget } from "../../composerDraftStore";
+import {
+  DraftId,
+  resolveLiveComposerDraftTarget,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentSummaries } from "../../state/presentation";
@@ -75,7 +79,12 @@ async function sendLosses(environmentId: EnvironmentId, input: SuperwhisperLossR
 function ownerOf({ environmentId, threadId, draftId }: SuperwhisperLoss) {
   if (draftId === null) return { environmentId, threadId };
   const live = resolveLiveComposerDraftTarget(DraftId.make(draftId));
-  return live === null || typeof live === "string" ? { environmentId, threadId } : live;
+  if (live !== null && typeof live !== "string") return live;
+  if (environmentId !== null) return { environmentId, threadId };
+  // An unpromoted live draft still knows which computer owns it, even when its capture omitted it.
+  const session =
+    typeof live === "string" ? useComposerDraftStore.getState().getDraftSession(live) : null;
+  return { environmentId: session?.environmentId ?? null, threadId };
 }
 
 async function report(bridge: DesktopSuperwhisperBridge, send: typeof sendLosses) {

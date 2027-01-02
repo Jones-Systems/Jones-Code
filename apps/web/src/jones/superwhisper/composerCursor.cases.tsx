@@ -139,4 +139,75 @@ describe("Superwhisper remembered chat cursor in the real composer", () => {
     await vi.waitFor(() => expect(desktop.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
     expect(dispatchedMessageTexts(first.id)).toEqual(["Fix login bug."]);
   });
+
+  it("delivers and acknowledges a just-finished recording that returns stabilizing from arm", async () => {
+    const thread = enter.newThread();
+    const desktop = bridgeFixture({ questionTargets: true });
+    desktop.bridge.arm.mockImplementation(async ({ target }) => ({
+      ...armFixture(target, "just-finished-arm"),
+      state: "stabilizing",
+      boundFolderId: "just-finished-folder",
+      boundAt: "2026-12-06T15:00:00.750Z",
+      modeName: "Voice",
+    }));
+    useSuperwhisperStore.getState().resetForTests();
+    await using _app = await enter.startApp([thread], desktop);
+    await vi.waitFor(() => expect(useSuperwhisperStore.getState().supported).toBe(true));
+
+    await enter.click(enter.button("Consume Superwhisper recording"));
+    await vi.waitFor(() => expect(desktop.bridge.arm).toHaveBeenCalledTimes(1));
+    await enter.visible(enter.button("Waiting for the full transcript. Click to not send it."));
+    expect(useSuperwhisperStore.getState().armsById["just-finished-arm"]).toMatchObject({
+      state: "stabilizing",
+      boundFolderId: "just-finished-folder",
+    });
+
+    const armedTarget = desktop.bridge.arm.mock.calls[0]![0].target;
+    const spoken = "Spoken just before the click.";
+    const delivery = {
+      ...deliveryFixture(armedTarget, "just-finished-delivery"),
+      armId: "just-finished-arm",
+      folderId: "just-finished-folder",
+      text: spoken,
+    };
+    using sends = fake.deferFakeSends();
+    await act(() => {
+      desktop.emit({
+        type: "arm-updated",
+        arm: {
+          ...armFixture(armedTarget, "just-finished-arm"),
+          state: "delivering",
+          boundFolderId: "just-finished-folder",
+          boundAt: "2026-12-06T15:00:00.750Z",
+          modeName: "Voice",
+          deliveryId: delivery.deliveryId,
+        },
+      });
+      desktop.emit({ type: "delivery-ready", delivery });
+    });
+
+    await vi.waitFor(() => expect(sends.requests).toHaveLength(1));
+    sends.requests[0]!.acknowledge();
+    await vi.waitFor(() =>
+      expect(desktop.bridge.acknowledgeDelivery).toHaveBeenCalledExactlyOnceWith({
+        armId: "just-finished-arm",
+        deliveryId: "just-finished-delivery",
+      }),
+    );
+    expect(dispatchedMessageTexts(thread.id)).toEqual(["Spoken just before the click."]);
+    await act(() =>
+      desktop.emit({
+        type: "arm-ended",
+        arm: {
+          ...armFixture(armedTarget, "just-finished-arm"),
+          state: "delivered",
+          boundFolderId: "just-finished-folder",
+          boundAt: "2026-12-06T15:00:00.750Z",
+          modeName: "Voice",
+          deliveryId: delivery.deliveryId,
+        },
+      }),
+    );
+    await enter.visible(enter.button("Consume Superwhisper recording"));
+  });
 });

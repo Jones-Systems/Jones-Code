@@ -10,7 +10,7 @@ import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { m } from "../i18n/messages";
 import { removeCaptureRecord } from "./captureRecords";
-import { bindHandSendToCapture } from "./lateTranscriptReview";
+import { bindHandSendToCapture, forgetHandSendOfStart } from "./lateTranscriptReview";
 import { discardUnboundQuestionMarks } from "./questionMarks";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import {
@@ -114,6 +114,8 @@ export async function armSuperwhisperTarget(
     );
   } finally {
     enterStarts.delete(id);
+    // Only a pending start can still get its capture, so a send without one has nowhere to go.
+    forgetHandSendOfStart(id);
     store.clearPending(targetKey, id);
     discardUnboundQuestionMarks(targetKey);
   }

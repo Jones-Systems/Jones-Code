@@ -783,6 +783,28 @@ describe("DesktopSuperwhisperService", () => {
     }),
   );
 
+  check(
+    "does not take a recording without words again when it finishes during setup",
+    function* () {
+      const { service, writeFinished, writeFolder, tick, settle, deliveries } = yield* fixture();
+      const first = yield* service.arm({ target: thread("first") });
+      const metadata = { rawResult: "", modeName: "Voice", duration: 5_000, processingTime: 400 };
+      // Its transcript is finished just after the next press.
+      yield* writeFinished("one", metadata, -500);
+      yield* tick();
+      assert.deepEqual(yield* armStates(service), [["stabilizing", "one"]]);
+      assert.isTrue((yield* service.cancel({ armId: first.armId })).cancelled);
+
+      const target = thread("second");
+      assert.include(yield* service.arm({ target }), { state: "armed", boundFolderId: null });
+      yield* settle;
+      assert.deepEqual(deliveries(), []);
+      yield* writeFolder("next", { rawResult: "next words", modeName: "Voice" });
+      yield* settle;
+      assert.deepEqual(deliveries(), [[target, "next words"]]);
+    },
+  );
+
   check("leaves a just-finished recording to the capture that has it", function* () {
     const { service, writeFolder, replaceMeta, settle, deliveries } = yield* fixture();
     const owner = thread("owner");

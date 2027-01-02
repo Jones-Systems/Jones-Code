@@ -122,3 +122,12 @@ export function noteComposerSentByHand(target: ComposerThreadTarget) {
 export function bindHandSendToCapture(start: symbol, armId: string) {
   if (startsSentByHand.delete(start)) markCaptureSentByHand(armId);
 }
+
+/** A start that ended without a capture to carry its send over to. */
+export function forgetHandSendOfStart(start: symbol) {
+  startsSentByHand.delete(start);
+}
+
+export function countHandSendsOfStartsForTests(): number {
+  return startsSentByHand.size;
+}
