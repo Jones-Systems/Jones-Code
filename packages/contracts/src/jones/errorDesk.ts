@@ -7,6 +7,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
  * here starts an agent, retries work or looks for faults.
  */
 export const ERROR_DESK_ROUTE = "/api/jones/error-desk";
+export const ERROR_DESK_SUPERWHISPER_ROUTE = `${ERROR_DESK_ROUTE}/superwhisper` as const;
 export const ERROR_DESK_SUMMARY_MAX_LENGTH = 400;
 const ERROR_DESK_LIST_MAX = 200;
 
@@ -37,7 +38,12 @@ export const ErrorDeskSettingsPatch = Schema.Struct({ mode: ErrorDeskMode });
 export const ErrorDeskVerdict = Schema.Literals(["fault", "needs_owner", "unknown"]);
 export type ErrorDeskVerdict = typeof ErrorDeskVerdict.Type;
 
-export const ErrorDeskSource = Schema.Literals(["thread_start", "provider_switch", "manual"]);
+export const ErrorDeskSource = Schema.Literals([
+  "thread_start",
+  "provider_switch",
+  "manual",
+  "superwhisper",
+]);
 export type ErrorDeskSource = typeof ErrorDeskSource.Type;
 
 /** Missing evidence of a provider turn leaves delivery `uncertain`. */
@@ -156,3 +162,25 @@ export const ErrorDeskResponse = Schema.Struct({
 export type ErrorDeskResponse = typeof ErrorDeskResponse.Type;
 
 export const ErrorDeskFailure = Schema.Struct({ code: Schema.String, message: Schema.String });
+
+const ERROR_DESK_MAX_LOSSES = 64;
+/**
+ * Captures that a desktop lost for threads of this server. Codes this server does not know are
+ * accepted, so a newer desktop does not send the same report forever.
+ */
+export const SuperwhisperLossReport = Schema.Struct({
+  losses: Schema.Array(
+    Schema.Struct({
+      /** Names the capture, so sending it again counts once. */
+      captureId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,128}$/u)),
+      threadId: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4_096))),
+      failureCode: ErrorDeskCode,
+      phase: ErrorDeskCode,
+      hadAudio: Schema.Boolean,
+      ageMs: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+      deliveryId: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,128}$/u))),
+      appVersion: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9A-Za-z.+-]{1,64}$/u))),
+    }),
+  ).check(Schema.isMaxLength(ERROR_DESK_MAX_LOSSES)),
+});
+export type SuperwhisperLossReport = typeof SuperwhisperLossReport.Type;

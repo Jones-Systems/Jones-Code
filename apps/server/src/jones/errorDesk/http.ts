@@ -3,6 +3,7 @@ import {
   AuthOrchestrationReadScope,
   authScopeRequiredResponse,
 } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   ERROR_DESK_ROUTE,
   type ErrorDeskFailure,
@@ -13,12 +14,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import { failEnvironmentInternal, requireEnvironmentScope } from "../../auth/http.ts";
 import * as ErrorDesk from "./ErrorDesk.ts";
 
 const MAX_BODY_BYTES = ByteSize.bytes(32 * 1024);
@@ -80,7 +83,28 @@ export const routeLayer = HttpRouter.use(
   }),
 );
 
-/** The route and the collector share one desk, so `status` shows the running collector. */
-export const layer = Layer.merge(routeLayer, ErrorDesk.collectorLayer).pipe(
-  Layer.provide(ErrorDesk.layer),
+/** Desktops report here through their app's connection, so it is part of the environment's API. */
+export const superwhisperHttpApiLayer = HttpApiBuilder.group(
+  EnvironmentHttpApi,
+  "errorDesk",
+  Effect.fnUntraced(function* (handlers) {
+    const desk = yield* ErrorDesk.ErrorDesk;
+    return handlers.handle(
+      "reportSuperwhisper",
+      Effect.fn("errorDesk.reportSuperwhisper")(function* ({ payload }) {
+        yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+        yield* desk
+          .recordSuperwhisperLosses(payload)
+          .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+        return {};
+      }),
+    );
+  }),
 );
+
+/** The routes and the collector share one desk, so `status` shows the running collector. */
+export const layer = Layer.mergeAll(
+  routeLayer,
+  superwhisperHttpApiLayer,
+  ErrorDesk.collectorLayer,
+).pipe(Layer.provide(ErrorDesk.layer));

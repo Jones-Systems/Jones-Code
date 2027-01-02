@@ -11,6 +11,9 @@ export const DESKTOP_SUPERWHISPER_CHANNELS = {
   acknowledgeDelivery: "desktop:superwhisper:acknowledge-delivery",
   setRootOverride: "desktop:superwhisper:set-root-override",
   detectRecording: "desktop:superwhisper:detect-recording",
+  listLosses: "desktop:superwhisper:list-losses",
+  forgetLosses: "desktop:superwhisper:forget-losses",
+  settleInterrupted: "desktop:superwhisper:settle-interrupted",
   event: "desktop:superwhisper:event",
 } as const;
 
@@ -85,6 +88,52 @@ export const SuperwhisperArmStateSchema = Schema.Literals([
 ]);
 export type SuperwhisperArmState = typeof SuperwhisperArmStateSchema.Type;
 
+/**
+ * Every way a capture can end without its words reaching the app. A `fault` is only a loss when the
+ * recording had audio, and so is an `unknown`, which may have been meant. `needs_owner` needs a
+ * person. `expected` is never recorded.
+ */
+const SUPERWHISPER_FAILURES = {
+  // Superwhisper also deletes the folder when its own user cancels, which looks the same.
+  recording_folder_missing: "unknown",
+  recording_folder_changed: "fault",
+  recording_file_invalid: "fault",
+  recording_unverified: "fault",
+  recording_unclear_after_sleep: "fault",
+  recording_stalled: "fault",
+  setup_timed_out: "fault",
+  app_closed: "fault",
+  delivery_unacknowledged: "fault",
+  recordings_folder_unavailable: "needs_owner",
+  macos_access_missing: "needs_owner",
+  no_recording_started: "expected",
+  cancelled_by_person: "expected",
+  cancelled_before_audio: "expected",
+  failed_before_audio: "expected",
+  recording_taken: "expected",
+} as const;
+export type SuperwhisperFailureCode = keyof typeof SUPERWHISPER_FAILURES;
+export const SuperwhisperFailureCodeSchema = Schema.Literals(
+  Object.keys(SUPERWHISPER_FAILURES) as ReadonlyArray<SuperwhisperFailureCode>,
+);
+export const isSuperwhisperFailureCode = Schema.is(SuperwhisperFailureCodeSchema);
+
+/** What the Error Desk records this ending as, or null when nothing was lost. */
+export function superwhisperLossVerdict(code: SuperwhisperFailureCode, hadAudio: boolean) {
+  const verdict = SUPERWHISPER_FAILURES[code];
+  if (verdict === "expected") return null;
+  return verdict === "needs_owner" || hadAudio ? verdict : null;
+}
+
+export const SuperwhisperCapturePhaseSchema = Schema.Literals([
+  "setup",
+  "waiting",
+  "recording",
+  "transcribing",
+  "delivering",
+]);
+export type SuperwhisperCapturePhase = typeof SuperwhisperCapturePhaseSchema.Type;
+
 export const SuperwhisperRootStatusSchema = Schema.Literals([
   "ready",
   "missing",
@@ -115,6 +164,8 @@ export const SuperwhisperArmStatusSchema = Schema.Struct({
   deliveryId: Schema.NullOr(SuperwhisperDeliveryIdSchema),
   /** Why it ended, or on an `armed` update what the owner should know while it waits. */
   reason: Schema.NullOr(Schema.String),
+  /** Why it ended without its words. Absent otherwise, and on older desktops. */
+  failureCode: Schema.optional(SuperwhisperFailureCodeSchema),
 });
 export type SuperwhisperArmStatus = typeof SuperwhisperArmStatusSchema.Type;
 
@@ -187,6 +238,38 @@ export const SuperwhisperRecordingCheckSchema = Schema.Struct({
 });
 export type SuperwhisperRecordingCheck = typeof SuperwhisperRecordingCheckSchema.Type;
 
+/** A capture whose words were lost, without its words, its title or its folder. */
+export const SuperwhisperLossSchema = Schema.Struct({
+  captureId: SuperwhisperArmIdSchema,
+  /** Null for a draft that never said which computer it is for. */
+  environmentId: Schema.NullOr(EnvironmentId),
+  /** Null for a draft. */
+  threadId: Schema.NullOr(Schema.String),
+  draftId: Schema.NullOr(Schema.String),
+  failureCode: SuperwhisperFailureCodeSchema,
+  phase: SuperwhisperCapturePhaseSchema,
+  hadAudio: Schema.Boolean,
+  ageMs: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Set once its words were handed to the app, which names the message they would be in. */
+  deliveryId: Schema.NullOr(SuperwhisperDeliveryIdSchema),
+  /** The desktop build that lost it, which can differ from its server's. */
+  appVersion: Schema.NullOr(Schema.String),
+});
+export type SuperwhisperLoss = typeof SuperwhisperLossSchema.Type;
+
+export const SuperwhisperForgetLossesRequestSchema = Schema.Struct({
+  captureIds: Schema.Array(SuperwhisperArmIdSchema),
+});
+export type SuperwhisperForgetLossesRequest = typeof SuperwhisperForgetLossesRequestSchema.Type;
+
+export const SuperwhisperSettleInterruptedRequestSchema = Schema.Struct({
+  armId: SuperwhisperArmIdSchema,
+  /** Null when the app still has its words. */
+  failureCode: Schema.NullOr(SuperwhisperFailureCodeSchema),
+});
+export type SuperwhisperSettleInterruptedRequest =
+  typeof SuperwhisperSettleInterruptedRequestSchema.Type;
+
 export const SUPERWHISPER_TIMELINE_MAX_SEGMENTS = 10_000;
 export const SUPERWHISPER_TIMELINE_MAX_SEGMENT_CHARS = 256;
 
@@ -254,5 +337,11 @@ export interface DesktopSuperwhisperBridge {
   ) => Promise<SuperwhisperRootResolution>;
   /** Absent on desktop versions that cannot report a recording before it is captured. */
   readonly detectRecording?: () => Promise<SuperwhisperRecordingCheck>;
+  /** Lost captures to report to the server that owns them. These three are absent on older desktops. */
+  readonly listLosses?: () => Promise<ReadonlyArray<SuperwhisperLoss>>;
+  /** Called once that server has them. */
+  readonly forgetLosses?: (input: SuperwhisperForgetLossesRequest) => Promise<void>;
+  /** Says what became of a capture that the last run of the app did not finish. */
+  readonly settleInterrupted?: (input: SuperwhisperSettleInterruptedRequest) => Promise<void>;
   readonly onEvent: (listener: (event: SuperwhisperEvent) => void) => () => void;
 }

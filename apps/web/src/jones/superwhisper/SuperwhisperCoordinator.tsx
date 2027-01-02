@@ -7,6 +7,7 @@ import type {
 import { useEffect, useEffectEvent } from "react";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { subscribeDocumentReturn } from "../../lib/documentActivity";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { usePendingTurn } from "../pendingSends/usePendingTurn";
@@ -15,6 +16,7 @@ import { readCaptureRecords } from "./captureRecords";
 import { clearComposerCursor, migrateComposerCursor } from "./composerCursor";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { trackTyping } from "./finishQuestionFill";
+import { lossReportingEnvironmentsAtom, reportSuperwhisperLosses } from "./superwhisperLosses";
 import {
   notifyLostSuperwhisperCaptures,
   notifySuperwhisperArmEnded,
@@ -58,6 +60,7 @@ export function SuperwhisperCoordinator() {
         case "arm-ended":
           store.removeArm(event.arm.armId, event.arm.state);
           notifySuperwhisperArmEnded(event.arm, router);
+          void reportSuperwhisperLosses(bridge);
           break;
         case "delivery-ready":
           deliver(bridge, event.delivery);
@@ -142,6 +145,7 @@ export function SuperwhisperCoordinator() {
         .then((applied) => {
           if (!applied) return;
           notifyLostSuperwhisperCaptures(earlier, router);
+          if (earlier.length > 0) void reportSuperwhisperLosses(bridge);
           earlier = [];
         })
         .catch(readsFailed);
@@ -155,9 +159,21 @@ export function SuperwhisperCoordinator() {
     useSuperwhisperStore.setState({ reconcile });
     const stopTyping = trackTyping();
     reconcile();
-    const unsubscribeReturn = subscribeDocumentReturn(reconcile);
+    const unsubscribeReturn = subscribeDocumentReturn(() => {
+      reconcile();
+      void reportSuperwhisperLosses(bridge);
+    });
+    // A connection coming back is when losses kept on this computer can reach the server they are for.
+    const unsubscribeConnections = appAtomRegistry.subscribe(
+      lossReportingEnvironmentsAtom,
+      (environments) => {
+        if (environments !== "") void reportSuperwhisperLosses(bridge);
+      },
+      { immediate: true },
+    );
     return () => {
       active = false;
+      unsubscribeConnections();
       useSuperwhisperStore.setState({ reconcile: null });
       unsubscribe();
       stopTyping();

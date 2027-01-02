@@ -281,7 +281,12 @@ describe("DesktopSuperwhisperService", () => {
           yield* TestClock.adjust(120_000);
         }
         const ended = yield* Fiber.join(request);
-        assert.include(ended, { armId, state: action === "cancel" ? "cancelled" : "held" });
+        assert.include(
+          ended,
+          action === "cancel"
+            ? { armId, state: "cancelled", failureCode: "cancelled_by_person" }
+            : { armId, state: "held", failureCode: "setup_timed_out" },
+        );
         assert.deepEqual(yield* Queue.take(changes), { type: "arm-ended", arm: ended });
         assert.deepEqual(watches, []);
         assert.deepEqual(yield* service.listActiveArms, []);
@@ -571,7 +576,8 @@ describe("DesktopSuperwhisperService", () => {
       }
 
       const arm = yield* service.arm({ target, recordingIdentity });
-      assert.include(arm, { state: "held", boundFolderId: null });
+      const failureCode = reason === "already taken" ? "recording_taken" : "recording_unverified";
+      assert.include(arm, { state: "held", boundFolderId: null, failureCode });
       assert.include(arm.reason ?? "", reason);
       assert.deepEqual(ended(), ["held", arm.reason]);
 
@@ -1426,6 +1432,8 @@ describe("DesktopSuperwhisperService", () => {
             ...bound,
             state: "held",
             reason: "The bound Superwhisper recording folder disappeared or changed.",
+            failureCode:
+              change === "symlink" ? "recording_folder_changed" : "recording_folder_missing",
           },
         });
         assert.deepEqual(yield* service.listActiveArms, []);
@@ -1449,6 +1457,7 @@ describe("DesktopSuperwhisperService", () => {
         ...arm,
         state: "held",
         reason: "The bound Superwhisper recording folder disappeared or changed.",
+        failureCode: "recording_folder_missing",
       },
     });
   });
@@ -1844,14 +1853,14 @@ describe("DesktopSuperwhisperService", () => {
   });
 
   it.effect.each([
-    { ending: "delivered" },
-    { ending: "cancelled" },
-    { ending: "expired_no_recording" },
-    { ending: "root_unavailable" },
-    { ending: "expired_stalled" },
-    { ending: "held_recording_lost" },
-    { ending: "app_quit" },
-  ] as const)("logs $ending once, without any words", ({ ending }) =>
+    { ending: "delivered", code: undefined },
+    { ending: "cancelled", code: "cancelled_by_person" },
+    { ending: "expired_no_recording", code: "no_recording_started" },
+    { ending: "root_unavailable", code: "recordings_folder_unavailable" },
+    { ending: "expired_stalled", code: "recording_stalled" },
+    { ending: "held_recording_lost", code: "recording_folder_missing" },
+    { ending: "app_quit", code: "app_closed" },
+  ] as const)("logs $ending once with its code, without any words", ({ ending, code }) =>
     Effect.gen(function* () {
       const { lines, endings, layer } = logCollector();
       const play = Effect.gen(function* () {
@@ -1887,8 +1896,184 @@ describe("DesktopSuperwhisperService", () => {
       });
       yield* Effect.scoped(play).pipe(Effect.provide(layer));
       assert.deepEqual(endings(), [ending]);
+      const logged = lines.find(({ message }) => message === "recording capture ended");
+      assert.equal(logged?.failureCode, code);
       assert.notInclude(JSON.stringify(lines), "secret");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  const HOLD_MS = 10_800_000;
+  const withLosses = Effect.fnUntraced(function* (homeDir?: string) {
+    const home = homeDir ?? (yield* fixture()).homeDir;
+    const lossFilePath = NodePath.join(home, "losses.json");
+    const run = yield* fixture({ homeDir: home, lossFilePath, appVersion: "1.2.3" });
+    return {
+      ...run,
+      savedLosses: Effect.promise(() => NodeFSP.readFile(lossFilePath, "utf8")),
+      /** What can be reported once no later capture can take the recording. */
+      lostLater: Effect.suspend(() => {
+        run.jumpWall(HOLD_MS);
+        return Effect.map(run.service.listLosses, (losses) =>
+          losses.map(({ failureCode, phase, hadAudio }) => [failureCode, phase, hadAudio]),
+        );
+      }),
+    };
+  });
+  const secretThread = { ...thread("thread-1"), label: "secret title" } as SuperwhisperTarget;
+
+  it.effect.each([
+    { change: "removed", code: "recording_folder_missing", phase: "recording" },
+    { change: "replaced", code: "recording_folder_changed", phase: "recording" },
+    { change: "silent", code: "recording_stalled", phase: "recording" },
+    { change: "broken", code: "recording_file_invalid", phase: "recording" },
+  ] as const)(
+    "reports a $change recording once its words can no longer arrive, without anything private",
+    ({ change, code, phase }) =>
+      run(function* () {
+        const run = yield* withLosses();
+        const { service, dir, speak, startFolder, tick, jumpWall, savedLosses, lostLater } = run;
+        const { armId } = yield* service.arm({ target: secretThread });
+        const folder = NodePath.join(dir, "secret folder");
+        if (change === "broken") {
+          yield* startFolder("secret folder");
+          yield* tick();
+          yield* Effect.promise(() => NodeFSP.symlink(dir, NodePath.join(folder, "output.wav")));
+        } else {
+          yield* speak("secret folder", 20);
+          yield* tick();
+          yield* Effect.promise(async () => {
+            if (change !== "silent") await NodeFSP.rename(folder, `${folder} moved`);
+            if (change === "replaced") await NodeFSP.mkdir(folder);
+          });
+        }
+        yield* change === "silent" ? tick(600_000) : tick();
+        assert.deepEqual(yield* service.listActiveArms, []);
+        const saved = yield* savedLosses;
+        assert.notInclude(saved, "secret");
+        assert.notInclude(saved, dir);
+        jumpWall(HOLD_MS / 2);
+        assert.deepEqual(yield* service.listLosses, []);
+        assert.deepEqual(yield* lostLater, [[code, phase, true]]);
+        const [loss] = yield* service.listLosses;
+        assert.deepInclude(loss, {
+          captureId: armId,
+          environmentId: EnvironmentId.make("test-environment"),
+          threadId: "thread-1",
+          appVersion: "1.2.3",
+          deliveryId: null,
+        });
+        assert.isAtLeast(loss!.ageMs, HOLD_MS);
+        assert.notProperty(loss, "recording");
+        yield* service.forgetLosses({ captureIds: [armId] });
+        assert.deepEqual(yield* service.listLosses, []);
+        assert.notInclude(yield* savedLosses, armId);
+      }),
+  );
+
+  it.effect.each(["delivered", "cancelled", "no recording", "cancelled before audio"] as const)(
+    "keeps no loss for a capture that ended as %s",
+    (ending) =>
+      run(function* () {
+        const run = yield* withLosses();
+        const { service, dir, speak, startFolder, tick, settle, acknowledge, lostLater } = run;
+        const { armId } = yield* service.arm({ target: secretThread });
+        if (ending === "delivered") {
+          yield* speak("recording", 20, "words");
+          yield* settle;
+          assert.deepEqual(yield* acknowledge, ["delivered", null]);
+        } else if (ending === "cancelled") {
+          yield* speak("recording", 20);
+          yield* tick();
+          yield* service.cancel({ armId });
+        } else if (ending === "no recording") {
+          yield* tick(120_000);
+        } else {
+          yield* startFolder("recording");
+          yield* tick();
+          run.jumpWall(10_000);
+          yield* Effect.promise(() => NodeFSP.rmdir(NodePath.join(dir, "recording")));
+          yield* tick();
+        }
+        assert.deepEqual(yield* service.listActiveArms, []);
+        assert.deepEqual(yield* lostLater, []);
+      }),
+  );
+
+  check("drops a loss once a later capture gets the words of its recording", function* () {
+    const run = yield* withLosses();
+    const { service, speak, replaceMeta, tick, settle, acknowledge, lostLater } = run;
+    yield* service.arm({ target: secretThread });
+    yield* speak("recording", 20);
+    yield* tick();
+    yield* tick(600_000);
+    assert.deepEqual(yield* service.listActiveArms, []);
+    yield* service.arm({ target: secretThread });
+    yield* replaceMeta("recording", { rawResult: "late words", modeName: "Voice" });
+    yield* settle;
+    assert.deepEqual(yield* acknowledge, ["delivered", null]);
+    assert.deepEqual(yield* lostLater, []);
+  });
+
+  it.effect.each([
+    { had: "no transcript", code: "app_closed", lost: [["app_closed", "recording", true]] },
+    {
+      had: "a transcript",
+      code: "app_closed",
+      lost: [["delivery_unacknowledged", "delivering", true]],
+    },
+    { had: "a transcript", code: null, lost: [] },
+  ] as const)(
+    "after a restart, a capture with $had that the app calls $code is settled once",
+    ({ had, code, lost }) =>
+      run(function* () {
+        const { homeDir } = yield* fixture();
+        const armId = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { service, speak, settle } = yield* withLosses(homeDir);
+            const arm = yield* service.arm({ target: secretThread });
+            yield* speak("recording", 20, had === "a transcript" ? "words" : undefined);
+            yield* settle;
+            // A reloaded window must not end what still goes on.
+            yield* service.settleInterrupted({ armId: arm.armId, failureCode: "app_closed" });
+            return arm.armId;
+          }),
+        );
+        const { service, lostLater } = yield* withLosses(homeDir);
+        assert.deepEqual(yield* lostLater, []);
+        yield* service.settleInterrupted({ armId, failureCode: code });
+        yield* service.settleInterrupted({ armId, failureCode: "app_closed" });
+        assert.deepEqual(
+          yield* lostLater,
+          lost.map((loss) => [...loss]),
+        );
+      }),
+  );
+
+  it.effect.each(["missing", "refused"] as const)(
+    "reports a %s recordings folder at once as something only a person can fix",
+    (problem) =>
+      run(function* () {
+        // The superuser can list any folder.
+        if (problem === "refused" && process.getuid?.() === 0) return;
+        const { service, dir, tick } = yield* withLosses();
+        yield* service.arm({ target: secretThread });
+        yield* Effect.promise(() =>
+          problem === "missing" ? NodeFSP.rm(dir, { recursive: true }) : NodeFSP.chmod(dir, 0),
+        );
+        yield* tick(120_000);
+        const late = yield* service.arm({ target: draft("another") });
+        if (problem === "refused") yield* Effect.promise(() => NodeFSP.chmod(dir, 0o700));
+        const code =
+          problem === "missing" ? "recordings_folder_unavailable" : "macos_access_missing";
+        assert.include(late, { state: "held", failureCode: code });
+        assert.deepEqual(
+          (yield* service.listLosses).map(({ failureCode, phase }) => [failureCode, phase]),
+          [
+            [code, "waiting"],
+            [code, "setup"],
+          ],
+        );
+      }),
   );
 
   check("logs when the used recordings cannot be saved", function* () {

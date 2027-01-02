@@ -3,6 +3,7 @@ import type {
   ErrorDeskRequest,
   ErrorDeskResponse,
   ErrorDeskStatus,
+  SuperwhisperLossReport,
 } from "@t3tools/contracts/jones/errorDesk";
 import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
@@ -29,6 +30,7 @@ import { isDeskThread } from "./provenance.ts";
 import { redactSummary } from "./redaction.ts";
 import { makeStartCollector } from "./startCollector.ts";
 import { makeStore } from "./store.ts";
+import { makeSuperwhisperCollector } from "./superwhisperCollector.ts";
 import { makeSwitchCollector } from "./switchCollector.ts";
 
 const COLLECT_INTERVAL = Duration.minutes(1);
@@ -74,6 +76,10 @@ export class ErrorDesk extends Context.Service<
      * list, so the desk cannot report itself.
      */
     readonly collect: Effect.Effect<void>;
+    /** Takes captures that a desktop lost. While the desk is off it accepts and drops them. */
+    readonly recordSuperwhisperLosses: (
+      report: SuperwhisperLossReport,
+    ) => Effect.Effect<void, Failure>;
   }
 >()("t3/jones/errorDesk/ErrorDesk") {}
 
@@ -95,6 +101,8 @@ const make = Effect.gen(function* () {
   });
   const collector = makeStartCollector(sql, fixes, installed);
   const switches = makeSwitchCollector(sql, fixes, installed);
+  // A desktop says which build lost a capture, so these skip the record of this server's builds.
+  const recordLosses = makeSuperwhisperCollector(sql, store, installed);
   const health = yield* Ref.make<Pick<ErrorDeskStatus, "lastCheckedAt" | "lastFailure">>({
     lastCheckedAt: null,
     lastFailure: null,
@@ -230,7 +238,10 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return ErrorDesk.of({ handle, collect });
+  const recordSuperwhisperLosses: ErrorDesk["Service"]["recordSuperwhisperLosses"] = (report) =>
+    Effect.flatMap(mode, (current) => (current === "record" ? recordLosses(report) : Effect.void));
+
+  return ErrorDesk.of({ handle, collect, recordSuperwhisperLosses });
 });
 
 export const layer = Layer.effect(ErrorDesk, make).pipe(Layer.provide(SourceRelation.layer));
