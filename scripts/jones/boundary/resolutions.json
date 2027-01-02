@@ -1157,7 +1157,7 @@
     },
     {
       "from": "scripts/build-desktop-artifact.ts",
-      "sourceSha256": "8d06eab2db794209d3bb1f1b6e02d3f12d105b132b72bfd407ee75bf089c9289",
+      "sourceSha256": "1ad592d731779266b6bcf0d84247a909ead09c90559f15cf7b79b68fe3b7f2ad",
       "expression": "import.meta.resolve(\"vite-plus/pack\")",
       "reason": "The desktop packager lazily loads Rolldown from the installed Vite+ pack entry to regroup the trusted Windows server bundle. The root manifest and workspace catalog bind the dependency. The packer's installed module and generated bundle are outside this source check.",
       "anchors": [

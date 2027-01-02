@@ -8,6 +8,25 @@ function literal(source) {
   return source.slice(start + marker.length, source.lastIndexOf("`;"));
 }
 
+/** Reads the signing source's exported literals and refuses any other code beside them. */
+function signingLiterals(source) {
+  const literals = {};
+  const rest = source.replace(
+    /export const (\w+) = String\.raw`([^`]*)`;/g,
+    (_declaration, name, value) => {
+      NodeAssert.ok(!value.includes("${"), name + " must be literal.");
+      literals[name] = value;
+      return "";
+    },
+  );
+  NodeAssert.equal(rest.replace(/\/\*[\s\S]*?\*\//g, "").trim(), "", "Unexpected signing source.");
+  NodeAssert.deepEqual(Object.keys(literals), [
+    "jonesSigningSource",
+    "jonesIdentityBootstrapSource",
+  ]);
+  return literals;
+}
+
 function pairedFragments(pairedSource) {
   const declaration = "export const jonesPairedStateSource = Object.freeze({";
   NodeAssert.equal(pairedSource.split(declaration).length, 2);
@@ -38,14 +57,16 @@ export function materializePairedExecutor(executorSource, pairedSource, signingS
     ),
   );
   NodeAssert.ok(
-    executorSource.includes('import { jonesSigningSource } from "./jonesSigningSource.ts";'),
+    executorSource.includes(
+      'import { jonesIdentityBootstrapSource, jonesSigningSource } from "./jonesSigningSource.ts";',
+    ),
   );
   let executor = literal(executorSource);
-  const signingReference = "${jonesSigningSource}";
-  NodeAssert.equal(executor.split(signingReference).length, 2);
-  const signing = literal(signingSource);
-  NodeAssert.ok(!signing.includes("${") && !signing.includes("`"));
-  executor = executor.replace(signingReference, () => signing);
+  for (const [name, fragment] of Object.entries(signingLiterals(signingSource))) {
+    const reference = "${" + name + "}";
+    NodeAssert.equal(executor.split(reference).length, 2);
+    executor = executor.replace(reference, () => fragment);
+  }
   for (const [name, fragment] of Object.entries(pairedFragments(pairedSource))) {
     const reference = "${jonesPairedStateSource." + name + "}";
     NodeAssert.equal(executor.split(reference).length, 2);

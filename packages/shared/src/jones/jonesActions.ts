@@ -212,6 +212,8 @@ interface CheckDiscovery {
   frontierWithinBudgetSatisfied: boolean;
   unresolvedLimits: DiscoveryLimit[];
   streams: DiscoveryStream[];
+  /** A dated main build of the installed source was listed, so unread pages only hold older builds. */
+  installedSourceReached?: true;
 }
 interface CheckEvidence {
   readonly scope: {
@@ -253,8 +255,12 @@ type JonesActionsCheckObservation = CheckEvidence &
           | "target-already-running"
           | "qualification-pending"
           | "qualification-failed"
-          | "no-eligible-package-in-window"
           | "incomplete-discovery";
+      }
+    | {
+        readonly kind: "no-eligible-package-in-window";
+        /** Discovery reached the installed build without listing any build of a newer source. */
+        readonly nothingNewer: boolean;
       }
     | {
         readonly kind: "failure";
@@ -325,8 +331,10 @@ function projectJonesActionsCheck(
     case "incomplete-discovery":
       if (hasPending(observation)) return { state: "building", retryAfterMs: 240000 };
       return { state: "blocked", reason: "unavailable", retryAfterMs: 240000 };
-    case "qualification-failed":
     case "no-eligible-package-in-window":
+      if (observation.nothingNewer) return { state: "no-new" };
+      return { state: "blocked", reason: "unavailable", retryAfterMs: 240000 };
+    case "qualification-failed":
       return { state: "blocked", reason: "unavailable", retryAfterMs: 240000 };
     case "failure":
       return { state: "blocked", reason: observation.failure.reason, retryAfterMs: 240000 };
@@ -535,6 +543,7 @@ function newestArtifactRun(left: Record<string, unknown>, right: Record<string, 
 async function* discoverArtifactRuns(
   api: JonesActionsTransport["api"],
   approved: ReturnType<typeof spec>,
+  installedSource: string,
   targetSource: string | undefined,
   evidence: Pick<CheckEvidence, "discovery" | "rejections">,
   context: CheckFailureContext,
@@ -568,6 +577,11 @@ async function* discoverArtifactRuns(
     context.origin = "validation";
     for (const stream of streams) {
       if (stream.runs.length > 0 || stream.complete) continue;
+      // Every unread page is older than the installed build; listed rows are still inspected.
+      if (evidence.discovery.installedSourceReached) {
+        stream.complete = true;
+        continue;
+      }
       try {
         context.origin = "request";
         const response = await api(
@@ -617,6 +631,26 @@ async function* discoverArtifactRuns(
     const yielded = runFrontier(run);
     if (yielded !== undefined) frontier.observation.lastYielded = yielded;
     evidence.discovery.frontierWithinBudgetSatisfied = true;
+    // A main build runs on main's head at its creation, so builds created before the installed
+    // source's build cannot be newer. A row without a creation time proves no such order.
+    if (
+      evidence.discovery.installedSourceReached === undefined &&
+      run.head_sha === installedSource &&
+      yielded?.createdAt !== undefined
+    ) {
+      evidence.discovery.installedSourceReached = true;
+      // Another stream that ended at its page limit before this point may still hide newer builds.
+      const hidden = streams.some(
+        (stream) =>
+          stream !== frontier &&
+          stream.runs.length === 0 &&
+          stream.observation.end === "page-limit",
+      );
+      if (!hidden)
+        evidence.discovery.unresolvedLimits = evidence.discovery.unresolvedLimits.filter(
+          (limit) => limit !== "producer-pages",
+        );
+    }
     yield run;
   }
 }
@@ -965,16 +999,33 @@ export class JonesActionsClient {
       }
       const ciObservations = new Map<string, Array<Record<string, unknown>>>();
       let catalogBudget = 24;
+      let newerBuildListed = false;
       for await (const listed of discoverArtifactRuns(
         api,
         approved,
+        input.installedSource,
         targetSource,
         { discovery, rejections },
         context,
       )) {
         if (collect !== undefined && catalogBudget-- === 0) {
+          if (discovery.installedSourceReached) break;
           discovery.termination = "window-ended";
           return { ...completedEvidence(), kind: "incomplete-discovery" };
+        }
+        const succeeded = listed.status === "completed" && listed.conclusion === "success";
+        if (!succeeded) {
+          // Past the installed build, only an unfinished or newer build still counts as evidence.
+          if (
+            discovery.installedSourceReached &&
+            (listed.head_sha === input.installedSource
+              ? listed.status === "completed"
+              : typeof listed.head_sha === "string" &&
+                SHA.test(listed.head_sha) &&
+                !(await descends(input.installedSource, listed.head_sha)))
+          )
+            continue;
+          newerBuildListed = true;
         }
         if (listed.status !== "completed") {
           addWitness(pending["producer-not-completed"], {
@@ -998,6 +1049,7 @@ export class JonesActionsClient {
           rejections.noncanonicalOrWrongTarget++;
           continue;
         }
+        newerBuildListed = true;
         context.operation = "producer-detail";
         const run = record(
           await read("producer-detail", `${API_ROOT}/actions/runs/${positive(listed.id)}`),
@@ -1143,15 +1195,20 @@ export class JonesActionsClient {
         if (artifacts.length === 100) addLimit(discovery, "artifact-page");
       }
       discovery.termination = "window-ended";
-      const kind =
+      const unfinished =
         discovery.unresolvedLimits.length > 0
           ? "incomplete-discovery"
           : hasPending({ pending })
             ? "qualification-pending"
             : failedQualification.count > 0
               ? "qualification-failed"
-              : "no-eligible-package-in-window";
-      return { ...completedEvidence(), kind };
+              : undefined;
+      if (unfinished !== undefined) return { ...completedEvidence(), kind: unfinished };
+      return {
+        ...completedEvidence(),
+        kind: "no-eligible-package-in-window",
+        nothingNewer: discovery.installedSourceReached === true && !newerBuildListed,
+      };
     } catch (error) {
       discovery.termination = "interrupted";
       return {

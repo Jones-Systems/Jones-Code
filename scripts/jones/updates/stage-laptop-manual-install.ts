@@ -8,15 +8,20 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 import { resolveDesktopHome } from "../../../apps/desktop/src/app/DesktopHome.ts";
+import { JONES_MACOS_APP_ID, JONES_MACOS_TEAM } from "../signing/policy.ts";
 
 /**
  * Stages a verified Mac desktop artifact for the native helper's manual-install
  * route, using the helper from the artifact's own source revision. It never runs
  * inspect or apply: stopping Jones Code and replacing the app stay with the operator.
+ * `--allow-identity-bootstrap` stages the one-time switch to the signed production app.
  */
 
 export const REPOSITORY = "Jones-Systems/Jones-Code";
 export const SYSTEM_PYTHON = "/usr/bin/python3";
+/** The bundle ID every ad-hoc signed build uses. */
+export const LEGACY_APP_ID = "com.t3tools.t3code";
+const PRODUCTION_WORKFLOW = ".github/workflows/jones-desktop-signing.yml";
 const HELPER_SOURCES = ["jonesNativeHelperSource", "jonesSigningSource", "jonesPairedStateSource"];
 const HELPER_SOURCE_DIRECTORY = "apps/desktop/src/jones/updates";
 // The helper's definitions end here; its tests already split on this seam.
@@ -100,6 +105,26 @@ export function verifyArtifactDescriptor(
     sha256: raw.sha256,
     signing: raw.signing,
   };
+}
+
+/** Accepts only what the protected signing workflow records for its signed, notarized Mac app. */
+export function verifyProductionProvenance(raw: unknown): void {
+  if (!isRecord(raw)) fail("ARTIFACT.json is not an object.");
+  if (
+    raw.workflow !== PRODUCTION_WORKFLOW ||
+    (raw.event !== "push" && raw.event !== "workflow_dispatch") ||
+    raw.ref !== "refs/heads/main"
+  )
+    fail(`ARTIFACT.json was not produced by ${PRODUCTION_WORKFLOW} on main.`);
+  if (raw.signed !== true || raw.notarized !== true)
+    fail("ARTIFACT.json does not record a signed and notarized app.");
+  if (raw.bundleIdentifier !== JONES_MACOS_APP_ID || raw.teamId !== JONES_MACOS_TEAM)
+    fail("ARTIFACT.json does not name the Jones Code production app and team.");
+}
+
+/** Signed builds and ad-hoc builds are different artifacts of different workflows. */
+export function artifactPattern(runId: string, production: boolean): string {
+  return `desktop-mac-${production ? "production-" : ""}arm64-${runId}-*`;
 }
 
 /** Parses one `--process-identity` reply and binds it to the installed executable. */
@@ -224,6 +249,13 @@ export function helperSupportsDiscovery(helperSource: string): boolean {
   return helperSource.includes("action.add_argument('--discover-processes', action='store_true')");
 }
 
+/** An older helper would refuse the flag; staging says so before any plan exists. */
+export function helperSupportsIdentityBootstrap(helperSource: string): boolean {
+  return helperSource.includes(
+    "parser.add_argument('--allow-identity-bootstrap', action='store_true')",
+  );
+}
+
 export function parseInstalledManifest(raw: Buffer): InstalledManifest {
   const value: unknown = JSON.parse(raw.toString("utf8"));
   if (!isRecord(value) || value.owner !== "desktop" || value.protocol !== 1)
@@ -253,12 +285,20 @@ export function buildManualPlan(input: {
   readonly artifactSha256: string;
   readonly processes: readonly ProcessProof[];
   readonly stateRecovery: StateRecovery;
+  readonly identityBootstrap?: boolean;
 }): { readonly bytes: Buffer; readonly sha256: string } {
   const { installed, candidate, processes } = input;
   if (processes.length === 0) fail("Capture at least one running Jones Code process.");
   if (new Set(processes.map((proof) => proof.pid)).size !== processes.length)
     fail("Each process may appear only once.");
-  if (candidate.bundleIdentifier !== installed.bundleIdentifier)
+  const bootstrap = input.identityBootstrap === true;
+  if (bootstrap) {
+    if (
+      installed.bundleIdentifier !== LEGACY_APP_ID ||
+      candidate.bundleIdentifier !== JONES_MACOS_APP_ID
+    )
+      fail(`The identity bootstrap only replaces ${LEGACY_APP_ID} with ${JONES_MACOS_APP_ID}.`);
+  } else if (candidate.bundleIdentifier !== installed.bundleIdentifier)
     fail("The candidate bundle identifier differs from the installed app.");
   if (candidate.sourceSha === installed.sourceSha)
     fail(`The Laptop already runs source ${installed.sourceSha}.`);
@@ -268,6 +308,7 @@ export function buildManualPlan(input: {
     protocol: 1,
     restart: "ordinary",
     ...(input.stateRecovery === "clone-required" ? { stateRecovery: "clone-required" } : {}),
+    ...(bootstrap ? { identityBootstrap: { from: LEGACY_APP_ID, to: JONES_MACOS_APP_ID } } : {}),
     expectedManifestSha256: sha256(input.manifestRaw),
     installed,
     candidate,
@@ -289,6 +330,7 @@ export function helperCommands(input: {
   readonly plan: string;
   readonly planSha256: string;
   readonly stateRecovery: StateRecovery;
+  readonly identityBootstrap?: boolean;
 }): { readonly inspect: string; readonly apply: string } {
   const command = (action: string) =>
     [
@@ -303,6 +345,7 @@ export function helperCommands(input: {
       "--plan-sha256",
       input.planSha256,
       ...(input.stateRecovery === "clone-required" ? ["--require-clone"] : []),
+      ...(input.identityBootstrap === true ? ["--allow-identity-bootstrap"] : []),
     ]
       .map(shellQuote)
       .join(" ");
@@ -432,7 +475,7 @@ async function locateArtifactDirectory(directory: string): Promise<string> {
 const USAGE = `Usage: node scripts/jones/updates/stage-laptop-manual-install.ts \\
   (--run-id RUN_ID | --artifact-dir DIR) [--pid PID ...] \\
   [--expect-source SHA] [--state-recovery clone-required|clone-or-copy] \\
-  [--stage-dir DIR] [--manifest PATH] [--repo PATH]
+  [--stage-dir DIR] [--manifest PATH] [--repo PATH] [--allow-identity-bootstrap]
 
 Stages a manual Laptop install of a Mac Desktop Artifact build and prints the
 native helper's inspect and apply commands. It does not stop, install or launch
@@ -441,7 +484,12 @@ from this user's processes that run the installed app; staging refuses when
 Jones Code is not running or discovery fails. Each optional --pid must be one
 of those processes. Helpers from revisions without discovery need --pid for
 the Desktop main process and its backend. --run-id downloads
-desktop-mac-arm64-RUN_ID-* with gh.
+desktop-mac-arm64-RUN_ID-* with gh, or desktop-mac-production-arm64-RUN_ID-*
+when the installed app is the signed one.
+
+--allow-identity-bootstrap stages the one-time switch from ${LEGACY_APP_ID} to
+the signed ${JONES_MACOS_APP_ID}. It accepts only a production signing
+artifact. See docs/operations/macos-signing.md.
 `;
 
 export function defaultInstallManifest(t3Home: string | undefined, homeDirectory: string): string {
@@ -463,6 +511,7 @@ export async function main(argv: readonly string[]): Promise<void> {
       "stage-dir": { type: "string" },
       manifest: { type: "string" },
       repo: { type: "string" },
+      "allow-identity-bootstrap": { type: "boolean" },
       help: { type: "boolean" },
     },
     strict: true,
@@ -512,6 +561,7 @@ export async function main(argv: readonly string[]): Promise<void> {
       manifest,
       pids,
       stateRecovery,
+      identityBootstrap: values["allow-identity-bootstrap"] === true,
       log,
     });
   } catch (error) {
@@ -534,18 +584,28 @@ async function stageInstall(input: {
   readonly manifest: string;
   readonly pids: readonly string[];
   readonly stateRecovery: StateRecovery;
+  readonly identityBootstrap: boolean;
   readonly log: (line: string) => void;
 }): Promise<void> {
   // Each process is also re-proved live, and the Desktop roles complete, by the
   // helper's inspect; staging only selects them.
   const { runId, artifactDir, expectSource, stage, repo, manifest, pids, stateRecovery, log } =
     input;
+  const { identityBootstrap } = input;
+  const manifestRaw = await NodeFSP.readFile(manifest);
+  const installed = parseInstalledManifest(manifestRaw);
+  if (identityBootstrap && installed.bundleIdentifier !== LEGACY_APP_ID)
+    fail(
+      `The installed app is ${installed.bundleIdentifier}; the identity bootstrap is not needed.`,
+    );
+  const production = identityBootstrap || installed.bundleIdentifier === JONES_MACOS_APP_ID;
 
   let artifactDirectory: string;
   if (runId !== undefined) {
     const download = NodePath.join(stage, "artifact");
     await NodeFSP.mkdir(download, { mode: 0o700 });
-    log(`Downloading desktop-mac-arm64-${runId}-* ...`);
+    const pattern = artifactPattern(runId, production);
+    log(`Downloading ${pattern} ...`);
     run("gh", [
       "run",
       "download",
@@ -553,7 +613,7 @@ async function stageInstall(input: {
       "--repo",
       REPOSITORY,
       "--pattern",
-      `desktop-mac-arm64-${runId}-*`,
+      pattern,
       "--dir",
       download,
     ]);
@@ -562,8 +622,12 @@ async function stageInstall(input: {
     artifactDirectory = NodePath.resolve(artifactDir!);
   }
 
+  const provenance: unknown = JSON.parse(
+    await NodeFSP.readFile(NodePath.join(artifactDirectory, "ARTIFACT.json"), "utf8"),
+  );
+  if (production) verifyProductionProvenance(provenance);
   const artifact = verifyArtifactDescriptor(
-    JSON.parse(await NodeFSP.readFile(NodePath.join(artifactDirectory, "ARTIFACT.json"), "utf8")),
+    provenance,
     await NodeFSP.readFile(NodePath.join(artifactDirectory, "SOURCE_COMMIT"), "utf8"),
     expectSource,
   );
@@ -609,9 +673,9 @@ async function stageInstall(input: {
   const helper = await materializeHelper({ repo, revision: artifact.source, directory: stage });
   log(`Wrote helper.py from ${artifact.source} (sha256 ${helper.sha256}).`);
 
-  const manifestRaw = await NodeFSP.readFile(manifest);
-  const installed = parseInstalledManifest(manifestRaw);
   const helperSource = await NodeFSP.readFile(helper.path, "utf8");
+  if (identityBootstrap && !helperSupportsIdentityBootstrap(helperSource))
+    fail(`The helper at ${artifact.source} predates the identity bootstrap; stage a newer build.`);
   let processes: readonly ProcessProof[];
   if (helperSupportsDiscovery(helperSource)) {
     const discovery = parseProcessDiscovery(
@@ -653,6 +717,7 @@ async function stageInstall(input: {
     artifactSha256,
     processes,
     stateRecovery,
+    identityBootstrap,
   });
   const planPath = NodePath.join(stage, "laptop-manual-plan.json");
   await NodeFSP.writeFile(planPath, plan.bytes, { flag: "wx", mode: 0o600 });
@@ -663,6 +728,7 @@ async function stageInstall(input: {
     plan: planPath,
     planSha256: plan.sha256,
     stateRecovery,
+    identityBootstrap,
   });
 
   log(`
@@ -676,8 +742,15 @@ Nothing was stopped or installed. Check that no Laptop work would be cut, then:
 1. Inspect (read-only; expect "status": "ready"):
 ${commands.inspect}
 
-2. Apply (stops the captured processes, keeps recovery material, swaps the app,
-   relaunches it; the backend can answer 503 "starting" while migrations run):
+${
+  identityBootstrap
+    ? `2. Apply (replaces the app with the signed one and tries it; approve the macOS
+   password prompt with Always Allow). "status": "launched" means the switch is
+   committed. Before that, any failure or Ctrl-C restores the previous app and
+   database:`
+    : `2. Apply (stops the captured processes, keeps recovery material, swaps the app,
+   relaunches it; the backend can answer 503 "starting" while migrations run):`
+}
 ${commands.apply}
 
 If Jones Code restarts or the install record changes before apply, run this

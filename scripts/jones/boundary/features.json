@@ -3630,9 +3630,11 @@
         "apps/desktop/src/jones/updates/jonesSigningSource.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts",
-        "scripts/build-desktop-artifact.test.ts"
+        "scripts/build-desktop-artifact.test.ts",
+        "apps/desktop/src/jones/connectionCatalog/catalogKey.test.ts",
+        "scripts/jones/updates/stage-laptop-manual-install.test.ts"
       ],
-      "scope": "Explicit production Developer ID identities for desktop and CLI, component signing, protected default-branch workflow and credential lifecycle. CLI inventories all staged Mach-O files, preserves entitlements, requires full-distribution notarization acceptance and verifies unchanged payload bytes through tar packaging; optional native browser passkeys retain their configuration gates. Native swap and rollback enforce signatures without changing paired-state or provenance protocols. The production ID is owner-approved; the preview default remains unchanged and bootstrap activation remains held. Synthetic transaction signing commands are stubbed; actual signatures, notarization and permission continuity require trusted artifact qualification."
+      "scope": "Explicit production Developer ID identities for desktop and CLI, component signing, protected default-branch workflow and credential lifecycle. CLI inventories all staged Mach-O files, preserves entitlements, requires full-distribution notarization acceptance and verifies unchanged payload bytes through tar packaging; optional native browser passkeys retain their configuration gates. Native swap and rollback enforce signatures without changing paired-state or provenance protocols. The production ID is owner-approved; the preview default remains unchanged. An owner-run bootstrap switches one legacy install to the signed app through the ordinary trial, commit and paired rollback; every other path still refuses the identity change. A locked keychain no longer empties saved connections. Synthetic transaction signing commands are stubbed; actual signatures, notarization and permission continuity require trusted artifact qualification."
     },
     {
       "id": "cli-archive-patched-dependencies",

@@ -70,3 +70,45 @@ with tempfile.TemporaryDirectory(prefix='jones-signing-test-') as temporary:
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
 });
+
+it.each(["valid", "unsigned", "not-notarized", "wrong-id", "already-signed", "ordinary"])(
+  "identity bootstrap admission: %s",
+  (scenario) => {
+    const result = NodeChildProcess.spawnSync("python3", ["-", scenario], {
+      input: `${definitions}
+import tempfile
+from types import SimpleNamespace
+scenario = sys.argv[1]
+with tempfile.TemporaryDirectory(prefix='jones-signing-test-') as temporary:
+    root = pathlib.Path(temporary).resolve()
+    active, incoming = (root / name for name in ('active.app', 'incoming.app'))
+    manifest_path = root / 'runtime' / 'jones-active-install.json'
+    manifest_path.parent.mkdir(mode=0o700)
+    installed = PRODUCTION_BUNDLE_ID if scenario == 'already-signed' else LEGACY_BUNDLE_ID
+    expected = {'appPath': str(active), 'generation': 'bootstrap', 'bundleIdentifier': installed}
+    previous, _ = previous_bundle_paths(expected)
+    for app, identifier in ((active, installed), (incoming, 'com.other.app' if scenario == 'wrong-id' else PRODUCTION_BUNDLE_ID)):
+        (app / 'Contents').mkdir(parents=True)
+        with open(app / 'Contents/Info.plist', 'wb') as stream: plistlib.dump({'CFBundleIdentifier': identifier}, stream)
+    checked = set()
+    def command(argv, **kwargs):
+        assert argv[-1] == str(incoming), 'The ad-hoc installed app has no signature to check'
+        checked.add(argv[0])
+        return SimpleNamespace(returncode=int((scenario == 'unsigned' and argv[0] == '/usr/bin/codesign') or (scenario == 'not-notarized' and 'stapler' in argv)))
+    subprocess.run = command
+    try: swap_bundle(expected, incoming, previous, bootstrap=scenario != 'ordinary')
+    except RuntimeError:
+        assert scenario != 'valid'
+        assert signing_bundle_id(active) == installed and incoming.exists(), 'refusal moved a bundle'
+    else:
+        assert scenario == 'valid', 'invalid signing state reached swap'
+        assert signing_bundle_id(active) == PRODUCTION_BUNDLE_ID and signing_bundle_id(previous) == LEGACY_BUNDLE_ID
+        assert checked == {'/usr/bin/codesign', '/usr/bin/xcrun', '/usr/sbin/spctl'}
+`,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+  },
+);

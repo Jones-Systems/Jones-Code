@@ -32,6 +32,7 @@ import { planCliArchiveDependencies } from "./jones/packaging/cliArchiveDependen
 import {
   desktopAppId,
   nativePasskeysEnabled,
+  productionEntitlements,
   productionSigning,
   requireProductionBuild,
   requireProductionPasskeys,
@@ -3317,6 +3318,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         },
       ],
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      ...(productionSigning(process.env) ? productionEntitlements(repoRoot) : {}),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,
