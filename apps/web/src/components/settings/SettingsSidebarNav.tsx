@@ -28,6 +28,7 @@ import {
   PanelsTopLeftIcon,
   KeyboardIcon,
   KeyRoundIcon,
+  ListChecksIcon,
   MicIcon,
   PaintbrushIcon,
   PaletteIcon,
@@ -135,6 +136,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/archived": ArchiveIcon,
   "/settings/jones-code": Settings2Icon,
   "/settings/jones-code/appearance": PaintbrushIcon,
+  "/settings/jones-code/error-desk": ListChecksIcon,
 };
 
 // Detail pages without a nav entry highlight the page that links to them.

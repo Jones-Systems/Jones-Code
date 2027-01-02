@@ -68,8 +68,9 @@ type Failure = SqlError.SqlError | ServerSettingsError;
 export class ErrorDesk extends Context.Service<
   ErrorDesk,
   {
+    /** Everything except starting a fixer, which `ErrorDeskFixer` owns. */
     readonly handle: (
-      request: ErrorDeskRequest,
+      request: Exclude<ErrorDeskRequest, { readonly action: "start" }>,
     ) => Effect.Effect<ErrorDeskResponse, ErrorDeskRefused | Failure>;
     /**
      * One pass over new events. Its own trouble goes to the log and to `status`, never to the
@@ -210,6 +211,8 @@ const make = Effect.gen(function* () {
             occurrences: yield* store.occurrences(request.incidentId),
           };
         }
+        case "preview-report":
+          return { preview: redactSummary(request.summary) };
         case "report":
           return yield* report(request);
         case "link-pr":

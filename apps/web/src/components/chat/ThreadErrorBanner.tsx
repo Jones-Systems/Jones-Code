@@ -5,7 +5,7 @@ import {
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import { getMessages, msg, T, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -89,11 +89,14 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   onDismiss,
   errorClass,
   errorCode,
+  reportAction,
 }: {
   error: string | null;
   errorClass?: OrchestrationV2ProviderFailureClass | null;
   errorCode?: string | null;
   onDismiss?: () => void;
+  /** Jones: reports a failure to the Error Desk. Not shown for a usage limit. */
+  reportAction?: ReactNode;
 }) {
   const gt = useGT();
   if (!error) return null;
@@ -132,6 +135,8 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               </Button>
             ) : chatGptLimit ? (
               <ChatGptUsageButton variant="default" size="sm" />
+            ) : variant === "error" ? (
+              reportAction
             ) : null}
             {onDismiss ? (
               <Button

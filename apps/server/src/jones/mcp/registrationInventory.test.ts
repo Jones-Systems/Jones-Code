@@ -15,6 +15,7 @@ const jonesRegistrations = [
   "layerWorkstreamToolkit",
   "SidebarProfileTools.toolkit",
   "layerAgentSettingsToolkit",
+  "layerErrorDeskToolkit",
   "UserResponseRequestToolkit",
   "OrganizationMetadataRegistrationLive",
   "RoutingIndexRegistrationLive",

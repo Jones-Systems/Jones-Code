@@ -8,6 +8,7 @@ import {
   dismissProviderStatusBannerForSession,
   ProviderStatusBanner,
 } from "./ProviderStatusBanner";
+import { ReportErrorButton } from "../../jones/errorDesk/ReportErrorButton";
 import { dismissThreadErrorBannerForSession, ThreadErrorBanner } from "./ThreadErrorBanner";
 
 /**
@@ -54,6 +55,14 @@ export function ChatBannerLane(props: {
         error={threadError}
         errorClass={threadErrorClass}
         errorCode={threadErrorCode}
+        reportAction={
+          threadError === null ? null : (
+            <ReportErrorButton
+              threadRef={{ environmentId: props.environmentId, threadId }}
+              error={threadError}
+            />
+          )
+        }
         onDismiss={() => {
           setThreadError(threadId, null);
           dismissThreadErrorBannerForSession(threadErrorBannerKey);

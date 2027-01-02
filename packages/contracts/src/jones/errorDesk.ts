@@ -3,8 +3,8 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 /**
- * The Error Desk is a list of errors that really happened on one server. It only records: nothing
- * here starts an agent, retries work or looks for faults.
+ * The Error Desk is a list of errors that really happened on one server. A person can start one
+ * fixer thread for an error. Nothing here starts one by itself, retries work or looks for faults.
  */
 export const ERROR_DESK_ROUTE = "/api/jones/error-desk";
 export const ERROR_DESK_SUPERWHISPER_ROUTE = `${ERROR_DESK_ROUTE}/superwhisper` as const;
@@ -62,6 +62,17 @@ const PullRequestUrl = Schema.String.check(
   Schema.isPattern(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/u),
 );
 
+/** The latest thread the desk started for an incident. */
+const ErrorDeskFixer = Schema.Struct({
+  threadId: Schema.String,
+  startedAt: Schema.String,
+  /**
+   * `starting`: the launch is not confirmed, and starting again finishes that same launch.
+   * `active`: the thread is open. `ended`: it was settled, archived, deleted or never created.
+   */
+  state: Schema.String,
+});
+
 /** A full commit ID, as `git rev-parse` prints it. */
 export const ErrorDeskCommit = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/u));
 
@@ -95,6 +106,10 @@ const ErrorDeskIncident = Schema.Struct({
   lastSeenAt: Schema.String,
   prUrl: Schema.NullOr(Schema.String),
   priorIncidentId: Schema.NullOr(Schema.String),
+  /** The newest redacted text anyone reported. Missing from older servers. */
+  latestSummary: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Null when none was started. Missing when the server cannot start fixers. */
+  fixer: Schema.optionalKey(Schema.NullOr(ErrorDeskFixer)),
   /** Present once a merged fix was named. Older servers never send it. */
   fix: Schema.optionalKey(ErrorDeskFix),
 });
@@ -110,6 +125,12 @@ const ErrorDeskOccurrence = Schema.Struct({
   summary: Schema.NullOr(Schema.String),
 });
 
+export const ERROR_DESK_REPORT_MAX_LENGTH = 4_000;
+const ReportSummary = Schema.String.check(
+  Schema.isNonEmpty(),
+  Schema.isMaxLength(ERROR_DESK_REPORT_MAX_LENGTH),
+);
+
 export const ErrorDeskRequest = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("list"),
@@ -117,11 +138,13 @@ export const ErrorDeskRequest = Schema.Union([
     limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: ERROR_DESK_LIST_MAX })),
   }),
   Schema.Struct({ action: Schema.Literal("show"), incidentId: ErrorDeskIncidentId }),
+  /** Answers with the exact text a report would save. Nothing is saved. */
+  Schema.Struct({ action: Schema.Literal("preview-report"), summary: ReportSummary }),
   Schema.Struct({
     action: Schema.Literal("report"),
     /** The same ID records once, so a caller can retry. */
     requestId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._:-]{1,128}$/u)),
-    summary: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(4_000)),
+    summary: ReportSummary,
     code: Schema.optionalKey(ErrorDeskCode),
     /** The thread the report comes from. Desk threads are refused. */
     threadId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_096))),
@@ -134,6 +157,13 @@ export const ErrorDeskRequest = Schema.Union([
     mergedSha: Schema.optionalKey(ErrorDeskCommit),
   }),
   Schema.Struct({ action: Schema.Literal("dismiss"), incidentId: ErrorDeskIncidentId }),
+  /** Starts one thread that tries one fix. A repeat of an unconfirmed start finishes that start. */
+  Schema.Struct({
+    action: Schema.Literal("start"),
+    incidentId: ErrorDeskIncidentId,
+    /** The thread the command came from. Desk threads are refused. */
+    threadId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_096))),
+  }),
   Schema.Struct({ action: Schema.Literal("status") }),
 ]);
 export type ErrorDeskRequest = typeof ErrorDeskRequest.Type;
@@ -158,10 +188,21 @@ export const ErrorDeskResponse = Schema.Struct({
   incident: Schema.optionalKey(ErrorDeskIncident),
   occurrences: Schema.optionalKey(Schema.Array(ErrorDeskOccurrence)),
   status: Schema.optionalKey(ErrorDeskStatus),
+  /** What a report would save. */
+  preview: Schema.optionalKey(Schema.String),
+  /** Something worth knowing about a change that still succeeded. */
+  notice: Schema.optionalKey(Schema.String),
 });
 export type ErrorDeskResponse = typeof ErrorDeskResponse.Type;
 
-export const ErrorDeskFailure = Schema.Struct({ code: Schema.String, message: Schema.String });
+export const ErrorDeskFailure = Schema.Struct({
+  code: Schema.String,
+  message: Schema.String,
+  /** The fixer or pull request that already covers the incident. */
+  threadId: Schema.optionalKey(Schema.String),
+  prUrl: Schema.optionalKey(Schema.String),
+});
+export type ErrorDeskFailure = typeof ErrorDeskFailure.Type;
 
 const ERROR_DESK_MAX_LOSSES = 64;
 /**

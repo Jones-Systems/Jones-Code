@@ -285,6 +285,7 @@ import {
 } from "./CommandPaletteThreadItems";
 import { useCommandPaletteSettingsItems } from "./CommandPaletteSettingsItems";
 import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
+import { useErrorDeskPaletteItems } from "../jones/errorDesk/useErrorDeskPaletteItems";
 import { useFocusModeCommandPaletteItem } from "../jones/focusMode/useFocusModeCommandPaletteItem";
 import { usePopoutCommandPaletteItems } from "../jones/popoutThreads/usePopoutCommandPaletteItems";
 import { useWorkstreamCommandPalette } from "../jones/workstreams/useWorkstreamCommandPaletteGroups";
@@ -620,6 +621,9 @@ function OpenCommandPaletteDialog(props: {
   );
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const focusModeItem = useFocusModeCommandPaletteItem();
+  const errorDeskItems = useErrorDeskPaletteItems(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
   const popoutItems = usePopoutCommandPaletteItems(
     activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
   );
@@ -1990,6 +1994,7 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push(themeEditorItem);
   actionItems.push(focusModeItem);
+  actionItems.push(...errorDeskItems);
   actionItems.push(...popoutItems);
 
   actionItems.push({

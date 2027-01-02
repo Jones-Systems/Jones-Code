@@ -62,6 +62,7 @@ import { Route as ChatSettingsAccessRouteImport } from './routes/_chat.settings.
 import { Route as ChatSettingsAboutRouteImport } from './routes/_chat.settings.about'
 import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draftId'
 import { Route as ChatEnvironmentIdThreadIdRouteImport } from './routes/_chat.$environmentId.$threadId'
+import { Route as ChatSettingsJonesCodeErrorDeskRouteImport } from './routes/_chat.settings.jones-code_.error-desk'
 import { Route as ChatSettingsJonesCodeAppearanceRouteImport } from './routes/_chat.settings.jones-code_.appearance'
 import { Route as ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRouteImport } from './routes/_chat.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId'
 
@@ -335,6 +336,12 @@ const ChatEnvironmentIdThreadIdRoute =
     path: '/$environmentId/$threadId',
     getParentRoute: () => ChatRoute,
   } as any)
+const ChatSettingsJonesCodeErrorDeskRoute =
+  ChatSettingsJonesCodeErrorDeskRouteImport.update({
+    id: '/jones-code_/error-desk',
+    path: '/jones-code/error-desk',
+    getParentRoute: () => ChatSettingsRoute,
+  } as any)
 const ChatSettingsJonesCodeAppearanceRoute =
   ChatSettingsJonesCodeAppearanceRouteImport.update({
     id: '/jones-code_/appearance',
@@ -404,6 +411,7 @@ export interface FileRoutesByFullPath {
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/settings/jones-code/appearance': typeof ChatSettingsJonesCodeAppearanceRoute
+  '/settings/jones-code/error-desk': typeof ChatSettingsJonesCodeErrorDeskRoute
   '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
 }
 export interface FileRoutesByTo {
@@ -460,6 +468,7 @@ export interface FileRoutesByTo {
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/settings/jones-code/appearance': typeof ChatSettingsJonesCodeAppearanceRoute
+  '/settings/jones-code/error-desk': typeof ChatSettingsJonesCodeErrorDeskRoute
   '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
 }
 export interface FileRoutesById {
@@ -518,6 +527,7 @@ export interface FileRoutesById {
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/_chat/settings/jones-code_/appearance': typeof ChatSettingsJonesCodeAppearanceRoute
+  '/_chat/settings/jones-code_/error-desk': typeof ChatSettingsJonesCodeErrorDeskRoute
   '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
 }
 export interface FileRouteTypes {
@@ -576,6 +586,7 @@ export interface FileRouteTypes {
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/settings/jones-code/appearance'
+    | '/settings/jones-code/error-desk'
     | '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -632,6 +643,7 @@ export interface FileRouteTypes {
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/settings/jones-code/appearance'
+    | '/settings/jones-code/error-desk'
     | '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
   id:
     | '__root__'
@@ -689,6 +701,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/_chat/settings/jones-code_/appearance'
+    | '/_chat/settings/jones-code_/error-desk'
     | '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
   fileRoutesById: FileRoutesById
 }
@@ -1083,6 +1096,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatEnvironmentIdThreadIdRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/_chat/settings/jones-code_/error-desk': {
+      id: '/_chat/settings/jones-code_/error-desk'
+      path: '/jones-code/error-desk'
+      fullPath: '/settings/jones-code/error-desk'
+      preLoaderRoute: typeof ChatSettingsJonesCodeErrorDeskRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/jones-code_/appearance': {
       id: '/_chat/settings/jones-code_/appearance'
       path: '/jones-code/appearance'
@@ -1131,6 +1151,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsVoiceRoute: typeof ChatSettingsVoiceRoute
   ChatSettingsWorktreesRoute: typeof ChatSettingsWorktreesRoute
   ChatSettingsJonesCodeAppearanceRoute: typeof ChatSettingsJonesCodeAppearanceRoute
+  ChatSettingsJonesCodeErrorDeskRoute: typeof ChatSettingsJonesCodeErrorDeskRoute
 }
 
 const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
@@ -1164,6 +1185,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsVoiceRoute: ChatSettingsVoiceRoute,
   ChatSettingsWorktreesRoute: ChatSettingsWorktreesRoute,
   ChatSettingsJonesCodeAppearanceRoute: ChatSettingsJonesCodeAppearanceRoute,
+  ChatSettingsJonesCodeErrorDeskRoute: ChatSettingsJonesCodeErrorDeskRoute,
 }
 
 const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
