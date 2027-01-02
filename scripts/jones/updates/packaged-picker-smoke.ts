@@ -16,6 +16,7 @@ import {
 } from "./desktop-worker-smoke.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
+const REPO_ROOT = NodeFS.realpathSync(NodeURL.fileURLToPath(new URL("../../..", import.meta.url)));
 const REPO = "Jones-Systems/Jones-Code";
 const ENTRY = "apps/desktop/dist-electron/jones/updates/pickerVerification";
 const hash = (bytes: NodeCrypto.BinaryLike) =>
@@ -180,7 +181,7 @@ export function scanPickerSourceGraph(entry: string) {
         return;
       const name = ast(node.source)?.value;
       if (typeof name !== "string") return;
-      imports.push({ from: NodePath.relative(process.cwd(), file), to: name });
+      imports.push({ from: NodePath.relative(REPO_ROOT, file), to: name });
       proof(name !== "module" && name !== "node:module", `Indirect source module loader: ${file}`);
       if (NodeModule.isBuiltin(name) || name === "effect" || name.startsWith("effect/")) return;
       proof(
@@ -193,7 +194,7 @@ export function scanPickerSourceGraph(entry: string) {
       );
       if (name.startsWith("@t3tools/")) {
         const parts = name.split("/"),
-          workspace = NodePath.resolve("packages", parts[1]!),
+          workspace = NodePath.resolve(REPO_ROOT, "packages", parts[1]!),
           subpath = parts.length === 2 ? "." : "./" + parts.slice(2).join("/");
         const exports = JSON.parse(
           NodeFS.readFileSync(NodePath.join(workspace, "package.json"), "utf8"),
@@ -208,9 +209,9 @@ export function scanPickerSourceGraph(entry: string) {
       } else visit(require.resolve(name));
     });
   };
-  visit(entry);
+  visit(NodePath.resolve(REPO_ROOT, entry));
   return {
-    files: [...visited].map((file) => NodePath.relative(process.cwd(), file)).sort(),
+    files: [...visited].map((file) => NodePath.relative(REPO_ROOT, file)).sort(),
     imports,
   };
 }

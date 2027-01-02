@@ -1,9 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Fail-closed native consumer preflight and exact producer binding.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+import { Rolldown } from "vite-plus/pack";
 import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 import {
   scanPickerBundle,
+  scanPickerSourceGraph,
   readPickerFuses,
   requirePickerCopyPath,
   evaluatePickerReports,
@@ -46,6 +49,40 @@ it("accepts only the entry's declared literal external modules", () => {
     "const load = process.getBuiltinModule; load(name)",
   ])
     expect(() => scanPickerBundle(source, "main")).toThrow();
+});
+it("scans the real picker core source graph without indirect module loaders", () => {
+  const graph = scanPickerSourceGraph("apps/desktop/src/jones/updates/pickerVerificationCore.ts");
+  expect(graph.files).toContain("apps/desktop/src/jones/updates/JonesDesktopUpdatesCore.ts");
+  expect(graph.files).not.toContain("apps/desktop/src/jones/updates/jonesMacStaging.ts");
+  expect(graph.imports.some((edge) => edge.to === "node:module" || edge.to === "module")).toBe(
+    false,
+  );
+  expect(() => scanPickerSourceGraph("apps/desktop/src/jones/updates/jonesMacStaging.ts")).toThrow(
+    "Indirect source module loader",
+  );
+});
+it("scans the emitted picker main and preload bundles without indirect module loaders", async () => {
+  const repoRoot = NodeURL.fileURLToPath(new URL("../../..", import.meta.url));
+  for (const [entry, kind] of [
+    ["apps/desktop/src/jones/updates/pickerVerificationMain.ts", "main"],
+    ["apps/desktop/src/jones/updates/pickerVerificationPreload.ts", "preload"],
+  ] as const) {
+    const bundle = await Rolldown.rolldown({
+      input: NodePath.join(repoRoot, entry),
+      cwd: repoRoot,
+      platform: "node",
+      external: (id) => id === "electron" || id.startsWith("node:"),
+    });
+    try {
+      const { output } = await bundle.generate({ format: "cjs", codeSplitting: false });
+      const scan = scanPickerBundle(output[0].code, kind);
+      expect(scan.dependencies).toContain("electron");
+      expect(scan.dependencies).not.toContain("node:module");
+      expect(scan.dependencies).not.toContain("module");
+    } finally {
+      await bundle.close();
+    }
+  }
 });
 it("rejects unknown and enabled OnlyLoadAppFromAsar fuse layouts", () => {
   const binary = Buffer.concat([

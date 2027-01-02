@@ -9,6 +9,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "vite-plus/test";
 import {
   bundleFileSystem,
+  checkStagedMacAppReadability,
   hashMacApp,
   hashMacFile,
   JonesCandidateStartupGateUnavailableError,
@@ -187,6 +188,33 @@ describe("native bundle integrity filesystem", () => {
       }),
     ).toThrow("Raw filesystem unavailable.");
   });
+
+  it("checks readability of the staged executable and raw app.asar payload", () =>
+    withBundle(async (root) => {
+      const appPath = NodePath.join(root, "Jones Code.app");
+      const executablePath = NodePath.join(appPath, "Contents", "MacOS", "Jones Code");
+      const asar = NodePath.join(appPath, "Contents", "Resources", "app.asar");
+      await NodeFSP.mkdir(NodePath.dirname(executablePath), { recursive: true });
+      await NodeFSP.mkdir(NodePath.dirname(asar), { recursive: true });
+      await NodeFSP.writeFile(executablePath, "fixture");
+      await NodeFSP.writeFile(asar, "archive");
+      await expect(
+        checkStagedMacAppReadability({ appPath, executablePath }),
+      ).resolves.toBeUndefined();
+      await NodeFSP.unlink(asar);
+      await expect(checkStagedMacAppReadability({ appPath, executablePath })).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+      await NodeFSP.writeFile(asar, "archive");
+      await NodeFSP.unlink(executablePath);
+      await expect(checkStagedMacAppReadability({ appPath, executablePath })).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+    }));
 
   it("hashes archive bytes and detects a same-size content change", () =>
     withBundle(async (root) => {
