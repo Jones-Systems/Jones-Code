@@ -114,7 +114,7 @@ export function isOwnedDelegatedTask(
  * Strips default `false` and `null` noise fields from a roster row while preserving
  * explicit `lastEvidenceAt: null` (absent liveness evidence) and every active flag.
  */
-export function slimTaskListItem(item: OrchestratorMcpTaskListItem): OrchestratorMcpTaskListItem {
+function slimTaskListItem(item: OrchestratorMcpTaskListItem): OrchestratorMcpTaskListItem {
   return {
     taskId: item.taskId,
     ...(item.title != null ? { title: item.title } : {}),
