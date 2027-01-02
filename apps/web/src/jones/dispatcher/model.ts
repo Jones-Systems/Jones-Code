@@ -169,15 +169,36 @@ export function dispatcherReadinessLabel(host: DispatcherHost): string | Msg {
   ];
 }
 
-/** Collects scoped keys for every thread currently bound to any host's primary Dispatcher slot. */
+export interface DispatcherHistorySession {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly title: string | null;
+  readonly threadCreatedAt: string | null;
+  readonly retiredAt: string | null;
+}
+
+/**
+ * Collects scoped keys for every Dispatcher backing thread that should stay out of regular
+ * sidebar lists: currently bound primary/standby threads, every retired entry in `slot.history`,
+ * and `slot.previousThreadId` for older servers that do not yet send `history`.
+ */
 export function collectBoundDispatcherThreadKeys(
   hosts: readonly DispatcherHost[],
 ): ReadonlySet<string> {
   const keys = new Set<string>();
   for (const host of hosts) {
-    const threadId = host.slot?.binding?.threadId;
-    if (threadId !== undefined) {
-      keys.add(scopedThreadKey(scopeThreadRef(host.environmentId, threadId)));
+    const slot = host.slot;
+    if (!slot) continue;
+    if (slot.binding?.threadId !== undefined) {
+      keys.add(scopedThreadKey(scopeThreadRef(host.environmentId, slot.binding.threadId)));
+    }
+    if (slot.history !== undefined) {
+      for (const entry of slot.history) {
+        keys.add(scopedThreadKey(scopeThreadRef(host.environmentId, entry.threadId)));
+      }
+    }
+    if (slot.previousThreadId !== null) {
+      keys.add(scopedThreadKey(scopeThreadRef(host.environmentId, slot.previousThreadId)));
     }
   }
   return keys;
@@ -190,6 +211,64 @@ export function filterOutBoundDispatcherThreads<
   return threads.filter(
     (thread) => !boundKeys.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
   );
+}
+
+/** Selects Dispatcher threads hidden from regular sidebar lists so sidebar search can still find them. */
+export function selectBoundDispatcherThreads<
+  T extends { readonly environmentId: EnvironmentId; readonly id: ThreadId },
+>(threads: readonly T[], boundKeys: ReadonlySet<string>): readonly T[] {
+  if (boundKeys.size === 0) return [];
+  return threads.filter((thread) =>
+    boundKeys.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
+  );
+}
+
+/**
+ * Resolves retired Dispatcher sessions (newest first) when `activeThreadId` is `host`'s currently
+ * bound primary Dispatcher thread. Returns empty for non-Dispatcher or retired threads.
+ */
+export function resolveDispatcherHistoryChain(
+  host: DispatcherHost | undefined,
+  activeThreadId: ThreadId | null,
+): readonly DispatcherHistorySession[] {
+  const slot = host?.slot;
+  if (
+    !host ||
+    !slot?.binding ||
+    activeThreadId === null ||
+    slot.binding.threadId !== activeThreadId
+  ) {
+    return [];
+  }
+  if (slot.history !== undefined) {
+    const seen = new Set<ThreadId>([activeThreadId]);
+    const sessions: DispatcherHistorySession[] = [];
+    for (const entry of slot.history) {
+      if (seen.has(entry.threadId)) continue;
+      seen.add(entry.threadId);
+      const title = entry.title?.trim() ?? "";
+      sessions.push({
+        environmentId: host.environmentId,
+        threadId: entry.threadId,
+        title: title.length > 0 ? title : null,
+        threadCreatedAt: entry.threadCreatedAt,
+        retiredAt: entry.retiredAt ?? null,
+      });
+    }
+    return sessions;
+  }
+  if (slot.previousThreadId !== null && slot.previousThreadId !== activeThreadId) {
+    return [
+      {
+        environmentId: host.environmentId,
+        threadId: slot.previousThreadId,
+        title: null,
+        threadCreatedAt: null,
+        retiredAt: slot.binding.updatedAt,
+      },
+    ];
+  }
+  return [];
 }
 
 export function resolveDispatcherBackingThreadTitle(

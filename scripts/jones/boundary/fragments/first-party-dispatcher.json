@@ -11,6 +11,7 @@
   ],
   "hookPaths": [
     "apps/web/src/components/chat/ChatBannerLane.tsx",
+    "apps/web/src/components/chat/ThreadTimeline.tsx",
     "apps/web/src/components/settings/NotificationSettings.tsx",
     "packages/shared/src/toolOutput.ts"
   ],
@@ -19,6 +20,14 @@
     {
       "from": "apps/web/src/components/chat/ChatBannerLane.tsx",
       "to": "apps/web/src/jones/dispatcher/DispatcherFailureRecoveryBanner.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadTimeline.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherHistoryTimeline.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadTimeline.tsx",
+      "to": "apps/web/src/jones/dispatcher/useDispatcherHistoryTimeline.ts"
     },
     {
       "from": "apps/web/src/components/ThreadRouteView.tsx",
