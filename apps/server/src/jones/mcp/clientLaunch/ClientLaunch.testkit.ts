@@ -147,15 +147,34 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
     ),
   ).pipe(Layer.provide(originalThreadManagement));
   const outbox = EffectOutbox.layer.pipe(Layer.provide(database));
-  const createWorktree = vi.fn(
+  const worktreeBranches = new Map<string, string>();
+  const createWorktreeImpl: NonNullable<ClientLaunchHarnessOptions["createWorktree"]> =
     options.createWorktree ??
-      ((input) =>
-        Effect.succeed({
-          worktree: { path: "/repo-worktrees/feature", refName: input.newRefName, headSha: "abc" },
-        } as never)),
+    ((input) =>
+      Effect.succeed({
+        worktree: { path: "/repo-worktrees/feature", refName: input.newRefName, headSha: "abc" },
+      } as never));
+  const createWorktree = vi.fn((...args: Parameters<typeof createWorktreeImpl>) =>
+    createWorktreeImpl(...args).pipe(
+      Effect.tap((result) =>
+        Effect.sync(() => {
+          if (result.worktree.refName !== null) {
+            worktreeBranches.set(result.worktree.path, result.worktree.refName);
+          }
+        }),
+      ),
+    ),
   );
-  const renameBranch = vi.fn(
-    options.renameBranch ?? ((input) => Effect.succeed({ branch: input.newBranch })),
+  const renameBranchImpl: NonNullable<ClientLaunchHarnessOptions["renameBranch"]> =
+    options.renameBranch ?? ((input) => Effect.succeed({ branch: input.newBranch }));
+  const renameBranch = vi.fn((...args: Parameters<typeof renameBranchImpl>) =>
+    renameBranchImpl(...args).pipe(
+      Effect.tap((result) =>
+        Effect.sync(() => {
+          worktreeBranches.set(args[0].cwd, result.branch);
+        }),
+      ),
+    ),
   );
   const removeWorktree = vi.fn(
     (_input: Parameters<GitWorkflow.GitWorkflowService["Service"]["removeWorktree"]>[0]) =>
@@ -214,7 +233,7 @@ export function makeClientLaunchHarness(options: ClientLaunchHarnessOptions = {}
       resolveWorktreeBaseRemote: () => Effect.succeed({ remoteName: "origin", branchName: "main" }),
       fetchWorktreeBaseCommit: () =>
         Effect.succeed({ commitSha: "remote-main-sha", remoteRefName: "origin/main" }),
-      currentBranch: () => Effect.succeed("main"),
+      currentBranch: (cwd) => Effect.succeed(worktreeBranches.get(cwd) ?? "main"),
       hasCommit: options.hasCommit ?? (({ refName }) => Effect.succeed(refName === "main")),
       renameBranch,
       fetchRemote: options.fetchRemote ?? (() => Effect.void),
