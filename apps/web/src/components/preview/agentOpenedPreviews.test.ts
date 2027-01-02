@@ -687,6 +687,51 @@ describe("startAgentOpenedPreviews", () => {
     expect(floatingTabId()).toBeNull();
   });
 
+  // Jones: a desktop-drawn tab cannot be kept private, so the server opens a streamed copy of it.
+  it.each([
+    { where: "panel", runtime: "server" },
+    { where: "float", runtime: "desktop" },
+    { where: "chat", runtime: undefined },
+  ] as const)("shows a private copy of a $runtime tab in its $where", ({ where, runtime }) => {
+    using _following = following();
+    const drawn = { ...serverTab({ tabId: "tab_drawn", reveal: undefined }), runtime };
+    reconcilePreviewServerSessions(ref, { sessions: [drawn], serverEpoch, revision: 1 });
+    const float = () => usePreviewMiniPlayerStore.getState();
+    if (where === "panel") useRightPanelStore.getState().openBrowser(ref, drawn.tabId);
+    if (where === "float") float().open(ref, browserMiniPlayerSource(drawn.tabId));
+    const copy: PreviewSessionSnapshot = {
+      ...serverTab({ tabId: "tab_copy", reveal: false }),
+      navStatus: { _tag: "Idle" },
+      openerTabId: drawn.tabId,
+      privateSignIn: true,
+      headless: true,
+    };
+    const shown = () => ({
+      panel:
+        where === "panel" && useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId,
+      float: floatingTabId(),
+    });
+    const before = shown();
+    navigated(2, copy);
+    expect(shown()).toEqual(before);
+
+    navigated(3, { ...copy, reveal: true, revealRequest: { id: "r1", force: true } });
+    expect(shown()).toEqual(
+      where === "panel"
+        ? { panel: "browser:tab_copy", float: null }
+        : { panel: false, float: "tab_copy" },
+    );
+    applyPreviewServerEvent(ref, {
+      type: "closed",
+      threadId: "thread-1",
+      tabId: copy.tabId,
+      createdAt: copy.updatedAt,
+      serverEpoch,
+      revision: 4,
+    });
+    expect(shown()).toEqual(where === "chat" ? { panel: false, float: drawn.tabId } : before);
+  });
+
   describe("a popup tab that closes itself", () => {
     // Tab A was touched last, so falling back to the latest or first tab lands on A, not the opener.
     const tabA = serverTab({ tabId: "tab_a", updatedAt: "2026-01-01T00:00:02.000Z" });
