@@ -138,15 +138,23 @@ export function refreshErrorDesk(environmentId: EnvironmentId) {
     appAtomRegistry.refresh(list({ environmentId, input: { includeDismissed } }));
 }
 
+/** States in which a pull request or a merged fix already covers the error. */
+const COVERED: ReadonlySet<string> = new Set([
+  "pr_open",
+  "merged_waiting_install",
+  "installed_watching",
+  "verified_installed",
+]);
+
 /** What the row's main button does. An incident without `fixer` comes from an older server. */
 export function fixerAction(
   incident: ErrorDeskIncident,
 ): "start" | "finish" | "open" | "person" | "none" {
-  if (incident.state === "dismissed") return "none";
+  if (incident.state === "dismissed" || incident.state === "regressed") return "none";
   if (incident.fixer?.state === "active") return "open";
   if (incident.fixer?.state === "starting") return "finish";
   if (incident.verdict === "needs_owner") return "person";
-  return incident.state === "pr_open" || incident.fixer === undefined ? "none" : "start";
+  return COVERED.has(incident.state) || incident.fixer === undefined ? "none" : "start";
 }
 
 export interface ErrorReportDraft {

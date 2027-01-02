@@ -23,7 +23,10 @@ const TEXTS: ReadonlyArray<readonly [RegExp, ErrorText]> = [
   [/^(enospc|edquot|sqlite_13)$/u, DISK_FULL],
   [/^(eacces|eperm|erofs|sqlite_(3|8|14)|provider_file_access_denied)$/u, FILE_ACCESS],
   [/^(emfile|enfile)$/u, { title: msg("This computer had too many files open.") }],
-  [/^sqlite_(5|6)$/u, { title: msg("The database stayed busy for too long.") }],
+  [
+    /^(sqlite_(5|6)|database_reader_busy)$/u,
+    { title: msg("The database stayed busy for too long.") },
+  ],
   [/^sqlite_/u, { title: msg("The database could not be read or changed.") }],
   [
     /^(checkout_|prepared_checkout_|saved_launch_)/u,
@@ -39,6 +42,13 @@ const TEXTS: ReadonlyArray<readonly [RegExp, ErrorText]> = [
     {
       title: msg("Codex was signed in to a different account than the thread expected."),
       advice: msg("Sign in to the expected Codex account, or choose another account."),
+    },
+  ],
+  [
+    /^codex_session_/u,
+    {
+      title: msg("The conversation could not move to the other Codex account."),
+      advice: msg("Check that both Codex accounts share the same sessions folder."),
     },
   ],
   [/^codex_account_/u, { title: msg("The Codex account could not be checked.") }],
@@ -91,6 +101,10 @@ const TEXTS: ReadonlyArray<readonly [RegExp, ErrorText]> = [
       advice: msg("Check that the account can use the model you chose."),
     },
   ],
+  [
+    /^(switch_never_continued|continuation_)/u,
+    { title: msg("A thread changed accounts but did not carry on afterwards.") },
+  ],
   [/^transport_error$/u, { title: msg("The connection to the provider dropped.") }],
   [/^process_/u, { title: msg("The agent's process stopped unexpectedly.") }],
   [/^t3_workspace_missing$/u, { title: msg("The thread's folder was missing.") }],
@@ -98,6 +112,9 @@ const TEXTS: ReadonlyArray<readonly [RegExp, ErrorText]> = [
 
 const PREPARATION: ErrorText = { title: msg("A thread's folder could not be prepared.") };
 const THREAD_START: ErrorText = { title: msg("A message could not be started.") };
+const SWITCH: ErrorText = {
+  title: msg("A thread could not change its provider, model or account."),
+};
 const OTHER: ErrorText = { title: msg("Something went wrong in Jones Code.") };
 const PERSON_ADVICE = msg("This needs a person. The details show what was recorded.");
 
@@ -109,7 +126,9 @@ export function describeIncident(incident: ErrorDeskIncident, m: MessageResolver
       ? PREPARATION
       : incident.source === "thread_start"
         ? THREAD_START
-        : OTHER);
+        : incident.source === "provider_switch"
+          ? SWITCH
+          : OTHER);
   const reported = incident.source === "manual" ? incident.latestSummary : undefined;
   return {
     title: reported ?? m(text.title),
@@ -120,6 +139,11 @@ export function describeIncident(incident: ErrorDeskIncident, m: MessageResolver
 const STATES: Readonly<Record<string, string>> = {
   recorded: msg("Open"),
   pr_open: msg("Pull request open"),
+  merged_waiting_install: msg("Fix merged, not installed yet"),
+  installed_watching: msg("Fix installed, being checked"),
+  verified_installed: msg("Fixed"),
+  unproven: msg("Fix not proven"),
+  regressed: msg("Came back after a fix"),
   dismissed: msg("Dismissed"),
 };
 

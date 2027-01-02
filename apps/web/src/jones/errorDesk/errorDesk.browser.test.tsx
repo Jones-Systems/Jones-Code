@@ -85,7 +85,10 @@ it("words every known fault plainly and keeps unknown ones readable", () => {
   expect(words({ code: "new_code", verdict: "needs_owner" }).advice).toContain("needs a person");
   expect(words({ source: "manual", latestSummary: "The list froze" }).title).toBe("The list froze");
   expect(stateLabel("pr_open", m as never)).toBe("Pull request open");
-  expect(stateLabel("fix_installed", m as never)).toBe("Fix installed");
+  expect(stateLabel("waiting_review", m as never)).toBe("Waiting review");
+  expect(
+    words({ code: "no_reason", source: "provider_switch", stage: "switch_refused" }).title,
+  ).toContain("could not change its provider");
 });
 
 it("offers Start fixer only when the server would take it", () => {
@@ -96,6 +99,8 @@ it("offers Start fixer only when the server would take it", () => {
   expect(fixerAction(incident({ state: "pr_open", fixer: fixer("active") }))).toBe("open");
   expect(fixerAction(incident({ state: "pr_open" }))).toBe("none");
   expect(fixerAction(incident({ state: "dismissed" }))).toBe("none");
+  expect(fixerAction(incident({ state: "installed_watching" }))).toBe("none");
+  expect(fixerAction(incident({ state: "unproven" }))).toBe("start");
   expect(fixerAction(incident({ verdict: "needs_owner" }))).toBe("person");
   const { fixer: _, ...older } = incident();
   expect(fixerAction(older)).toBe("none");

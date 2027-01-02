@@ -47,6 +47,12 @@ import { makeStore } from "./store.ts";
 
 /** Fixed for good: launch receipts are found again by this name and the incident's attempt. */
 const LAUNCH_NAMESPACE = "error-desk";
+/** A merged fix covers these. An `unproven` one may not work, so it can be tried again. */
+const FIXED: ReadonlySet<string> = new Set([
+  "merged_waiting_install",
+  "installed_watching",
+  "verified_installed",
+]);
 export const ERROR_DESK_WORKSTREAM_ID = "jones-error-desk";
 const PROJECT_PAGE = 100;
 
@@ -57,6 +63,8 @@ export class FixerRefused extends Schema.TaggedError<FixerRefused>()("FixerRefus
     "dismissed",
     "needs_person",
     "pr_open",
+    "fix_merged",
+    "regressed",
     "fixer_active",
     "no_project",
     "no_model",
@@ -374,6 +382,17 @@ const make = Effect.gen(function* () {
         code: "pr_open",
         message: `A pull request already covers this error: ${incident.prUrl}`,
         prUrl: incident.prUrl,
+      });
+    if (incident.state === "regressed")
+      return yield* new FixerRefused({
+        code: "regressed",
+        message: "That error returned after its fix and has a newer incident. Use the newer one.",
+      });
+    if (FIXED.has(incident.state))
+      return yield* new FixerRefused({
+        code: "fix_merged",
+        message: "A fix for this error has already merged, so no fixer was started.",
+        ...(incident.prUrl === null ? {} : { prUrl: incident.prUrl }),
       });
     if (incident.verdict === "needs_owner")
       return yield* new FixerRefused({

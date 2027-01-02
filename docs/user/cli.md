@@ -69,10 +69,11 @@ from the computer it runs on or signs in to, so change it there.
 
 ### Recorded errors
 
-A running server keeps a list of errors that really happened, such as a thread
-that could not start. Stopped runs, usage limits, and starts that work again
-within 10 minutes are left out, so an error shows about 10 minutes after it
-happened. Nothing starts an agent until you ask for a fixer.
+A running server keeps a list of errors that really happened: threads that could
+not start, and switches of provider, model or account that failed. Stopped runs,
+usage limits, and failures that work again within 10 minutes are left out, so an
+error shows about 10 minutes after it happened. Nothing starts an agent until
+you ask for a fixer.
 
 To see the list in the app, open **Settings → Jones Code → Error Desk**, or
 choose **Open Error Desk** in the command palette. **Report this error**, in the
@@ -84,6 +85,7 @@ t3 errors show <incident-id>
 t3 errors report "The sidebar froze after I renamed a project" --code sidebar_freezes
 t3 errors start <incident-id>
 t3 errors link-pr <incident-id> https://github.com/<owner>/<repo>/pull/<number>
+t3 errors link-pr <incident-id> <pull-request-url> --merged <full-commit-id>
 t3 errors dismiss <incident-id>
 t3 errors status
 ```
@@ -93,13 +95,27 @@ workstream. It tries one fix and stops at a pull request without merging it.
 It uses the model your saved model mode picks for repairs, or the server's
 default model when the computer has no saved mode, and an account with usage
 left. It refuses, and says why, when a fixer is already working, a pull request
-is open, the error was dismissed or needs a person, or no account has usage left.
+is open, a fix has merged, the error was dismissed or needs a person, or no account has usage left.
 To try again after a fixer stops, settle or archive its thread first.
 
 Repeats of one error add to its count. Reports group by `--code`, or by their
 wording without one. Paths, links, addresses and IDs are removed from a report,
 but leave other private details out. To stop recording, run
 `t3 settings set errorDesk '{"mode":"off"}'`; `record` turns it back on.
+
+Name the commit on `main` once a fix has merged, and the list shows whether the
+fix works:
+
+| State                    | Meaning                                                                      |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| `merged_waiting_install` | The running version is not known to contain the fix. Repeats only count.     |
+| `installed_watching`     | The running version contains it, and real use is being counted.              |
+| `verified_installed`     | The same path worked 10 times. One success in 3 days is enough for a switch. |
+| `unproven`               | 14 days passed without enough real use to tell.                              |
+| `regressed`              | The error returned with the fix installed. A new incident needs you.         |
+
+The server asks GitHub through `gh` whether a version contains the fix, once for
+each version. A development build has no known commit, so it proves nothing.
 
 ## Diagnostics and maintenance
 

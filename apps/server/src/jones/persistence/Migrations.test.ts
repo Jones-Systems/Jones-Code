@@ -563,7 +563,8 @@ it.effect(
           [223, "RefusedStarts"],
           [224, "ThreadChecklistSubtasks"],
           [225, "ErrorDesk"],
-          [226, "ErrorDeskFixers"],
+          [226, "ErrorDeskFixes"],
+          [227, "ErrorDeskFixers"],
         ],
       );
       assert.deepStrictEqual(
@@ -934,7 +935,8 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [223, "RefusedStarts"],
       [224, "ThreadChecklistSubtasks"],
       [225, "ErrorDesk"],
-      [226, "ErrorDeskFixers"],
+      [226, "ErrorDeskFixes"],
+      [227, "ErrorDeskFixers"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

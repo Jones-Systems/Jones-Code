@@ -126,10 +126,10 @@ function ErrorDeskList({ environmentId }: { readonly environmentId: EnvironmentI
       )}
       {incidents === undefined ? null : (
         <SettingsRow
-          title={gt`Show dismissed errors`}
+          title={gt`Show closed errors`}
           control={
             <Switch
-              aria-label={gt`Show dismissed errors`}
+              aria-label={gt`Show closed errors`}
               checked={includeDismissed}
               onCheckedChange={(checked) => setIncludeDismissed(Boolean(checked))}
             />
