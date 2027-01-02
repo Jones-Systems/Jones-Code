@@ -1,11 +1,12 @@
 "use strict";
 
-const test = require("node:test");
+const nodeTest = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { spawn, spawnSync } = require("node:child_process");
+const util = require("node:util");
+const { fork, spawn, spawnSync } = require("node:child_process");
 const { DatabaseSync } = require("node:sqlite");
 const F = require("./files.cjs");
 const { createEngine, acquireLocks, verifyBackup } = require("./core.cjs");
@@ -13,6 +14,196 @@ const Moves = require("./moves.cjs");
 const Native = require("./native.cjs");
 const { readHostProcess } = require("./host-process.mjs");
 const { exitCode } = require("./cli.cjs");
+
+const WORKER_ARG = "--server-swap-core-worker";
+const IS_WORKER = process.argv.includes(WORKER_ARG) && typeof process.send === "function";
+// Cap forked worker processes at min(4, vCPUs) to avoid oversubscribing 4-vCPU CI runners.
+// Forked processes isolate V8 module patches and OS FD tables (preventing fork/F_SETLEASE EAGAIN).
+const WORKER_COUNT = Math.max(1, Math.min(4, os.availableParallelism()));
+const SUITE_CONCURRENCY = WORKER_COUNT * 2;
+const CASES = new Map();
+const TASKS = new Map();
+const REGISTRATIONS = [];
+
+function parseTestArgs(optionsOrFn, maybeFn) {
+  return typeof optionsOrFn === "function"
+    ? { options: undefined, fn: optionsOrFn }
+    : { options: optionsOrFn, fn: maybeFn };
+}
+function test(name, optionsOrFn, maybeFn) {
+  const { options, fn } = parseTestArgs(optionsOrFn, maybeFn);
+  assert.equal(CASES.has(name), false, `Duplicate core test name: ${name}`);
+  CASES.set(name, fn);
+  if (!IS_WORKER) REGISTRATIONS.push({ type: "case", name, options });
+}
+function coordinatedTest(name, optionsOrFn, maybeFn) {
+  const { options, fn } = parseTestArgs(optionsOrFn, maybeFn);
+  if (!IS_WORKER) REGISTRATIONS.push({ type: "coordinated", name, options, fn });
+}
+function registerTask(kind, fn) {
+  assert.equal(TASKS.has(kind), false, `Duplicate core worker task: ${kind}`);
+  TASKS.set(kind, fn);
+}
+function cloneSafe(value) {
+  try {
+    return structuredClone(value);
+  } catch {
+    return util.inspect(value);
+  }
+}
+function serializeError(error) {
+  if (!(error instanceof Error)) return { nonError: true, value: cloneSafe(error) };
+  return {
+    name: error.name,
+    message: error.message,
+    stack: error.stack,
+    code: error.code,
+    operator: error.operator,
+    generatedMessage: error.generatedMessage,
+    actual: "actual" in error ? cloneSafe(error.actual) : undefined,
+    expected: "expected" in error ? cloneSafe(error.expected) : undefined,
+    hasActual: "actual" in error,
+    hasExpected: "expected" in error,
+    cause: error.cause ? serializeError(error.cause) : undefined,
+  };
+}
+function deserializeError(data) {
+  if (data?.nonError) return data.value;
+  const cause = data?.cause ? deserializeError(data.cause) : undefined;
+  const error =
+    data?.code === "ERR_ASSERTION"
+      ? new assert.AssertionError({
+          message: data.message,
+          actual: data.actual,
+          expected: data.expected,
+          operator: data.operator,
+        })
+      : new Error(data?.message ?? "Core test worker failed", cause ? { cause } : undefined);
+  if (data?.name) error.name = data.name;
+  if (data?.code) error.code = data.code;
+  if (data?.stack) error.stack = data.stack;
+  if (data?.hasActual) error.actual = data.actual;
+  if (data?.hasExpected) error.expected = data.expected;
+  if (data?.operator) error.operator = data.operator;
+  if (cause && !error.cause) error.cause = cause;
+  return error;
+}
+async function runWithCleanup(fn) {
+  const cleanups = [];
+  const ctx = {
+    after(hook) {
+      cleanups.push(hook);
+    },
+  };
+  let primaryError;
+  try {
+    return await fn(ctx);
+  } catch (error) {
+    primaryError = error;
+  } finally {
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      try {
+        await cleanups[i]();
+      } catch (cleanupError) {
+        if (!primaryError) primaryError = cleanupError;
+      }
+    }
+  }
+  if (primaryError) throw primaryError;
+}
+function createWorkerPool(maxWorkers) {
+  const idle = [];
+  const queue = [];
+  const workers = new Set();
+  let closed = false;
+  let nextId = 0;
+
+  function spawnWorker() {
+    const worker = fork(__filename, [WORKER_ARG], {
+      execArgv: [],
+      serialization: "advanced",
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+    });
+    workers.add(worker);
+    let active = null;
+    worker.on("message", (message) => {
+      const task = active;
+      active = null;
+      if (!task) return;
+      if (closed) {
+        if (worker.connected) worker.disconnect();
+      } else {
+        idle.push({ worker, assign });
+        pump();
+      }
+      if (message.ok) task.resolve(message.result);
+      else task.reject(deserializeError(message.error));
+    });
+    const failActive = (error) => {
+      workers.delete(worker);
+      const task = active;
+      active = null;
+      if (task) task.reject(error);
+      if (!closed) pump();
+    };
+    worker.on("error", failActive);
+    worker.on("exit", (code, signal) => {
+      if (!closed && (active || code !== 0 || signal !== null)) {
+        failActive(
+          new Error(
+            `Core test worker exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`})`,
+          ),
+        );
+      }
+    });
+    function assign(task) {
+      active = task;
+      worker.send({ id: task.id, kind: task.kind, payload: task.payload });
+    }
+    return { worker, assign };
+  }
+  function pump() {
+    while (!closed && queue.length > 0) {
+      let slot = idle.pop();
+      if (!slot) {
+        if (workers.size >= maxWorkers) return;
+        slot = spawnWorker();
+      }
+      slot.assign(queue.shift());
+    }
+  }
+  return {
+    run(kind, payload) {
+      if (closed) return Promise.reject(new Error("Core test worker pool is closed"));
+      return new Promise((resolve, reject) => {
+        queue.push({ id: ++nextId, kind, payload, resolve, reject });
+        pump();
+      });
+    },
+    async close() {
+      closed = true;
+      const pending = queue.splice(0);
+      for (const task of pending) task.reject(new Error("Core test worker pool closed"));
+      const list = [...workers];
+      workers.clear();
+      idle.length = 0;
+      await Promise.all(
+        list.map(
+          (worker) =>
+            new Promise((resolve) => {
+              if (worker.exitCode !== null || worker.signalCode !== null) {
+                resolve();
+                return;
+              }
+              worker.once("exit", () => resolve());
+              if (worker.connected) worker.disconnect();
+              else worker.kill("SIGKILL");
+            }),
+        ),
+      );
+    },
+  };
+}
 
 const SOURCE = "1.2.3";
 const TARGET = "4.5.6";
@@ -1097,53 +1288,81 @@ const UPDATES = {
     f.goDown();
   },
 };
-for (const [event, happen] of Object.entries({ ...EVENTS, ...UPDATES }))
-  test(`after ${event}, the printed advice always ends with one server running`, async (t) => {
-    // Resolves with the number of commands typed.
-    async function run(name, interruption, arrange, launcher, options) {
-      let typed = [];
-      await t.test(name, async (t) => {
-        const f = await arrange(t, interruption, { launcher, leases: false });
-        happen(f);
-        const complete = fs.existsSync(path.join(f.plan.transactionDir, "backup/receipt.json"));
-        if (f.broken?.writes && !complete) {
-          // Nothing can go back without a backup. The new release has to be repaired.
-          f.goDown();
-          await assert.rejects(f.engine.rollback(f.planPath), /To keep what the new release wrote/);
-          f.broken = null;
-        }
-        const { next } = await f.engine.status(f.planPath);
-        typed = await followAdvice(f, next, options(f));
-        assertNothingLost(f);
-      });
-      return typed.length;
+const ALL_EVENTS = { ...EVENTS, ...UPDATES };
+registerTask(
+  "advice-case",
+  async (t, { event, launcher, arrangeKind, interruptionName, mode, number }) => {
+    const happen = ALL_EVENTS[event];
+    const arrange = arrangeKind === "interrupted" ? interrupted : interruptedRollback;
+    const list = arrangeKind === "interrupted" ? INTERRUPTIONS : ROLLBACK_INTERRUPTIONS;
+    const interruption = list.find((each) => each.name === interruptionName);
+    const f = await arrange(t, interruption, { launcher, leases: false });
+    happen(f);
+    const complete = fs.existsSync(path.join(f.plan.transactionDir, "backup/receipt.json"));
+    if (f.broken?.writes && !complete) {
+      // Nothing can go back without a backup. The new release has to be repaired.
+      f.goDown();
+      await assert.rejects(f.engine.rollback(f.planPath), /To keep what the new release wrote/);
+      f.broken = null;
     }
-    for (const launcher of event in UPDATES ? [true] : [true, false])
-      for (const [interruption, arrange] of [
-        ...INTERRUPTIONS.map((each) => [each, interrupted]),
-        ...ROLLBACK_INTERRUPTIONS.map((each) => [each, interruptedRollback]),
-      ]) {
-        if (!launcher && interruption.name.includes("install-runtime-state")) continue;
-        const name = `${launcher ? "launcher" : "direct"}, ${interruption.name}`;
-        const start = (options) => (suffix) =>
-          run(`${name}${suffix}`, interruption, arrange, launcher, options);
-        const commands = await start(() => ({}))("");
-        await start(() => ({ twice: true }))(", every command typed twice");
-        for (let number = 1; number <= commands; number++)
-          await start((f) => {
-            // Someone who put the previous config under new data has already chosen what a restart
-            // does. Nothing the tool prints may ever lead there.
-            const chosen = f.hazard;
-            const before = (typed) => {
-              if (typed !== number || (chosen && f.hazard)) return;
-              f.restartHost();
-              // Every other one goes down again, and leaves its -wal.
-              if (number % 2 === 1 && f.running) f.crash();
-            };
-            return { before };
-          })(`, a server starting before command ${number}`);
-      }
-  });
+    const { next } = await f.engine.status(f.planPath);
+    let options = {};
+    if (mode === "twice") options = { twice: true };
+    else if (mode === "before") {
+      // Someone who put the previous config under new data has already chosen what a restart
+      // does. Nothing the tool prints may ever lead there.
+      const chosen = f.hazard;
+      options = {
+        before(typed) {
+          if (typed !== number || (chosen && f.hazard)) return;
+          f.restartHost();
+          // Every other one goes down again, and leaves its -wal.
+          if (number % 2 === 1 && f.running) f.crash();
+        },
+      };
+    }
+    const typed = await followAdvice(f, next, options);
+    assertNothingLost(f);
+    return typed.length;
+  },
+);
+for (const event of Object.keys(ALL_EVENTS))
+  coordinatedTest(
+    `after ${event}, the printed advice always ends with one server running`,
+    async (t, pool) => {
+      const combos = [];
+      for (const launcher of event in UPDATES ? [true] : [true, false])
+        for (const [interruption, arrangeKind] of [
+          ...INTERRUPTIONS.map((each) => [each, "interrupted"]),
+          ...ROLLBACK_INTERRUPTIONS.map((each) => [each, "interruptedRollback"]),
+        ]) {
+          if (!launcher && interruption.name.includes("install-runtime-state")) continue;
+          combos.push({ launcher, arrangeKind, interruptionName: interruption.name });
+        }
+      await Promise.all(
+        combos.map(async ({ launcher, arrangeKind, interruptionName }) => {
+          const name = `${launcher ? "launcher" : "direct"}, ${interruptionName}`;
+          const basePayload = { event, launcher, arrangeKind, interruptionName };
+          let commands = 0;
+          await t.test(name, async () => {
+            commands = await pool.run("advice-case", { ...basePayload, mode: "normal" });
+          });
+          const followUps = [
+            t.test(`${name}, every command typed twice`, () =>
+              pool.run("advice-case", { ...basePayload, mode: "twice" }),
+            ),
+          ];
+          for (let number = 1; number <= commands; number++)
+            followUps.push(
+              t.test(`${name}, a server starting before command ${number}`, () =>
+                pool.run("advice-case", { ...basePayload, mode: "before", number }),
+              ),
+            );
+          await Promise.all(followUps);
+        }),
+      );
+    },
+  );
 
 // The new release wrote, crashed and cannot come back; only the backup can bring a server up.
 async function restorable(t, options = {}) {
@@ -1266,69 +1485,89 @@ function movedSince(f, before) {
   );
   return new Set(changed.map(Native.databaseOf));
 }
-for (const [layout, options] of Object.entries(LAYOUTS)) {
-  test(`${layout}: a restore killed at any step is finished by running it again`, async (t) => {
-    const steps = await stepsOf(t, options, "restore");
-    assert.ok(steps > 20, `${steps} steps`);
-    for (let step = 1; step <= steps; step++)
-      for (const next of ["status", "rollback", ...Object.keys(STARTS)])
-        await t.test(`killed at step ${step} of ${steps}, then ${next}`, async (t) => {
-          const { f } = await restorable(t, options);
-          const identity = identityOf(f);
-          const recover = atStep(t, f, step, "killed");
-          await assert.rejects(f.engine.restore(f.planPath), /killed/);
-          recover();
-          const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
-          if (pending === "restore")
-            assert.equal(exitCode(await f.engine.status(f.planPath)), 2, "not finished, not fine");
-          STARTS[next]?.(f);
-          // Until the restore ends, no server that comes up on its files is taken for a finished swap.
-          if (f.running && pending === "restore")
-            for (const operation of ["reconcile", "rollback"])
-              await assert.rejects(
-                f.engine[operation](f.planPath),
-                /stopped partway.*shows everything it should, keep it: .* keep '.* set-aside '/,
-              );
-          const operation = next === "status" ? "status" : "rollback";
-          await followAdvice(f, await messageOf(f.engine[operation](f.planPath)));
-          if (pending === "restore" && f.broken) assert.equal(f.running, SOURCE);
-          assertWhole(f, identity);
-        });
+registerTask("steps-of", (t, { options, operation }) => stepsOf(t, options, operation));
+registerTask("restore-killed-at-step", async (t, { options, step, next }) => {
+  const { f } = await restorable(t, options);
+  const identity = identityOf(f);
+  const recover = atStep(t, f, step, "killed");
+  await assert.rejects(f.engine.restore(f.planPath), /killed/);
+  recover();
+  const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
+  if (pending === "restore")
+    assert.equal(exitCode(await f.engine.status(f.planPath)), 2, "not finished, not fine");
+  STARTS[next]?.(f);
+  // Until the restore ends, no server that comes up on its files is taken for a finished swap.
+  if (f.running && pending === "restore")
+    for (const operation of ["reconcile", "rollback"])
+      await assert.rejects(
+        f.engine[operation](f.planPath),
+        /stopped partway.*shows everything it should, keep it: .* keep '.* set-aside '/,
+      );
+  const operation = next === "status" ? "status" : "rollback";
+  await followAdvice(f, await messageOf(f.engine[operation](f.planPath)));
+  if (pending === "restore" && f.broken) assert.equal(f.running, SOURCE);
+  assertWhole(f, identity);
+});
+registerTask("restore-starts-at-step", async (t, { options, kind, step, steps }) => {
+  const event = STARTS[kind];
+  const { f } = await restorable(t, options);
+  const identity = identityOf(f);
+  let started, begun;
+  const stop = atStep(t, f, step, () => {
+    begun = fs.globSync(path.join(f.home, ".*-restore-*")).length > 0;
+    const before = f.writes.length;
+    event(f);
+    begun &&= f.writes.length > before;
+    if (f.running) started = liveFiles(f);
   });
-
-  for (const [kind, event] of Object.entries(STARTS))
-    test(`${layout}: a server that starts at any step of a restore and ${kind} is never mixed in`, async (t) => {
-      const steps = await stepsOf(t, options, "restore");
+  const answer = await f.engine.restore(f.planPath).catch((error) => ({ next: error.message }));
+  stop();
+  // The last step is a look at the service for the advice, after everything was compared.
+  if (answer.status === "restored" && step < steps)
+    assert.ok(!String(live(f)).includes("written-by"), "restored, but written since");
+  if (begun && step < steps)
+    assert.notEqual(answer.status, "restored", "work that came after the choice was moved");
+  // Only the move that was under way may still finish under a server that is up.
+  if (started) {
+    const moved = movedSince(f, started);
+    assert.ok(moved.size <= 1, `moved under a running server: ${[...moved].join(", ")}`);
+  }
+  await followAdvice(f, answer.next);
+  assertWhole(f, identity);
+});
+for (const [layout, options] of Object.entries(LAYOUTS)) {
+  coordinatedTest(
+    `${layout}: a restore killed at any step is finished by running it again`,
+    async (t, pool) => {
+      const steps = await pool.run("steps-of", { options, operation: "restore" });
+      assert.ok(steps > 20, `${steps} steps`);
+      const cases = [];
       for (let step = 1; step <= steps; step++)
-        await t.test(`before step ${step} of ${steps}`, async (t) => {
-          const { f } = await restorable(t, options);
-          const identity = identityOf(f);
-          let started, begun;
-          const stop = atStep(t, f, step, () => {
-            begun = fs.globSync(path.join(f.home, ".*-restore-*")).length > 0;
-            const before = f.writes.length;
-            event(f);
-            begun &&= f.writes.length > before;
-            if (f.running) started = liveFiles(f);
-          });
-          const answer = await f.engine
-            .restore(f.planPath)
-            .catch((error) => ({ next: error.message }));
-          stop();
-          // The last step is a look at the service for the advice, after everything was compared.
-          if (answer.status === "restored" && step < steps)
-            assert.ok(!String(live(f)).includes("written-by"), "restored, but written since");
-          if (begun && step < steps)
-            assert.notEqual(answer.status, "restored", "work that came after the choice was moved");
-          // Only the move that was under way may still finish under a server that is up.
-          if (started) {
-            const moved = movedSince(f, started);
-            assert.ok(moved.size <= 1, `moved under a running server: ${[...moved].join(", ")}`);
-          }
-          await followAdvice(f, answer.next);
-          assertWhole(f, identity);
-        });
-    });
+        for (const next of ["status", "rollback", ...Object.keys(STARTS)])
+          cases.push(
+            t.test(`killed at step ${step} of ${steps}, then ${next}`, () =>
+              pool.run("restore-killed-at-step", { options, step, next }),
+            ),
+          );
+      await Promise.all(cases);
+    },
+  );
+
+  for (const kind of Object.keys(STARTS))
+    coordinatedTest(
+      `${layout}: a server that starts at any step of a restore and ${kind} is never mixed in`,
+      async (t, pool) => {
+        const steps = await pool.run("steps-of", { options, operation: "restore" });
+        const cases = [];
+        for (let step = 1; step <= steps; step++)
+          cases.push(
+            t.test(`before step ${step} of ${steps}`, () =>
+              pool.run("restore-starts-at-step", { options, kind, step, steps }),
+            ),
+          );
+        await Promise.all(cases);
+      },
+    );
 }
 
 test("a new release that ran between the advice and the restore is set aside with its -wal", async (t) => {
@@ -1352,32 +1591,38 @@ test("a new release that ran between the advice and the restore is set aside wit
   }
 });
 
-test("a restore typed again never moves what people wrote after it began", async (t) => {
-  for (const options of Object.values(LAYOUTS)) {
-    const steps = await stepsOf(t, options, "restore");
-    let begun = 0;
-    for (let step = 1; step <= steps; step++) {
-      const { f } = await restorable(t, options);
-      const recover = atStep(t, f, step, "killed");
-      await assert.rejects(f.engine.restore(f.planPath), /killed/);
-      recover();
-      if (fs.globSync(path.join(f.home, ".*-restore-*")).length === 0) continue;
-      begun += 1;
-      STARTS["stays up"](f);
-      if (!f.running) break;
-      f.goDown();
-      const work = f.writes.at(-1);
-      const values = live(f);
-      assert.ok(values.includes(work));
-      const refusal = await messageOf(f.engine.restore(f.planPath));
-      assert.match(refusal, /Nothing was moved, because .*these files have been used since/);
-      assert.deepEqual(live(f), values);
-      await followAdvice(f, refusal);
-      assertNothingLost(f);
-    }
-    assert.ok(options.previousBack || begun > 20, `${begun} begun`);
+registerTask("restore-typed-again-layout", async (t, { options }) => {
+  const steps = await stepsOf(t, options, "restore");
+  let begun = 0;
+  for (let step = 1; step <= steps; step++) {
+    const { f } = await restorable(t, options);
+    const recover = atStep(t, f, step, "killed");
+    await assert.rejects(f.engine.restore(f.planPath), /killed/);
+    recover();
+    if (fs.globSync(path.join(f.home, ".*-restore-*")).length === 0) continue;
+    begun += 1;
+    STARTS["stays up"](f);
+    if (!f.running) break;
+    f.goDown();
+    const work = f.writes.at(-1);
+    const values = live(f);
+    assert.ok(values.includes(work));
+    const refusal = await messageOf(f.engine.restore(f.planPath));
+    assert.match(refusal, /Nothing was moved, because .*these files have been used since/);
+    assert.deepEqual(live(f), values);
+    await followAdvice(f, refusal);
+    assertNothingLost(f);
   }
+  assert.ok(options.previousBack || begun > 20, `${begun} begun`);
 });
+coordinatedTest(
+  "a restore typed again never moves what people wrote after it began",
+  async (_t, pool) => {
+    await Promise.all(
+      Object.values(LAYOUTS).map((options) => pool.run("restore-typed-again-layout", { options })),
+    );
+  },
+);
 
 test("what the previous server wrote after an interrupted rollback stays where it is", async (t) => {
   for (const journal of ["kept", "lost"])
@@ -1397,27 +1642,45 @@ test("what the previous server wrote after an interrupted rollback stays where i
       }
 });
 
-test("a server that starts while an interrupted restore is finished keeps all it writes", async (t) => {
-  const steps = await stepsOf(t, LAYOUTS.launcher, "restore");
-  let tried = 0;
-  for (let kill = 1; kill <= steps; kill++)
-    for (let step = 1; step <= steps; step++) {
-      const { f } = await restorable(t);
-      const recover = atStep(t, f, kill, "killed");
-      await assert.rejects(f.engine.restore(f.planPath), /killed/);
-      recover();
-      // Only where the database is gone already, and perhaps its -wal is not.
-      if (fs.existsSync(path.join(f.userdata, "statev2.sqlite"))) break;
-      const identity = identityOf(f);
-      const stop = atStep(t, f, step, STARTS["writes and crashes"]);
-      const advice = await messageOf(f.engine.restore(f.planPath));
-      stop();
-      await followAdvice(f, advice);
-      assertWhole(f, identity);
-      tried += 1;
-    }
-  assert.ok(tried > 100, `${tried} tried`);
+registerTask("restore-kill-removes-db", async (t, { kill }) => {
+  const { f } = await restorable(t);
+  const recover = atStep(t, f, kill, "killed");
+  await assert.rejects(f.engine.restore(f.planPath), /killed/);
+  recover();
+  return !fs.existsSync(path.join(f.userdata, "statev2.sqlite"));
 });
+registerTask("restore-interrupted-step", async (t, { kill, step }) => {
+  const { f } = await restorable(t);
+  const recover = atStep(t, f, kill, "killed");
+  await assert.rejects(f.engine.restore(f.planPath), /killed/);
+  recover();
+  // Only where the database is gone already, and perhaps its -wal is not.
+  if (fs.existsSync(path.join(f.userdata, "statev2.sqlite"))) return 0;
+  const identity = identityOf(f);
+  const stop = atStep(t, f, step, STARTS["writes and crashes"]);
+  const advice = await messageOf(f.engine.restore(f.planPath));
+  stop();
+  await followAdvice(f, advice);
+  assertWhole(f, identity);
+  return 1;
+});
+coordinatedTest(
+  "a server that starts while an interrupted restore is finished keeps all it writes",
+  async (_t, pool) => {
+    const steps = await pool.run("steps-of", { options: LAYOUTS.launcher, operation: "restore" });
+    const kills = Array.from({ length: steps }, (_, index) => index + 1);
+    const active = await Promise.all(
+      kills.map(async (kill) => ((await pool.run("restore-kill-removes-db", { kill })) ? kill : 0)),
+    );
+    const pairs = [];
+    for (const kill of active)
+      if (kill > 0)
+        for (let step = 1; step <= steps; step++)
+          pairs.push(pool.run("restore-interrupted-step", { kill, step }));
+    const tried = (await Promise.all(pairs)).reduce((sum, count) => sum + count, 0);
+    assert.ok(tried > 100, `${tried} tried`);
+  },
+);
 
 for (const journal of ["kept", "lost"])
   test(`a finished restore typed again never moves what a server has written since, journal ${journal}`, async (t) => {
@@ -1461,40 +1724,50 @@ async function setAsideAgain(f) {
   }
 }
 
-test("a restore whose journal is lost partway still has to be finished", async (t) => {
-  const steps = await stepsOf(t, LAYOUTS.launcher, "restore");
+registerTask("restore-lost-journal-step", async (t, { step }) => {
   let unfinished = 0;
-  for (let step = 1; step <= steps; step++) {
-    const { f } = await restorable(t);
-    const recover = atStep(t, f, step, "killed");
-    await assert.rejects(f.engine.restore(f.planPath), /killed/);
-    recover();
-    const file = path.join(f.plan.transactionDir, "journal.json");
-    const { pending } = F.readJson(file);
-    fs.rmSync(file);
-    if (pending === "restore") {
-      unfinished += 1;
-      f.broken = null;
-      boot(f);
-      // Losing it twice changes nothing.
-      for (const operation of ["reconcile", "rollback"]) {
-        await assert.rejects(f.engine[operation](f.planPath), /stopped partway.* set-aside '/);
-        fs.rmSync(file);
-      }
-      f.goDown();
+  const { f } = await restorable(t);
+  const recover = atStep(t, f, step, "killed");
+  await assert.rejects(f.engine.restore(f.planPath), /killed/);
+  recover();
+  const file = path.join(f.plan.transactionDir, "journal.json");
+  const { pending } = F.readJson(file);
+  fs.rmSync(file);
+  if (pending === "restore") {
+    unfinished += 1;
+    f.broken = null;
+    boot(f);
+    // Losing it twice changes nothing.
+    for (const operation of ["reconcile", "rollback"]) {
+      await assert.rejects(f.engine[operation](f.planPath), /stopped partway.* set-aside '/);
+      fs.rmSync(file);
     }
-    f.broken = { version: TARGET };
-    const named = await setAsideAgain(f);
-    // Every folder is still named, and no spare name stays on the database.
-    for (const folder of fs.globSync(path.join(f.home, ".*-restore-*/replaced")))
-      assert.ok(named.includes(folder), `${folder} in ${named}`);
-    await followAdvice(f, (await f.engine.status(f.planPath)).next);
-    assert.equal(f.running, SOURCE);
-    assertNothingLost(f);
-    assert.equal(fs.statSync(path.join(f.userdata, "statev2.sqlite")).nlink, 1);
+    f.goDown();
   }
-  assert.ok(unfinished > 5, `${unfinished} unfinished`);
+  f.broken = { version: TARGET };
+  const named = await setAsideAgain(f);
+  // Every folder is still named, and no spare name stays on the database.
+  for (const folder of fs.globSync(path.join(f.home, ".*-restore-*/replaced")))
+    assert.ok(named.includes(folder), `${folder} in ${named}`);
+  await followAdvice(f, (await f.engine.status(f.planPath)).next);
+  assert.equal(f.running, SOURCE);
+  assertNothingLost(f);
+  assert.equal(fs.statSync(path.join(f.userdata, "statev2.sqlite")).nlink, 1);
+  return unfinished;
 });
+coordinatedTest(
+  "a restore whose journal is lost partway still has to be finished",
+  async (_t, pool) => {
+    const steps = await pool.run("steps-of", { options: LAYOUTS.launcher, operation: "restore" });
+    const counts = await Promise.all(
+      Array.from({ length: steps }, (_, index) =>
+        pool.run("restore-lost-journal-step", { step: index + 1 }),
+      ),
+    );
+    const unfinished = counts.reduce((sum, count) => sum + count, 0);
+    assert.ok(unfinished > 5, `${unfinished} unfinished`);
+  },
+);
 
 test("keep refuses while a database is missing, and names both ways to have one", async (t) => {
   for (const options of Object.values(LAYOUTS))
@@ -1651,74 +1924,84 @@ const ORDERS = [2, 3].flatMap((length) =>
   ),
 );
 const SAMPLES = 2;
-test("two or three interrupted attempts in any order never mix two sets or lose one", async (t) => {
-  const BETWEEN = { ...STARTS, "goes down cleanly": undefined, "nothing starts": undefined };
-  for (const [layout, options] of Object.entries({
-    launcher: { launcher: true, wal: true, settings: true },
-    direct: { launcher: false, wal: true, settings: true },
-  }))
-    for (const [index, order] of ORDERS.entries())
-      for (let sample = 0; sample < SAMPLES; sample++) {
-        // The same numbers every time, spread over the steps and events.
-        let number = index * 7919 + sample * 104729 + 1;
-        const pick = (count) => {
-          number = (number * 48271) % 2147483647;
-          return number % count;
-        };
-        const plan = order.map((command, place) => ({
-          command,
-          step: 1 + pick({ keep: 12, restore: 60, "set-aside": 40 }[command]),
-          // Only without a server at the end can a database be missing.
-          between: Object.keys(BETWEEN)[place === order.length - 1 && pick(2) ? 3 : pick(4)],
-        }));
-        const broken = pick(2) === 0;
-        const last = ["keep", "status", "keep", "rollback", "keep", "reconcile", ...COMMANDS][
-          pick(9)
-        ];
-        const story = plan.map((each) => Object.values(each).join(", ")).join("; ");
-        await t.test(`${layout}: ${story}; then ${last}${broken ? ", broken" : ""}`, async (t) => {
-          const { f } = await restorable(t, options);
-          const identity = identityOf(f);
-          const pairs = pairsOf(f);
-          pairs.note();
-          // Whoever types this has chosen what is there, even if a server began that empty.
-          let kept = false;
-          const journal = path.join(f.plan.transactionDir, "journal.json");
-          const give = async (command) => {
-            // This choice is about all there is now.
-            if (command === "set-aside" || (command === "restore" && !F.readJson(journal).outgoing))
-              f.goBack();
-            try {
-              return await f.engine[command](f.planPath);
-            } finally {
-              if (command === "keep") kept ||= F.readJson(journal).pending !== "restore";
-            }
-          };
-          for (const { command, step, between } of plan) {
-            const recover = atStep(t, f, step, "killed");
-            await give(command).catch(() => {});
-            recover();
-            pairs.check(`after ${command}`);
-            if (between === "nothing starts") continue;
-            if (between === "goes down cleanly") {
-              f.broken = null;
-              boot(f);
-              if (f.running) f.write();
-              f.goDown();
-            } else STARTS[between](f);
-            pairs.note();
-          }
-          f.broken = broken ? { version: TARGET } : null;
-          await followAdvice(f, await messageOf(give(last)), {
-            before: () => pairs.check("while following the advice"),
-          });
-          pairs.note();
-          pairs.check("in the end");
-          assertWhole(f, identity, kept);
-          for (const name of PLAIN) F.readJson(path.join(f.home, name));
-        });
-      }
+registerTask("interrupted-attempts-order", async (t, { options, plan, broken, last }) => {
+  const { f } = await restorable(t, options);
+  const identity = identityOf(f);
+  const pairs = pairsOf(f);
+  pairs.note();
+  // Whoever types this has chosen what is there, even if a server began that empty.
+  let kept = false;
+  const journal = path.join(f.plan.transactionDir, "journal.json");
+  const give = async (command) => {
+    // This choice is about all there is now.
+    if (command === "set-aside" || (command === "restore" && !F.readJson(journal).outgoing))
+      f.goBack();
+    try {
+      return await f.engine[command](f.planPath);
+    } finally {
+      if (command === "keep") kept ||= F.readJson(journal).pending !== "restore";
+    }
+  };
+  for (const { command, step, between } of plan) {
+    const recover = atStep(t, f, step, "killed");
+    await give(command).catch(() => {});
+    recover();
+    pairs.check(`after ${command}`);
+    if (between === "nothing starts") continue;
+    if (between === "goes down cleanly") {
+      f.broken = null;
+      boot(f);
+      if (f.running) f.write();
+      f.goDown();
+    } else STARTS[between](f);
+    pairs.note();
+  }
+  f.broken = broken ? { version: TARGET } : null;
+  await followAdvice(f, await messageOf(give(last)), {
+    before: () => pairs.check("while following the advice"),
+  });
+  pairs.note();
+  pairs.check("in the end");
+  assertWhole(f, identity, kept);
+  for (const name of PLAIN) F.readJson(path.join(f.home, name));
 });
+coordinatedTest(
+  "two or three interrupted attempts in any order never mix two sets or lose one",
+  async (t, pool) => {
+    const BETWEEN = { ...STARTS, "goes down cleanly": undefined, "nothing starts": undefined };
+    const cases = [];
+    for (const [layout, options] of Object.entries({
+      launcher: { launcher: true, wal: true, settings: true },
+      direct: { launcher: false, wal: true, settings: true },
+    }))
+      for (const [index, order] of ORDERS.entries())
+        for (let sample = 0; sample < SAMPLES; sample++) {
+          // The same numbers every time, spread over the steps and events.
+          let number = index * 7919 + sample * 104729 + 1;
+          const pick = (count) => {
+            number = (number * 48271) % 2147483647;
+            return number % count;
+          };
+          const plan = order.map((command, place) => ({
+            command,
+            step: 1 + pick({ keep: 12, restore: 60, "set-aside": 40 }[command]),
+            // Only without a server at the end can a database be missing.
+            between: Object.keys(BETWEEN)[place === order.length - 1 && pick(2) ? 3 : pick(4)],
+          }));
+          const broken = pick(2) === 0;
+          const last = ["keep", "status", "keep", "rollback", "keep", "reconcile", ...COMMANDS][
+            pick(9)
+          ];
+          const story = plan.map((each) => Object.values(each).join(", ")).join("; ");
+          cases.push(
+            t.test(`${layout}: ${story}; then ${last}${broken ? ", broken" : ""}`, () =>
+              pool.run("interrupted-attempts-order", { options, plan, broken, last }),
+            ),
+          );
+        }
+    await Promise.all(cases);
+  },
+);
 
 // The new release changed settings.json too, and then stopped cleanly.
 async function settingsChanged(t, options) {
@@ -1792,69 +2075,93 @@ test("a set-aside -wal does not come back beside a database that is in home", as
   assert.doesNotMatch(refusal, /move everything/);
 });
 
-test("a restore cut while settings.json is missing has a way out for every choice", async (t) => {
-  const options = { launcher: false, wal: true };
+registerTask("settings-changed-steps", async (t, { options }) => {
   const probe = await settingsChanged(t, options);
   const stop = atStep(t, probe, Infinity);
   await probe.engine.restore(probe.planPath);
-  const steps = stop();
-  const tried = {};
-  for (const way of ["set aside", "backup", "keep what a server wrote since"])
-    for (let step = 1; step <= steps; step++) {
-      const f = await settingsChanged(t, options);
-      const pairs = pairsOf(f);
-      const wanted = live(f);
-      const recover = atStep(t, f, step, "killed");
-      await assert.rejects(f.engine.restore(f.planPath), /killed/);
-      recover();
-      if (!live(f) || PLAIN.every((name) => fs.existsSync(path.join(f.home, name)))) continue;
-      tried[way] = (tried[way] ?? 0) + 1;
-      if (way === "set aside") f.wentBackFrom.clear();
-      else for (const each of f.writes) f.wentBackFrom.add(each);
-      if (way === "backup") f.broken = { version: TARGET };
-      if (way === "keep what a server wrote since") {
-        f.restartHost();
-        f.write();
-        f.goDown();
-      }
-      const before = homeFiles(f);
-      const refusal = await messageOf(f.engine.keep(f.planPath));
-      assert.deepEqual(homeFiles(f), before);
-      const now = live(f);
-      await followAdvice(f, refusal, { before: () => pairs.check(`${way}, step ${step}`) });
-      assert.deepEqual(live(f), way === "set aside" ? wanted : now, `${way}, step ${step}`);
-      assert.equal(f.running, way === "backup" ? SOURCE : TARGET);
-      assertNothingLost(f);
-      for (const name of PLAIN) F.readJson(path.join(f.home, name));
-    }
-  assert.equal(Object.keys(tried).length, 3, JSON.stringify(tried));
+  return stop();
 });
-
-test("keep needs no file that a server deletes when it stops cleanly", async (t) => {
-  // The previous server was killed at the stop, so the backup has its server-runtime.json.
-  const options = { launcher: true, wal: true };
-  const steps = await stepsOf(t, options, "restore");
-  let kept = 0;
-  for (let step = 1; step <= steps; step++) {
-    const { f } = await restorable(t, options);
-    const backup = path.join(f.plan.transactionDir, "backup/userdata/server-runtime.json");
-    assert.ok(fs.existsSync(backup));
-    const recover = atStep(t, f, step, "killed");
-    await assert.rejects(f.engine.restore(f.planPath), /killed/);
-    recover();
-    const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
-    if (pending !== "restore" || !fs.existsSync(path.join(f.userdata, "statev2.sqlite"))) continue;
-    STARTS["stays up"](f);
-    if (!f.running) continue;
+registerTask("restore-cut-settings-missing", async (t, { options, way, step }) => {
+  const f = await settingsChanged(t, options);
+  const pairs = pairsOf(f);
+  const wanted = live(f);
+  const recover = atStep(t, f, step, "killed");
+  await assert.rejects(f.engine.restore(f.planPath), /killed/);
+  recover();
+  if (!live(f) || PLAIN.every((name) => fs.existsSync(path.join(f.home, name)))) return 0;
+  if (way === "set aside") f.wentBackFrom.clear();
+  else for (const each of f.writes) f.wentBackFrom.add(each);
+  if (way === "backup") f.broken = { version: TARGET };
+  if (way === "keep what a server wrote since") {
+    f.restartHost();
+    f.write();
     f.goDown();
-    assert.ok(!fs.existsSync(path.join(f.userdata, "server-runtime.json")));
-    const before = live(f);
-    assert.equal((await f.engine.keep(f.planPath)).status, "kept");
-    assert.deepEqual(live(f), before);
-    kept += 1;
   }
-  assert.ok(kept > 5, `${kept} kept`);
+  const before = homeFiles(f);
+  const refusal = await messageOf(f.engine.keep(f.planPath));
+  assert.deepEqual(homeFiles(f), before);
+  const now = live(f);
+  await followAdvice(f, refusal, { before: () => pairs.check(`${way}, step ${step}`) });
+  assert.deepEqual(live(f), way === "set aside" ? wanted : now, `${way}, step ${step}`);
+  assert.equal(f.running, way === "backup" ? SOURCE : TARGET);
+  assertNothingLost(f);
+  for (const name of PLAIN) F.readJson(path.join(f.home, name));
+  return 1;
 });
+coordinatedTest(
+  "a restore cut while settings.json is missing has a way out for every choice",
+  async (_t, pool) => {
+    const options = { launcher: false, wal: true };
+    const steps = await pool.run("settings-changed-steps", { options });
+    const ways = ["set aside", "backup", "keep what a server wrote since"];
+    const tried = {};
+    const results = await Promise.all(
+      ways.flatMap((way) =>
+        Array.from({ length: steps }, (_, index) =>
+          pool
+            .run("restore-cut-settings-missing", { options, way, step: index + 1 })
+            .then((count) => ({ way, count })),
+        ),
+      ),
+    );
+    for (const { way, count } of results) if (count > 0) tried[way] = (tried[way] ?? 0) + count;
+    assert.equal(Object.keys(tried).length, 3, JSON.stringify(tried));
+  },
+);
+
+registerTask("keep-no-runtime-record-step", async (t, { options, step }) => {
+  const { f } = await restorable(t, options);
+  const backup = path.join(f.plan.transactionDir, "backup/userdata/server-runtime.json");
+  assert.ok(fs.existsSync(backup));
+  const recover = atStep(t, f, step, "killed");
+  await assert.rejects(f.engine.restore(f.planPath), /killed/);
+  recover();
+  const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
+  if (pending !== "restore" || !fs.existsSync(path.join(f.userdata, "statev2.sqlite"))) return 0;
+  STARTS["stays up"](f);
+  if (!f.running) return 0;
+  f.goDown();
+  assert.ok(!fs.existsSync(path.join(f.userdata, "server-runtime.json")));
+  const before = live(f);
+  assert.equal((await f.engine.keep(f.planPath)).status, "kept");
+  assert.deepEqual(live(f), before);
+  return 1;
+});
+coordinatedTest(
+  "keep needs no file that a server deletes when it stops cleanly",
+  async (_t, pool) => {
+    // The previous server was killed at the stop, so the backup has its server-runtime.json.
+    const options = { launcher: true, wal: true };
+    const steps = await pool.run("steps-of", { options, operation: "restore" });
+    const counts = await Promise.all(
+      Array.from({ length: steps }, (_, index) =>
+        pool.run("keep-no-runtime-record-step", { options, step: index + 1 }),
+      ),
+    );
+    const kept = counts.reduce((sum, count) => sum + count, 0);
+    assert.ok(kept > 5, `${kept} kept`);
+  },
+);
 
 test("a stopped server that updated itself is told to start, not to put files back", async (t) => {
   const f = await interrupted(t, at("after backup ran"), {
@@ -1901,73 +2208,96 @@ test("set-aside with nothing to move says so and names the next step", async (t)
   }
 });
 
-test("a set-aside database never comes back beside a -wal that is not its own", async (t) => {
-  const steps = await stepsOf(t, { wal: true }, "restore");
-  const tried = { backup: 0, "set aside": 0 };
-  for (let step = 1; step <= steps * 2; step++) {
-    const wanted = step <= steps ? "backup" : "set aside";
-    const { f } = await restorable(t, { wal: true });
-    const recover = atStep(t, f, ((step - 1) % steps) + 1, "killed");
-    await assert.rejects(f.engine.restore(f.planPath), /killed/);
-    recover();
-    const file = path.join(f.userdata, "statev2.sqlite");
-    if (fs.existsSync(file) || !fs.existsSync(`${file}-wal`)) continue;
-    f.broken = null;
-    const refusal = await messageOf(f.engine.keep(f.planPath));
-    // Whether that is the backup's own or the last of what was set aside, it has to go first.
-    assert.doesNotMatch(refusal, /move everything|put back .* by hand/);
-    assert.match(refusal, /first set aside what .*, which is userdata\/statev2\.sqlite-wal\b/);
-    if (wanted === "backup") f.broken = { version: TARGET };
-    else f.wentBackFrom.clear();
-    tried[wanted] += 1;
-    await followAdvice(f, refusal);
-    assert.equal(f.running, wanted === "backup" ? SOURCE : TARGET);
-    assertNothingLost(f);
-  }
-  assert.ok(tried.backup > 0 && tried["set aside"] > 0);
+registerTask("set-aside-wal-step", async (t, { step, steps }) => {
+  const wanted = step <= steps ? "backup" : "set aside";
+  const { f } = await restorable(t, { wal: true });
+  const recover = atStep(t, f, ((step - 1) % steps) + 1, "killed");
+  await assert.rejects(f.engine.restore(f.planPath), /killed/);
+  recover();
+  const file = path.join(f.userdata, "statev2.sqlite");
+  if (fs.existsSync(file) || !fs.existsSync(`${file}-wal`)) return { wanted, counted: 0 };
+  f.broken = null;
+  const refusal = await messageOf(f.engine.keep(f.planPath));
+  // Whether that is the backup's own or the last of what was set aside, it has to go first.
+  assert.doesNotMatch(refusal, /move everything|put back .* by hand/);
+  assert.match(refusal, /first set aside what .*, which is userdata\/statev2\.sqlite-wal\b/);
+  if (wanted === "backup") f.broken = { version: TARGET };
+  else f.wentBackFrom.clear();
+  await followAdvice(f, refusal);
+  assert.equal(f.running, wanted === "backup" ? SOURCE : TARGET);
+  assertNothingLost(f);
+  return { wanted, counted: 1 };
 });
+coordinatedTest(
+  "a set-aside database never comes back beside a -wal that is not its own",
+  async (_t, pool) => {
+    const steps = await pool.run("steps-of", { options: { wal: true }, operation: "restore" });
+    const tried = { backup: 0, "set aside": 0 };
+    const results = await Promise.all(
+      Array.from({ length: steps * 2 }, (_, index) =>
+        pool.run("set-aside-wal-step", { step: index + 1, steps }),
+      ),
+    );
+    for (const { wanted, counted } of results) tried[wanted] += counted;
+    assert.ok(tried.backup > 0 && tried["set aside"] > 0);
+  },
+);
 
-test(
+registerTask("opened-before-move-step", async (t, { options, operation, step }) => {
+  const { f } = await restorable(t, { ...options, leases: true });
+  const file = path.join(f.userdata, "statev2.sqlite");
+  let server;
+  let caught = 0;
+  try {
+    const stop = atStep(t, f, step, () => {
+      if (!fs.existsSync(file)) return;
+      f.broken = null;
+      f.restartHost();
+      server = new DatabaseSync(file);
+      server.prepare("SELECT value FROM history").all();
+    });
+    await f.engine[operation](f.planPath).catch(() => {});
+    stop();
+    const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
+    if (server && pending === "restore" && !fs.existsSync(file)) {
+      caught = 1;
+      const refusal = await messageOf(f.engine.keep(f.planPath));
+      assert.match(refusal, /`systemctl --user stop fixture\.service`\. Then: `[^`]* keep '/);
+      const work = "written while the file was aside";
+      server.exec(`INSERT INTO history(value) VALUES ('${work}')`);
+      server.close();
+      server = undefined;
+      f.wentBackFrom.clear();
+      await followAdvice(f, refusal);
+      assert.equal(f.running, TARGET);
+      assert.ok(live(f).includes(work), `step ${step}`);
+    }
+  } finally {
+    server?.close();
+  }
+  return caught;
+});
+coordinatedTest(
   "a server that opened the database just before it was moved is not kept",
   {
     skip: platform !== "linux" && "needs file leases",
   },
-  async (t) => {
-    for (const options of [LAYOUTS.launcher, LAYOUTS["direct, with a -wal in the backup"]])
-      for (const operation of ["restore", "set-aside"]) {
-        const steps = await stepsOf(t, options, operation);
-        let caught = 0;
-        for (let step = 1; step <= steps; step++) {
-          const { f } = await restorable(t, { ...options, leases: true });
-          const file = path.join(f.userdata, "statev2.sqlite");
-          let server;
-          const stop = atStep(t, f, step, () => {
-            if (!fs.existsSync(file)) return;
-            f.broken = null;
-            f.restartHost();
-            server = new DatabaseSync(file);
-            server.prepare("SELECT value FROM history").all();
-          });
-          await f.engine[operation](f.planPath).catch(() => {});
-          stop();
-          const { pending } = F.readJson(path.join(f.plan.transactionDir, "journal.json"));
-          if (server && pending === "restore" && !fs.existsSync(file)) {
-            caught += 1;
-            const refusal = await messageOf(f.engine.keep(f.planPath));
-            assert.match(refusal, /`systemctl --user stop fixture\.service`\. Then: `[^`]* keep '/);
-            const work = "written while the file was aside";
-            server.exec(`INSERT INTO history(value) VALUES ('${work}')`);
-            server.close();
-            server = undefined;
-            f.wentBackFrom.clear();
-            await followAdvice(f, refusal);
-            assert.equal(f.running, TARGET);
-            assert.ok(live(f).includes(work), `step ${step}`);
-          }
-          server?.close();
-        }
+  async (_t, pool) => {
+    const matrix = [LAYOUTS.launcher, LAYOUTS["direct, with a -wal in the backup"]].flatMap(
+      (options) => ["restore", "set-aside"].map((operation) => ({ options, operation })),
+    );
+    await Promise.all(
+      matrix.map(async ({ options, operation }) => {
+        const steps = await pool.run("steps-of", { options, operation });
+        const counts = await Promise.all(
+          Array.from({ length: steps }, (_, index) =>
+            pool.run("opened-before-move-step", { options, operation, step: index + 1 }),
+          ),
+        );
+        const caught = counts.reduce((sum, count) => sum + count, 0);
         assert.ok(caught > 0, `${operation}: ${caught} caught`);
-      }
+      }),
+    );
   },
 );
 
@@ -3338,5 +3668,34 @@ test("a claim interrupted between its ownership files can be finished", async (t
   assert.deepEqual(f.calls, []);
   assert.equal((await f.engine.resume(f.planPath)).status, "committed");
 });
+
+if (IS_WORKER) {
+  process.on("message", async ({ id, kind, payload }) => {
+    try {
+      const handler = kind === "case" ? CASES.get(payload) : TASKS.get(kind);
+      assert.equal(typeof handler, "function", `Unknown core worker task: ${kind}`);
+      const result = await runWithCleanup((ctx) =>
+        kind === "case" ? handler(ctx) : handler(ctx, payload),
+      );
+      process.send({ id, ok: true, result });
+    } catch (error) {
+      process.send({ id, ok: false, error: serializeError(error) });
+    }
+  });
+} else {
+  const pool = createWorkerPool(WORKER_COUNT);
+  nodeTest.after(() => pool.close());
+  nodeTest.describe("core", { concurrency: SUITE_CONCURRENCY }, () => {
+    for (const entry of REGISTRATIONS) {
+      if (entry.type === "case") {
+        nodeTest(entry.name, entry.options, () => pool.run("case", entry.name));
+      } else {
+        nodeTest(entry.name, { concurrency: SUITE_CONCURRENCY, ...entry.options }, (t) =>
+          entry.fn(t, pool),
+        );
+      }
+    }
+  });
+}
 
 module.exports = { fixture };
