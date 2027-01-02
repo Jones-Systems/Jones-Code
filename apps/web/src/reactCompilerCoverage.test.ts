@@ -64,7 +64,7 @@ const directoryEntries: ReadonlyArray<readonly [string, readonly string[]]> = ba
       return [...byDir.entries()]
         .map(([dir, files]) => {
           const ordered = [...files].sort(
-            (a, b) => fileByteSize(b) - fileByteSize(a) || (a < b ? -1 : 1),
+            (a, b) => fileByteSize(b) - fileByteSize(a) || (a < b ? -1 : a > b ? 1 : 0),
           );
           const totalBytes = ordered.reduce((sum, file) => sum + fileByteSize(file), 0);
           const label = `compiles ${dir} (${ordered.length} ${ordered.length === 1 ? "file" : "files"})`;
@@ -77,9 +77,6 @@ const directoryEntries: ReadonlyArray<readonly [string, readonly string[]]> = ba
 
 const directoryFilesByTestName = new Map<string, readonly string[]>(directoryEntries);
 
-// Files above this size dominate compilation latency (e.g. ChatView.tsx), so dispatch them
-// before smaller files to avoid single-thread tail stalls.
-const LARGE_FILE_BYTES = 50 * 1024;
 const MAX_CONCURRENCY = 16;
 
 const compileFile = async (file: string): Promise<readonly string[]> => {
@@ -95,16 +92,9 @@ const compileFile = async (file: string): Promise<readonly string[]> => {
 function startCompilerQueue(files: readonly string[]) {
   if (files.length <= 1) return;
 
-  // Dispatch large files first (largest-first LPT) so the slowest files start at t=0,
-  // then follow caller test order so early tests do not wait behind unrelated directories.
-  const largeFiles: string[] = [];
-  const regularFiles: string[] = [];
-  for (const file of files) {
-    if (fileByteSize(file) >= LARGE_FILE_BYTES) largeFiles.push(file);
-    else regularFiles.push(file);
-  }
-  largeFiles.sort((a, b) => fileByteSize(b) - fileByteSize(a));
-  const orderedFiles = [...largeFiles, ...regularFiles];
+  // Preserve caller dispatch order (directory-aligned in batched mode, registration order when
+  // filtered) so early tests never head-of-line block behind unrelated directories.
+  const orderedFiles = [...files];
 
   const results = new Map(
     orderedFiles.map((file) => [file, Promise.withResolvers<readonly string[]>()] as const),
