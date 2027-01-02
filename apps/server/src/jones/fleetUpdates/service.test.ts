@@ -7,18 +7,27 @@ import * as Fiber from "effect/Fiber";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as TestClock from "effect/testing/TestClock";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  ClientActivityClientId,
+  type BackgroundPolicySnapshot,
+} from "@t3tools/contracts/background";
+import { AuthSessionId, EnvironmentId, RpcClientId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
   FLEET_UPDATES_HTTP_BASE,
@@ -29,6 +38,9 @@ import {
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../../auth/http.ts";
+import { BackgroundPolicy } from "../../background/BackgroundPolicy.ts";
+import * as Sqlite from "../../persistence/Sqlite.ts";
+import { TerminalManager } from "../../terminal/Manager.ts";
 import {
   AUTOMATIC_ACTIVATION_SPACING_MS,
   QUIET_INPUT_IDLE_MS,
@@ -37,7 +49,7 @@ import {
 import type { OvernightDecision } from "../unattendedUpdates/policy.ts";
 import { fleetUpdatesHttpApiLayer } from "./http.ts";
 import { FollowerLauncherAdmission, guardFollowerLauncher } from "./launcherAdmission.ts";
-import type { FleetQuietSignals } from "./quietSignals.ts";
+import { makeFleetQuietSignals, type FleetQuietSignals } from "./quietSignals.ts";
 import {
   FleetUpdates,
   FOLLOWER_STAGE_RETRY_MS,
@@ -2803,5 +2815,108 @@ describe("fleet follower and inherited interrupts", () => {
       yield* Fiber.interrupt(following);
       expect(following.pollUnsafe()?._tag).toBe("Failure");
     }),
+  );
+
+  it.effect(
+    "keeps tracking client quiet signals after background changes inherit an interrupt, until shutdown",
+    () =>
+      Effect.gen(function* () {
+        const baseTime = Date.parse("2026-12-20T12:00:00.000Z");
+        yield* TestClock.setTime(baseTime);
+        const makeSnapshot = (interactedAtMs?: number): BackgroundPolicySnapshot => ({
+          hostPower: {
+            source: "unknown",
+            idle: "unknown",
+            idleSeconds: null,
+            locked: "unknown",
+            suspended: false,
+            onBattery: "false",
+            lowPowerMode: "false",
+            thermalState: "unknown",
+            stale: false,
+            updatedAt: DateTime.makeUnsafe(baseTime),
+          },
+          leases:
+            interactedAtMs === undefined
+              ? []
+              : [
+                  {
+                    sessionId: AuthSessionId.make("quiet-session"),
+                    rpcClientId: RpcClientId.make(1),
+                    clientId: ClientActivityClientId.make("quiet-client"),
+                    clientKind: "web",
+                    visible: true,
+                    focused: true,
+                    recentlyInteracted: true,
+                    scopes: [],
+                    updatedAt: DateTime.makeUnsafe(interactedAtMs),
+                    expiresAt: DateTime.makeUnsafe(interactedAtMs + 10_000),
+                  },
+                ],
+          activeForegroundLeaseCount: interactedAtMs === undefined ? 0 : 1,
+          activeScopeKeys: [],
+          shouldRunOpportunisticWork: true,
+          updatedAt: DateTime.makeUnsafe(interactedAtMs ?? baseTime),
+        });
+
+        let latest = makeSnapshot(baseTime + 1_000);
+        let subscriptions = 0;
+        const updates = yield* PubSub.unbounded<BackgroundPolicySnapshot>();
+        const interruptStream = yield* Queue.unbounded<void>();
+        const scope = yield* Scope.make();
+        const signals = yield* makeFleetQuietSignals.pipe(
+          Scope.provide(scope),
+          Effect.provide(
+            Layer.mergeAll(
+              Sqlite.layerMemory,
+              Layer.mock(BackgroundPolicy)({
+                snapshot: Effect.succeed(makeSnapshot()),
+                subscribe: PubSub.subscribe(updates).pipe(
+                  Effect.map((sub) => {
+                    subscriptions++;
+                    return {
+                      latest,
+                      changes: Stream.merge(
+                        Stream.fromSubscription(sub),
+                        Stream.fromEffect(
+                          Queue.take(interruptStream).pipe(Effect.andThen(Effect.interrupt)),
+                        ),
+                      ),
+                    };
+                  }),
+                ),
+              }),
+              Layer.mock(TerminalManager)({
+                subscribeMetadata: () => Effect.succeed(() => undefined),
+                lastActivityAt: Effect.succeed(null),
+              }),
+            ),
+          ),
+        );
+
+        // Initial subscribe + note(latest) applies immediately at startup.
+        expect(subscriptions).toBe(1);
+        expect(yield* signals.lastInputAt).toBe(baseTime + 1_000);
+
+        // Inherited interrupt on the changes stream recovers via re-subscribe + note(latest).
+        yield* Queue.offer(interruptStream, undefined);
+        yield* TestClock.adjust("10 millis");
+        latest = makeSnapshot(baseTime + 5_000);
+        yield* TestClock.adjust("1 second");
+        expect(subscriptions).toBe(2);
+        expect(yield* signals.lastInputAt).toBe(baseTime + 5_000);
+
+        // Live updates continue flowing after restart.
+        yield* PubSub.publish(updates, makeSnapshot(baseTime + 9_000));
+        yield* TestClock.adjust("10 millis");
+        expect(yield* signals.lastInputAt).toBe(baseTime + 9_000);
+
+        // Scope shutdown stops cleanly.
+        yield* Scope.close(scope, Exit.void);
+        yield* PubSub.publish(updates, makeSnapshot(baseTime + 20_000));
+        yield* TestClock.adjust("10 minutes");
+        expect(subscriptions).toBe(2);
+        expect(yield* signals.lastInputAt).toBe(baseTime + 9_000);
+      }),
   );
 });

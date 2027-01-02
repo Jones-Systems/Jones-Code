@@ -81,14 +81,35 @@ export const layer = Layer.effectDiscard(
           Effect.map((value) => value.enableProviderUpdateChecks && value.autoUpdateProviders),
           Effect.orElseSucceed(() => false),
         );
-        const settingsChanges = yield* settings.subscribeChanges;
-        yield* settingsChanges.pipe(
-          Stream.runForEach(() => wake),
-          Effect.forkScoped,
+        let initialSettingsChanges: Effect.Success<typeof settings.subscribeChanges> | undefined =
+          yield* settings.subscribeChanges;
+        let settingsRestarted = false;
+        yield* keepRunning(
+          "provider-auto-updater.settings",
+          Effect.scoped(
+            Effect.gen(function* () {
+              let stream: Effect.Success<typeof settings.subscribeChanges>;
+              if (initialSettingsChanges !== undefined) {
+                stream = initialSettingsChanges;
+                initialSettingsChanges = undefined;
+              } else {
+                stream = yield* settings.subscribeChanges;
+              }
+              if (settingsRestarted) yield* wake;
+              settingsRestarted = true;
+              yield* Stream.runForEach(stream, () => wake);
+            }),
+          ),
         );
-        yield* registry.streamChanges.pipe(
-          Stream.runForEach(() => wake),
-          Effect.forkScoped({ startImmediately: true }),
+        let registryRestarted = false;
+        yield* keepRunning(
+          "provider-auto-updater.registry",
+          Effect.gen(function* () {
+            if (registryRestarted) yield* wake;
+            registryRestarted = true;
+            yield* Stream.runForEach(registry.streamChanges, () => wake);
+          }),
+          (supervisor) => Effect.asVoid(Effect.forkScoped(supervisor, { startImmediately: true })),
         );
         yield* wake;
 

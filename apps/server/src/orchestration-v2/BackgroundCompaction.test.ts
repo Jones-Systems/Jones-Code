@@ -695,4 +695,67 @@ describe("BackgroundCompactionService event stream", () => {
       expect(reads).toEqual(["t0", "t1", "t2"]);
     }).pipe(Effect.provide(BackgroundCompactionService.layer), Effect.scoped),
   );
+
+  it.effect(
+    "keeps dropping prepared copies when the settings stream inherits an interrupt, until shutdown",
+    () =>
+      Effect.gen(function* () {
+        const compactions = yield* BackgroundCompactionService.BackgroundCompactions;
+        const start = { appThreadId: threadId, providerThreadId };
+        const settingsQueue = yield* Queue.unbounded<{
+          readonly backgroundCompactionEnabled: boolean;
+        }>();
+        const streamEnds = yield* Queue.unbounded<void>();
+        let enabled = true;
+        const service = yield* BackgroundCompactionService.make.pipe(
+          Effect.provideService(ProjectionStoreV2, {} as never),
+          Effect.provideService(ProviderSessionManagerV2, {} as never),
+          Effect.provideService(ServerSettingsService, {
+            getSettings: Effect.sync(() => ({ backgroundCompactionEnabled: enabled })),
+            streamChanges: Stream.merge(
+              Stream.fromQueue(settingsQueue),
+              Stream.fromEffect(Queue.take(streamEnds).pipe(Effect.andThen(Effect.interrupt))),
+            ),
+          } as never),
+        );
+        const seedCopy = Effect.gen(function* () {
+          expect(yield* compactions.reserve(start)).toBe(true);
+          expect(yield* compactions.begin(start, source)).toBe(true);
+          expect(yield* compactions.finish(source, compaction.prepared, {})).toBe(true);
+          expect(yield* compactions.has(providerThreadId)).toBe(true);
+        });
+        const scope = yield* Scope.make();
+        yield* service.start(Stream.never).pipe(Scope.provide(scope));
+        yield* TestClock.adjust("10 millis");
+        yield* seedCopy;
+
+        // Inherited interrupt on settings.streamChanges must not stop future disable drops.
+        yield* Queue.offer(streamEnds, undefined);
+        yield* TestClock.adjust("1 second");
+        enabled = false;
+        yield* Queue.offer(settingsQueue, { backgroundCompactionEnabled: false });
+        yield* TestClock.adjust("10 millis");
+        expect(yield* compactions.has(providerThreadId)).toBe(false);
+
+        // A disable missed during restart backoff still drops held copies when the stream restarts.
+        enabled = true;
+        yield* Queue.offer(settingsQueue, { backgroundCompactionEnabled: true });
+        yield* TestClock.adjust("10 millis");
+        yield* seedCopy;
+        yield* Queue.offer(streamEnds, undefined);
+        yield* TestClock.adjust("10 millis");
+        enabled = false;
+        yield* TestClock.adjust("2 seconds");
+        expect(yield* compactions.has(providerThreadId)).toBe(false);
+
+        // Closing the scope stops the settings consumer cleanly.
+        yield* Scope.close(scope, Exit.void);
+        enabled = true;
+        yield* seedCopy;
+        enabled = false;
+        yield* Queue.offer(settingsQueue, { backgroundCompactionEnabled: false });
+        yield* TestClock.adjust("10 minutes");
+        expect(yield* compactions.has(providerThreadId)).toBe(true);
+      }).pipe(Effect.provide(BackgroundCompactionService.layer), Effect.scoped),
+  );
 });

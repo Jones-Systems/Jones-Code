@@ -7,6 +7,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { BackgroundPolicy } from "../../background/BackgroundPolicy.ts";
 import { TerminalManager } from "../../terminal/Manager.ts";
+import { keepRunning } from "../liveness/keepRunning.ts";
 import type { HostWorkSnapshot } from "../updates/followerPolicy.ts";
 import { readHostWork } from "../updates/hostWork.ts";
 import { UpdateAdmissionFence } from "../updates/UpdateAdmissionFence.ts";
@@ -41,11 +42,25 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
       if (lease.recentlyInteracted)
         lastInput = Math.max(lastInput, DateTime.toEpochMillis(lease.updatedAt));
   };
-  const { latest, changes } = yield* background.subscribe;
-  note(latest);
-  yield* changes.pipe(
-    Stream.runForEach((snapshot) => Effect.sync(() => note(snapshot))),
-    Effect.forkScoped,
+  const initial = yield* background.subscribe;
+  note(initial.latest);
+  let pendingChanges: typeof initial.changes | undefined = initial.changes;
+  yield* keepRunning(
+    "fleet-updates.quiet-signals",
+    Effect.scoped(
+      Effect.gen(function* () {
+        let changes: typeof initial.changes;
+        if (pendingChanges !== undefined) {
+          changes = pendingChanges;
+          pendingChanges = undefined;
+        } else {
+          const subscription = yield* background.subscribe;
+          note(subscription.latest);
+          changes = subscription.changes;
+        }
+        yield* Stream.runForEach(changes, (snapshot) => Effect.sync(() => note(snapshot)));
+      }),
+    ),
   );
   const running = new Map<string, boolean>();
   const key = (threadId: string, terminalId: string) => JSON.stringify([threadId, terminalId]);

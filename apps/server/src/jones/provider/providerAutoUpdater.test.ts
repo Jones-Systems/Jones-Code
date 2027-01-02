@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -59,6 +60,8 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
   providers?: readonly ServerProvider[];
   separateInstallations?: boolean;
   pressure?: Effect.Effect<HostPressure>;
+  interruptSettingsChanges?: Queue.Queue<void>;
+  interruptRegistryChanges?: Queue.Queue<void>;
   run: ProviderMaintenanceRunner["Service"]["updateProvider"];
 }) {
   let settings = { ...DEFAULT_SERVER_SETTINGS, ...input.settings };
@@ -69,7 +72,18 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
   const settingsLayer = Layer.mock(ServerSettingsService)({
     getSettings: Effect.sync(() => settings),
     streamChanges: Stream.fromPubSub(settingsChanges),
-    subscribeChanges: PubSub.subscribe(settingsChanges).pipe(Effect.map(Stream.fromSubscription)),
+    subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
+      Effect.map((sub) =>
+        input.interruptSettingsChanges === undefined
+          ? Stream.fromSubscription(sub)
+          : Stream.merge(
+              Stream.fromSubscription(sub),
+              Stream.fromEffect(
+                Queue.take(input.interruptSettingsChanges).pipe(Effect.andThen(Effect.interrupt)),
+              ),
+            ),
+      ),
+    ),
   });
   const power = yield* HostPowerMonitor.make();
   const fence = yield* Fence.make;
@@ -98,7 +112,17 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
           Layer.mock(TerminalManager.TerminalManager)({ listMetadata: Effect.succeed([]) }),
           Layer.mock(ProviderRegistry)({
             getProviders: Effect.sync(() => providers),
-            streamChanges: Stream.fromPubSub(registryChanges),
+            streamChanges:
+              input.interruptRegistryChanges === undefined
+                ? Stream.fromPubSub(registryChanges)
+                : Stream.merge(
+                    Stream.fromPubSub(registryChanges),
+                    Stream.fromEffect(
+                      Queue.take(input.interruptRegistryChanges).pipe(
+                        Effect.andThen(Effect.interrupt),
+                      ),
+                    ),
+                  ),
             getProviderMaintenanceCapabilitiesForInstance: (id) =>
               Effect.succeed({
                 provider: driver,
@@ -388,5 +412,64 @@ it.layer(Sqlite.layerMemory)("background provider updates and inherited interrup
       yield* drain;
       assert.lengthOf(f.calls, 2);
     }),
+  );
+
+  it.effect("recovers after settingsChanges inherits an interrupt, and stops on shutdown", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const interruptSettingsChanges = yield* Queue.unbounded<void>();
+      const f = yield* fixture({
+        settings: { autoUpdateProviders: false },
+        providers: [provider("personal", "2.0.0")],
+        interruptSettingsChanges,
+        run: () => Effect.succeed({ providers: [] }),
+      }).pipe(Scope.provide(scope));
+      yield* f.activate;
+      assert.deepEqual(f.calls, []);
+
+      yield* Queue.offer(interruptSettingsChanges, undefined);
+      yield* drain;
+      yield* TestClock.adjust("1 second");
+      yield* drain;
+      yield* f.setSettings({ autoUpdateProviders: true });
+      assert.deepEqual(f.calls, ["personal"]);
+
+      yield* Scope.close(scope, Exit.void);
+      yield* f.setProviders([provider("work", "3.0.0")]);
+      yield* f.setSettings({ autoUpdateProviders: false });
+      yield* f.setSettings({ autoUpdateProviders: true });
+      yield* TestClock.adjust("10 minutes");
+      yield* drain;
+      assert.deepEqual(f.calls, ["personal"]);
+    }),
+  );
+
+  it.effect(
+    "recovers after registry.streamChanges inherits an interrupt, and stops on shutdown",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const interruptRegistryChanges = yield* Queue.unbounded<void>();
+        const f = yield* fixture({
+          providers: [],
+          interruptRegistryChanges,
+          run: () => Effect.succeed({ providers: [] }),
+        }).pipe(Scope.provide(scope));
+        yield* f.activate;
+        assert.deepEqual(f.calls, []);
+
+        yield* Queue.offer(interruptRegistryChanges, undefined);
+        yield* drain;
+        yield* TestClock.adjust("1 second");
+        yield* drain;
+        yield* f.setProviders([provider("work", "2.0.0")]);
+        assert.deepEqual(f.calls, ["work"]);
+
+        yield* Scope.close(scope, Exit.void);
+        yield* f.setProviders([provider("work", "3.0.0")]);
+        yield* TestClock.adjust("10 minutes");
+        yield* drain;
+        assert.deepEqual(f.calls, ["work"]);
+      }),
   );
 });

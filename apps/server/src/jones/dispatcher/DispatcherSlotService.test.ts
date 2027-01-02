@@ -1740,3 +1740,52 @@ describe("Dispatcher slot history", () => {
       }).pipe(Effect.provide(layer)),
   );
 });
+
+it.effect(
+  "keeps running automatic rotation after an evaluation inherits an interrupt, until shutdown",
+  () =>
+    Effect.gen(function* () {
+      const { dispatcher, updates, bound } = yield* subscribeBound();
+      yield* TestClock.adjust("24 hours");
+      yield* completeRuns(3);
+      const realClock = yield* Clock.Clock;
+      let armed = false;
+      let interrupted = 0;
+      let clockCalls = 0;
+      const flakyClock: Clock.Clock = {
+        ...realClock,
+        currentTimeMillis: Effect.suspend(() => {
+          clockCalls++;
+          if (armed) {
+            interrupted++;
+            return Effect.interrupt;
+          }
+          return realClock.currentTimeMillis;
+        }),
+      };
+      const observer = yield* dispatcher.observeRuns.pipe(
+        Effect.provideService(Clock.Clock, flakyClock),
+        Effect.forkScoped,
+      );
+      assert.strictEqual(yield* Queue.take((yield* Faults).openedFeeds), 2);
+
+      // Arm interrupts during a periodic evaluation tick: evaluateRotation catches its own
+      // interrupt, while keepRunRecords reads Clock.currentTimeMillis outside step(...) and
+      // escapes autoRotateIfDue into the evaluations consumer fiber.
+      armed = true;
+      yield* TestClock.adjust("30 seconds");
+      armed = false;
+      assert.isAtLeast(interrupted, 2);
+
+      yield* TestClock.adjust("30 minutes");
+      const rotated = yield* dispatcher.get;
+      assert.strictEqual(rotated.revision, bound.revision + 1);
+      assert.strictEqual(rotated.previousThreadId, threadId);
+
+      yield* Fiber.interrupt(observer);
+      const callsAfterClose = clockCalls;
+      yield* TestClock.adjust("1 hour");
+      assert.strictEqual(clockCalls, callsAfterClose);
+      yield* Queue.takeAll(updates);
+    }).pipe(Effect.provide(layer)),
+);
