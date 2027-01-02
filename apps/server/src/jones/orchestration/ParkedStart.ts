@@ -43,6 +43,14 @@ import type { QueueHold } from "./QueueHold.ts";
  * `startedAt` is no proof that nothing was sent.
  */
 
+/**
+ * Whether no try of a start can have reached the agent. One proof covers every pass of the start,
+ * and is withdrawn for good before a session opens.
+ */
+export interface UnsentProof {
+  proven: boolean;
+}
+
 /** Automatic starts end this long after the first refusal; the message then waits for Resume. */
 const START_WAIT_LIMIT_MS = 30 * 60_000;
 const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000];

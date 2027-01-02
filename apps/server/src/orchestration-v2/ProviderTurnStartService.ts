@@ -694,6 +694,8 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly runId: RunId;
     readonly willRetry?: boolean;
     readonly launchSlot?: DelegateLaunches.LaunchSlot | undefined;
+    /** No earlier try of this start can have reached the agent, so a refusal may wait. */
+    readonly neverTried?: boolean;
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -702,8 +704,10 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly rootNodeId: NodeId;
     readonly message?: string;
     readonly resetAt?: string;
-    /** What failed the start. A refused provider switch waits for its source instead. */
+    /** What failed the start. */
     readonly cause?: unknown;
+    /** The source refused the handoff this start follows, so the start itself was never tried. */
+    readonly neverTried?: boolean;
     /** Owner of a native thread that was never released; the next start releases it again. */
     readonly unreleasedProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
@@ -1559,6 +1563,7 @@ export const layer: Layer.Layer<
       sharedPaths: ReadonlySet<string> | undefined,
       onRebound: (replacement: CodexAuto.Replacement) => void,
       nativeFork: Effect.Success<ReturnType<typeof makeNativeFork>>,
+      unsent: ParkedStart.UnsentProof,
     ) {
       const { runId, threadId } = input;
       // Reassigned only after checkout recreation rebinds this thread's workspace.
@@ -1823,13 +1828,14 @@ export const layer: Layer.Layer<
         | "continuity_unavailable"
         | "continuity_held"
         | "control_held";
-      // Jones: nothing has opened a session for this run yet, so a refusal that can clear puts it
-      // back in the queue to start by itself. Never call this after `openOrAttach`.
+      // Jones: while no try of this start has opened a session, a refusal that can clear puts the
+      // run back in the queue to start by itself.
       const parkStart = Effect.fn("ProviderTurnStartService.parkStart")(function* (
         blocker: StartBlocker | undefined,
       ) {
         if (
           blocker === undefined ||
+          !unsent.proven ||
           input.nativeCreationGuard !== undefined ||
           input.autoReplacement !== undefined ||
           !ParkedStart.mayPark({ thread: projection.thread, message, run, attempt })
@@ -3745,6 +3751,9 @@ export const layer: Layer.Layer<
                       providerThread.nativeMetadata.itemIdentityVersion,
                   }),
             });
+      // Jones: this start can run again after here, to pick up a native fork for example. What the
+      // session did may have reached the agent, so no later refusal may wait.
+      unsent.proven = false;
       const sessionResult = yield* openSession.pipe(withOpeningStart, Effect.result);
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
@@ -6866,6 +6875,7 @@ export const layer: Layer.Layer<
         const onRebound = (target: CodexAuto.Replacement) => {
           replacement = target;
         };
+        const unsent: ParkedStart.UnsentProof = { proven: input.neverTried === true };
         let startingRun: OrchestrationV2Run | undefined;
         const captureStartingRun = (run: OrchestrationV2Run) => {
           startingRun = run;
@@ -6952,6 +6962,7 @@ export const layer: Layer.Layer<
                       shared?.paths,
                       onRebound,
                       nativeFork,
+                      unsent,
                     );
                   const restartSettled = () =>
                     Effect.suspend(() => {
@@ -7284,6 +7295,7 @@ export const layer: Layer.Layer<
               expectedAttemptId: attemptId,
               autoReplacement: replacement,
               willRetry: false,
+              neverTried: false,
             }),
           ),
         );
@@ -7329,6 +7341,7 @@ export const layer: Layer.Layer<
           message,
           resetAt,
           cause,
+          neverTried,
           unreleasedProviderThread,
         }) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);
@@ -7347,13 +7360,14 @@ export const layer: Layer.Layer<
           if (rootNode === undefined || attempt === undefined) {
             return yield* new ProviderTurnStartRunStateMissingError({ runId });
           }
-          // Jones: a refused transfer detached nothing and opened no session for this run.
+          // Jones: a refused handoff detached nothing, and the start that follows it has not run.
           const refusedTransfer = findTransferRefusal(cause);
           const blocker = ParkedStart.startBlocker(refusedTransfer);
           const queuedMessage = projection.messages.find(
             (candidate) => candidate.id === run.userMessageId,
           );
           if (
+            neverTried === true &&
             blocker !== undefined &&
             queuedMessage !== undefined &&
             ParkedStart.mayPark({ thread: projection.thread, message: queuedMessage, run, attempt })

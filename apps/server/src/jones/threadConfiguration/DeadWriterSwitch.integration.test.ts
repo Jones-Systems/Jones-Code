@@ -25,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -81,6 +82,8 @@ const standIn = (
     readonly unconfirmed?: Ref.Ref<ProviderSessionId | null>;
     /** Whether its subagents could outlive a close; each answer is counted in `asked`. */
     readonly working?: { readonly now: Ref.Ref<boolean>; readonly asked: Queue.Queue<boolean> };
+    /** Runs when the agent is asked for a conversation, whose answer is then lost. */
+    readonly loseConversation?: Effect.Effect<void>;
   } = {},
 ): ProviderAdapter.ProviderAdapter["Service"] => {
   const adapter = makeRestartAdapter(
@@ -114,6 +117,19 @@ const standIn = (
                   Effect.tap((value) => Queue.offer(working.asked, value)),
                 ),
               };
+        if (options.loseConversation !== undefined)
+          return {
+            ...runtime,
+            ensureThread: () =>
+              options.loseConversation!.pipe(
+                Effect.andThen(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver,
+                    detail: "Synthetic answer was lost.",
+                  }),
+                ),
+              ),
+          } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
         if (unconfirmed === undefined) return runtime;
         const refuses = Ref.get(unconfirmed).pipe(
           Effect.map((sessionId) => sessionId === input.providerSessionId),
@@ -605,6 +621,64 @@ it.live.each([
                     : Effect.void,
                 ),
               subscribeHoldReleased: (listener) => Effect.sync(() => void listeners.add(listener)),
+            }),
+          },
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("a start whose first try opened a session fails at a later restart hold", () =>
+  Effect.gen(function* () {
+    const name = "restart-hold-after-open";
+    const cwd = yield* checkpointWorkspace(name);
+    const only = selection("codex-only");
+    const held = yield* Ref.make(false);
+    const asked = yield* Ref.make(0);
+    yield* Effect.gen(function* () {
+      const thread = yield* makeThread(name, cwd, only);
+      yield* thread.send(1, "first", only);
+      const run = yield* thread.orchestrator.streamStoredEvents.pipe(
+        Stream.filterMap(({ event }) =>
+          event.type === "run.updated" &&
+          event.threadId === thread.threadId &&
+          (event.payload.status === "failed" || event.payload.queueHeld === true)
+            ? Result.succeed(event.payload)
+            : Result.failVoid,
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      assert.equal(run.status, "failed", "the agent may hold this message, so it never waits");
+      assert.equal(yield* Ref.get(asked), 1);
+      const { turnItems } = yield* thread.orchestrator.getThreadProjection(thread.threadId);
+      assert.deepEqual(
+        turnItems.flatMap((item) => (item.type === "error" ? [item.title] : [])),
+        ["Provider restart is held"],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Harness.layerWithRegistryAndServices(
+          { name, runtimePolicyOverride: { cwd } },
+          Adapters.layerFromAdapters([
+            standIn(yield* adapterState, only.instanceId, codex, {
+              loseConversation: Ref.update(asked, (count) => count + 1).pipe(
+                Effect.andThen(Ref.set(held, true)),
+              ),
+            }),
+          ]),
+          {
+            // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- A real restart hold needs a second server process; only these two reads matter.
+            restartPreparationLayer: Layer.mock(RestartPreparation.RestartPreparation)({
+              assertThreadOpen: (threadId) =>
+                Effect.flatMap(Ref.get(held), (closed) =>
+                  closed
+                    ? new RestartPreparation.RestartThreadHeld({ threadId, stage: "detach" })
+                    : Effect.void,
+                ),
+              subscribeHoldReleased: () => Effect.void,
             }),
           },
         ),

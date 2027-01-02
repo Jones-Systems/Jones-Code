@@ -2431,13 +2431,18 @@ function makeLocalCommandHarness(
     attemptId,
     projection: () => projection,
     start: Effect.gen(function* () {
-      yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({ threadId, runId });
+      yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+        threadId,
+        runId,
+        neverTried: true,
+      });
     }).pipe(Effect.provide(layer)),
     startWithRetry: Effect.gen(function* () {
       yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
         threadId,
         runId,
         willRetry: true,
+        neverTried: true,
       });
     }).pipe(Effect.provide(layer)),
   };
@@ -3196,39 +3201,44 @@ effectIt.effect.each([
 );
 
 effectIt.effect.each([
-  { refusal: "work_may_continue", hold: "start_wait:subagents" },
-  { refusal: "exit_unprovable", hold: "start_wait:exit" },
-  { refusal: "source_replaced", hold: undefined },
-] as const)("a switch its source refused waits for the source: $refusal", ({ refusal, hold }) => {
-  const harness = makeLocalCommandHarness({ text: "Continue" });
-  const run = harness.projection().runs.at(-1)!;
-  const cause = new ProviderTransferRefused({
-    providerSessionId: ProviderSessionId.make("source-session"),
-    reason: refusal,
-  });
-  return Effect.gen(function* () {
-    const service = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
-    yield* service.failStartingRun({
-      threadId: run.threadId,
-      runId: run.id,
-      attemptId: run.activeAttemptId!,
-      rootNodeId: run.rootNodeId!,
-      message: "Generic text.",
-      cause: new Error("The detach failed.", { cause }),
+  { refusal: "work_may_continue", neverTried: true, hold: "start_wait:subagents" },
+  { refusal: "exit_unprovable", neverTried: true, hold: "start_wait:exit" },
+  { refusal: "source_replaced", neverTried: true, hold: undefined },
+  { refusal: "work_may_continue", neverTried: false, hold: undefined },
+] as const)(
+  "a switch its source refused waits for the source: $refusal, never tried $neverTried",
+  ({ refusal, neverTried, hold }) => {
+    const harness = makeLocalCommandHarness({ text: "Continue" });
+    const run = harness.projection().runs.at(-1)!;
+    const cause = new ProviderTransferRefused({
+      providerSessionId: ProviderSessionId.make("source-session"),
+      reason: refusal,
     });
-    const settled = harness.projection().runs.at(-1);
-    if (hold === undefined) {
-      expect(settled?.status).toBe("failed");
-      expect(harness.projection().turnItems).toMatchObject([
-        { type: "error", failure: { message: cause.message } },
-      ]);
-      return;
-    }
-    expect(settled).toMatchObject({ id: run.id, status: "queued", queueHeld: true });
-    expect(harness.projection().turnItems).toEqual([]);
-    expect(harness.writeIfRunCurrent.mock.lastCall?.[0].queueHold?.reason).toBe(hold);
-  }).pipe(Effect.provide(harness.layer));
-});
+    return Effect.gen(function* () {
+      const service = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
+      yield* service.failStartingRun({
+        threadId: run.threadId,
+        runId: run.id,
+        attemptId: run.activeAttemptId!,
+        rootNodeId: run.rootNodeId!,
+        message: "Generic text.",
+        cause: new Error("The detach failed.", { cause }),
+        neverTried,
+      });
+      const settled = harness.projection().runs.at(-1);
+      if (hold === undefined) {
+        expect(settled?.status).toBe("failed");
+        expect(harness.projection().turnItems).toMatchObject([
+          { type: "error", failure: { message: cause.message } },
+        ]);
+        return;
+      }
+      expect(settled).toMatchObject({ id: run.id, status: "queued", queueHeld: true });
+      expect(harness.projection().turnItems).toEqual([]);
+      expect(harness.writeIfRunCurrent.mock.lastCall?.[0].queueHold?.reason).toBe(hold);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
 
 effectIt.effect("retries a failed settlement past the start budget until it is persisted", () => {
   const harness = makeLocalCommandHarness({ text: "Continue", missingProviderSession: true });
