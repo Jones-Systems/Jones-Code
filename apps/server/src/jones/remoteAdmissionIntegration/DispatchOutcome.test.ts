@@ -246,6 +246,48 @@ it.effect(
     }).pipe(Effect.provide(memory)),
 );
 
+it.effect(
+  "a stored declared tool failure stays unknown while preserving its bounded code and message",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const record = recordOf("settings-declared", "t3_settings_update");
+      const declared = {
+        ok: false,
+        declaredFailure: true as const,
+        value: {
+          _tag: "AgentSettingsError",
+          code: "invalid_value",
+          key: "sidebarButtons",
+          message: "Setting sidebarButtons has an invalid value.",
+        },
+      };
+      expect(yield* classifyNonLaunchDispatch(sql, record, declared)).toEqual({
+        outcome: "unknown",
+        reasonCode: "invalid_value",
+        errorCode: "invalid_value",
+        message: "Setting sidebarButtons has an invalid value.",
+      });
+      // Without declaredFailure: true, an arbitrary tagged object is not trusted as a declared failure.
+      expect(
+        yield* classifyNonLaunchDispatch(sql, record, { ok: false, value: declared.value }),
+      ).toEqual({
+        outcome: "unknown",
+        reasonCode: "dispatch_outcome_unknown",
+        errorCode: null,
+        message: null,
+      });
+      // Long declared failure messages remain bounded by code point.
+      const long = "😀".repeat(DISPATCH_MESSAGE_LIMIT + 10);
+      const bounded = yield* classifyNonLaunchDispatch(sql, record, {
+        ok: false,
+        declaredFailure: true,
+        value: { _tag: "AgentSettingsError", code: "invalid_value", message: long },
+      });
+      expect(bounded.message).toBe("😀".repeat(DISPATCH_MESSAGE_LIMIT));
+    }).pipe(Effect.provide(memory)),
+);
+
 it.effect("a receipt for another thread or command type is a mismatch, not an outcome", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

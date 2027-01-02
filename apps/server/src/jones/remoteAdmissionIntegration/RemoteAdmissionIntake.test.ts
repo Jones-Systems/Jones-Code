@@ -30,6 +30,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
 } from "@t3tools/contracts/orchestratorMcp";
+import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -2170,4 +2171,247 @@ it.effect.each([
       yield* TestClock.adjust("1 minute");
       expect(scans.statements).toBe(stopped);
     }),
+);
+
+it.effect(
+  "wrapped tools pass declared failures through admission and keep hiding undeclared errors",
+  () => {
+    const DeclaredSettingsError = Schema.TaggedStruct("AgentSettingsError", {
+      code: Schema.Literals(["invalid_value", "read_only"]),
+      key: Schema.optionalKey(Schema.String),
+      message: Schema.String,
+    });
+    const toolkit = Toolkit.make(
+      Tool.make("t3_settings_update", {
+        parameters: Schema.Struct({
+          clientRequestId: Schema.optionalKey(Schema.String),
+          mode: Schema.Literals(["declared_struct", "declared_class", "undeclared_error"]),
+        }),
+        success: Schema.Struct({ ok: Schema.Boolean }),
+        failure: Schema.Union([
+          McpCapabilityUnavailableError,
+          OrchestratorMcpFailure,
+          DeclaredSettingsError,
+        ]),
+        failureMode: "return",
+        dependencies: [McpInvocationContext, ThreadManagement.ThreadManagementService],
+      }).annotate(Tool.Readonly, false),
+    );
+    const settingsRefusal = {
+      _tag: "AgentSettingsError" as const,
+      code: "invalid_value" as const,
+      key: "sidebarButtons",
+      message: "Setting sidebarButtons has an invalid value.",
+    };
+    const capabilityRefusal = new McpCapabilityUnavailableError({
+      capability: "orchestration",
+      environmentId: EnvironmentId.make("receiver"),
+    });
+    let calls = 0;
+    const makeToolLayer = <E>(
+      intakeLayer: Layer.Layer<
+        Intake.RemoteAdmissionIntake | Admission.RemoteAdmission,
+        E,
+        SqlClient.SqlClient
+      >,
+    ) =>
+      McpToolAccess.HandlersLayer.layer(
+        McpToolAccess.toLayer(toolkit, {
+          t3_settings_update: McpToolAccess.writesEnvironment((params) =>
+            Effect.gen(function* () {
+              calls++;
+              if (params.mode === "declared_struct") return yield* Effect.fail(settingsRefusal);
+              if (params.mode === "declared_class") return yield* capabilityRefusal;
+              return yield* Effect.fail(
+                new Error("SQLITE_BUSY: secret /private/path") as unknown as typeof settingsRefusal,
+              );
+            }),
+          ),
+        }),
+      ).pipe(
+        Layer.provideMerge(intakeLayer),
+        Layer.provideMerge(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+        Layer.provide(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadShell: () => Effect.succeed(null),
+          }),
+        ),
+      );
+    const cliScope: McpInvocationScope = {
+      ...invocation,
+      client: { sessionId: "remote", label: "t3 settings cli", access: "full-access" },
+    };
+    const callTool = <R>(
+      services: Context.Context<R>,
+      tools: Toolkit.WithHandler<typeof toolkit.tools>,
+      params: {
+        readonly clientRequestId?: string;
+        readonly mode: "declared_struct" | "declared_class" | "undeclared_error";
+      },
+    ) =>
+      tools
+        .handle("t3_settings_update", params)
+        .pipe(
+          Stream.unwrap,
+          Stream.run(Sink.last()),
+          Effect.flatMap(Effect.fromOption),
+          Effect.provideService(McpInvocationContext, cliScope),
+          Effect.provideContext(
+            services as Context.Context<ThreadManagement.ThreadManagementService>,
+          ),
+        );
+
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      // Path A: Screening disabled -> declared failures pass through; undeclared errors stay hidden.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const services = yield* Layer.build(
+            makeToolLayer(receiverLayer(() => Effect.succeed(pass))),
+          );
+          const tools = yield* toolkit.pipe(Effect.provideContext(services));
+
+          const structRes = yield* callTool(services, tools, { mode: "declared_struct" });
+          expect(structRes.isFailure).toBe(true);
+          expect(structRes.result).toEqual(settingsRefusal);
+
+          const classRes = yield* callTool(services, tools, { mode: "declared_class" });
+          expect(classRes.isFailure).toBe(true);
+          expect(classRes.result).toBeInstanceOf(McpCapabilityUnavailableError);
+          expect(classRes.result).toEqual(capabilityRefusal);
+
+          const internalRes = yield* callTool(services, tools, { mode: "undeclared_error" });
+          expect(internalRes.isFailure).toBe(true);
+          expect(internalRes.result).toMatchObject({
+            _tag: "OrchestratorMcpFailure",
+            code: "orchestration_error",
+            message: "Remote request admission could not be completed.",
+          });
+          expect(JSON.stringify(internalRes.encodedResult)).not.toContain("SQLITE_BUSY");
+          expect(JSON.stringify(internalRes.encodedResult)).not.toContain("secret");
+
+          // Parameter decode failures inside the registered handler remain hidden as generic admission errors.
+          const intake = Context.get(services, Intake.RemoteAdmissionIntake);
+          const badParams = yield* intake
+            .invoke("t3_settings_update", { mode: "invalid_mode" }, cliScope, {
+              allowDeclaredFailure: true,
+            })
+            .pipe(Effect.asVoid, Effect.flip);
+          expect(badParams).toMatchObject({
+            _tag: "OrchestratorMcpFailure",
+            code: "orchestration_error",
+            message: "Remote request admission could not be completed.",
+          });
+        }),
+      );
+
+      // Path B1: Screening enabled + auto-passed -> declared failures returned, persisted, and replayed once.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const services = yield* Layer.build(
+            makeToolLayer(receiverLayer(() => Effect.succeed(pass))),
+          );
+          const intake = Context.get(services, Intake.RemoteAdmissionIntake);
+          const tools = yield* toolkit.pipe(Effect.provideContext(services));
+          yield* enable(intake);
+
+          calls = 0;
+          const first = yield* callTool(services, tools, {
+            clientRequestId: "pass-struct",
+            mode: "declared_struct",
+          });
+          expect(first.isFailure).toBe(true);
+          expect(first.result).toEqual(settingsRefusal);
+          expect(calls).toBe(1);
+
+          const replay = yield* callTool(services, tools, {
+            clientRequestId: "pass-struct",
+            mode: "declared_struct",
+          });
+          expect(replay.isFailure).toBe(true);
+          expect(replay.result).toEqual(settingsRefusal);
+          expect(calls).toBe(1);
+
+          const firstClass = yield* callTool(services, tools, {
+            clientRequestId: "pass-class",
+            mode: "declared_class",
+          });
+          expect(firstClass.isFailure).toBe(true);
+          expect(firstClass.result).toBeInstanceOf(McpCapabilityUnavailableError);
+          expect(firstClass.result).toEqual(capabilityRefusal);
+
+          const internalPass = yield* callTool(services, tools, {
+            clientRequestId: "pass-undeclared",
+            mode: "undeclared_error",
+          });
+          expect(internalPass.isFailure).toBe(true);
+          expect(internalPass.result).toMatchObject({
+            _tag: "OrchestratorMcpFailure",
+            code: "orchestration_error",
+            message: "Remote request admission could not be completed.",
+          });
+          expect(JSON.stringify(internalPass.encodedResult)).not.toContain("SQLITE_BUSY");
+        }),
+      );
+
+      // Path B2: Screening enabled + held -> owner approves -> dispatched once -> replayed across restart.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const services = yield* Layer.build(
+            makeToolLayer(receiverLayer(() => Effect.succeed(hold))),
+          );
+          const intake = Context.get(services, Intake.RemoteAdmissionIntake);
+          const tools = yield* toolkit.pipe(Effect.provideContext(services));
+
+          calls = 0;
+          const held = yield* callTool(services, tools, {
+            clientRequestId: "held-struct",
+            mode: "declared_struct",
+          });
+          expect(held.isFailure).toBe(true);
+          expect(held.result).toMatchObject({ code: "remote_admission_pending" });
+          expect(calls).toBe(0);
+
+          const pendingRecord = (yield* intake.snapshot()).pending[0]!;
+          yield* intake.decide(
+            {
+              id: pendingRecord.id,
+              bindingDigest: pendingRecord.bindingDigest,
+              decision: "approve",
+            },
+            owner,
+          );
+          const dispatched = yield* awaitDispatched(pendingRecord.id).pipe(
+            Effect.provideContext(services),
+          );
+          expect(dispatched.status).toBe("dispatched");
+          expect(calls).toBe(1);
+
+          const storedRows = yield* sql<{
+            result_json: string;
+          }>`SELECT result_json FROM jones_remote_admission_results WHERE admission_id = ${pendingRecord.id}`;
+          expect(storedRows).toHaveLength(1);
+          expect(storedRows[0]!.result_json).not.toContain("may or may not have taken effect");
+        }),
+      );
+
+      // Fresh intake instance over the same DB replays the stored declared failure without re-running the handler.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const services = yield* Layer.build(
+            makeToolLayer(receiverLayer(() => Effect.succeed(hold))),
+          );
+          const tools = yield* toolkit.pipe(Effect.provideContext(services));
+          const replayedAfterRestart = yield* callTool(services, tools, {
+            clientRequestId: "held-struct",
+            mode: "declared_struct",
+          });
+          expect(replayedAfterRestart.isFailure).toBe(true);
+          expect(replayedAfterRestart.result).toEqual(settingsRefusal);
+          expect(calls).toBe(1);
+        }),
+      );
+    }).pipe(Effect.provide(memory));
+  },
 );
