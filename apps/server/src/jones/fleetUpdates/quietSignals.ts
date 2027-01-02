@@ -3,10 +3,12 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { BackgroundPolicy } from "../../background/BackgroundPolicy.ts";
 import { TerminalManager } from "../../terminal/Manager.ts";
+import { keepRunning } from "../liveness/keepRunning.ts";
 import type { HostWorkSnapshot } from "../updates/followerPolicy.ts";
 import { readHostWork } from "../updates/hostWork.ts";
 import { UpdateAdmissionFence } from "../updates/UpdateAdmissionFence.ts";
@@ -41,11 +43,30 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
       if (lease.recentlyInteracted)
         lastInput = Math.max(lastInput, DateTime.toEpochMillis(lease.updatedAt));
   };
-  const { latest, changes } = yield* background.subscribe;
-  note(latest);
-  yield* changes.pipe(
-    Stream.runForEach((snapshot) => Effect.sync(() => note(snapshot))),
-    Effect.forkScoped,
+  const outerScope = yield* Effect.scope;
+  let initialScope: Scope.Closeable | undefined = yield* Scope.fork(outerScope);
+  const initial = yield* background.subscribe.pipe(Scope.provide(initialScope));
+  note(initial.latest);
+  let pendingChanges: typeof initial.changes | undefined = initial.changes;
+  yield* keepRunning(
+    "fleet-updates.quiet-signals",
+    Effect.scoped(
+      Effect.gen(function* () {
+        let changes: typeof initial.changes;
+        if (pendingChanges !== undefined && initialScope !== undefined) {
+          changes = pendingChanges;
+          const ownedScope = initialScope;
+          pendingChanges = undefined;
+          initialScope = undefined;
+          yield* Effect.addFinalizer((exit) => Scope.close(ownedScope, exit));
+        } else {
+          const subscription = yield* background.subscribe;
+          note(subscription.latest);
+          changes = subscription.changes;
+        }
+        yield* Stream.runForEach(changes, (snapshot) => Effect.sync(() => note(snapshot)));
+      }),
+    ),
   );
   const running = new Map<string, boolean>();
   const key = (threadId: string, terminalId: string) => JSON.stringify([threadId, terminalId]);

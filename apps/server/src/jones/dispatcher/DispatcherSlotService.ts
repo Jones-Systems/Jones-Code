@@ -43,6 +43,7 @@ import { OrchestrationEventStore } from "../../persistence/OrchestrationEventSto
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { keepRunning } from "../liveness/keepRunning.ts";
 import { maintainRuns, readRuns, saveRun } from "./runRecords.ts";
 import {
   makeDispatcherRunTelemetry,
@@ -613,8 +614,19 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const bound = yield* PubSub.subscribe(bindings);
           const evaluations = yield* Queue.sliding<void>(1);
-          yield* Effect.forkScoped(
-            Effect.forever(Queue.take(evaluations).pipe(Effect.andThen(autoRotateIfDue))),
+          yield* keepRunning(
+            "dispatcher-slot.evaluations",
+            Effect.forever(
+              Queue.take(evaluations).pipe(
+                Effect.andThen(
+                  autoRotateIfDue.pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("Dispatcher upkeep evaluation failed", { cause }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           );
           const readBinding = readSlot().pipe(readOnly, withSql);
           const snapshot = Effect.fn("DispatcherSlotService.telemetrySnapshot")(

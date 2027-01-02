@@ -551,13 +551,26 @@ export const make = Effect.gen(function* () {
       ),
       forkParked,
     );
-    yield* forkParked(
-      settings.streamChanges.pipe(
-        Stream.map((current) => current.backgroundCompactionEnabled),
-        Stream.changes,
-        Stream.filter((on) => !on),
-        Stream.runForEach(() => drop(() => true, "turned off")),
+    const dropWhenDisabled = drop(() => true, "turned off").pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("background compaction settings update failed", { cause }),
       ),
+    );
+    yield* keepRunning(
+      "background-compaction.settings",
+      // A disable missed while the settings stream was down still needs to clear held copies.
+      enabled.pipe(
+        Effect.flatMap((on) => (on ? Effect.void : dropWhenDisabled)),
+        Effect.andThen(
+          settings.streamChanges.pipe(
+            Stream.map((current) => current.backgroundCompactionEnabled),
+            Stream.changes,
+            Stream.filter((on) => !on),
+            Stream.runForEach(() => dropWhenDisabled),
+          ),
+        ),
+      ),
+      forkParked,
     );
   });
 

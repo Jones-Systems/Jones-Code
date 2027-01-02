@@ -7,10 +7,14 @@ import {
   MessageId,
   NodeId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpFailure,
@@ -40,6 +44,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import { vi } from "vite-plus/test";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -4218,5 +4223,209 @@ describe.concurrent("remote delegation mocked", () => {
       yield* TestClock.adjust("10 minutes");
       expect(state.statements).toBe(started + 2);
     }).pipe(Effect.provide(makeParentRegistry)),
+  );
+
+  it.effect(
+    "retries late remote answer watching after stream and resumeAnswer inherit interrupts, and stops on shutdown",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const memory = yield* SqlitePersistence.layerMemory.pipe(Layer.build, Scope.provide(scope));
+        const baseSql = Context.get(memory, SqlClient.SqlClient);
+        const { client, state } = interruptedSql(
+          baseSql,
+          (statement) =>
+            statement.includes("FROM orchestration_events") &&
+            statement.includes("WHERE sequence >"),
+        );
+        let resumeInterrupts = 0;
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const a = yield* makeLaptop(
+          Context.add(memory, SqlClient.SqlClient, client),
+          offers,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            beforeFollow: Effect.suspend(() =>
+              resumeInterrupts > 0 ? (resumeInterrupts--, Effect.interrupt) : Effect.void,
+            ),
+          },
+        ).pipe(Scope.provide(scope));
+        yield* seedParent(a);
+
+        const remoteThreadId = ThreadId.make("box-late-answer-thread");
+        const recorded = yield* a.threads.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote-late-answer-seed"),
+          parentThreadId,
+          parentRunId,
+          parentNodeId: parentRootNode,
+          task: "Wait for answer",
+          driver,
+          modelSelection,
+          remoteChild: {
+            environmentId: box.environmentId,
+            threadId: remoteThreadId,
+            label: "Box",
+            runId: boxRunId,
+          },
+        });
+        const subagentEvent = recorded.storedEvents.find(
+          ({ event }) => event.type === "subagent.updated",
+        )?.event;
+        if (subagentEvent?.type !== "subagent.updated")
+          return yield* Effect.die("Missing seeded remote subagent");
+        const taskId = subagentEvent.payload.id;
+
+        // Interrupt the first streamStoredEventsFrom subscription inside trackAnswer.
+        state.interrupts = 1;
+        yield* a.remote.followUp(
+          parentScope,
+          box.environmentId,
+          {
+            message: "Late answer text",
+            answeredRequestId: RuntimeRequestId.make("req-late-answer"),
+            clientRequestId: "late-answer-1",
+          },
+          {
+            threadId: remoteThreadId,
+            messageId: MessageId.make("msg-late-answer"),
+            runId: boxLaterRunId,
+            status: "running",
+            delivery: "started",
+          },
+        );
+        yield* TestClock.adjust("10 millis");
+        expect(state.interrupts).toBe(0);
+        expect(yield* baseSql`SELECT remote_run_id FROM jones_pending_remote_answers`).toHaveLength(
+          1,
+        );
+
+        // Interrupt the first resumeAnswer attempt after the retry catches the completion event.
+        resumeInterrupts = 1;
+        yield* a.threads.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make("command:remote-late-answer-complete"),
+          parentThreadId,
+          taskId,
+          status: "completed",
+          result: "Task finished without matching question",
+          stoppedThere: "stopped",
+        });
+        // Allow FollowerSupervision.retry to back off and retry both the stream and resumeAnswer.
+        yield* TestClock.adjust("15 seconds");
+        expect(resumeInterrupts).toBe(0);
+        expect(yield* baseSql`SELECT remote_run_id FROM jones_pending_remote_answers`).toHaveLength(
+          0,
+        );
+
+        // Closing the scope stops cleanly without further stream reads.
+        yield* Scope.close(scope, Exit.void);
+        const readsAfterClose = state.statements;
+        yield* TestClock.adjust("10 minutes");
+        expect(state.statements).toBe(readsAfterClose);
+      }).pipe(Effect.provide(makeParentRegistry)),
+  );
+
+  it.effect(
+    "logs warnings instead of silently dropping startup answer recovery and taskEnded interrupts",
+    () => {
+      const warnings: Array<string> = [];
+      const logger = Logger.make(({ message, logLevel }) => {
+        if (logLevel === "Warn") warnings.push(String(message));
+      });
+      return Effect.gen(function* () {
+        const scope = yield* Scope.make();
+        const memory = yield* SqlitePersistence.layerMemory.pipe(Layer.build, Scope.provide(scope));
+        const baseSql = Context.get(memory, SqlClient.SqlClient);
+        const { client, state } = interruptedSql(baseSql, (statement) =>
+          statement.includes("FROM jones_remote_delegation_intents WHERE task_id ="),
+        );
+        const syntheticEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        let answerRecoveryInterrupts = 1;
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const a = yield* makeLaptop(
+          Context.add(memory, SqlClient.SqlClient, client),
+          offers,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            beforeFollow: Effect.suspend(() =>
+              answerRecoveryInterrupts > 0
+                ? (answerRecoveryInterrupts--, Effect.interrupt)
+                : Effect.void,
+            ),
+            domainEvents: (events) => Stream.merge(events, Stream.fromQueue(syntheticEvents)),
+          },
+        ).pipe(Scope.provide(scope));
+
+        // Seed a pending remote answer row so start() triggers startup resumeAnswer recovery.
+        yield* baseSql`INSERT INTO jones_pending_remote_answers
+          (parent_thread_id, environment_id, remote_thread_id, remote_run_id, request_id, message, queued, candidate_ids)
+          VALUES (${parentThreadId}, ${box.environmentId}, ${ThreadId.make("box-pending-thread")},
+            ${boxLaterRunId}, ${RuntimeRequestId.make("req-startup")}, 'Recovered answer', 0, '[]')`;
+
+        yield* a.remote.start().pipe(Scope.provide(scope));
+        yield* TestClock.adjust("1 second");
+        yield* Effect.forEach(Array.from({ length: 30 }), () => Effect.yieldNow, { discard: true });
+        expect(answerRecoveryInterrupts).toBe(0);
+        expect(
+          warnings.some((entry) => entry.includes("Unable to recover a pending remote answer")),
+        ).toBe(true);
+
+        // Emit a terminal unbound remote subagent event whose lifecycle.taskEnded inherits an interrupt.
+        state.interrupts = 1;
+        yield* Queue.offer(syntheticEvents, {
+          id: EventId.make("event:remote-task-ended-interrupt"),
+          type: "subagent.updated",
+          threadId: parentThreadId,
+          occurredAt: DateTime.makeUnsafe(Date.parse("2026-12-20T12:00:00.000Z")),
+          payload: {
+            id: NodeId.make("node:remote-task-ended-interrupt"),
+            threadId: parentThreadId,
+            parentRunId,
+            parentNodeId: parentRootNode,
+            origin: "app_owned",
+            driver: "remote",
+            status: "cancelled",
+            result: "Cancelled",
+            task: "Ended remote task",
+            title: null,
+            model: null,
+            modelSelection: null,
+            providerInstanceId: instanceId,
+            childThreadId: null,
+            createdAt: DateTime.makeUnsafe(Date.parse("2026-12-20T12:00:00.000Z")),
+            updatedAt: DateTime.makeUnsafe(Date.parse("2026-12-20T12:00:00.000Z")),
+            completedAt: DateTime.makeUnsafe(Date.parse("2026-12-20T12:00:00.000Z")),
+          },
+        } as unknown as OrchestrationV2DomainEvent);
+        yield* TestClock.adjust("1 second");
+        expect(state.interrupts).toBe(0);
+        expect(
+          warnings.some((entry) =>
+            entry.includes("Unable to resume remote delegation reconciliation."),
+          ),
+        ).toBe(true);
+
+        yield* Scope.close(scope, Exit.void);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(makeParentRegistry, Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      );
+    },
   );
 });

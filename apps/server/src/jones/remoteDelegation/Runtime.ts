@@ -177,41 +177,53 @@ export const make = Effect.gen(function* () {
       task.openQuestionRequestIds?.includes(answeredRequestId),
     );
     if (known === undefined) {
-      const open = new Set(
-        candidates.filter((task) => task.result === null).map((task) => task.id),
-      );
-      if (open.size === 0) return yield* forget;
-      const pending = { ...answer, candidates: answer.candidates ?? [...open] };
+      const openIds = candidates.filter((task) => task.result === null).map((task) => task.id);
+      if (openIds.length === 0) return yield* forget;
+      const pending = { ...answer, candidates: answer.candidates ?? openIds };
       if (answer.candidates === undefined)
         yield* pendingAnswers.save(pending).pipe(Effect.mapError(answerFailed));
       // Replay from the sequence before the read so a close racing this answer is not missed.
-      yield* threads
-        .streamStoredEventsFrom({
-          threadId: parentThreadId,
-          afterSequence: sequence,
-          eventType: "subagent.updated",
-        })
-        .pipe(
-          Stream.filter(({ event }) => {
-            if (
-              event.type !== "subagent.updated" ||
-              event.payload.result === null ||
-              !open.delete(event.payload.id)
-            )
-              return false;
-            // A sibling in the same queue can finish before the task that asked.
-            return (
-              open.size === 0 ||
-              event.payload.openQuestionRequestIds?.includes(answeredRequestId) === true
+      yield* FollowerSupervision.retry(
+        Effect.suspend(() => {
+          const open = new Set(openIds);
+          return threads
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: sequence,
+              eventType: "subagent.updated",
+            })
+            .pipe(
+              Stream.filter(({ event }) => {
+                if (
+                  event.type !== "subagent.updated" ||
+                  event.payload.result === null ||
+                  !open.delete(event.payload.id)
+                )
+                  return false;
+                // A sibling in the same queue can finish before the task that asked.
+                return (
+                  open.size === 0 ||
+                  event.payload.openQuestionRequestIds?.includes(answeredRequestId) === true
+                );
+              }),
+              Stream.runHead,
             );
-          }),
-          Stream.runHead,
-          Effect.flatMap(() => resumeAnswer(pending)),
-          Effect.catch((cause) =>
-            Effect.logWarning("Unable to record a late remote answer", { cause }),
+        }),
+        { operation: "answers" },
+      ).pipe(
+        Effect.flatMap(() =>
+          FollowerSupervision.retry(
+            resumeAnswer(pending).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Unable to record a late remote answer", { cause }),
+              ),
+            ),
+            { operation: "answers" },
           ),
-          Effect.forkIn(followers),
-        );
+        ),
+        Effect.provideService(FollowRetrySchedule, followRetrySchedule),
+        Effect.forkIn(followers),
+      );
       return;
     }
     const ownerRun = followUpOwnerRun(parent.runs);
@@ -1600,7 +1612,7 @@ export const make = Effect.gen(function* () {
               pending,
               (answer) =>
                 resumeAnswer(answer).pipe(
-                  Effect.catch((cause) =>
+                  Effect.catchCause((cause) =>
                     Effect.logWarning("Unable to recover a pending remote answer", { cause }),
                   ),
                   Effect.forkIn(followers),
@@ -1650,10 +1662,11 @@ export const make = Effect.gen(function* () {
             )
               return lifecycle.taskEnded(task.id).pipe(
                 Effect.andThen(durableFollowUps.resumeStopped(task.id)),
-                Effect.catchTags({
-                  OrchestratorMcpFailure: () =>
-                    Effect.logWarning("Unable to resume remote delegation reconciliation."),
-                }),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Unable to resume remote delegation reconciliation.", {
+                    cause,
+                  }),
+                ),
                 Effect.forkIn(followers),
                 Effect.asVoid,
               );
