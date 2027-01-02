@@ -3,9 +3,10 @@
 import * as NodeConsole from "node:console";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { afterAll, assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
@@ -161,7 +162,17 @@ const FAULTS: ReadonlyArray<{ invariant: Invariant; name: string; fault: Fault }
 
 const HISTORIES = 1_000;
 /** Sweeps run on this thread and worker threads; planted faults only here, under the mocks. */
-const workers = makeHistoryWorkers("wakeSettle", { makeDatabase, runHistory });
+const workers = makeHistoryWorkers(
+  "wakeSettle",
+  { makeDatabase, runHistory },
+  Math.max(1, Math.min(12, NodeOS.availableParallelism())),
+);
+let faultDatabase: Effect.Success<typeof makeDatabase>;
+beforeAll(() =>
+  Effect.gen(function* () {
+    faultDatabase = yield* makeDatabase;
+  }),
+);
 afterAll(() => workers.close());
 const inCi = (process.env.CI ?? "") !== "" && process.env.CI !== "false" && process.env.CI !== "0";
 /**
@@ -236,7 +247,7 @@ describe("result wake and guarded settle deterministic simulation (W12 DST-2)", 
         const started = performance.now();
         // A violation fails here with its seed, step, invariant and whole trace: the lowest
         // failing seed's, as one thread running the seeds in order would report.
-        const histories = (yield* workers.run(seedBatches(HISTORIES, 25))).flat();
+        const histories = (yield* workers.run(seedBatches(HISTORIES, 20))).flat();
         for (const { counts } of histories)
           for (const [name, count] of Object.entries(counts))
             totals[name] = (totals[name] ?? 0) + count;
@@ -264,7 +275,7 @@ describe("result wake and guarded settle deterministic simulation (W12 DST-2)", 
 
   it.effect.each(FAULTS)("G1: a planted $invariant fault fails the simulation: $name", (planting) =>
     Effect.gen(function* () {
-      const database = yield* makeDatabase;
+      const database = faultDatabase;
       planted.fault = planting.fault;
       yield* Effect.addFinalizer(() => Effect.sync(() => (planted.fault = undefined)));
       for (let seed = 0; seed < 40; seed++) {
