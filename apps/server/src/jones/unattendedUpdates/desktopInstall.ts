@@ -136,7 +136,8 @@ export const makeDesktopUnattended = (options: {
     ).pipe(
       Effect.map((answer) => {
         if ("skip" in answer) return answer;
-        return answer.state === undefined ? { skip: REPLACEMENT_UNKNOWN } : { state: answer.state };
+        const { state } = answer;
+        return state === undefined ? { skip: REPLACEMENT_UNKNOWN } : { state };
       }),
     );
 
