@@ -3107,6 +3107,11 @@ def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=
 # only their external previous bundle becomes retirable. Database copies follow
 # superseded_database_copies, for manual and automatic installs alike.
 MANUAL_BUNDLE_RETIREMENT = 'previous-bundle-retirement.json'
+MANUAL_PAIR_ATTESTATION = 'previous-pair-removed.json'
+MANUAL_PAIR_ATTESTATION_KEYS = frozenset({
+    'protocol', 'operation', 'effect', 'store', 'transactionId',
+    'receiptSha256', 'directoryIdentity', 'receiptIdentity',
+})
 # Plan fields that describe later work; a whole-receipt removal never acts on them.
 RETENTION_DERIVED = ('bundleCandidates', 'preservedBundles', 'databaseCandidates', 'databaseBytes', 'preservedDatabases',
                      'keptBytes', 'setAsideCandidates', 'uncovered')
@@ -3139,6 +3144,124 @@ def manual_bundle_retirement(directory, identifier, receipt):
             or value.get('transactionId') != identifier or value.get('path') != receipt.get('previousBundle')):
         raise RuntimeError('Unknown previous bundle retirement; retention held.')
     return hashlib.sha256(raw).hexdigest()
+
+def manual_pair_attestation(directory, identifier, receipt, receipt_sha, receipt_inode, directory_inode, *, with_value=False, expected_nlink=1):
+    # Explicit operator attestation that a launched manual receipt's previous-pair was
+    # removed outside the helper. Bound to the receipt digest and file/directory inodes;
+    # never accepted while previous-pair exists or on non-launched/held receipts.
+    path = directory / MANUAL_PAIR_ATTESTATION
+    if not database_present(path): return (None, None) if with_value else None
+    def mismatch(field):
+        raise RetentionHold(f'pair-attestation-mismatch:manual:{identifier}:{field}', path, field)
+    field = 'marker'
+    try:
+        if receipt.get('phase') != 'launched' or receipt.get('recoveryReserveCleanup') == 'held' or database_present(directory / MANUAL_ABORT):
+            mismatch('receipt')
+        if database_present(directory / 'previous-pair'): mismatch('previousPair.present')
+        if expected_nlink == 1:
+            value, raw = database_read(path)
+        else:
+            value, raw, info = bounded_native_json(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_dev != directory.stat().st_dev or info.st_nlink != expected_nlink:
+                mismatch('marker')
+        if not isinstance(value, dict) or set(value) != MANUAL_PAIR_ATTESTATION_KEYS: mismatch('schema')
+        for key, expected in {'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-pair-removed-externally',
+                              'store': 'manual', 'transactionId': identifier, 'receiptSha256': receipt_sha}.items():
+            if value.get(key) != expected or (key == 'protocol' and type(value.get(key)) is not int): mismatch(key)
+        identity = value.get('directoryIdentity')
+        if not isinstance(identity, list) or len(identity) != 2 or any(type(i) is not int for i in identity) or identity[1] != directory_inode:
+            mismatch('directoryIdentity')
+        if type(value.get('receiptIdentity')) is not int or value.get('receiptIdentity') != receipt_inode:
+            mismatch('receiptIdentity')
+        marker_sha = hashlib.sha256(raw).hexdigest()
+        return (marker_sha, value) if with_value else marker_sha
+    except RetentionHold: raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, SelectionRefused):
+        mismatch(field)
+
+def valid_manual_scratch(path, device):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_dev != device: return False
+    if info.st_nlink == 1: return True
+    target = path.with_name(path.name.rpartition('.')[0])
+    return info.st_nlink == 2 and database_present(target) and os.path.samestat(info, target.lstat())
+
+def pair_attestation_command(identifier, plan_sha256=None, apply=False):
+    require_retention_exclusion()
+    result = {'protocol': 1, 'operation': 'pair-attestation', 'transactionId': identifier}
+    try:
+        if not database_hex(identifier): raise SelectionRefused('invalid-transaction')
+        active, _ = database_read(manifest_path)
+        database_binding(active)
+        if database_present(manifest_path.parent / 'jones-maintenance'): raise SelectionRefused('maintenance-pending')
+        root = manifest_path.parent / 'jones-manual-installs'
+        if not database_present(root): raise SelectionRefused('unknown-transaction')
+        retention_inode(root, root.parent)
+        directory = root / identifier
+        if not database_present(directory): raise SelectionRefused('unknown-transaction')
+        dir_identity = retention_identity(directory)
+        if dir_identity[0] != root.stat().st_dev: raise SelectionRefused('unknown-transaction')
+        marker = directory / MANUAL_PAIR_ATTESTATION
+        marker_present = database_present(marker)
+        scratches, linked_scratches = [], 0
+        for child in sorted(directory.iterdir()):
+            if durable_scratch(child) and child.name.rpartition('.')[0] == MANUAL_PAIR_ATTESTATION:
+                if not valid_manual_scratch(child, dir_identity[0]): raise SelectionRefused('unknown-payload')
+                scratches.append(child)
+                if marker_present and os.path.samestat(child.lstat(), marker.lstat()): linked_scratches += 1
+        if linked_scratches > 1: raise SelectionRefused('unknown-payload')
+        allowed = {'receipt.json', 'previous-pair', 'recovery-reserve.bin', 'recovery-journal-reserve.bin',
+                   'manual-install.log', MANUAL_ABORT, MANUAL_BUNDLE_RETIREMENT, MANUAL_PAIR_ATTESTATION} | {child.name for child in scratches}
+        if set(child.name for child in directory.iterdir() if not (child.name.startswith(MANUAL_EVIDENCE) and database_present(directory / MANUAL_ABORT))) - allowed:
+            raise SelectionRefused('unknown-payload')
+        receipt_path = directory / 'receipt.json'
+        if not database_present(receipt_path): raise SelectionRefused('receipt-missing')
+        receipt, raw, receipt_info = bounded_native_json(receipt_path)
+        database_metadata('receipt.json', receipt_info, dir_identity[0])
+        if type(receipt.get('protocol')) is not int or receipt.get('protocol') != 1 or receipt.get('operation') != 'manual-install' or receipt.get('transactionId') != identifier:
+            raise SelectionRefused('receipt-unknown')
+        if database_present(directory / MANUAL_ABORT): raise SelectionRefused('aborted-before-swap')
+        if receipt.get('phase') != 'launched': raise SelectionRefused('receipt-not-launched')
+        if receipt.get('recoveryReserveCleanup') == 'held': raise SelectionRefused('recovery-reserve-cleanup-held')
+        if active.get('transactionId') in ('manual-' + identifier, identifier) or active.get('generation') in ('manual-' + identifier, identifier):
+            raise SelectionRefused('active-rollback-protected')
+        if database_present(directory / 'previous-pair'): raise SelectionRefused('previous-pair-present')
+        receipt_sha = hashlib.sha256(raw).hexdigest()
+        attestation = {'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-pair-removed-externally',
+                       'store': 'manual', 'transactionId': identifier, 'receiptSha256': receipt_sha,
+                       'directoryIdentity': dir_identity, 'receiptIdentity': receipt_info.st_ino}
+        def clear_scratches():
+            for child in scratches:
+                child.unlink(); sync_parent(child)
+        if marker_present:
+            try:
+                existing_sha, existing_value = manual_pair_attestation(
+                    directory, identifier, receipt, receipt_sha, receipt_info.st_ino, dir_identity[1],
+                    with_value=True, expected_nlink=2 if linked_scratches == 1 else 1)
+            except RetentionHold as hold:
+                raise SelectionRefused(str(hold)) from None
+            existing_plan_sha = retirement_digest(existing_value)
+            if not apply:
+                if scratches:
+                    return dict(result, status='ready', receiptSha256=receipt_sha, planSha256=existing_plan_sha, attestation=existing_value)
+                return dict(result, status='attested', receiptSha256=receipt_sha, planSha256=existing_plan_sha, attestationSha256=existing_sha)
+            if plan_sha256 != existing_plan_sha: raise SelectionRefused('plan-changed')
+            if scratches:
+                clear_scratches()
+                existing_sha = manual_pair_attestation(directory, identifier, receipt, receipt_sha, receipt_info.st_ino, dir_identity[1])
+            return dict(result, status='attested', receiptSha256=receipt_sha, planSha256=existing_plan_sha, attestationSha256=existing_sha)
+        plan_sha = retirement_digest(attestation)
+        if not apply:
+            return dict(result, status='ready', receiptSha256=receipt_sha, planSha256=plan_sha, attestation=attestation)
+        if plan_sha256 != plan_sha: raise SelectionRefused('plan-changed')
+        clear_scratches()
+        durable(marker, attestation, True)
+        written_sha = manual_pair_attestation(directory, identifier, receipt, receipt_sha, receipt_info.st_ino, dir_identity[1])
+        return dict(result, status='attested', receiptSha256=receipt_sha, planSha256=plan_sha, attestationSha256=written_sha)
+    except SelectionRefused as error:
+        return dict(result, status='refused', reason=error.reason)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        return dict(result, status='refused', reason=str(error) or type(error).__name__)
 
 def retention_candidates(records, keep, bundles):
     # A receipt keeps its directory until its external bundle is retired first,
@@ -3289,7 +3412,7 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
     mode, settings_sha = retention_mode(active)
     root = manifest_path.parent / 'jones-manual-installs'
     records, snapshots, roots, failed = {}, [], set(), []
-    pairless, launched_at, holds = set(), {}, []
+    pairless, attested_pairless, held_attestations, launched_at, holds = set(), set(), set(), {}, []
     if database_present(root):
         root_identity = retention_inode(root, root.parent)
         entries = sorted(root.iterdir())
@@ -3299,7 +3422,7 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
             if len(identifier) != 64 or any(c not in '0123456789abcdef' for c in identifier):
                 raise RuntimeError('Unknown manual recovery entry; retention held.')
             identity = retention_inode(directory, root)
-            if set(child.name for child in directory.iterdir() if not (child.name.startswith(MANUAL_EVIDENCE) and database_present(directory / MANUAL_ABORT))) - {'receipt.json', 'previous-pair', 'recovery-reserve.bin', 'recovery-journal-reserve.bin', 'manual-install.log', MANUAL_ABORT, MANUAL_BUNDLE_RETIREMENT}:
+            if set(child.name for child in directory.iterdir() if not (child.name.startswith(MANUAL_EVIDENCE) and database_present(directory / MANUAL_ABORT))) - {'receipt.json', 'previous-pair', 'recovery-reserve.bin', 'recovery-journal-reserve.bin', 'manual-install.log', MANUAL_ABORT, MANUAL_BUNDLE_RETIREMENT, MANUAL_PAIR_ATTESTATION}:
                 raise RuntimeError('Unknown manual recovery payload; retention held.')
             receipt_path = directory / 'receipt.json'
             try:
@@ -3312,6 +3435,16 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
                 raise RuntimeError('Unfinished manual receipt; retention held.')
             if receipt.get('protocol') != 1 or receipt.get('operation') != 'manual-install' or receipt.get('transactionId') != identifier:
                 raise RuntimeError('Unknown manual receipt; retention held.')
+            receipt_sha = hashlib.sha256(raw).hexdigest()
+            pair_attestation_sha = None
+            try:
+                pair_attestation_sha = manual_pair_attestation(directory, identifier, receipt, receipt_sha, receipt_info.st_ino, identity)
+            except RetentionHold as error:
+                holds.append(error)
+                roots.add('manual-' + identifier)
+                held_attestations.add('manual-' + identifier)
+            if pair_attestation_sha is not None:
+                attested_pairless.add('manual-' + identifier)
             pair, pair_digest, pair_identity, database_marker_sha = None, None, None, None
             pair_path = directory / 'previous-pair' / 'pair.json'
             if database_present(pair_path):
@@ -3329,13 +3462,15 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
                     retention_identity(pair_path.parent)
                     if any(child.name.startswith(DATABASE_QUARANTINE_PREFIXES) for child in pair_path.parent.iterdir()):
                         raise RetentionHold('target-quarantine-unknown', pair_path.parent, 'targets.quarantine')
-                # Decided after the closure: only a superseded receipt may lack its pair.
+                # Decided after the closure: only a superseded receipt (or one with explicit operator attestation) may lack its pair.
                 if receipt.get('phase') == 'launched': pairless.add('manual-' + identifier)
             bundle_marker_sha = manual_bundle_retirement(directory, identifier, receipt)
-            snapshots.append({'transactionId': identifier, 'identity': identity, 'receiptIdentity': receipt_info.st_ino,
-                              'receiptSha256': hashlib.sha256(raw).hexdigest(), 'receiptMtimeNs': receipt_info.st_mtime_ns,
-                              'pairIdentity': pair_identity, 'pairSha256': pair_digest, 'databaseMarkerSha256': database_marker_sha,
-                              'bundleRetirementSha256': bundle_marker_sha})
+            record_snapshot = {'transactionId': identifier, 'identity': identity, 'receiptIdentity': receipt_info.st_ino,
+                               'receiptSha256': receipt_sha, 'receiptMtimeNs': receipt_info.st_mtime_ns,
+                               'pairIdentity': pair_identity, 'pairSha256': pair_digest, 'databaseMarkerSha256': database_marker_sha,
+                               'bundleRetirementSha256': bundle_marker_sha}
+            if pair_attestation_sha is not None: record_snapshot['pairAttestationSha256'] = pair_attestation_sha
+            snapshots.append(record_snapshot)
             records['manual-' + identifier] = {'receipt': receipt, 'pair': pair}
             launched_at['manual-' + identifier] = receipt_info.st_mtime_ns
             if receipt.get('phase') != 'launched' or receipt.get('recoveryReserveCleanup') == 'held': roots.add('manual-' + identifier)
@@ -3453,6 +3588,12 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
         return (anchor_at is not None and identifier != anchor and identifier not in material and receipt.get('phase') == 'launched'
                 and receipt.get('recoveryReserveCleanup') != 'held' and launched_at[identifier] < anchor_at)
     for identifier in sorted(pairless):
+        if identifier in attested_pairless:
+            key = identifier.removeprefix('manual-')
+            if identifier == anchor or active.get('transactionId') in (identifier, key) or active.get('generation') in (identifier, key):
+                raise RuntimeError('Completed manual receipt ' + identifier + ' lacks its recovery pair. Recovery material preserved.')
+            continue
+        if identifier in held_attestations: continue
         if not superseded(identifier):
             raise RuntimeError('Completed manual receipt ' + identifier + ' lacks its recovery pair. Recovery material preserved.')
     retired_bundle = {'manual-' + value['transactionId']: value['bundleRetirementSha256'] for value in snapshots}
@@ -3513,7 +3654,9 @@ def install_retention_plan(in_progress=None, retiring=None, resuming=None):
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, SelectionRefused): return False
     for identifier in launched_at:
         pair = root / identifier.removeprefix('manual-') / 'previous-pair'
-        if (identifier not in manual_keep and database_present(pair) and any(child.name.startswith('state.sqlite') for child in pair.iterdir())
+        if identifier not in manual_keep and identifier in attested_pairless and (anchor_at is None or settled_at[identifier] >= anchor_at):
+            manual_keep.add(identifier)
+        elif (identifier not in manual_keep and database_present(pair) and any(child.name.startswith('state.sqlite') for child in pair.iterdir())
                 and not (copies['keptBytes'] and settled_at[identifier] < settled_at[anchor] and proved_copy(identifier.removeprefix('manual-')))):
             manual_keep.add(identifier)
     keep = sorted(identifier.removeprefix('manual-') for identifier in manual_keep)
@@ -3612,11 +3755,10 @@ def settle_retention_scratch():
     folders = [audit] if database_present(audit) else []
     if database_present(manual): folders += [path for path in sorted(manual.iterdir()) if stat.S_ISDIR(path.lstat().st_mode)]
     for folder in folders:
-        retention_identity(folder)
+        folder_device = retention_identity(folder)[0]
         for path in sorted(folder.iterdir()):
-            if not durable_scratch(path) or (folder != audit and not path.name.startswith(MANUAL_BUNDLE_RETIREMENT + '.')): continue
-            info = path.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid(): raise RuntimeError('Unknown retention scratch; preserved.')
+            if not durable_scratch(path) or (folder != audit and path.name.rpartition('.')[0] not in (MANUAL_BUNDLE_RETIREMENT, MANUAL_PAIR_ATTESTATION)): continue
+            if not valid_manual_scratch(path, folder_device): raise RuntimeError('Unknown retention scratch; preserved.')
             path.unlink(); sync_parent(path)
 
 def resume_install_retention():
@@ -4650,6 +4792,8 @@ action.add_argument('--restore-identity-bootstrap')
 action.add_argument('--inspect-install-retention', action='store_true')
 action.add_argument('--resume-install-retention', action='store_true')
 action.add_argument('--retire-install-retention')
+action.add_argument('--inspect-pair-attestation')
+action.add_argument('--attest-pair-removed')
 action.add_argument('--inspect-database-retirement', action='store_true')
 action.add_argument('--retire-database-snapshots', action='store_true')
 action.add_argument('--install-doctor', action='store_true')
@@ -4714,6 +4858,15 @@ if settlement is not None:
         parser.error('Manual settlement requires the exact transaction and original manual plan.')
     if (args.settle_manual_install and not database_hex(args.plan_sha256)) or (args.inspect_manual_settlement and args.plan_sha256 is not None):
         parser.error('Manual settlement apply requires the inspected proof digest.')
+pair_attestation = args.inspect_pair_attestation if args.inspect_pair_attestation is not None else args.attest_pair_removed
+if pair_attestation is not None:
+    allowed = {'manifest', 'inspect_pair_attestation', 'attest_pair_removed', 'plan_sha256'}
+    if not database_hex(pair_attestation) or any(value not in (None, False, []) for key, value in vars(args).items() if key not in allowed):
+        parser.error('Pair attestation requires a 64-character lowercase hex transaction id and no unrelated flags.')
+    if args.attest_pair_removed is not None and not database_hex(args.plan_sha256):
+        parser.error('--attest-pair-removed requires --plan-sha256 with 64 lowercase hex characters')
+    if args.inspect_pair_attestation is not None and args.plan_sha256 is not None:
+        parser.error('--plan-sha256 requires --attest-pair-removed')
 database_action = args.inspect_database_retirement or args.retire_database_snapshots
 if args.snapshot is not None and not database_action: parser.error('--snapshot requires a database retirement action')
 if args.target_hashes is not None and not args.retire_database_snapshots: parser.error('--target-hashes requires --retire-database-snapshots')
@@ -4794,6 +4947,9 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         if args.inspect_install_retention or args.retire_install_retention or args.resume_install_retention:
             print(json.dumps({'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': 'busy'}))
             raise SystemExit(0)
+        if pair_attestation is not None:
+            print(json.dumps({'protocol': 1, 'operation': 'pair-attestation', 'transactionId': pair_attestation, 'status': 'refused', 'reason': 'busy'}))
+            raise SystemExit(0)
         if args.install_doctor:
             print(json.dumps({'protocol': INSTALL_DOCTOR_PROTOCOL, 'operation': 'install-doctor', 'mode': 'fix' if args.fix else 'inspect', 'status': 'refused', 'reason': 'busy', 'transactions': []}))
             raise SystemExit(0)
@@ -4820,7 +4976,7 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         raise
     retention_exclusion_held = True
     retention_exclusion_descriptor = lock.fileno()
-    if not readonly_lock and (args.fix or not args.install_doctor): clear_interrupted_writes()
+    if not readonly_lock and (args.fix or not args.install_doctor) and args.inspect_pair_attestation is None: clear_interrupted_writes()
     if startup_inspection:
         print(json.dumps(inspect_laptop_startup(args.inspect_laptop_startup, args.selection, args.selection_sha256, args.manifest_sha256)))
         raise SystemExit(0)
@@ -4840,6 +4996,9 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         raise SystemExit(0)
     if args.inspect_install_retention:
         print(json.dumps(propose_install_retention()))
+        raise SystemExit(0)
+    if pair_attestation is not None:
+        print(json.dumps(pair_attestation_command(pair_attestation, args.plan_sha256, apply=args.attest_pair_removed is not None)))
         raise SystemExit(0)
     if args.install_doctor:
         print(json.dumps(install_doctor(args.fix)))

@@ -3091,4 +3091,297 @@ cleanup()
 assert not target.exists() and offered() == older
 `),
         );
+
+  NodeTest.test(
+    "#1067: explicit operator attestation reconciles an externally removed recovery pair and preserves protections",
+    () =>
+      lineagePython(String.raw`
+${renumberSeed}
+# w3 is pinned by .superseded, and its previous-pair was deleted outside the helper.
+durable(manifest_path.with_name(manifest_path.name + '.superseded'), manifest_for('w3'))
+# Add held and failed receipts that must remain rooted and protected throughout.
+held_id, failed_id = 'a' * 64, 'b' * 64
+for identifier, phase in ((held_id, 'held'), (failed_id, 'failed')):
+    directory = manual / identifier
+    directory.mkdir(mode=0o700)
+    durable(directory / 'receipt.json', {'protocol': 1, 'operation': 'manual-install', 'transactionId': identifier,
+                                         'phase': phase, 'originalManifest': json.dumps(manifest_for(None))})
+shutil.rmtree(manual / W['w3'] / 'previous-pair')
+before = tree()
+blocked = propose_install_retention()
+assert blocked['status'] == 'held' and W['w3'] in blocked['reason'] and 'lacks its recovery pair' in blocked['reason'], blocked
+assert tree() == before
+# Operator inspects and applies explicit attestation bound to receipt digest and identities.
+ready = pair_attestation_command(W['w3'], apply=False)
+assert ready['status'] == 'ready' and ready['transactionId'] == W['w3'] and database_hex(ready['planSha256']), ready
+refused = pair_attestation_command(W['w3'], plan_sha256='0' * 64, apply=True)
+assert refused['status'] == 'refused' and refused['reason'] == 'plan-changed', refused
+assert not (manual / W['w3'] / MANUAL_PAIR_ATTESTATION).exists()
+attested = pair_attestation_command(W['w3'], plan_sha256=ready['planSha256'], apply=True)
+assert attested['status'] == 'attested' and attested['planSha256'] == ready['planSha256'], attested
+assert pair_attestation_command(W['w3'], apply=False)['status'] == 'attested'
+assert pair_attestation_command(W['w3'], plan_sha256=ready['planSha256'], apply=True)['status'] == 'attested'
+# Propose now succeeds, plans unrelated intact generations, and keeps active-rollback, pins, and held/failed roots.
+plan = propose_install_retention()
+assert plan.get('status') is None and plan['rollbackAnchor'] == 'manual-' + W['x'], plan
+assert plan['keptBytes'] > 0
+assert sorted(plan['databaseCandidates']) == sorted(['manual:' + W['w1'], 'manual:' + W['w2']]), plan
+assert plan['preservedDatabases'] == [], plan['preservedDatabases']
+assert bundle_ids(plan) == sorted([W['w1'], W['w2']]), plan['bundleCandidates']
+for keep_id in (W['x'], W['w3'], held_id, failed_id):
+    assert keep_id in plan['keep'], (keep_id, plan['keep'])
+assert any(r['transactionId'] == W['w3'] and r.get('pairAttestationSha256') == attested['attestationSha256']
+           for r in plan['snapshot']['records']), plan['snapshot']['records']
+# Volume device renumbering preserves attestation validity, command idempotency, and scratch recovery.
+renumber()
+assert propose_install_retention().get('status') is None
+assert pair_attestation_command(W['w3'], apply=False)['status'] == 'attested'
+assert pair_attestation_command(W['w3'], plan_sha256=ready['planSha256'], apply=True)['status'] == 'attested'
+renum_scratch = manual / W['w3'] / (MANUAL_PAIR_ATTESTATION + '.' + '9' * 32)
+os.link(manual / W['w3'] / MANUAL_PAIR_ATTESTATION, renum_scratch)
+renum_ready = pair_attestation_command(W['w3'], apply=False)
+assert renum_ready['status'] == 'ready' and renum_ready['planSha256'] == ready['planSha256'] and renum_scratch.exists(), renum_ready
+assert pair_attestation_command(W['w3'], plan_sha256=renum_ready['planSha256'], apply=True)['status'] == 'attested'
+assert not renum_scratch.exists() and propose_install_retention().get('status') is None
+# Database retirement still refuses while held/failed manual receipts remain unsettled.
+enable_retire()
+assert database_retirement_command(False, ['manual:' + W['w1']], automatic=True)['reason'] == 'reconciliation-required'
+assert (manual / held_id / 'receipt.json').exists() and (manual / failed_id / 'receipt.json').exists()
+# Once unrelated held/failed receipts are cleared, automatic database retirement succeeds for w1/w2 while keeping w3 & x protected.
+shutil.rmtree(manual / held_id); shutil.rmtree(manual / failed_id)
+for name in ('w1', 'w2'):
+    snapshot = 'manual:' + W[name]
+    inspected = database_retirement_command(False, [snapshot], automatic=True)
+    assert inspected['status'] == 'ready', inspected
+    retired = database_retirement_command(True, [snapshot], inspected['planSha256'], automatic=True, approved_hashes=inspected['targetHashes'])
+    assert retired['status'] == 'retired', retired
+assert (manual / W['x'] / 'previous-pair' / 'state.sqlite').exists()
+assert previous_of('w3').exists() and previous_of('x').exists()
+`),
+  );
+
+  NodeTest.test(
+    "#1067: attestation refuses protected generations, intact pairs, and detects tampering",
+    () =>
+      lineagePython(String.raw`
+# Intact pair is refused.
+intact = pair_attestation_command(W['w2'], apply=False)
+assert intact['status'] == 'refused' and intact['reason'] == 'previous-pair-present', intact
+# Empty previous-pair directory is also refused.
+for child in list((manual / W['w2'] / 'previous-pair').iterdir()): child.unlink()
+empty_dir = pair_attestation_command(W['w2'], apply=False)
+assert empty_dir['status'] == 'refused' and empty_dir['reason'] == 'previous-pair-present', empty_dir
+shutil.rmtree(manual / W['w2'] / 'previous-pair')
+# Restore w2's pair temporarily so active-rollback check isolates W['x'] cleanly.
+pair_state(manifest_for('w1'), manual / W['w2'] / 'previous-pair')
+# Active rollback is refused by the command AND rejected even if hand-written on disk.
+shutil.rmtree(manual / W['x'] / 'previous-pair')
+active_refused = pair_attestation_command(W['x'], apply=False)
+assert active_refused['status'] == 'refused' and active_refused['reason'] == 'active-rollback-protected', active_refused
+x_dir = manual / W['x']
+x_raw = (x_dir / 'receipt.json').read_bytes()
+durable(x_dir / MANUAL_PAIR_ATTESTATION, {
+    'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-pair-removed-externally', 'store': 'manual',
+    'transactionId': W['x'], 'receiptSha256': hashlib.sha256(x_raw).hexdigest(),
+    'directoryIdentity': retention_identity(x_dir), 'receiptIdentity': (x_dir / 'receipt.json').lstat().st_ino,
+})
+held_active = propose_install_retention()
+assert held_active['status'] == 'held' and W['x'] in held_active['reason'] and 'lacks its recovery pair' in held_active['reason'], held_active
+(x_dir / MANUAL_PAIR_ATTESTATION).unlink()
+pair_state(manifest_for('w3'), x_dir / 'previous-pair')
+shutil.rmtree(manual / W['w2'] / 'previous-pair')
+# Held/failed receipt and recoveryReserveCleanup=held receipt are refused by command and rejected on disk.
+for phase_id, fields, expected_reason in (
+    ('c' * 64, {'phase': 'held'}, 'receipt-not-launched'),
+    ('d' * 64, {'phase': 'failed'}, 'receipt-not-launched'),
+    ('e' * 64, {'phase': 'launched', 'recoveryReserveCleanup': 'held'}, 'recovery-reserve-cleanup-held'),
+):
+    directory = manual / phase_id
+    directory.mkdir(mode=0o700)
+    durable(directory / 'receipt.json', dict({'protocol': 1, 'operation': 'manual-install', 'transactionId': phase_id,
+                                              'originalManifest': json.dumps(manifest_for(None))}, **fields))
+    res = pair_attestation_command(phase_id, apply=False)
+    assert res['status'] == 'refused' and res['reason'] == expected_reason, (phase_id, res)
+    raw = (directory / 'receipt.json').read_bytes()
+    durable(directory / MANUAL_PAIR_ATTESTATION, {
+        'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-pair-removed-externally', 'store': 'manual',
+        'transactionId': phase_id, 'receiptSha256': hashlib.sha256(raw).hexdigest(),
+        'directoryIdentity': retention_identity(directory), 'receiptIdentity': (directory / 'receipt.json').lstat().st_ino,
+    })
+    held_prot = propose_install_retention()
+    assert held_prot['status'] == 'held' and ('pair-attestation-mismatch:manual:' + phase_id + ':receipt') in held_prot['reason'], (phase_id, held_prot)
+    shutil.rmtree(directory)
+# Validly attest w2, then verify tampering, copying, pair recreation, and rollback-to-w2 all hold.
+ready = pair_attestation_command(W['w2'], apply=False)
+assert ready['status'] == 'ready', ready
+assert pair_attestation_command(W['w2'], plan_sha256=ready['planSha256'], apply=True)['status'] == 'attested'
+marker_path = manual / W['w2'] / MANUAL_PAIR_ATTESTATION
+saved_marker = marker_path.read_bytes()
+# 1. Recreating previous-pair invalidates attestation.
+(manual / W['w2'] / 'previous-pair').mkdir(mode=0o700)
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':previousPair.present') in h['reason'], h
+(manual / W['w2'] / 'previous-pair').rmdir()
+# 2. Tampering with extra key, bool protocol, symlink, hardlink, or directory holds.
+durable(marker_path, dict(read(marker_path), extra=True))
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':schema') in h['reason'], h
+durable(marker_path, dict(read(marker_path), protocol=True))
+marker_val = read(marker_path); marker_val.pop('extra', None)
+durable(marker_path, marker_val)
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':protocol') in h['reason'], h
+marker_path.unlink()
+outside = root / 'outside-attestation.json'; outside.write_bytes(saved_marker)
+marker_path.symlink_to(outside)
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':marker') in h['reason'], h
+marker_path.unlink()
+os.link(outside, marker_path)
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':marker') in h['reason'], h
+marker_path.unlink(); outside.unlink()
+marker_path.mkdir(mode=0o700)
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':marker') in h['reason'], h
+marker_path.rmdir()
+marker_path.write_bytes(saved_marker)
+# 3. Copying attestation to w3 (after deleting w3's pair) fails transactionId check.
+shutil.rmtree(manual / W['w3'] / 'previous-pair')
+(manual / W['w3'] / MANUAL_PAIR_ATTESTATION).write_bytes(saved_marker)
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w3'] + ':transactionId') in h['reason'], h
+(manual / W['w3'] / MANUAL_PAIR_ATTESTATION).unlink()
+pair_state(manifest_for('w2'), manual / W['w3'] / 'previous-pair')
+# 4. In-place receipt.json edit (same inode) fails receiptSha256; replacing receipt.json (same bytes, new inode) fails receiptIdentity.
+w2_receipt = manual / W['w2'] / 'receipt.json'
+w2_raw = w2_receipt.read_bytes()
+with open(w2_receipt, 'r+b') as stream:
+    edited = json.dumps(dict(json.loads(w2_raw), note='edited'), sort_keys=True).encode()
+    stream.seek(0); stream.write(edited); stream.truncate()
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':receiptSha256') in h['reason'], h
+with open(w2_receipt, 'r+b') as stream:
+    stream.seek(0); stream.write(w2_raw); stream.truncate()
+assert propose_install_retention().get('status') is None
+w2_receipt.rename(root / 'saved-w2-receipt')
+w2_receipt.write_bytes(w2_raw)
+h = propose_install_retention()
+assert h['status'] == 'held' and ('pair-attestation-mismatch:manual:' + W['w2'] + ':receiptIdentity') in h['reason'], h
+w2_receipt.unlink()
+(root / 'saved-w2-receipt').rename(w2_receipt)
+assert propose_install_retention().get('status') is None
+# 4b. Interrupted attestation scratch recovery (pre-link and post-link) in default Propose mode:
+# inspect stays read-only and returns ready, wrong plan_sha256 refuses without mutating disk, and rogue/multi-dot scratches are refused.
+pre_scratch = manual / W['w2'] / (MANUAL_PAIR_ATTESTATION + '.' + '1' * 32)
+marker_path.unlink()
+pre_scratch.write_bytes(b'{')
+assert propose_install_retention()['status'] == 'held'
+inspect_pre = pair_attestation_command(W['w2'], apply=False)
+assert inspect_pre['status'] == 'ready' and inspect_pre['planSha256'] == ready['planSha256'] and pre_scratch.exists(), inspect_pre
+wrong_pre = pair_attestation_command(W['w2'], plan_sha256='0' * 64, apply=True)
+assert wrong_pre['status'] == 'refused' and wrong_pre['reason'] == 'plan-changed' and pre_scratch.exists(), wrong_pre
+assert propose_install_retention()['status'] == 'held'
+retry_pre = pair_attestation_command(W['w2'], plan_sha256=inspect_pre['planSha256'], apply=True)
+assert retry_pre['status'] == 'attested' and not pre_scratch.exists(), retry_pre
+assert propose_install_retention().get('status') is None
+post_scratch = manual / W['w2'] / (MANUAL_PAIR_ATTESTATION + '.' + '2' * 32)
+os.link(marker_path, post_scratch)
+assert propose_install_retention()['status'] == 'held'
+inspect_post = pair_attestation_command(W['w2'], apply=False)
+assert inspect_post['status'] == 'ready' and inspect_post['planSha256'] == ready['planSha256'] and post_scratch.exists(), inspect_post
+wrong_post = pair_attestation_command(W['w2'], plan_sha256='0' * 64, apply=True)
+assert wrong_post['status'] == 'refused' and wrong_post['reason'] == 'plan-changed' and post_scratch.exists(), wrong_post
+assert propose_install_retention()['status'] == 'held'
+retry_post = pair_attestation_command(W['w2'], plan_sha256=inspect_post['planSha256'], apply=True)
+assert retry_post['status'] == 'attested' and not post_scratch.exists(), retry_post
+assert propose_install_retention().get('status') is None
+# Multi-dot unrelated filename and rogue hardlink are refused without unlinking.
+multidot = manual / W['w2'] / (MANUAL_PAIR_ATTESTATION + '.unrelated.json.' + '4' * 32)
+multidot.write_text('{}')
+multi_res = pair_attestation_command(W['w2'], plan_sha256=ready['planSha256'], apply=True)
+assert multi_res['status'] == 'refused' and multi_res['reason'] == 'unknown-payload' and multidot.exists(), multi_res
+multidot.unlink()
+rogue_target = root / 'unrelated.txt'; rogue_target.write_text('keep')
+rogue_scratch = manual / W['w2'] / (MANUAL_PAIR_ATTESTATION + '.' + '3' * 32)
+os.link(rogue_target, rogue_scratch)
+rogue_res = pair_attestation_command(W['w2'], plan_sha256=ready['planSha256'], apply=True)
+assert rogue_res['status'] == 'refused' and rogue_res['reason'] == 'unknown-payload' and rogue_scratch.exists(), rogue_res
+rogue_scratch.unlink(); rogue_target.unlink()
+# 5. Detached unreferenced receipt newer than anchor stays in keep even when attested.
+detached_id = 'f' * 64
+detached_dir = manual / detached_id
+detached_dir.mkdir(mode=0o700)
+durable(detached_dir / 'receipt.json', {'protocol': 1, 'operation': 'manual-install', 'transactionId': detached_id,
+                                        'phase': 'launched', 'originalManifest': json.dumps(manifest_for(None))})
+os.utime(detached_dir / 'receipt.json', ns=(9 * 10 ** 18, 9 * 10 ** 18))
+det_ready = pair_attestation_command(detached_id, apply=False)
+assert det_ready['status'] == 'ready', det_ready
+assert pair_attestation_command(detached_id, plan_sha256=det_ready['planSha256'], apply=True)['status'] == 'attested'
+plan = propose_install_retention()
+assert plan.get('status') is None and detached_id in plan['keep'] and all(c['transactionId'] != detached_id for c in plan['candidates']), plan
+# 6. Rolling active back to an attested generation still holds active-rollback.
+durable(manifest_path, manifest_for('w2'))
+h = propose_install_retention()
+assert h['status'] == 'held' and W['w2'] in h['reason'] and 'lacks its recovery pair' in h['reason'], h
+`),
+  );
+
+  NodeTest.test(
+    "#1067: CLI --inspect-pair-attestation and --attest-pair-removed enforce lock, args, and end-to-end flow",
+    () =>
+      fixture(async (root) => {
+        const helper = NodePath.join(root, "helper.py");
+        if (NodeProcess.platform !== "linux") {
+          await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
+        }
+        await runHelperPython(
+          `${lineageSeed}\n` +
+            String.raw`
+helper = sys.argv[2]
+durable(manifest_path.with_name(manifest_path.name + '.superseded'), manifest_for('w3'))
+shutil.rmtree(manual / W['w3'] / 'previous-pair')
+def run_cli(*args):
+    if '_run_helper_cli_result' in globals():
+        return _run_helper_cli_result([helper, '--manifest', str(manifest_path)] + list(args), 20)
+    return subprocess.run([sys.executable, '-B', helper, '--manifest', str(manifest_path)] + list(args), capture_output=True, text=True, timeout=20)
+# Busy activation lock returns JSON refused/busy.
+busy = run_cli('--inspect-pair-attestation', W['w3'])
+assert busy.returncode == 0 and json.loads(busy.stdout) == {'protocol': 1, 'operation': 'pair-attestation', 'transactionId': W['w3'], 'status': 'refused', 'reason': 'busy'}, (busy.stdout, busy.stderr)
+lock.close()
+# Misused CLI flags (including empty string) fail with exit code 2.
+for bad in (
+    ['--inspect-pair-attestation', ''],
+    ['--attest-pair-removed', ''],
+    ['--inspect-pair-attestation', 'not-hex'],
+    ['--inspect-pair-attestation', W['w3'], '--plan-sha256', '0' * 64],
+    ['--attest-pair-removed', W['w3']],
+    ['--attest-pair-removed', W['w3'], '--plan-sha256', 'short'],
+    ['--attest-pair-removed', W['w3'], '--plan-sha256', '0' * 64, '--fix'],
+):
+    res = run_cli(*bad)
+    assert res.returncode == 2, (bad, res.returncode, res.stdout, res.stderr)
+# Before attestation, --inspect-install-retention holds naming W['w3'].
+held = json.loads(run_cli('--inspect-install-retention').stdout)
+assert held['status'] == 'held' and W['w3'] in held['reason'], held
+# Read-only --inspect-pair-attestation does not mutate unrelated runtime scratch files.
+runtime_scratch = manifest_path.with_name(manifest_path.name + '.' + 'a' * 32)
+runtime_scratch.write_text('{}')
+inspected = json.loads(run_cli('--inspect-pair-attestation', W['w3']).stdout)
+assert inspected['status'] == 'ready' and inspected['transactionId'] == W['w3'], inspected
+assert runtime_scratch.exists()
+runtime_scratch.unlink()
+applied = json.loads(run_cli('--attest-pair-removed', W['w3'], '--plan-sha256', inspected['planSha256']).stdout)
+assert applied['status'] == 'attested' and applied['planSha256'] == inspected['planSha256'], applied
+plan = json.loads(run_cli('--inspect-install-retention').stdout)
+assert plan.get('status') is None and plan['rollbackAnchor'] == 'manual-' + W['x'], plan
+assert sorted(plan['databaseCandidates']) == sorted(['manual:' + W['w1'], 'manual:' + W['w2']]), plan
+doctor = json.loads(run_cli('--install-doctor').stdout)
+assert doctor['status'] == 'clean' and doctor['installRetention']['status'] == 'proposed', doctor
+`,
+          [root, helper],
+          60000,
+        );
+      }),
+  );
 });
