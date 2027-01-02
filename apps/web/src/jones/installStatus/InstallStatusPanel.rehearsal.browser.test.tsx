@@ -342,6 +342,23 @@ async function journey(world: World, work: () => Promise<void>) {
   }
 }
 
+/**
+ * Confirms in the panel. The box opens only after several fleet requests in a row, which can
+ * outlast the default one-second poll on a busy runner. A refused action fails with its message.
+ */
+async function confirmInline(world: World) {
+  await expect
+    .poll(
+      () =>
+        world.screen.container.querySelector("[data-inline-confirm]") !== null
+          ? "open"
+          : (world.store.get().error ?? "waiting"),
+      { timeout: 10_000, interval: 25, message: "the confirmation opens" },
+    )
+    .toBe("open");
+  await click(world, "Confirm");
+}
+
 /** Selects followers, downloads and installs on the Laptop, and waits for the verified gate. */
 async function rollOutLaptop(world: World, labels: ReadonlyArray<string>) {
   await click(world, "Edit");
@@ -354,10 +371,7 @@ async function rollOutLaptop(world: World, labels: ReadonlyArray<string>) {
     () => rowStatus(world, "Laptop") === "Downloaded",
   );
   await click(world, "Install on Laptop");
-  await expect
-    .poll(() => world.screen.container.querySelector("[data-inline-confirm]"))
-    .not.toBeNull();
-  await click(world, "Confirm");
+  await confirmInline(world);
   await world.until(
     "the verified Laptop opens the rollout gate",
     () => plan(world)?.laptop.gate !== undefined && rowStatus(world, "Laptop") === "Updated",
@@ -376,10 +390,7 @@ const followersStaged = (world: World, labels: ReadonlyArray<string>) =>
 async function installFollower(world: World, label: string, recovery?: "Clone") {
   await click(world, `${label} update details`);
   await click(world, `Install on ${label}`);
-  await expect
-    .poll(() => world.screen.container.querySelector("[data-inline-confirm]"))
-    .not.toBeNull();
-  await click(world, "Confirm");
+  await confirmInline(world);
   // A follower that reports its recovery policy asks the reader to choose one.
   if (recovery !== undefined)
     await world.screen.getByRole("button", { name: recovery, exact: true }).click();
