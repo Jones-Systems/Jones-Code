@@ -10,9 +10,11 @@ import {
 import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type {
   OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -731,15 +733,21 @@ it.effect.each([true, false])(
     }),
 );
 
-it.effect.each([true, false])(
-  "returning to the original writer after a selection that never started needs its exit: %s",
-  (absent) =>
+it.effect.each([
+  { name: "its exit is proved", absent: true, starts: true },
+  { name: "its exit is not proved", absent: false, proofs: 1 },
+  { name: "a crash cut its last turn off", absent: true, last: "cancelled" },
+  { name: "nothing was selected in between", absent: true, skipped: false },
+  { name: "this continues a crashed turn", absent: true, continuation: true },
+] as const)(
+  "returning to the original writer after a selection that never started: $name",
+  ({ absent, ...given }) =>
     Effect.gen(function* () {
       const destination = retiredNativeDestination();
       const fixture = makeFixture(
         "restart_and_resume",
         "no-proof",
-        false,
+        "continuation" in given,
         {
           ...destination,
           provider: { ...destination.provider, id: ProviderThreadId.make("retired-provider") },
@@ -747,10 +755,33 @@ it.effect.each([true, false])(
         undefined,
         { absent, sourceLive: false },
       );
+      const run = fixture.projection.runs[0]!;
+      const earlier = [
+        {
+          ...run,
+          id: RunId.make("finished-run"),
+          ordinal: 0,
+          startedAt: DateTime.makeUnsafe(0),
+          status: "last" in given ? given.last : "completed",
+        },
+        {
+          ...run,
+          id: RunId.make("refused-run"),
+          ordinal: 1,
+          status: "failed",
+          providerInstanceId: ProviderInstanceId.make("another"),
+        },
+      ] as ReadonlyArray<OrchestrationV2Run>;
+      (fixture.projection.runs as Array<OrchestrationV2Run>).push(
+        ...("skipped" in given ? earlier.slice(0, 1) : earlier),
+      );
+      // The fixture's other writer has the same id; here the destination is that one writer.
+      (fixture.projection.providerThreads as Array<OrchestrationV2ProviderThread>).splice(1);
+      const starts = "starts" in given;
       const result = yield* Effect.result(fixture.start);
-      assert.lengthOf(fixture.absenceProofs, 1);
-      assert.equal(result._tag, absent ? "Success" : "Failure");
-      assert.deepEqual(fixture.order, absent ? ["persist", "open"] : []);
+      assert.lengthOf(fixture.absenceProofs, starts || "proofs" in given ? 1 : 0);
+      assert.equal(result._tag, starts ? "Success" : "Failure");
+      assert.deepEqual(fixture.order, starts ? ["persist", "open"] : []);
     }),
 );
 

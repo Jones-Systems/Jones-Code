@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { RunAttemptId } from "@t3tools/contracts/baseSchemas";
+import { RunAttemptId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { GoalContinuityError } from "@t3tools/contracts/jones/goalContinuity";
 import {
   OrchestrationV2DomainEventJson,
@@ -15,9 +15,11 @@ import * as SqlError from "effect/sql/SqlError";
 import { ProjectionStoreReadError } from "../../../orchestration-v2/ProjectionStore.ts";
 import { CurrentEffectClaim, EffectClaimLost } from "../../workspaceLifecycle/ActiveEffectClaim.ts";
 import type * as GoalContinuity from "./GoalContinuity.ts";
+import { continuityHeldMessage } from "./admission.ts";
 
 export interface ReaderAdmissionHarnessInput {
   readonly text: string;
+  readonly scheduledTaskId?: ScheduledTaskId;
   readonly nativeResume?: "same" | "changed" | "missing";
   readonly continuityRead?: GoalContinuity.GoalContinuity["Service"]["requirementFor"];
   readonly turnStartRead?: () => Effect.Effect<void, ProjectionStoreReadError>;
@@ -49,6 +51,8 @@ const unavailable = (reason: "queue-timeout" | "checkpoint-held") =>
   Object.defineProperty(new GoalContinuityError({ reason: "unavailable" }), "cause", {
     value: admission(reason),
   });
+/** A refused scheduled message fails at once; one from the user waits in the queue instead. */
+const scheduledTaskId = ScheduledTaskId.make("nightly");
 const absent: ContinuityRequirement = {
   outcome: "absent",
   gate: { outcome: "clear", fenceRevision: "0" },
@@ -120,6 +124,7 @@ export function registerReaderAdmissionStartTests<E extends Error>(
     Effect.gen(function* () {
       const harness = makeHarness({
         text: "Continue",
+        scheduledTaskId,
         continuityRead: () => Effect.fail(unavailable("checkpoint-held")),
       });
       for (let retry = 0; retry < 4; retry++) yield* Effect.result(harness.startWithRetry);
@@ -144,6 +149,7 @@ export function registerReaderAdmissionStartTests<E extends Error>(
         let reads = 0;
         const harness = makeHarness({
           text: "Continue",
+          scheduledTaskId,
           continuityRead: () =>
             Effect.suspend(() =>
               ++reads === 1
@@ -165,7 +171,10 @@ export function registerReaderAdmissionStartTests<E extends Error>(
         yield* harness.start;
         expect(harness.open).not.toHaveBeenCalled();
         expect(harness.projection().turnItems).toContainEqual(
-          expect.objectContaining({ title: "Goal continuity requires attention" }),
+          expect.objectContaining({
+            title: "Goal continuity requires attention",
+            failure: expect.objectContaining({ message: continuityHeldMessage(reason) }),
+          }),
         );
       }),
   );
@@ -174,6 +183,7 @@ export function registerReaderAdmissionStartTests<E extends Error>(
     Effect.gen(function* () {
       const harness = makeHarness({
         text: "Continue",
+        scheduledTaskId,
         continuityRead: () => Effect.fail(new GoalContinuityError({ reason: "unavailable" })),
       });
       yield* harness.startWithRetry;

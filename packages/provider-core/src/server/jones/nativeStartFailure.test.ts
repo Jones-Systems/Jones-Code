@@ -23,7 +23,7 @@ const refused = startError("Codex cannot admit a thread while a native start is 
 it("tells an unconfirmed start apart from one refused because of an earlier start", () => {
   const first = makeProviderFailure({ cause: unconfirmed });
   assert.equal(first.code, "provider_runtime_binding_native_start_unconfirmed");
-  assert.include(first.message, "it may have gone through");
+  assert.include(first.message, "the message may have reached it");
   assert.include(first.message, "before you do anything else");
 
   const second = makeProviderFailure({ cause: refused });

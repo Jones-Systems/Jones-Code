@@ -44,7 +44,7 @@ import type { QueueHold } from "./QueueHold.ts";
  */
 
 /** Automatic starts end this long after the first refusal; the message then waits for Resume. */
-export const START_WAIT_LIMIT_MS = 30 * 60_000;
+const START_WAIT_LIMIT_MS = 30 * 60_000;
 const RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000];
 const PARK_COMMAND_PREFIX = "command:start-wait:";
 /** Blockers the server can read again without starting anything. */
@@ -80,13 +80,13 @@ export function startBlocker(failure: unknown): StartBlocker | undefined {
 
 /**
  * Whether a refused start may wait. A child's parent and a schedule hear of the failure instead,
- * and continuations have their own recovery. A later attempt may follow one that reached the agent.
+ * and continuations, delegated results and notices have their own recovery. A later attempt may follow one that reached the agent.
  */
 export const mayPark = (input: {
   readonly thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">;
   readonly message: Pick<
     OrchestrationV2ConversationMessage,
-    "creationSource" | "scheduledTaskId" | "idleCompaction"
+    "creationSource" | "scheduledTaskId" | "idleCompaction" | "delegatedCompletion" | "notification"
   >;
   readonly run: OrchestrationV2Run;
   readonly attempt: Pick<OrchestrationV2RunAttempt, "reason" | "startedAt" | "providerTurnId">;
@@ -96,6 +96,8 @@ export const mayPark = (input: {
   input.run.delegatedTaskId === undefined &&
   input.message.scheduledTaskId === undefined &&
   input.message.idleCompaction === undefined &&
+  input.message.delegatedCompletion === undefined &&
+  input.message.notification === undefined &&
   input.message.creationSource !== "provider" &&
   input.run.restartContinuationOfRunId === undefined &&
   input.run.manualContinuationOfRunId === undefined &&

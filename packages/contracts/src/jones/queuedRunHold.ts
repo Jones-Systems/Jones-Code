@@ -14,7 +14,7 @@ export const QueuedRunHold = Schema.Struct({
 export type QueuedRunHold = typeof QueuedRunHold.Type;
 
 /** What refused a start before anything reached its agent. */
-export const START_BLOCKERS = [
+const START_BLOCKERS = [
   "restart",
   "writer",
   "background",

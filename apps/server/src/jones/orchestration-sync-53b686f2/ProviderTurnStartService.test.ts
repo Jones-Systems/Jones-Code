@@ -8,7 +8,6 @@ import { WriterRetirementError } from "../providerRetirement/RetirementLedger.ts
 import { ProviderTransferRefused } from "../providerRetirement/transferPreflight.ts";
 import { RuntimeUseError } from "../cleanup/RuntimeUseProtocol.ts";
 import { UNCONFIRMED_START_MESSAGE } from "../provider/startFailureMessage.ts";
-import type * as StartRefusal from "../startRefusal/model.ts";
 import * as StartRefusals from "../startRefusal/Store.ts";
 import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
@@ -1066,8 +1065,6 @@ effectIt.effect.each([
 function makeLocalCommandHarness(
   input: ReaderAdmissionHarnessInput & {
     readonly keepWarm?: boolean;
-    /** No delivery record owns this message, so a refused start may park it. */
-    readonly ordinaryMessage?: boolean;
     readonly unattended?: boolean;
     readonly conversations?: Partial<ConversationPolicy.ConversationPolicy["Service"]>;
     readonly registry?: Partial<ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]>;
@@ -2196,16 +2193,7 @@ function makeLocalCommandHarness(
               return { project, worktreePath: input.worktreePath };
             }),
         }),
-        Layer.mock(StartRefusals.StartRefusals)({
-          cross: () => Effect.void,
-          // A delivery with its own refusal record is offered again by that record's owner.
-          readPrefix: () =>
-            Effect.succeed(
-              input.ordinaryMessage === true
-                ? { state: "unknown" }
-                : ({ state: "eligible" } as StartRefusal.PrefixEvidence),
-            ),
-        }),
+        Layer.mock(StartRefusals.StartRefusals)({ cross: () => Effect.void }),
         Layer.mock(RestartPreparation.RestartPreparation)({
           assertThreadOpen: (id) =>
             workerPersistence?.restartPreparation.assertThreadOpen(id) ?? Effect.void,
@@ -3165,10 +3153,9 @@ effectIt.effect.each([
   },
 ] as const)("keeps an unsent message queued: $name", ({ hold, admission }) =>
   Effect.gen(function* () {
-    for (const sender of ["user", "schedule", "subagent"] as const) {
+    for (const sender of ["user", "schedule", "subagent", "notice"] as const) {
       const harness = makeLocalCommandHarness({
         text: "Continue",
-        ordinaryMessage: true,
         continuityRead: () => admission,
         ...(sender === "schedule" ? { scheduledTaskId: ScheduledTaskId.make("nightly") } : {}),
       });
@@ -3181,10 +3168,22 @@ effectIt.effect.each([
             lineage: { ...original.thread.lineage, relationshipToParent: "subagent" },
           },
         });
+      if (sender === "notice")
+        harness.setProjection({
+          ...original,
+          messages: original.messages.map((message) => ({
+            ...message,
+            notification: {
+              source: { kind: "delegated_task", taskIds: [] },
+              outcome: "completed",
+              summary: "A task finished.",
+            },
+          })),
+        });
       yield* harness.start;
       const run = harness.projection().runs.at(-1);
       expect(harness.open).not.toHaveBeenCalled();
-      // A parent or a schedule hears of the failure at once.
+      // A parent, a schedule or a notice's own sender hears of the failure at once.
       if (sender !== "user") {
         expect(run?.status).toBe("failed");
         continue;

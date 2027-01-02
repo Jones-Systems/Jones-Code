@@ -1924,18 +1924,8 @@ export const layer: Layer.Layer<
         cause: unknown,
       ) {
         const notice = refusalNotice(reason, cause);
-        // A delivery with its own refusal record is offered again by that record's owner. A string
-        // means a service is missing, which no wait brings back.
-        if (
-          typeof cause !== "string" &&
-          Option.isSome(startRefusals) &&
-          (yield* startRefusals.value.readPrefix({
-            threadId: input.threadId,
-            runId,
-            attemptId: attempt.id,
-          })).state !== "eligible" &&
-          (yield* parkStart(ADMISSION_BLOCKERS[notice.reason]))
-        )
+        // A string means a service is missing, which no wait brings back.
+        if (typeof cause !== "string" && (yield* parkStart(ADMISSION_BLOCKERS[notice.reason])))
           return;
         yield* DateTime.now.pipe(
           Effect.flatMap((now) =>
