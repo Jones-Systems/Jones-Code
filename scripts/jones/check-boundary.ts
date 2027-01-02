@@ -1,10 +1,14 @@
-// oxlint-disable effecttsgo/node-builtin-import -- The synchronous compiler-host and Git inspection CLI uses Node filesystem and subprocess APIs.
+// oxlint-disable effecttsgo/node-builtin-import -- The compiler-host and Git inspection CLI uses Node filesystem, worker and subprocess APIs.
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
-import ts from "typescript-legacy";
+import * as NodeUtil from "node:util";
+import * as NodeWorkerThreads from "node:worker_threads";
+import type TypeScript from "typescript-legacy";
 
 export const categories = [
   "jones-owned",
@@ -407,13 +411,13 @@ function registeredTestViolations(
     for (const test of feature.tests)
       if (!tree.has(test)) missing(test, `features.json ${feature.id} tests`);
   const directories = packageDirectories(tree);
-  const names = [...tree.keys()];
+  const names = [...tree.keys()].filter((name) => testFilePattern.test(name));
   const memberships = [
     ["features.json", new Set(registry.features.flatMap(({ tests }) => tests))],
     ["checks.json", new Set(registry.groups.flatMap(({ tests }) => tests))],
   ] as const;
   for (const name of names) {
-    if (!testFilePattern.test(name) || categoryFor(name) !== "jones-owned") continue;
+    if (categoryFor(name) !== "jones-owned") continue;
     for (const [registryName, tests] of memberships)
       if (!tests.has(name))
         violations.push({
@@ -460,18 +464,35 @@ function registeredTestViolations(
   }
   return violations;
 }
-function owns(name: string, entries: string[]): boolean {
-  return entries.some((entry) => (entry.endsWith("/") ? name.startsWith(entry) : name === entry));
-}
 export type ImportReference = {
   specifier: string | undefined;
   typeOnly: boolean;
   expression: string;
 };
+function hasWordInRange(words: readonly number[], start: number, end: number): boolean {
+  let low = 0;
+  let high = words.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (words[mid]! < start) low = mid + 1;
+    else high = mid;
+  }
+  return low < words.length && words[low]! < end;
+}
+// Only the threads parsing sources need the compiler.
+const require = NodeModule.createRequire(import.meta.url);
+let compiler: typeof TypeScript | undefined;
 export function imports(name: string, text: string): ImportReference[] {
-  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, false);
-  const diagnostics = (file as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] })
-    .parseDiagnostics;
+  const ts = (compiler ??= require("typescript-legacy") as typeof TypeScript);
+  const file = ts.createSourceFile(
+    name,
+    text,
+    { languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone },
+    false,
+  );
+  const diagnostics = (
+    file as TypeScript.SourceFile & { parseDiagnostics: readonly TypeScript.Diagnostic[] }
+  ).parseDiagnostics;
   if (diagnostics.length)
     throw new Error(
       `Cannot parse source ${name}: ${ts.flattenDiagnosticMessageText(diagnostics[0]!.messageText, "\n")}`,
@@ -482,14 +503,14 @@ export function imports(name: string, text: string): ImportReference[] {
     ? undefined
     : Array.from(text.matchAll(/\b(?:import|export|require)\b/g), (match) => match.index);
   const result: ImportReference[] = [];
-  function add(node: ts.Node | undefined, typeOnly = false) {
+  function add(node: TypeScript.Node | undefined, typeOnly = false) {
     result.push({
       specifier: node && ts.isStringLiteralLike(node) ? node.text : undefined,
       typeOnly,
       expression: node?.getText(file) ?? "<missing>",
     });
   }
-  function visit(node: ts.Node) {
+  function visit(node: TypeScript.Node) {
     if (ts.isImportDeclaration(node)) {
       const clause = node.importClause;
       const bindings = clause?.namedBindings;
@@ -526,7 +547,7 @@ export function imports(name: string, text: string): ImportReference[] {
     )
       add(node.arguments[0]);
     ts.forEachChild(node, (child) => {
-      if (!words || words.some((index) => index >= child.pos && index < child.end)) visit(child);
+      if (!words || hasWordInRange(words, child.pos, child.end)) visit(child);
     });
   }
   visit(file);
@@ -595,6 +616,53 @@ function resolveImport(
   const resolved = candidates.find((name) => tree.has(name));
   return resolved ? { target: resolved, internal } : { internal };
 }
+function isSource(name: string): boolean {
+  return sourcePattern.test(name) && /^(?:apps|packages|scripts)\//.test(name);
+}
+function sourceRules(
+  inventory: Inventory,
+  fragments: Fragment[],
+  upstreamPaths: ReadonlySet<string>,
+) {
+  const ownedEntries = new Set(inventory.jonesOwnedPaths);
+  // Match exact names and directory prefixes without comparing every entry with every file.
+  const isOwned = (name: string) => {
+    if (ownedEntries.has(name)) return true;
+    for (let end = name.indexOf("/"); end >= 0; end = name.indexOf("/", end + 1))
+      if (ownedEntries.has(name.slice(0, end + 1))) return true;
+    return false;
+  };
+  const hooks = new Set<string>();
+  const features = new Set<string>();
+  for (const fragment of fragments) {
+    if (features.has(fragment.feature))
+      throw new Error(`Duplicate feature fragment: ${fragment.feature}`);
+    features.add(fragment.feature);
+    for (const entry of fragment.jonesOwnedPaths) {
+      if (
+        isOwned(entry) ||
+        (entry.endsWith("/") &&
+          ownedEntries.values().some((existing) => existing.startsWith(entry)))
+      )
+        throw new Error(`Overlapping ownership: ${entry}`);
+      ownedEntries.add(entry);
+    }
+    for (const entry of fragment.hookPaths) {
+      if (hooks.has(entry)) throw new Error(`Overlapping hook: ${entry}`);
+      hooks.add(entry);
+    }
+  }
+  function scanKind(name: string) {
+    if (!isSource(name)) return;
+    const isUpstream =
+      upstreamPaths.has(name) || inventory.paths[name] === "hook" || hooks.has(name);
+    const isJones = isOwned(name) || inventory.paths[name] === "jones-owned";
+    const contract =
+      isJones && name.startsWith("packages/contracts/src/") && !/\.(?:test|cases)\./.test(name);
+    if (isUpstream || contract) return { isUpstream, contract };
+  }
+  return { isOwned, hooks, scanKind };
+}
 export function checkBoundary(
   inventory: Inventory,
   fragments: Fragment[],
@@ -603,26 +671,15 @@ export function checkBoundary(
   changedPaths: readonly string[],
   resolutionCases: ResolutionCase[] = [],
   registry: Registry = { features: [], groups: [] },
+  precomputedImports?: ReadonlyMap<string, readonly ImportReference[]>,
 ) {
   const violations: Violation[] = [];
   const classified = new Map<string, Category>();
-  const owned = [...inventory.jonesOwnedPaths];
   const retired = new Set(inventory.tombstones);
   const allowed = new Set(inventory.allowedImports.map(({ from, to }) => `${from}\0${to}`));
-  const hooks = new Set<string>();
-  const features = new Set<string>();
+  const { isOwned, hooks, scanKind } = sourceRules(inventory, fragments, upstreamPaths);
   for (const fragment of fragments) {
-    if (features.has(fragment.feature))
-      throw new Error(`Duplicate feature fragment: ${fragment.feature}`);
-    features.add(fragment.feature);
-    for (const entry of fragment.jonesOwnedPaths) {
-      if (owned.some((existing) => owns(entry, [existing]) || owns(existing, [entry])))
-        throw new Error(`Overlapping ownership: ${entry}`);
-      owned.push(entry);
-    }
     for (const entry of fragment.hookPaths) {
-      if (hooks.has(entry)) throw new Error(`Overlapping hook: ${entry}`);
-      hooks.add(entry);
       // A removed hook moves to tombstones; a stale entry would hide the lost integration.
       if (!tree.has(entry))
         violations.push({
@@ -634,14 +691,6 @@ export function checkBoundary(
     for (const entry of fragment.tombstones) retired.add(entry);
     for (const { from, to } of fragment.allowedImports) allowed.add(`${from}\0${to}`);
   }
-  const ownedEntries = new Set(owned);
-  // The same answer as `owns(name, owned)` without comparing every entry with every file.
-  const isOwned = (name: string) => {
-    if (ownedEntries.has(name)) return true;
-    for (let end = name.indexOf("/"); end >= 0; end = name.indexOf("/", end + 1))
-      if (ownedEntries.has(name.slice(0, end + 1))) return true;
-    return false;
-  };
   // Source ancestry wins over ownership overrides: an existing upstream file cannot become an exempt directory member.
   for (const name of upstreamPaths) {
     if (isOwned(name)) throw new Error(`Jones ownership overlaps upstream source: ${name}`);
@@ -715,13 +764,9 @@ export function checkBoundary(
   }
   let scannedFiles = 0;
   for (const [name, text] of tree) {
-    if (!sourcePattern.test(name) || !/^(?:apps|packages|scripts)\//.test(name)) continue;
-    const isUpstream =
-      upstreamPaths.has(name) || inventory.paths[name] === "hook" || hooks.has(name);
-    const isJones = isOwned(name) || inventory.paths[name] === "jones-owned";
-    const contract =
-      isJones && name.startsWith("packages/contracts/src/") && !/\.(?:test|cases)\./.test(name);
-    if (!isUpstream && !contract) continue;
+    const kind = scanKind(name);
+    if (!kind) continue;
+    const { isUpstream, contract } = kind;
     scannedFiles++;
     function inspectTarget(target: string, reference: ImportReference) {
       if (
@@ -733,7 +778,9 @@ export function checkBoundary(
       if (contract && !reference.typeOnly && !target.startsWith("packages/contracts/src/"))
         violations.push({ code: "contract-runtime-import", path: name, detail: target });
     }
-    for (const reference of imports(name, text)) {
+    const references = precomputedImports ? precomputedImports.get(name) : imports(name, text);
+    if (!references) throw new Error(`Missing import scan result: ${name}`);
+    for (const reference of references) {
       const resolved: { target?: string; internal: boolean } =
         reference.specifier === undefined
           ? { internal: true }
@@ -792,57 +839,195 @@ export function checkBoundary(
       "TypeScript AST: import/export, import-equals, import types, literal dynamic import and bare require. Computed calls fail conservatively unless exact source/anchor hashes and expressions have visible unsupported-case dispositions; contracts cannot use these dispositions. Resolution covers relative files, Vite url/raw/inline/no-inline and worker&url asset queries, app ~/ aliases, exact workspace and nested mobile package exports (types/import/default); other internal aliases fail conservatively. Does not follow eval, indirect loaders, wildcard exports, arbitrary tsconfig aliases or external package re-exports.",
   };
 }
-function git(root: string, args: string[]): string {
-  return NodeChildProcess.execFileSync("git", ["-C", root, ...args], {
+const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
+async function git(root: string, args: string[]): Promise<string> {
+  const { stdout } = await execFile("git", ["-C", root, ...args], {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   });
+  return stdout;
+}
+async function sourceIdentity(root: string) {
+  const [head, status] = await Promise.all([
+    git(root, ["rev-parse", "HEAD"]),
+    git(root, ["status", "--porcelain=v1", "-z"]),
+  ]);
+  return { head: head.trim(), status };
 }
 export function boundaryExit(strict: boolean, violations: readonly Violation[]): number {
   return strict && violations.length ? 1 : 0;
 }
 export function regularPath(root: string, name: string): string {
   safePath(name);
-  let full = root;
-  for (const part of name.split("/")) {
-    full = NodePath.join(full, part);
-    if (NodeFS.lstatSync(full).isSymbolicLink())
-      throw new Error(`Symlink source is unsupported: ${name}`);
+  // A directory checked for a previous file may have been replaced by a symlink.
+  const full = NodePath.join(root, name);
+  const start = full.length - name.length;
+  for (
+    let end = full.indexOf(NodePath.sep, start);
+    end >= 0;
+    end = full.indexOf(NodePath.sep, end + 1)
+  ) {
+    const stat = NodeFS.lstatSync(full.slice(0, end));
+    if (stat.isSymbolicLink()) throw new Error(`Symlink source is unsupported: ${name}`);
+    if (!stat.isDirectory()) throw new Error(`Source ancestor must be a directory: ${name}`);
   }
-  if (!NodeFS.lstatSync(full).isFile()) throw new Error(`Source must be a regular file: ${name}`);
+  const stat = NodeFS.lstatSync(full);
+  if (stat.isSymbolicLink()) throw new Error(`Symlink source is unsupported: ${name}`);
+  if (!stat.isFile()) throw new Error(`Source must be a regular file: ${name}`);
   return full;
+}
+
+type ScanFile = { name: string; snapshot?: string };
+type ScanResult = { name: string; refs: ImportReference[] } | { name: string; error: unknown };
+function scanFile(root: string, { name, snapshot }: ScanFile): ImportReference[] {
+  const text = snapshot ?? NodeFS.readFileSync(regularPath(root, name), "utf8");
+  return imports(name, text);
+}
+
+function runWorker(
+  root: string,
+  nextChunk: () => ScanFile[] | null,
+  results: Map<string, ScanResult>,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const worker = new NodeWorkerThreads.Worker(new URL(import.meta.url), {
+      workerData: { boundaryScan: true, root },
+    });
+    let failure: unknown;
+    let finished = false;
+    function dispatch() {
+      const chunk = nextChunk();
+      finished = chunk === null;
+      worker.postMessage(chunk, []);
+    }
+    worker.on("message", (batch: ScanResult[]) => {
+      for (const result of batch) results.set(result.name, result);
+      dispatch();
+    });
+    worker.on("error", (error) => {
+      failure ??= error;
+    });
+    worker.on("messageerror", (error) => {
+      failure ??= error;
+      void worker.terminate();
+    });
+    worker.once("exit", (code) => {
+      if (failure !== undefined) reject(failure);
+      else if (code !== 0 || !finished)
+        reject(new Error(`Boundary worker exited without results (code ${code})`));
+      else resolve();
+    });
+    dispatch();
+  });
+}
+async function scanImports(root: string, files: ScanFile[]) {
+  const chunkSize = 32;
+  const workerCount = Math.min(
+    8,
+    NodeOS.availableParallelism() - 1,
+    Math.ceil(files.length / chunkSize),
+  );
+  if (files.length < 128 || workerCount <= 1)
+    return new Map(files.map((file) => [file.name, scanFile(root, file)] as const));
+
+  const results = new Map<string, ScanResult>();
+  let offset = 0;
+  function nextChunk() {
+    if (offset >= files.length) return null;
+    const chunk = files.slice(offset, offset + chunkSize);
+    offset += chunk.length;
+    return chunk;
+  }
+  // Join every worker, even on failure. Replay file errors in the original tree order.
+  const workers = await Promise.allSettled(
+    Array.from({ length: workerCount }, () => runWorker(root, nextChunk, results)),
+  );
+  for (const worker of workers) if (worker.status === "rejected") throw worker.reason;
+  const refs = new Map<string, ImportReference[]>();
+  for (const { name } of files) {
+    const result = results.get(name);
+    if (!result) throw new Error(`Missing import scan result: ${name}`);
+    if ("error" in result) throw result.error;
+    refs.set(name, result.refs);
+  }
+  return refs;
 }
 function writeLine(value: string): void {
   process.stdout.write(`${value}\n`);
 }
-export function runCli(args: string[]): number {
+function validateCliArgs(args: string[]): boolean {
   if (args.includes("--help")) {
     if (args.length !== 1) throw new Error("--help cannot be combined with options");
     writeLine(
       "Usage: node scripts/jones/check-boundary.ts [--strict] [--json]\nChecks the working tree against pinned source ancestry. Default is advisory (exit 0); strict violations exit 1; invalid inputs/incomplete reads exit 2. No revision or inventory overrides.",
     );
-    return 0;
+    return false;
   }
   if (
     new Set(args).size !== args.length ||
     args.some((arg) => !["--strict", "--json"].includes(arg))
   )
     throw new Error("Unknown or duplicate option");
-  const root = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
-  const startingHead = git(root, ["rev-parse", "HEAD"]).trim();
-  const startingStatus = git(root, ["status", "--porcelain=v1", "-z"]);
-  const inventory = parseInventory(
-    JSON.parse(
-      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/inventory.json"), "utf8"),
-    ),
+  return true;
+}
+
+const requiredValueEvalFlags = new Set(["-e", "--eval", "--input-type"]);
+const optionalValueEvalFlags = new Set(["-p", "--print"]);
+const booleanEvalFlags = new Set(["-c", "--check", "-i", "--interactive"]);
+function childExecArgv(execArgv: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let index = 0; index < execArgv.length; index += 1) {
+    const arg = execArgv[index]!;
+    if (arg === "--") break;
+    const eq = arg.indexOf("=");
+    const rawFlag = eq >= 0 ? arg.slice(0, eq) : arg;
+    // Node treats underscores and hyphens identically in long CLI options (e.g. --input_type).
+    const flag = rawFlag.startsWith("--") ? rawFlag.replaceAll("_", "-") : rawFlag;
+    if (requiredValueEvalFlags.has(flag)) {
+      if (eq < 0) index += 1;
+      continue;
+    }
+    if (optionalValueEvalFlags.has(flag)) {
+      if (eq < 0 && execArgv[index + 1] !== undefined && !execArgv[index + 1]!.startsWith("-"))
+        index += 1;
+      continue;
+    }
+    if (booleanEvalFlags.has(flag)) continue;
+    if (/^-[epci]{2,}$/.test(arg)) {
+      if (arg.includes("e")) index += 1;
+      else if (
+        arg.includes("p") &&
+        execArgv[index + 1] !== undefined &&
+        !execArgv[index + 1]!.startsWith("-")
+      )
+        index += 1;
+      continue;
+    }
+    result.push(arg);
+  }
+  return result;
+}
+
+// Keep the synchronous programmatic API without maintaining a second Git/scan pipeline.
+export function runCli(args: string[]): number {
+  if (!validateCliArgs(args)) return 0;
+  const child = NodeChildProcess.spawnSync(
+    process.execPath,
+    [...childExecArgv(process.execArgv), NodeURL.fileURLToPath(import.meta.url), ...args],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: "utf8",
+    },
   );
-  git(root, ["merge-base", "--is-ancestor", inventory.upstream.commit, inventory.baseline]);
-  git(root, ["merge-base", "--is-ancestor", inventory.baseline, "HEAD"]);
-  const upstreamPaths = new Set(
-    git(root, ["ls-tree", "-r", "--name-only", "-z", inventory.upstream.commit])
-      .split("\0")
-      .filter(Boolean),
-  );
+  if (child.error) throw child.error;
+  if (child.status !== 0 && child.status !== 1)
+    throw new Error(child.stderr.trim() || "Boundary check incomplete");
+  process.stdout.write(child.stdout);
+  return child.status;
+}
+
+async function discoverSources(root: string, inventory: Inventory) {
   let resolutionCases: ResolutionCase[] = [];
   try {
     resolutionCases = parseResolutionCases(
@@ -852,45 +1037,6 @@ export function runCli(args: string[]): number {
     );
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const requiredSnapshots = new Set(
-    resolutionCases.flatMap((entry) => entry.anchors.map((anchor) => anchor.path)),
-  );
-  const files = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-    .split("\0")
-    .filter(Boolean);
-  const tree = new Map<string, string>();
-  for (const name of new Set(files)) {
-    // Scan only source, package metadata and explicitly bound resolution anchors.
-    if (
-      !(sourcePattern.test(name) && /^(?:apps|packages|scripts)\//.test(name)) &&
-      !workspaceManifestPattern.test(name) &&
-      !/^apps\/mobile\/modules\/[^/]+\/package\.json$/.test(name) &&
-      !requiredSnapshots.has(name)
-    )
-      continue;
-    safePath(name);
-    const full = NodePath.join(root, name);
-    let stat;
-    try {
-      stat = NodeFS.lstatSync(full);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    if (!stat.isFile()) throw new Error(`Source must be a regular file: ${name}`);
-    tree.set(name, NodeFS.readFileSync(regularPath(root, name), "utf8"));
-  }
-  // Presence, including non-source tombstones, is independent of import scanning.
-  for (const name of files) {
-    safePath(name);
-    if (tree.has(name)) continue;
-    try {
-      NodeFS.lstatSync(NodePath.join(root, name));
-      tree.set(name, "");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
   }
   const fragmentRoot = NodePath.join(root, "scripts/jones/boundary/fragments");
   let fragmentFiles: string[];
@@ -910,12 +1056,6 @@ export function runCli(args: string[]): number {
         throw new Error(`Fragment must be a regular file: ${name}`);
       return parseFragment(JSON.parse(NodeFS.readFileSync(full, "utf8")));
     });
-  const changed = new Set(
-    [
-      ...git(root, ["diff", "--name-only", "-z", inventory.upstream.commit, "--"]).split("\0"),
-      ...git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
-    ].filter(Boolean),
-  );
   const registry = parseRegistry(
     JSON.parse(
       NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/features.json"), "utf8"),
@@ -924,6 +1064,87 @@ export function runCli(args: string[]): number {
       NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/checks.json"), "utf8"),
     ),
   );
+  const [upstream, trackedVerbose, others, removed] = await Promise.all([
+    git(root, ["ls-tree", "-r", "--name-only", "-z", inventory.upstream.commit]),
+    git(root, ["ls-files", "-v", "-z", "--cached"]),
+    git(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
+    git(root, ["ls-files", "-z", "--deleted"]),
+    git(root, ["merge-base", "--is-ancestor", inventory.upstream.commit, inventory.baseline]),
+    git(root, ["merge-base", "--is-ancestor", inventory.baseline, "HEAD"]),
+  ]);
+  const upstreamPaths = new Set(upstream.split("\0").filter(Boolean));
+  const untracked = new Set(others.split("\0").filter(Boolean));
+  const deleted = new Set(removed.split("\0").filter(Boolean));
+  const trackedPaths: string[] = [];
+  const statCheckRequired = new Set<string>();
+  for (const entry of trackedVerbose.split("\0")) {
+    if (!entry) continue;
+    if (entry.length < 3 || entry[1] !== " ")
+      throw new Error(`Unexpected git ls-files -v entry: ${entry}`);
+    const name = entry.slice(2);
+    trackedPaths.push(name);
+    // Sparse-checkout skip-worktree ('S') and assume-unchanged ('h') entries are omitted by
+    // `git ls-files --deleted`, so check their physical presence directly.
+    if (entry[0] !== "H") statCheckRequired.add(name);
+  }
+  // Git lists untracked paths first. Preserve the old source-first insertion order for reports.
+  const files = new Set([...untracked, ...trackedPaths]);
+  const { scanKind } = sourceRules(inventory, fragments, upstreamPaths);
+  const requiredSnapshots = new Set(
+    resolutionCases.flatMap((entry) => [entry.from, ...entry.anchors.map((anchor) => anchor.path)]),
+  );
+  const tree = new Map<string, string>();
+  const scanFiles: ScanFile[] = [];
+  const presenceOnly: string[] = [];
+  for (const name of files) {
+    const snapshot =
+      requiredSnapshots.has(name) ||
+      workspaceManifestPattern.test(name) ||
+      /^apps\/mobile\/modules\/[^/]+\/package\.json$/.test(name);
+    if (!isSource(name) && !snapshot) {
+      safePath(name);
+      if (
+        untracked.has(name) || statCheckRequired.has(name)
+          ? NodeFS.lstatSync(NodePath.join(root, name), { throwIfNoEntry: false })
+          : !deleted.has(name)
+      )
+        presenceOnly.push(name);
+      continue;
+    }
+    let file;
+    try {
+      file = regularPath(root, name);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    // Bound imports must be parsed from the same bytes used to verify their hashes.
+    const text = snapshot ? NodeFS.readFileSync(file, "utf8") : "";
+    tree.set(name, text);
+    if (scanKind(name)) scanFiles.push({ name, ...(snapshot ? { snapshot: text } : {}) });
+    else if (!snapshot) NodeFS.accessSync(file, NodeFS.constants.R_OK);
+  }
+  for (const name of presenceOnly) tree.set(name, "");
+  const references = await scanImports(root, scanFiles);
+  return { fragments, tree, upstreamPaths, untracked, resolutionCases, registry, references };
+}
+
+async function scanWorkingTree(root: string) {
+  const starting = await sourceIdentity(root);
+  const inventory = parseInventory(
+    JSON.parse(
+      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/inventory.json"), "utf8"),
+    ),
+  );
+  const [diff, sources] = await Promise.allSettled([
+    git(root, ["diff", "--name-only", "-z", inventory.upstream.commit, "--"]),
+    discoverSources(root, inventory),
+  ]);
+  if (diff.status === "rejected") throw diff.reason;
+  if (sources.status === "rejected") throw sources.reason;
+  const { fragments, tree, upstreamPaths, untracked, resolutionCases, registry, references } =
+    sources.value;
+  const changed = new Set([...diff.value.split("\0").filter(Boolean), ...untracked]);
   const result = checkBoundary(
     inventory,
     fragments,
@@ -932,40 +1153,58 @@ export function runCli(args: string[]): number {
     [...changed],
     resolutionCases,
     registry,
+    references,
   );
-  if (
-    git(root, ["rev-parse", "HEAD"]).trim() !== startingHead ||
-    git(root, ["status", "--porcelain=v1", "-z"]) !== startingStatus
-  )
+  const ending = await sourceIdentity(root);
+  if (ending.head !== starting.head || ending.status !== starting.status)
     throw new Error("Source identity/status changed during boundary scan; rerun on a stable tree");
-  const report = {
+  return {
     upstream: inventory.upstream,
     baseline: inventory.baseline,
-    head: startingHead,
+    head: starting.head,
     surface: "working-tree",
     ...result,
   };
+}
+export async function runCliAsync(args: string[]): Promise<number> {
+  if (!validateCliArgs(args)) return 0;
+  const report = await scanWorkingTree(NodeURL.fileURLToPath(new URL("../../", import.meta.url)));
   if (args.includes("--json")) writeLine(JSON.stringify(report, null, 2));
   else {
     writeLine(
-      `Classified ${Object.keys(result.classified).length} changed paths; scanned ${result.scannedFiles} source files; ${result.violations.length} violations; ${result.acceptedUnsupported.length} source-bound unsupported import dispositions. ${args.includes("--strict") ? "Strict" : "Advisory"} mode.`,
+      `Classified ${Object.keys(report.classified).length} changed paths; scanned ${report.scannedFiles} source files; ${report.violations.length} violations; ${report.acceptedUnsupported.length} source-bound unsupported import dispositions. ${args.includes("--strict") ? "Strict" : "Advisory"} mode.`,
     );
-    for (const violation of result.violations)
+    for (const violation of report.violations)
       writeLine(`${violation.code}: ${violation.path}: ${violation.detail}`);
-    for (const disposition of result.acceptedUnsupported)
+    for (const disposition of report.acceptedUnsupported)
       writeLine(
         `accepted-unsupported: ${disposition.path}: ${disposition.expression}: ${disposition.reason}`,
       );
-    writeLine(result.coverage);
+    writeLine(report.coverage);
   }
-  return boundaryExit(args.includes("--strict"), result.violations);
+  return boundaryExit(args.includes("--strict"), report.violations);
 }
-if (
+if (!NodeWorkerThreads.isMainThread && NodeWorkerThreads.workerData?.boundaryScan === true) {
+  const { root } = NodeWorkerThreads.workerData;
+  const port = NodeWorkerThreads.parentPort!;
+  port.on("message", (files: ScanFile[] | null) => {
+    if (!files) return port.close();
+    const batch: ScanResult[] = files.map((file) => {
+      try {
+        return { name: file.name, refs: scanFile(root, file) };
+      } catch (error) {
+        return { name: file.name, error };
+      }
+    });
+    port.postMessage(batch, []);
+  });
+} else if (
+  NodeWorkerThreads.isMainThread &&
   process.argv[1] &&
   NodePath.resolve(process.argv[1]) === NodeURL.fileURLToPath(import.meta.url)
 ) {
   try {
-    process.exitCode = runCli(process.argv.slice(2));
+    process.exitCode = await runCliAsync(process.argv.slice(2));
   } catch (error) {
     process.stderr.write(
       `Boundary check incomplete: ${error instanceof Error ? error.message : String(error)}\n`,
