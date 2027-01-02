@@ -330,25 +330,55 @@ const linkedWorkflowRun = (
 };
 
 /** Clients outside a thread keep the full row: the CLI and linked environments can run an older version. */
-const agentProjectRow = ({
-  id,
-  title,
-  workspaceRoot,
-  repositoryIdentity,
-  trackedFolders,
-  pinnedAt,
-  archivedAt,
-}: ProjectListRow): ProjectListRow => ({
-  id,
-  title,
-  workspaceRoot,
-  ...(repositoryIdentity == null
-    ? {}
-    : { repositoryIdentity: { canonicalKey: repositoryIdentity.canonicalKey } }),
-  ...(trackedFolders === undefined || trackedFolders.length === 0 ? {} : { trackedFolders }),
-  ...(pinnedAt == null ? {} : { pinnedAt }),
-  ...(archivedAt == null ? {} : { archivedAt }),
-});
+const agentProjectRow =
+  (includeTrackedFolders: boolean) =>
+  ({
+    id,
+    title,
+    workspaceRoot,
+    repositoryIdentity,
+    trackedFolders,
+    pinnedAt,
+    archivedAt,
+  }: ProjectListRow): ProjectListRow => ({
+    id,
+    title,
+    workspaceRoot,
+    ...(repositoryIdentity == null
+      ? {}
+      : { repositoryIdentity: { canonicalKey: repositoryIdentity.canonicalKey } }),
+    ...(trackedFolders === undefined || trackedFolders.length === 0
+      ? {}
+      : includeTrackedFolders
+        ? { trackedFolders }
+        : { trackedFolderCount: trackedFolders.length }),
+    ...(pinnedAt == null ? {} : { pinnedAt }),
+    ...(archivedAt == null ? {} : { archivedAt }),
+  });
+
+/**
+ * An agent's page leaves out tracked folder paths and archived projects unless it asks for them.
+ * Filtering happens here, after any linked environment answered, so an older one there still
+ * sends every row. The cursor still counts archived rows, so a page may come back short.
+ */
+const agentProjectPage = (
+  input: {
+    readonly includeTrackedFolders?: boolean | undefined;
+    readonly includeArchived?: boolean | undefined;
+  },
+  page: Tool.Success<typeof ProjectToolkit.tools.t3_project_list>,
+): Tool.Success<typeof ProjectToolkit.tools.t3_project_list> => {
+  const kept =
+    input.includeArchived === true
+      ? page.projects
+      : page.projects.filter((project) => project.archivedAt == null);
+  const archivedOmitted = page.projects.length - kept.length;
+  return {
+    projects: kept.map(agentProjectRow(input.includeTrackedFolders === true)),
+    nextCursor: page.nextCursor,
+    ...(archivedOmitted === 0 ? {} : { archivedOmitted }),
+  };
+};
 
 /** A linked environment gets no `next`: its own caller may be a thread, which can be woken. */
 const withOutsideNext = (
@@ -1059,16 +1089,13 @@ const handlers = (
         const page = yield* projects
           .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
           .pipe(Effect.mapError(unavailable));
-        if (scope.thread !== undefined)
-          return { ...page, projects: page.projects.map(agentProjectRow) };
+        if (scope.thread !== undefined) return agentProjectPage(input, page);
         return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
       }),
     ),
-    (_input, _environmentId, listed) =>
+    (input, _environmentId, listed) =>
       Effect.map(McpInvocationContext.McpInvocationContext, (scope) =>
-        scope.thread === undefined
-          ? listed
-          : { ...listed, projects: listed.projects.map(agentProjectRow) },
+        scope.thread === undefined ? listed : agentProjectPage(input, listed),
       ),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
