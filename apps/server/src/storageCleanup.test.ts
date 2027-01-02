@@ -377,19 +377,44 @@ const cleanupTestLayer = GitVcsDriver.layer.pipe(
 
 // GitCommandError keeps stderr out of its message; a setup step that fails names Git's reason.
 const cleanupCommand =
-  (git: GitVcsDriver.GitVcsDriver["Service"]) => (cwd: string, args: string[]) =>
-    git.execute({ operation: "cleanup-test", cwd, args, allowNonZeroExit: true }).pipe(
-      Effect.filterOrFail(
-        (result) => result.exitCode === 0,
-        (result) =>
-          new GitCommandError({
-            operation: "cleanup-test",
-            command: `git ${args.join(" ")}`,
-            cwd,
-            detail: `exit ${result.exitCode}: ${result.stderr}`,
-          }),
-      ),
-    );
+  (git: GitVcsDriver.GitVcsDriver["Service"]) => (cwd: string, args: string[], stdin?: string) =>
+    git
+      .execute({
+        operation: "cleanup-test",
+        cwd,
+        args,
+        ...(stdin === undefined ? {} : { stdin }),
+        allowNonZeroExit: true,
+      })
+      .pipe(
+        Effect.filterOrFail(
+          (result) => result.exitCode === 0,
+          (result) =>
+            new GitCommandError({
+              operation: "cleanup-test",
+              command: `git ${args.join(" ")}`,
+              cwd,
+              detail: `exit ${result.exitCode}: ${result.stderr}`,
+            }),
+        ),
+      );
+
+// Each fixture opens a private in-memory database. The first one runs the migrations
+// and snapshots the image; later ones restore a copy of that migrated image without
+// repeating migration checks. No fixture shares a connection or rows with another.
+const retirementDatabaseLayer = Layer.fresh(
+  NodeSqliteClient.layerMemory(
+    Layer.effectDiscard(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const migrated = yield* sql`
+          SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jones_sql_migrations'
+        `;
+        if (migrated.length === 0) yield* runMigrations();
+      }),
+    ),
+  ),
+);
 
 // Each test copies only the initial commit. Worktrees and changes stay in its own repository.
 let cleanupRepo: string;
@@ -480,7 +505,7 @@ const cleanupFixture = (
           ),
         );
         return yield* Effect.gen(function* () {
-          yield* runMigrations();
+          // retirementSql is migrated when the fixture opens it, below.
           const sql = yield* SqlClient.SqlClient;
           const receipts = yield* Receipts.CommandReceiptStoreV2;
           for (const [index, thread] of deletedThreads.entries()) {
@@ -544,9 +569,8 @@ const cleanupFixture = (
     // Synthetic policy fixture: the scoped common store is declared durable and
     // has no external workloads/output obligations. Real filesystem, Git removal,
     // retirement transactions, claims, receipts and disposal journal still execute.
-    const retirementContext = yield* Layer.build(NodeSqliteClient.layer({ filename: ":memory:" }));
+    const retirementContext = yield* Layer.build(retirementDatabaseLayer);
     const retirementSql = Context.get(retirementContext, SqlClient.SqlClient);
-    yield* runMigrations().pipe(Effect.provide(retirementContext));
     const synchronizeSettlementFacts = Effect.gen(function* () {
       for (const thread of [...threads, ...deletedThreads]) {
         if (thread.settledAt === null || thread.worktreePath === null) continue;
@@ -1159,7 +1183,11 @@ const checkpointCleanupFixture = Effect.fn("test.checkpointCleanupFixture")(func
           `${yield* checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope: 3 })}-refused-start`,
           legacyCheckpointRef(id, 0),
         ];
-    for (const ref of refs) yield* command(repo, ["update-ref", ref, "HEAD"]);
+    yield* command(
+      repo,
+      ["update-ref", "--stdin"],
+      refs.map((ref) => `create ${ref} HEAD\n`).join(""),
+    );
     return refs;
   });
   const listRefs = () =>
@@ -4648,26 +4676,53 @@ describe("storage cleanup reports and local file policies", () => {
       runCleanupTest(
         Effect.gen(function* () {
           const { service, fs, worktree, command, setPolicy } = yield* cleanupFixture();
+          const platform = yield* HostProcess.Platform;
           setPolicy("tracked-changes");
           // A tracked sibling makes normal status list each untracked path individually.
-          const deepDir = [
-            "deep",
-            "a".repeat(180),
-            "b".repeat(180),
-            "c".repeat(180),
-            "d".repeat(180),
-          ].join("/");
+          // Linux allows 4096-byte paths, so deeper segments push untracked status output
+          // over 1 MiB with far fewer files; keep shorter paths on macOS/Windows PATH_MAX.
+          const realWorktree = yield* fs.realPath(worktree);
+          const linuxSegmentLength = 240;
+          const linuxFilePadding = "u".repeat(226);
+          const linuxFileNameLength = `untracked-${linuxFilePadding}-0000.tmp`.length;
+          const linuxSegmentCount = Math.min(
+            15,
+            Math.floor(
+              (3_920 - Buffer.byteLength(realWorktree, "utf8") - 6 - 1 - linuxFileNameLength) /
+                (linuxSegmentLength + 1),
+            ),
+          );
+          const useLongLinuxPaths = platform === "linux" && linuxSegmentCount >= 4;
+          const deepDir = useLongLinuxPaths
+            ? [
+                "deep",
+                ...Array.from({ length: linuxSegmentCount }, (_, index) =>
+                  String.fromCharCode(97 + index).repeat(linuxSegmentLength),
+                ),
+              ].join("/")
+            : ["deep", "a".repeat(180), "b".repeat(180), "c".repeat(180), "d".repeat(180)].join(
+                "/",
+              );
+          const fileNameFor = (index: number) =>
+            useLongLinuxPaths
+              ? `untracked-${linuxFilePadding}-${String(index).padStart(4, "0")}.tmp`
+              : `untracked-${String(index).padStart(4, "0")}.tmp`;
+          // Each `git status --porcelain=v1 -z` entry is `?? <deepDir>/<fileName>\0`.
+          const entryBytes =
+            3 +
+            Buffer.byteLength(deepDir, "utf8") +
+            1 +
+            Buffer.byteLength(fileNameFor(0), "utf8") +
+            1;
+          const fileCount = useLongLinuxPaths ? Math.ceil(1_060_000 / entryBytes) : 1_450;
+          expect(fileCount * entryBytes).toBeGreaterThan(1024 * 1024);
           yield* fs.makeDirectory(`${worktree}/${deepDir}`, { recursive: true });
           yield* fs.writeFileString(`${worktree}/${deepDir}/keep.txt`, "tracked\n");
           yield* command(worktree, ["add", `${deepDir}/keep.txt`]);
           yield* command(worktree, ["commit", "-m", "add deep tracked dir"]);
           yield* Effect.forEach(
-            Array.from({ length: 1_450 }, (_, index) => index),
-            (index) =>
-              fs.writeFileString(
-                `${worktree}/${deepDir}/untracked-${String(index).padStart(4, "0")}.tmp`,
-                "",
-              ),
+            Array.from({ length: fileCount }, (_, index) => index),
+            (index) => fs.writeFileString(`${worktree}/${deepDir}/${fileNameFor(index)}`, ""),
             { concurrency: 32 },
           );
           const report = yield* service.runNow;
