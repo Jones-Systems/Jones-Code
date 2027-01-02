@@ -122,7 +122,7 @@ const PreviewDialogTool = browserTool(
 const PreviewPrivateSignInTool = safeBrowserTool(
   Tool.make("preview_private_sign_in", {
     description:
-      "Hand the chosen tab to the user to sign in privately, on the sign-in page you already opened. The tab is shown to them. Until they end it, no agent can see or use the tab or its pop-ups, and an active recording is discarded. Tell the user what to sign in to and to press End private sign-in, then end your turn. Do not poll. Afterwards take a fresh `preview_snapshot`. Never ask for passwords or codes in chat.",
+      "Hand the chosen tab, already on its sign-in page, to the user to sign in privately. It is shown to them. Until they end it, no agent can see or use it or its pop-ups, and any recording is lost. Say what to sign in to and to press End private sign-in, then end your turn. Do not poll: its end wakes you, unless the server restarts. Then take a fresh `preview_snapshot`. Never ask for passwords or codes in chat.",
     parameters: PreviewAutomationTabTargetInput,
     success: PreviewAutomationStatus,
     failure: PreviewToolFailure,

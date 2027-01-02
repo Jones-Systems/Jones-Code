@@ -233,13 +233,19 @@ export const layerExecutor: Layer.Layer<
       yield* ThreadTitleRegenerationService.ThreadTitleRegenerationService;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const settings = yield* ServerSettings.ServerSettingsService;
+    // Jones: only the first claim of a start knows that no earlier try reached the agent.
+    const unsentStart = (effect: EffectOutbox.OrchestrationEffectV2, runId: RunId) => ({
+      threadId: effect.threadId,
+      runId,
+      neverTried: effect.attemptCount === 1 && !isRecoveryStartReplacement(effect),
+    });
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
       willRetry: boolean,
       launchSlot?: LaunchSlot,
     ) =>
-      providerTurnStart.start({ threadId: effect.threadId, runId, willRetry, launchSlot }).pipe(
+      providerTurnStart.start({ ...unsentStart(effect, runId), willRetry, launchSlot }).pipe(
         Effect.catchCauseIf(
           (cause) =>
             !willRetry &&
@@ -270,6 +276,7 @@ export const layerExecutor: Layer.Layer<
                     runId,
                     attemptId: failure.attemptId,
                     rootNodeId: failure.rootNodeId,
+                    cause,
                   });
                 }),
               ),
@@ -439,6 +446,8 @@ export const layerExecutor: Layer.Layer<
                         rootNodeId,
                         message:
                           "The previous provider did not confirm releasing this conversation.",
+                        cause,
+                        neverTried: effect.attemptCount === 1,
                       }),
                     ),
                   ),

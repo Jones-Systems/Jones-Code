@@ -40,6 +40,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../../config.ts";
@@ -60,6 +61,8 @@ import { buildCodexInitializeParams } from "../../../provider/CodexProvider.ts";
 import { withRuntimeUseClaim } from "../../cleanup/RuntimeUseClaim.ts";
 import * as ConversationPolicy from "../../conversationWorkspace/ConversationPolicy.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
+import { makeQueueHoldStore } from "../../orchestration/QueueHoldStore.ts";
+import { makeJonesTablePresence } from "../../persistence/JonesTablePresence.ts";
 import { CurrentRevalidation } from "../StartAdmission.ts";
 import {
   CurrentEffectClaim,
@@ -1340,11 +1343,20 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
         assert.equal(recovered.runs[0]?.status, "failed");
         assert.equal(
           recovered.runs[finalOrdinal - 1]?.status,
-          mode === "unknown-steer" ? "failed" : "completed",
+          mode === "unknown-steer" ? "queued" : "completed",
           `Native replay reached entry ${replayState.cursor} after ${requests.map(({ method }) => method).join(", ")}`,
         );
         assert.notEqual(recovered.runs[finalOrdinal - 1]?.id, recovered.runs[0]?.id);
         if (mode === "unknown-steer") {
+          // Nothing of the new message was sent, so it waits for the unresolved steer.
+          const waiting = recovered.runs[finalOrdinal - 1]!;
+          assert.isTrue(waiting.queueHeld);
+          const sql = yield* SqlClient.SqlClient;
+          const holds = makeQueueHoldStore(sql, makeJonesTablePresence(sql));
+          assert.equal(
+            (yield* holds.get([waiting.id])).get(waiting.id)?.reason,
+            "start_wait:control",
+          );
           assert.isTrue(
             recovered.providerThreads.every(
               (provider) =>
@@ -1390,9 +1402,10 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
           assert.deepEqual(yield* admission!.snapshot(instanceId), [
             { binding: steer.binding, unknown: true },
           ]);
-          assert.isTrue(
+          assert.isFalse(
             recovered.turnItems.some(
-              (item) => item.type === "error" && item.title === "Provider work is held",
+              (item) =>
+                item.type === "error" && item.runId === recovered.runs[finalOrdinal - 1]?.id,
             ),
           );
         }

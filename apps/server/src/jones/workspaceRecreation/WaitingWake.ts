@@ -137,14 +137,22 @@ export interface ParkQuestion {
  * Puts a starting run back in the queue, held, with the question to ask unless one is already
  * open. False when a Stop or another writer reached the run first; nothing is written then.
  */
-export const park = Effect.fn("WaitingWake.park")(function* (input: {
-  readonly eventSink: Pick<EventSink.EventSinkV2["Service"], "writeIfRunCurrent">;
+export const park = Effect.fn("WaitingWake.park")(function* <
+  E = EventSink.EventSinkV2Error,
+>(input: {
+  readonly eventSink: {
+    readonly writeIfRunCurrent: (
+      write: Parameters<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>[0],
+    ) => Effect.Effect<{ readonly committed: boolean }, E>;
+  };
   readonly idAllocator: IdAllocator.IdAllocatorV2["Service"];
   readonly run: OrchestrationV2Run;
   readonly attemptId: RunAttemptId;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly now: DateTime.Utc;
   readonly question?: ParkQuestion;
+  /** For a run that waits for something other than its checkout. */
+  readonly hold?: { readonly reason: QueueHoldIntent["reason"]; readonly commandPrefix: string };
 }) {
   const { run, now, question, idAllocator } = input;
   const base = {
@@ -212,13 +220,13 @@ export const park = Effect.fn("WaitingWake.park")(function* (input: {
     resultId: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-result" }),
   };
   const written = yield* input.eventSink.writeIfRunCurrent({
-    commandId: CommandId.make(`${PARK_COMMAND_PREFIX}${run.id}`),
+    commandId: CommandId.make(`${input.hold?.commandPrefix ?? PARK_COMMAND_PREFIX}${run.id}`),
     threadId: run.threadId,
     runId: run.id,
     activeAttemptId: input.attemptId,
     expectedStatus: "starting",
     unlessInterruptRequested: stopRequest,
-    queueHold: checkoutQueueHold([run.id]),
+    queueHold: { reason: input.hold?.reason ?? "checkout", runIds: [run.id] },
     events,
   });
   return written.committed;

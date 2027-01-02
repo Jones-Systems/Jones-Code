@@ -435,6 +435,7 @@ const layerRunFinalizationServiceProvided = RunFinalizationService.layer.pipe(
 );
 
 const layerOrchestratorProvided = Orchestrator.layer.pipe(
+  Layer.provide(layerRestartPreparationProvided),
   Layer.provide(GitVcsDriver.layer),
   Layer.provide(layerStartAdmission),
   Layer.provide(layerPlannedUpdateContinuityProvided),

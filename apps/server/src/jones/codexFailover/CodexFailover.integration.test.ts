@@ -96,6 +96,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
+import { makeRestartHold } from "../orchestration/RestartHold.testkit.ts";
 import { CodexSteerTimeout } from "../orchestration/LateSteer.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
 import { makeSqlFault } from "../testing/SqlFaults.testkit.ts";
@@ -2592,6 +2593,86 @@ describe("messages waiting when Codex moves to another account", () => {
         expected.instanceId.slice(-1) as Account,
       ]);
     }).pipe(provideFailoverTest),
+  );
+
+  it.live.each(["starts by itself", "waits for Resume after an edit"] as const)(
+    "a refused start that inherited its account follows the move, and %s",
+    (after) =>
+      Effect.gen(function* () {
+        const edited = after === "waits for Resume after an edit";
+        const hold = yield* makeRestartHold();
+        // The ending cannot read its usage-limit evidence, so its retry makes the move later.
+        const fault = yield* makeSqlFault((query) =>
+          query.includes("(d.state IS NULL OR d.state <> 'decided')"),
+        );
+        const server = yield* makeServer(
+          `parked-${edited ? "edited" : "moved"}`,
+          holdingC,
+          ["A", "C"],
+          undefined,
+          hold.layer,
+        );
+        yield* server
+          .run(
+            Effect.gen(function* () {
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              yield* send("SYNTHETIC_ORIGINAL");
+              const { nativeTurnId } = yield* awaitHeldOn("A");
+              fault.state.remaining = Number.POSITIVE_INFINITY;
+              yield* server.release(nativeTurnId);
+              yield* awaitThread(isIdle);
+              yield* Queue.take(fault.state.failed).pipe(Effect.timeout("10 seconds"));
+              hold.state.closed = true;
+              yield* send("SYNTHETIC_QUEUED");
+              const parked = yield* awaitThread(
+                (current) => runOf(current, "SYNTHETIC_QUEUED")?.queueHeld === true,
+              );
+              // Refused once to start, and once more when the wait first looked again.
+              yield* Queue.take(hold.state.refused);
+              yield* Queue.take(hold.state.refused).pipe(Effect.timeout("10 seconds"));
+              if (edited)
+                yield* edit(parked, "owner-edit", {
+                  modelSelection: selectionOn("A"),
+                  modelSelectionExplicit: false,
+                });
+              hold.state.closed = false;
+              fault.state.remaining = 0;
+              const c = yield* awaitHeldOn("C");
+              assert.deepEqual(
+                runOf(c.projection, "SYNTHETIC_QUEUED")?.modelSelection,
+                selectionOn("C"),
+              );
+              yield* server.release(c.nativeTurnId);
+              yield* awaitThread((current) =>
+                current.runs.some((run) => run.id === c.run.id && run.status === "completed"),
+              );
+              hold.release(threadId);
+              if (edited) {
+                const sql = yield* SqlClient.SqlClient;
+                const sink = yield* Sink.EventSinkV2;
+                const reason = sql<{ readonly reason: string }>`SELECT reason FROM jones_queue_holds
+                  WHERE run_id = ${runOf(parked, "SYNTHETIC_QUEUED")!.id}`;
+                yield* sink.stream({ threadId, afterSequence: 0 }).pipe(
+                  Stream.mapEffect(() => reason),
+                  Stream.filter((rows) => rows[0]?.reason === "start_held:restart"),
+                  Stream.take(1),
+                  Stream.runDrain,
+                  Effect.timeout("10 seconds"),
+                );
+                assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), []);
+                yield* orchestrator.dispatch({
+                  type: "queue.resume",
+                  commandId: CommandId.make("owner-resume"),
+                  threadId,
+                });
+              }
+              yield* awaitThread(finished("SYNTHETIC_QUEUED"));
+            }),
+          )
+          .pipe(Effect.provide(fault.layer));
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_QUEUED"), edited ? [] : ["C"]);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), edited ? ["C"] : []);
+      }).pipe(provideFailoverTest),
   );
 
   it.live("a save from before the move is refused, and the next one keeps the new account", () =>

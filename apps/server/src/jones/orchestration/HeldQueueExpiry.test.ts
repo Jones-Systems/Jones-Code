@@ -1606,6 +1606,13 @@ describe("waiting on a held message", () => {
       assert.equal((yield* waitForRun(tools, threadId, runId)).type, "ended");
       const ended = scriptedTools([slice("stop"), completed], [thread(null)]);
       assert.equal((yield* waitForRun(ended, threadId, runId)).type, "ended");
+      // The server starts a refused message by itself, until it gives up and asks for Resume.
+      const refused = ["start_wait:writer", "start_wait:writer", "start_held:writer"].map(slice);
+      const waiting = scriptedTools(
+        [...refused, slice("start_held:writer")],
+        refused.map(() => thread(null)),
+      );
+      assert.equal((yield* waitForRun(waiting, threadId, runId)).type, "held");
     }),
   );
 
@@ -1633,5 +1640,6 @@ describe("waiting on a held message", () => {
     assert.include(message("stop"), "choose Resume");
     assert.include(message("checkout"), "recover the checkout");
     assert.notInclude(message("checkout"), "cancels");
+    assert.include(message("start_held:writer"), "the previous agent has not confirmed");
   });
 });

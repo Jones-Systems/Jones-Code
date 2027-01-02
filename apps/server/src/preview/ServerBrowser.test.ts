@@ -12,7 +12,13 @@ import { WebSocketServer } from "@effect/platform-node/NodeWS";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   type PrivateReleaseNotice,
   SetPrivateSignInRpc,
@@ -26,7 +32,8 @@ import type {
   PreviewAutomationSnapshotMetadata,
   PreviewAutomationStatus,
 } from "@t3tools/contracts/previewAutomation";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -38,6 +45,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -58,6 +66,7 @@ import {
   resolveAttachmentPathById,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
@@ -67,9 +76,18 @@ import {
 import { SubmissionSettle, ViewerInputSequence } from "../jones/previewHandoff/SubmissionSettle.ts";
 import * as TabHandoff from "../jones/previewHandoff/TabHandoff.ts";
 import { makeGoneTabs } from "../jones/previewHealth/tabHealth.ts";
-import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import { makePrivateSignIn, PrivatePageChanged } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import {
+  layer as layerPrivateSignInWake,
+  PrivateSignInWake,
+} from "../jones/previewPrivacy/PrivateSignInWake.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
 import * as Manager from "./Manager.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -484,7 +502,16 @@ const asSession = (providerSessionId: string) => ({
   ...scope,
   thread: { ...testThread, providerSessionId },
 });
+/** Jones: what threads were told about private sign-ins their agents asked for. */
+const signInWakes: Array<readonly [string, string]> = [];
 const dependencies = Layer.mergeAll(
+  Layer.succeed(PrivateSignInWake, {
+    send: (threadId, how) =>
+      Effect.sync(() => signInWakes.push([threadId, how])).pipe(
+        // Ending a sign-in must not notice that its wake failed.
+        Effect.andThen(Effect.die("synthetic wake failure")),
+      ),
+  }),
   Broker.layer,
   Manager.layer,
   Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -939,7 +966,7 @@ it.effect("navigate fails when the page never commits within its timeout", () =>
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect("rejects private sign-in on native server tabs from the operator and agent", () =>
+it.effect("a person cannot make a native server tab itself private", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { broker, browser } = yield* ready;
@@ -955,9 +982,6 @@ it.effect("rejects private sign-in on native server tabs from the operator and a
           .setPrivateSignIn({ threadId, tabId, private: true }, "person")
           .pipe(Effect.flip),
       ).toMatchObject({ _tag: "PreviewControlRequiredError" });
-      expect((yield* invokeAs(scope, tabId)("privateSignIn").pipe(Effect.flip)).message).toContain(
-        "streamed",
-      );
       expect((yield* sessionOf(tabId))?.privateSignIn).toBeUndefined();
     }),
   ).pipe(Effect.provide(layer)),
@@ -7061,6 +7085,397 @@ it.effect("redacts private navigation and delayed failures per viewer, including
     }),
   ).pipe(Effect.provide(layer)),
 );
+it.effect("the end of a sign-in an agent asked for wakes its thread once", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      signInWakes.length = 0;
+      const { browser, tabId } = yield* openAt("http://localhost:5173/secret-login");
+      const agent = invokeAs(scope, tabId);
+      const end = browser.setPrivateSignIn(
+        { threadId, tabId, private: false, releaseWarningId: null },
+        "one",
+      );
+      const attach = browser.attachViewer({ ...viewerInput(tabId, true), viewerSessionId: "one" });
+
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "one");
+      expect(yield* agent("privateSignIn").pipe(Effect.flip)).toMatchObject({
+        reason: "privateSignIn",
+      });
+      yield* end;
+      expect(signInWakes).toEqual([]);
+
+      yield* agent("snapshot");
+      yield* agent("privateSignIn");
+      const connection = yield* Scope.fork(yield* Effect.scope);
+      yield* (yield* attach.pipe(Scope.provide(connection))).input({ type: "takeControl" });
+      yield* Scope.close(connection, Exit.void);
+      yield* (yield* attach).input({ type: "takeControl" });
+      expect(signInWakes).toEqual([]);
+      yield* Effect.all([end, end], { concurrency: "unbounded" });
+      yield* end;
+      expect((yield* sessionOf(tabId))?.privateSignIn).toBeUndefined();
+      expect(signInWakes).toEqual([[threadId, "ended"]]);
+
+      yield* agent("snapshot");
+      yield* agent("privateSignIn");
+      yield* (yield* Manager.PreviewManager).close({ threadId, tabId });
+      yield* Effect.promise(() => vi.waitFor(() => expect(signInWakes).toHaveLength(2)));
+      expect(signInWakes[1]).toEqual([threadId, "closed"]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+// A desktop app draws these tabs, so a private sign-in from one opens a streamed copy.
+const copyMarker = "copied-page-marker";
+const copyAddress = "http://localhost:5173/" + copyMarker;
+const openNative = Effect.fn("openNative")(function* (url: string) {
+  desktopRendersNext = true;
+  desktopPageUrl = url;
+  const opened = yield* ready;
+  expect(desktopConnections).toHaveLength(1);
+  return opened;
+});
+const openTunnelled = Effect.fn("openTunnelled")(function* (url?: string, profileId?: string) {
+  const manager = yield* Manager.PreviewManager;
+  yield* Effect.yieldNow;
+  const { tabId } = yield* manager.open({
+    threadId,
+    ...(url ? { url } : {}),
+    ...(profileId ? { profileId } : {}),
+  });
+  return PreviewTabId.make(tabId);
+});
+
+it.effect("a private sign-in from a native tab opens one copy, private before its page", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      signInWakes.length = 0;
+      const { browser, tabId: nativeId } = yield* openNative(
+        copyAddress + "?code=" + copyMarker + "#token=" + copyMarker,
+      );
+      const manager = yield* Manager.PreviewManager;
+      const native = invokeAs(scope, nativeId);
+      const before = yield* sessionOf(nativeId);
+      const seen: Array<PreviewEvent> = [];
+      const projected = yield* manager.projectEventsFor("watcher");
+      yield* manager.events.pipe(
+        Stream.runForEach((event) => Effect.sync(() => seen.push(projected(event)))),
+        Effect.forkScoped,
+      );
+      const loading = Promise.withResolvers<void>();
+      const loaded = Promise.withResolvers<void>();
+      initialNavigation = () => {
+        loading.resolve();
+        return loaded.promise;
+      };
+      const asking = yield* native<PreviewAutomationStatus>("privateSignIn").pipe(
+        Effect.forkScoped,
+      );
+      const askingAgain = yield* native<PreviewAutomationStatus>("privateSignIn").pipe(
+        Effect.forkScoped,
+      );
+      yield* Effect.raceFirst(
+        Effect.promise(() => loading.promise),
+        Fiber.join(asking),
+      );
+
+      // The page is still on its way, and already nobody learns what it is.
+      const { sessions } = yield* manager.list({ threadId });
+      const opening = PreviewTabId.make(
+        sessions.find((session) => session.tabId !== nativeId)!.tabId,
+      );
+      const other = invokeAs(asSession("agent-b"), opening);
+      const early = [
+        yield* manager.list({ threadId }, "watcher"),
+        yield* other("status"),
+        yield* other("snapshot").pipe(Effect.flip),
+        yield* invokeAs(scope, opening)("evaluate").pipe(Effect.flip),
+      ];
+      expect(early[2]).toMatchObject({ reason: "privateSignIn" });
+      expect(early[3]).toMatchObject({ reason: "privateSignIn" });
+      const watcher = yield* browser
+        .attachViewer({ ...viewerInput(opening, true), viewerSessionId: "watcher" })
+        .pipe(Effect.forkScoped);
+      // A browser that has to be fetched or started first outlasts an ordinary request.
+      yield* TestClock.adjust("40 seconds");
+      loaded.resolve();
+      const handed = yield* Fiber.join(asking);
+      const copyId = PreviewTabId.make(handed.tabId!);
+      expect((yield* Fiber.join(watcher)).mayView?.()).toBe(false);
+
+      expect(copyId).toBe(opening);
+      expect((yield* Fiber.join(askingAgain)).tabId).toBe(copyId);
+      expect(handed).toMatchObject({
+        runtime: "server",
+        privateSignIn: true,
+        url: null,
+        title: null,
+        profileId: "default",
+        profileName: "Default",
+      });
+      expect(handed.profileWarning).toContain("Continue here once it ends");
+      expect(handed.profileWarning).toContain('"Default" profile');
+      expect(handed.profileWarning).toContain(`Tab ${nativeId} does not get it.`);
+      expect(handed.profileWarning).toContain("without its query string and fragment");
+      const copied = yield* sessionOf(copyId);
+      expect(copied).toMatchObject({
+        privateSignIn: true,
+        headless: true,
+        openerTabId: nativeId,
+        reveal: true,
+        revealRequest: { force: true },
+      });
+      const opened = seen.find((event) => event.type === "opened" && event.tabId === copyId);
+      expect(opened).toMatchObject({
+        snapshot: { privateSignIn: true, headless: true, navStatus: { _tag: "Idle" } },
+      });
+      // The native tab's own address is not secret, so only what names the copy counts.
+      const aboutCopy = [
+        ...seen.filter((event) => event.tabId === copyId),
+        ...early,
+        handed.profileWarning,
+      ].map((item) =>
+        JSON.stringify(item, (_key, value: unknown) =>
+          typeof value === "object" &&
+          value !== null &&
+          "tabId" in value &&
+          value.tabId === nativeId
+            ? undefined
+            : value,
+        ),
+      );
+      expect(aboutCopy.join()).not.toContain(copyMarker);
+
+      // Only the address crosses, once and without what a second visit could use up.
+      const { page } = contexts[0]!;
+      expect(page.goto.mock.calls.map(([url]) => url)).toEqual([copyAddress]);
+      expect(contextRequests).toEqual([{ profileId: "default", isolated: false }]);
+      expect(contexts).toHaveLength(1);
+      const desktop = desktopConnections[0]!;
+      expect(desktopConnections).toHaveLength(1);
+      expect(yield* sessionOf(nativeId)).toEqual(before);
+      expect(desktop.context.page.url()).toContain("?code=" + copyMarker);
+      for (const method of ["goto", "reload", "close"] as const)
+        expect(desktop.context.page[method]).not.toHaveBeenCalled();
+      expect(releasedDesktopTabs).toEqual([]);
+
+      // Asking again shows the same tab, until a person has it.
+      expect((yield* native<PreviewAutomationStatus>("privateSignIn")).tabId).toBe(copyId);
+      const shownAgain = yield* sessionOf(copyId);
+      expect(shownAgain?.revealRequest?.id).not.toBe(copied?.revealRequest?.id);
+      const person = yield* browser.attachViewer({
+        ...viewerInput(copyId, true),
+        viewerSessionId: "person",
+      });
+      yield* person.input({ type: "takeControl" });
+      expect(person.mayView?.()).toBe(true);
+      expect((yield* native<PreviewAutomationStatus>("privateSignIn")).tabId).toBe(copyId);
+      expect((yield* sessionOf(copyId))?.revealRequest).toEqual(shownAgain?.revealRequest);
+      desktop.context.page.commit("http://localhost:5173/elsewhere");
+      expect((yield* native("privateSignIn").pipe(Effect.flip)).message).toContain(
+        `in tab ${copyId}. Wait until that ends`,
+      );
+      expect((yield* manager.list({ threadId })).sessions).toHaveLength(2);
+
+      expect(signInWakes).toEqual([]);
+      yield* browser.setPrivateSignIn({ threadId, tabId: copyId, private: false }, "person");
+      expect(signInWakes).toEqual([[threadId, "ended"]]);
+      const agent = invokeAs(scope, copyId);
+      yield* agent("snapshot");
+      expect(yield* agent<string>("evaluate")).toBe("evaluated");
+      const after = yield* agent<PreviewAutomationStatus>("status");
+      expect(after.control).toMatchObject({ owner: "agent", ownedByCaller: true });
+      // Not the advice to open the page again in the desktop app, where nobody signed in.
+      expect(after.profileWarning).toBe(handed.profileWarning);
+      expect((yield* native("privateSignIn").pipe(Effect.flip)).message).toContain(
+        `continues in tab ${copyId}`,
+      );
+      expect((yield* manager.list({ threadId })).sessions).toHaveLength(2);
+
+      yield* manager.close({ threadId, tabId: copyId });
+      yield* Effect.promise(() => vi.waitFor(() => expect(page.isClosed()).toBe(true)));
+      const next = yield* native<PreviewAutomationStatus>("privateSignIn");
+      expect(next.tabId).not.toBe(copyId);
+      expect(signInWakes).toEqual([[threadId, "ended"]]);
+      yield* manager.close({ threadId, tabId: next.tabId! });
+      yield* Effect.promise(() => vi.waitFor(() => expect(signInWakes).toHaveLength(2)));
+      expect(signInWakes[1]).toEqual([threadId, "closed"]);
+      expect(yield* sessionOf(nativeId)).toEqual(before);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a server restart drops a private copy without waking its thread", () =>
+  Effect.gen(function* () {
+    signInWakes.length = 0;
+    const copyId = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { tabId } = yield* openNative(copyAddress);
+        return (yield* invokeAs(scope, tabId)<PreviewAutomationStatus>("privateSignIn")).tabId!;
+      }),
+    ).pipe(Effect.provide(layer));
+    expect(contexts[0]!.page.isClosed()).toBe(true);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* ready;
+        expect(yield* sessionOf(copyId)).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(layer));
+    expect(signInWakes).toEqual([]);
+  }),
+);
+
+it.effect("a tunnelled tab gets a private copy only of a page this server reaches too", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      signInWakes.length = 0;
+      const manager = yield* Manager.PreviewManager;
+      const ask = (tabId: PreviewTabId) =>
+        invokeAs(scope, tabId)<PreviewAutomationStatus>("privateSignIn");
+      const tabId = yield* openTunnelled(copyAddress + "?next=home", "incognito");
+      const before = yield* sessionOf(tabId);
+      const handed = yield* ask(tabId);
+      expect(handed).toMatchObject({ privateSignIn: true, url: null, profileId: "incognito" });
+      expect(handed.profileWarning).toContain("until this tab closes");
+      expect(contextRequests).toEqual([{ profileId: "incognito", isolated: true }]);
+      expect(contexts[0]!.page.goto.mock.calls.map(([url]) => url)).toEqual([copyAddress]);
+      expect(yield* sessionOf(tabId)).toEqual(before);
+
+      const open = (yield* manager.list({ threadId })).sessions.length;
+      for (const [url, reason] of [
+        ["http://192.168.1.1/" + copyMarker, "on a private network"],
+        ["http://printer.local/" + copyMarker, "on a private network"],
+        [undefined, "shows no web page"],
+      ] as const) {
+        const refused = yield* ask(yield* openTunnelled(url)).pipe(Effect.flip);
+        expect(refused.message).toContain(reason);
+        // Longer reasons are cut, and the end says what to do.
+        expect(refused.message).toMatch(/(again|private)\.$/);
+        expect(refused.message).not.toContain(copyMarker);
+      }
+      expect((yield* manager.list({ threadId })).sessions).toHaveLength(open + 3);
+      expect(contexts).toHaveLength(1);
+      expect(signInWakes).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a private copy that cannot open is refused, with no tab and no address left", () => {
+  const logged: Array<unknown> = [];
+  const logger = Logger.make((options) => {
+    logged.push([options.message, String(options.cause)]);
+  });
+  return Effect.scoped(
+    Effect.gen(function* () {
+      signInWakes.length = 0;
+      const { tabId } = yield* openNative(copyAddress);
+      const manager = yield* Manager.PreviewManager;
+      const before = yield* manager.list({ threadId });
+      const agent = invokeAs(scope, tabId);
+      const refusals: Array<string> = [];
+      const ask = Effect.gen(function* () {
+        refusals.push((yield* agent("privateSignIn").pipe(Effect.flip)).message);
+        expect((yield* manager.list({ threadId })).sessions).toEqual(before.sessions);
+      });
+
+      initialNavigation = async () => {
+        throw new Error(
+          `page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:9/?code=${copyMarker}`,
+        );
+      };
+      yield* ask;
+      expect(refusals[0]).toContain("(ERR_CONNECTION_REFUSED)");
+      expect(contexts[0]!.page.isClosed()).toBe(true);
+      initialNavigation = async () => {
+        throw new Error(`page.goto: Navigation to "${copyMarker}" is interrupted`);
+      };
+      yield* ask;
+      for (const refusal of refusals) expect(refusal).toMatch(/cannot be kept private\.$/);
+      contextFailure = new Error("synthetic launch failure");
+      yield* ask;
+      expect(refusals[2]).toContain("streamed browser, which did not start");
+      expect(refusals[2]).toContain("synthetic launch failure");
+      contextFailure = null;
+      desktopConnections[0]!.context.page.commit("about:blank");
+      yield* ask;
+      expect(refusals[3]).toContain("shows no web page");
+
+      // No failure fell back to a tab the desktop draws.
+      expect(desktopConnections).toHaveLength(1);
+      expect(signInWakes).toEqual([]);
+      expect(JSON.stringify([refusals, logged])).not.toContain(copyMarker);
+      desktopConnections[0]!.context.page.commit(copyAddress);
+      expect(yield* agent("privateSignIn")).toMatchObject({ privateSignIn: true });
+    }),
+  ).pipe(
+    Effect.provide(
+      layer.pipe(Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false }))),
+    ),
+  );
+});
+
+it.live("a real browser keeps a private copy to itself and sends it no earlier cookies", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const requests: Array<readonly [string | undefined, string | undefined, string | undefined]> =
+        [];
+      const server = NodeHttp.createServer((request, response) => {
+        requests.push([request.method, request.url, request.headers.cookie]);
+        if (request.url === "/sign-in") {
+          response.writeHead(302, { location: `/form?ticket=${copyMarker}` });
+          return response.end();
+        }
+        response.writeHead(200, { "content-type": "text/html", "set-cookie": "signed-in=yes" });
+        response.end(`<title>${copyMarker}</title><p>${copyMarker}</p>`);
+      });
+      yield* Effect.acquireRelease(
+        Effect.promise(
+          () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve())),
+        ),
+        () =>
+          Effect.promise(() => {
+            server.closeAllConnections();
+            return new Promise<void>((resolve) => server.close(() => resolve()));
+          }),
+      );
+      const address = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const chromiumBrowser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const { browser, tabId: nativeId } = yield* openNative(`${address}/sign-in?code=spent`);
+      realContextOverride = yield* Effect.promise(() => chromiumBrowser.newContext());
+      const manager = yield* Manager.PreviewManager;
+      const handed = yield* invokeAs(scope, nativeId)<PreviewAutomationStatus>("privateSignIn");
+      const copyId = PreviewTabId.make(handed.tabId!);
+      const page = realContextOverride.pages()[0]!;
+      yield* Effect.promise(() => page.waitForLoadState("load"));
+      expect(requests.filter(([, url]) => url !== "/favicon.ico")).toEqual([
+        ["GET", "/sign-in", undefined],
+        ["GET", `/form?ticket=${copyMarker}`, undefined],
+      ]);
+      const agent = invokeAs(scope, copyId);
+      const hidden = [
+        handed,
+        yield* agent("status"),
+        yield* agent("snapshot").pipe(Effect.flip),
+        yield* manager.list({ threadId }, "watcher"),
+      ];
+      expect(JSON.stringify(hidden)).not.toContain(copyMarker);
+
+      const person = yield* browser.attachViewer({
+        ...viewerInput(copyId, true),
+        viewerSessionId: "person",
+      });
+      yield* person.input({ type: "takeControl" });
+      yield* browser.setPrivateSignIn({ threadId, tabId: copyId, private: false }, "person");
+      const seen = yield* agent<PreviewAutomationSnapshot>("snapshot");
+      expect(seen.title).toBe(copyMarker);
+      expect(seen.networkEntries).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("an unclaimed private handoff cannot be ended by an operator", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -8787,4 +9202,219 @@ it("does not infer a restart from malformed IDs or retain unbounded close histor
   expect(gone.reason("first", "owner", "tab_1", "epoch")).toBe("closed");
   for (let i = 0; i < 256; i++) gone.remember(String(i), "owner");
   expect(gone.reason("first", "owner", "tab_1_not-an-epoch", "epoch")).toBe("unknown");
+});
+
+describe("who is told that a private sign-in is over", () => {
+  const setup = (...keys: ReadonlyArray<string>) => {
+    const order: Array<string> = [];
+    const tabs = new Map(keys.map((key) => [key, { control: new SessionControl(null) }]));
+    const prepareRelease = vi.fn(async () => ({
+      navStatus: { _tag: "Idle" as const },
+      current: () => true,
+    }));
+    const privacy = makePrivateSignIn({
+      tabs,
+      prepareRelease,
+      publish: async (key, isPrivate) => void order.push(`${key} ${isPrivate}`),
+      releaseViewer: async () => {},
+      discardRecording: async () => {},
+      changed: () => {},
+      askedSignInOver: (key, how) => void order.push(`${key} ${how}`),
+    });
+    return { privacy, prepareRelease, order, told: () => order.filter((e) => /ed$/.test(e)) };
+  };
+
+  it("tells it once, after the release, and not for a page-change warning", async () => {
+    const { privacy, prepareRelease, order, told } = setup("tab");
+    await privacy.start("tab");
+    privacy.claim("tab", "owner");
+    await expect(privacy.end("tab", "other")).rejects.toThrow();
+    prepareRelease.mockRejectedValueOnce(new PrivatePageChanged({ warningId: "warning" }));
+    await expect(privacy.end("tab", "owner", null)).rejects.toThrow();
+    expect(told()).toEqual([]);
+    expect(privacy.isPrivate("tab")).toBe(true);
+
+    await Promise.all([privacy.end("tab", "owner", "warning"), privacy.end("tab", "owner")]);
+    await privacy.end("tab", "owner");
+    expect(order.slice(-2)).toEqual(["tab false", "tab ended"]);
+    expect(told()).toEqual(["tab ended"]);
+    privacy.forget("tab");
+    expect(told()).toHaveLength(1);
+  });
+
+  it("stays silent for a person's own sign-in, and remembers a request they take over", async () => {
+    const { privacy, told } = setup("tab");
+    await privacy.start("tab", "owner");
+    await privacy.end("tab", "owner");
+    await privacy.start("tab", "owner");
+    privacy.forget("tab");
+    expect(told()).toEqual([]);
+
+    const taken = setup("tab");
+    await taken.privacy.start("tab");
+    await taken.privacy.start("tab", "owner");
+    await taken.privacy.end("tab", "owner");
+    expect(taken.told()).toEqual(["tab ended"]);
+  });
+
+  it("waits for the last pop-up before reporting a closed sign-in", async () => {
+    const { privacy, told } = setup("tab", "popup");
+    await privacy.start("tab");
+    privacy.popupFrom("tab").join("popup");
+    privacy.forget("tab");
+    privacy.forget("tab");
+    expect(told()).toEqual([]);
+    privacy.forget("popup");
+    expect(told()).toEqual(["tab closed"]);
+  });
+
+  it("starts nothing when the server closes its tabs to stop", async () => {
+    const { privacy, told } = setup("tab");
+    await privacy.start("tab");
+    privacy.stop();
+    privacy.forget("tab");
+    expect(told()).toEqual([]);
+  });
+});
+
+describe("delivery of a private sign-in wake", () => {
+  const threadId = ThreadId.make("thread:asked");
+  const otherId = ThreadId.make("thread:other");
+
+  const create = Effect.fnUntraced(function* (id: ThreadId) {
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make(`seed:${id}`),
+          type: "thread.created",
+          threadId: id,
+          occurredAt: DateTime.makeUnsafe(0),
+          payload: idleThreadProjection(liveThreadShell(id)).thread,
+        },
+      ],
+    });
+  });
+  const readThread = Effect.fnUntraced(function* (id: ThreadId) {
+    return yield* (yield* ThreadManagement.ThreadManagementService).getThreadRecords(id, [
+      "messages",
+      "runs",
+    ]);
+  });
+  const say = Effect.fnUntraced(function* (text: string) {
+    yield* (yield* ThreadManagement.ThreadManagementService).dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`command:${text}`),
+      threadId,
+      messageId: MessageId.make(`message:${text}`),
+      text,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    return (yield* readThread(threadId)).runs.at(-1)!;
+  });
+  /** Sends the wake and returns the run it made, once the thread has it. */
+  const wake = Effect.fnUntraced(function* (id: ThreadId, how: "ended" | "closed" = "ended") {
+    const eventSink = yield* EventSink.EventSinkV2;
+    yield* (yield* PrivateSignInWake).send(id, how);
+    yield* eventSink.stream({ afterSequence: 0 }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "run.created" &&
+          event.threadId === id &&
+          event.payload.userMessageId.startsWith("message:private-sign-in:"),
+      ),
+      Stream.runHead,
+    );
+    const { messages, runs } = yield* readThread(id);
+    const message = messages.find(({ notification }) => notification !== undefined)!;
+    return { message, run: runs.find(({ userMessageId }) => userMessageId === message.id)! };
+  });
+  const layer = layerPrivateSignInWake.pipe(
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({
+        name: "private-sign-in-wake",
+        adapterRegistry: ProviderAdapterRegistry.layerSingle(
+          McpToolkitSupport.makeScriptedProviderAdapter({
+            instanceId: ProviderInstanceId.make("codex"),
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5",
+            cwd: process.cwd(),
+            capabilities: CodexProviderCapabilities,
+            turns: [],
+          }),
+        ),
+      }),
+    ),
+  );
+
+  it.effect("an idle or settled thread starts a run that says only that the sign-in ended", () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* create(threadId);
+      yield* threads.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("command:settle"),
+        threadId,
+      });
+      const { message, run } = yield* wake(threadId);
+      expect(run.status).not.toBe("queued");
+      expect((yield* threads.getThreadShell(threadId))?.settledOverride ?? null).toBeNull();
+      expect(message.text).toBe(
+        "The private sign-in you asked for ended. That does not mean it worked: take a fresh preview_snapshot to check.",
+      );
+      expect(message.notification).toEqual({
+        source: { kind: "system" },
+        outcome: "updated",
+        summary: "Private sign-in ended",
+      });
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a wake waits for the running turn", () =>
+    Effect.gen(function* () {
+      yield* create(threadId);
+      const active = yield* say("working");
+      const { run } = yield* wake(threadId);
+      expect(run).toMatchObject({ status: "queued" });
+      expect(run.queueHeld).not.toBe(true);
+      expect((yield* readThread(threadId)).runs.find(({ id }) => id === active.id)?.status).toBe(
+        active.status,
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a wake stays held in a thread the person stopped", () =>
+    Effect.gen(function* () {
+      yield* create(threadId);
+      const active = yield* say("working");
+      yield* (yield* ThreadManagement.ThreadManagementService).dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("command:stop"),
+        threadId,
+        runId: active.id,
+      });
+      const { run } = yield* wake(threadId);
+      expect(run).toMatchObject({ status: "queued", queueHeld: true });
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("an archived thread is left alone, and a missing one fails without a sound", () =>
+    Effect.gen(function* () {
+      yield* create(threadId);
+      yield* create(otherId);
+      yield* (yield* ThreadManagement.ThreadManagementService).dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("command:archive"),
+        threadId,
+      });
+      const wakes = yield* PrivateSignInWake;
+      yield* wakes.send(threadId, "ended");
+      yield* wakes.send(ThreadId.make("thread:missing"), "ended");
+      const { message } = yield* wake(otherId, "closed");
+      expect(message.text).toContain("because its browser tab closed");
+      expect((yield* readThread(threadId)).messages).toEqual([]);
+    }).pipe(Effect.provide(layer)),
+  );
 });

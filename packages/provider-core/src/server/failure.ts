@@ -56,7 +56,7 @@ export class ContextHandoffBackgroundWorkError extends Schema.TaggedError<Contex
 export const MAX_PROVIDER_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 
-const DEFAULT_PROVIDER_FAILURE_MESSAGE = "Provider turn failed.";
+export const DEFAULT_PROVIDER_FAILURE_MESSAGE = "Provider turn failed.";
 
 // Gateways answer an oversized body with a 413 page; resending the same history fails identically.
 const REQUEST_TOO_LARGE_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b/iu;

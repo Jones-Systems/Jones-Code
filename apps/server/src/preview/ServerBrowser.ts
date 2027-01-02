@@ -127,6 +127,8 @@ import {
   type PrivateRelease,
   PrivatePageChanged,
 } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import * as PrivateSignInWake from "../jones/previewPrivacy/PrivateSignInWake.ts";
+import { makeSignInCopies, type SignInSource } from "../jones/previewPrivacy/SignInCopies.ts";
 import {
   saveDownloadToThread,
   UnfinishedDownloads,
@@ -750,6 +752,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+  const signInWake = yield* PrivateSignInWake.PrivateSignInWake;
   const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -970,6 +973,8 @@ const make = Effect.gen(function* () {
       }
       broadcastControl(tab);
     },
+    askedSignInOver: (key, how) =>
+      void runFork(signInWake.send(ThreadId.make(key.split("\u0000")[0]!), how)),
   });
   const pendingTabs = new Map<
     string,
@@ -1830,7 +1835,9 @@ const make = Effect.gen(function* () {
       isolatedContext,
       releaseContext,
       desktop: desktop === null ? null : { close: desktop.close },
-      desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
+      desktopMissed:
+        adopted?.desktopMissed ??
+        (desktopChannel.available && desktop === null && !signInCopies.has(key)),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId ?? snapshot.openerTabId,
       downloads: [],
@@ -3143,12 +3150,14 @@ const make = Effect.gen(function* () {
     const wasPrivate = privacy.watch(key);
     const threadTabs = (visible: boolean) =>
       listThreadTabs(tab.threadId, agentSessionId, tab, visible);
+    const signInNotice = signInCopies.notice(key, { id: tab.profileId, name: tab.profileName });
     const details = {
       runtime: tab.desktop ? ("desktop" as const) : ("server" as const),
       engine: tab.engine,
       storeClass: tab.storeClass,
       profileName: tab.profileName,
       ...(tab.profileId === undefined ? {} : { profileId: tab.profileId }),
+      ...(signInNotice ? { profileWarning: signInNotice } : {}),
     };
     const privateStatus = () => {
       const visible = isVisible(tab, explicitReveal);
@@ -3728,6 +3737,71 @@ const make = Effect.gen(function* () {
     );
   };
 
+  /** Jones: private copies of desktop-drawn tabs. SignInCopies owns the rules. */
+  const signInCopies = makeSignInCopies<ServerTab>({
+    isOpen: (key) => tabs.has(key) || pendingTabs.has(key),
+    isPrivate: privacy.isPrivate,
+    keepPrivate: privacy.keepPrivate,
+    asked: privacy.asked,
+    open: ({ threadId, tabId, agentId, profileId }, url, beforePublish) =>
+      runPromise(
+        openTab(
+          {
+            threadId: ThreadId.make(threadId),
+            url,
+            runtime: "server",
+            profileId: profileId ?? resolveOpenProfile(undefined) ?? DEFAULT_BROWSER_PROFILE_ID,
+            // Clients show it where they show the tab it stands in for, and return there after.
+            openerTabId: tabId,
+            reveal: false,
+            automationOwner: agentId,
+            beforePublish: (snapshot) => beforePublish(tabKey(snapshot.threadId, snapshot.tabId)),
+          },
+          { reclaimIdleSlot: true },
+        ),
+      ),
+    load: async (tab) => {
+      await tab.initialNavigation;
+      assertNavigationSucceeded(tab);
+    },
+    close: async (tab) => {
+      await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
+      dropTab(tab, false);
+    },
+  });
+
+  const openSignInCopy = async (source: SignInSource) => {
+    const key = await signInCopies.request(source);
+    const tabId = key.slice(source.threadId.length + 1);
+    const tab = await runPromise(lookupForAutomation(source.threadId, tabId));
+    if (!tab) throw noServerTab();
+    // Asking again must not pull the tab in front of a person who already took it.
+    if (privacy.owner(key) === null)
+      await runPromise(manager.requestReveal({ threadId: tab.threadId, tabId, force: true }));
+    return statusWithTitle(tab, source.agentId, true);
+  };
+
+  /** Jones: a tab only a desktop app knows, which agents cannot use but can have copied. */
+  const desktopSource = async (
+    request: PreviewAutomationRequest,
+  ): Promise<SignInSource | undefined> => {
+    const { threadId, tabId, agentSessionId } = request;
+    if (tabId === undefined || !agentSessionId || tabs.has(tabKey(threadId, tabId))) return;
+    const { sessions } = await runPromise(manager.list({ threadId }));
+    const session = sessions.find((item) => item.tabId === tabId && item.runtime !== "server");
+    if (!session) return;
+    const { navStatus, profileId } = session;
+    return {
+      key: tabKey(threadId, tabId),
+      threadId,
+      tabId,
+      agentId: agentSessionId,
+      profileId,
+      address: navStatus._tag === "Success" || navStatus._tag === "Loading" ? navStatus.url : null,
+      remote: true,
+    };
+  };
+
   const noServerTab = () =>
     new ServerBrowserPage.ServerBrowserOperationError({
       tag: "PreviewAutomationTabNotFoundError",
@@ -4146,6 +4220,10 @@ const make = Effect.gen(function* () {
         return tab.control.agent(request.agentSessionId ?? "", () => stopRecording(tab));
       }
     }
+    if (request.operation === "privateSignIn") {
+      const source = await desktopSource(request);
+      if (source) return openSignInCopy(source);
+    }
     const found = requireTab(request);
     const start = { request, found };
     if (request.operation === "recordingStart") startsFindingTab.add(start);
@@ -4175,12 +4253,19 @@ const make = Effect.gen(function* () {
     }
     // Not queued: a page that waits for HTTP sign-in is one a person is needed for.
     if (request.operation === "privateSignIn") {
-      if (tab.desktop)
-        throw new ServerBrowserPage.ServerBrowserOperationError({
-          tag: "PreviewAutomationExecutionError",
-          message:
-            "Private sign-in requires a streamed tab. This tab is rendered by the desktop app.",
+      if (tab.desktop) {
+        // The copy may need an idle tab's slot, which must not be this one's.
+        tab.usedAt = Date.now();
+        return openSignInCopy({
+          key: tabKey(tab.threadId, tab.tabId),
+          threadId: tab.threadId,
+          tabId: tab.tabId,
+          agentId: agentSessionId,
+          profileId: tab.profileId,
+          address: loadErrorOf(tab) ? null : tab.page.url(),
+          remote: false,
         });
+      }
       if (tab.control.handoffStatus.handoffOutcome === "unknown")
         handoff.assertSeen(tab.control, agentSessionId);
       await privacy.start(tabKey(tab.threadId, tab.tabId));
@@ -4585,6 +4670,7 @@ const make = Effect.gen(function* () {
       if (event.type === "closed") {
         handoff.forget(key);
         privacy.forget(key);
+        signInCopies.forget(key);
       }
       if (event.type === "closed" && !tab && pendingTabs.has(key)) closedPendingTabs.add(key);
       if (!tab) return;
@@ -5828,6 +5914,7 @@ const make = Effect.gen(function* () {
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
+      privacy.stop();
       await contexts.close();
     }),
   );

@@ -45,6 +45,7 @@ import { pendingSends } from "../jones/pendingSends/store";
 import { usePendingSends } from "../jones/pendingSends/hooks";
 import { usePendingTurn } from "../jones/pendingSends/usePendingTurn";
 import { ContinuationChoiceBanner } from "../jones/importedHistory/ContinuationChoiceBanner";
+import { waitingStart } from "@t3tools/client-runtime/jones/run-start-hold";
 import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
 import { supportsThreadChecklists } from "@t3tools/client-runtime/jones/thread-checklist";
 import {
@@ -3097,6 +3098,7 @@ export default function ChatView(props: ChatViewProps) {
     threadDriver: lockedProvider,
     activeLatestRun,
     activeActivityRun,
+    waitingRun: waitingStart(activeActivityRun, serverProjection?.runs ?? EMPTY_RUNS),
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,

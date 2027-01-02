@@ -1566,7 +1566,7 @@ it.live("explicit owner queue choices save at acceptance; automatic captured cho
 const observeRun = (
   threadId: ThreadId,
   ordinal: number,
-  status: "running" | "completed" | "failed",
+  status: "running" | "completed" | "failed" | "queued",
 ) =>
   Effect.gen(function* () {
     const sink = yield* Sink.EventSinkV2;
@@ -2175,7 +2175,8 @@ it.live(
         assert.lengthOf((yield* Ref.get(state)).started, 1);
         assert.lengthOf((yield* Ref.get(state)).interrupted ?? [], 1);
         assert.equal((yield* Ref.get(state)).closedSessionCount, 0);
-        const second = yield* observeRun(threadId, 2, "failed");
+        // The held message waits in the queue instead of failing, and reaches no provider.
+        const second = yield* observeRun(threadId, 2, "queued");
         yield* orchestrator
           .dispatch({
             ...messageCommand(threadId, "owner:held-after-failure"),
@@ -2186,14 +2187,11 @@ it.live(
         yield* worker.drain();
         assert.lengthOf((yield* Ref.get(state)).started, 1);
         const held = yield* orchestrator.getThreadProjection(threadId);
-        assert.isTrue(
-          held.turnItems.some(
-            (item) =>
-              item.type === "error" &&
-              item.title === "Provider restart is held" &&
-              item.failure.message.includes("unresolved restart interrupt"),
-          ),
-        );
+        assert.isTrue(held.runs[1]?.queueHeld);
+        assert.isNull(held.runs[1]?.startedAt ?? null);
+        assert.deepEqual(yield* sql`SELECT reason FROM jones_queue_holds`, [
+          { reason: "start_wait:restart" },
+        ]);
       }),
     ),
 );

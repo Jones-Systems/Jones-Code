@@ -1,0 +1,41 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "parked-starts",
+  "jonesOwnedPaths": [],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/ParkedStart.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/RestartPreparation.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/orchestration/ParkedStart.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/providerRetirement/transferPreflight.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "packages/contracts/src/jones/queuedRunHold.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/orchestration/QueuedRunHoldReport.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "packages/client-runtime/src/jones/runStartHold.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-thread-composer-state.ts",
+      "to": "packages/client-runtime/src/jones/runStartHold.ts"
+    }
+  ]
+}

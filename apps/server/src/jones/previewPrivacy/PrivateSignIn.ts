@@ -95,6 +95,8 @@ interface Family {
   starts: number;
   waits?: AbortController;
   inputDropped?: boolean;
+  /** The tab an agent handed over, until that agent's thread is told the sign-in is over. */
+  askedFrom?: string;
   ending?: { readonly starts: number; readonly done: Promise<"cleared" | void> };
 }
 
@@ -129,6 +131,8 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
   readonly releaseViewer: (tab: Tab) => Promise<void>;
   /** Tells the tab's viewers who has it now. */
   readonly changed: (tab: Tab, isPrivate: boolean) => void;
+  /** Called once per sign-in an agent asked for: after its release, or when its last tab closed. */
+  readonly askedSignInOver?: (tabKey: string, how: "ended" | "closed") => void;
 }) => {
   const families = new Map<string, Family>();
   /** Requests a page made while it was private, whose answers can arrive later. */
@@ -163,6 +167,20 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     family.keys.add(tabKey);
     families.set(tabKey, family);
     if (family.private !== published) void host.publish(tabKey, family.private);
+  };
+
+  /** Call before anyone can hear of the tab, so there is no moment at which it is public. */
+  const keepPrivate = (tabKey: string) => {
+    const family = familyOf(tabKey);
+    family.private = true;
+    family.starts += 1;
+    family.epoch = Symbol();
+  };
+
+  const takeAskedFrom = (family: Family) => {
+    const { askedFrom } = family;
+    delete family.askedFrom;
+    return askedFrom;
   };
 
   const assertAgentMayUse = (tabKey: string) => {
@@ -277,12 +295,14 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       const opener = families.get(openerKey);
       if (opener) join(tabKey, opener, session.privateSignIn);
       // Its private opener has closed since, but a person still has to end this one.
-      else if (session.privateSignIn) {
-        const family = familyOf(tabKey);
-        family.private = true;
-        family.starts += 1;
-        family.epoch = Symbol();
-      }
+      else if (session.privateSignIn) keepPrivate(tabKey);
+    },
+
+    keepPrivate,
+    /** An agent asked for the sign-in in a tab that `keepPrivate` made, so its end wakes them. */
+    asked: (tabKey: string) => {
+      const family = families.get(tabKey);
+      if (family?.private) family.askedFrom = tabKey;
     },
 
     started: (tabKey: string, request: object, redirectedFrom?: object | null) => {
@@ -319,6 +339,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       // A controller can be assigned automatically on attach. An agent handoff must
       // leave the private stream hidden until an operator explicitly takes control.
       if (sessionId !== undefined) family.exclusivePrivateViewerSessionId = sessionId;
+      else family.askedFrom = tabKey;
       family.private = true;
       family.epoch ??= Symbol();
       family.starts += 1;
@@ -405,12 +426,14 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
           assertInputComplete(tabKey);
         } while (pages.some(({ document }) => !document.current()));
         family.private = false;
+        const askedFrom = takeAskedFrom(family);
         delete family.epoch;
         delete family.exclusivePrivateViewerSessionId;
         changedHands(family);
         await Promise.all(
           pages.map(({ key, document }) => host.publish(key, false, document.navStatus)),
         );
+        if (askedFrom !== undefined) host.askedSignInOver?.(askedFrom, "ended");
         if (pages.some(({ tab }) => attempts.get(tab)?.cleared)) return "cleared" as const;
       })().finally(() => {
         release.abort();
@@ -422,8 +445,16 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
 
     /** The tab closed for good. */
     forget: (tabKey: string) => {
-      families.get(tabKey)?.keys.delete(tabKey);
+      const family = families.get(tabKey);
       families.delete(tabKey);
+      if (!family?.keys.delete(tabKey) || family.keys.size > 0) return;
+      const askedFrom = takeAskedFrom(family);
+      if (askedFrom !== undefined) host.askedSignInOver?.(askedFrom, "closed");
+    },
+
+    /** The server is stopping. The tabs it closes must not start new work in their threads. */
+    stop: () => {
+      for (const family of families.values()) takeAskedFrom(family);
     },
   };
 };

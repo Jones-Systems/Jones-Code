@@ -50,8 +50,9 @@ import * as Store from "./CodexFailoverStore.ts";
 import * as Lineage from "./CodexFailoverLineage.ts";
 import {
   changesContent,
-  leavesMessageWaiting,
+  CONTINUE_MESSAGE_PREFIX,
   make as makeAccountChoices,
+  mayLeaveMessageWaiting,
   sentAccountChoice,
 } from "./MessageAccountChoice.ts";
 
@@ -362,7 +363,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       targetInstanceId: target.savedSelection.instanceId,
       ...target,
       continueCommandId: CommandId.make(`${prefix}${origin.id}:continue`),
-      continueMessageId: MessageId.make(`codex-failover:${origin.id}`),
+      continueMessageId: MessageId.make(`${CONTINUE_MESSAGE_PREFIX}${origin.id}`),
       status: "switched",
       createdAt: updatedAt,
       updatedAt,
@@ -785,22 +786,16 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
             if (!(yield* store.setStepStatus(step.switchCommandId, "continued", updatedAt)))
               return yield* new CodexFailoverError({ reason: "continuation_refused" });
           }
-          if (!isContinuation && sent !== undefined && leavesMessageWaiting(envelope.events))
+          if (!isContinuation && sent !== undefined && mayLeaveMessageWaiting(envelope.events))
             yield* choices.set(message.threadId, message.messageId, sent);
-          const queuedEvents = envelope.events.filter(
-            (event) => event.type === "run.created" && event.payload.status === "queued",
-          );
-          if (queuedEvents.length === 0) return;
+          // A run that starts at once can still be refused, and then waits in the queue as well.
+          const runEvents = envelope.events.filter((event) => event.type === "run.created");
+          if (runEvents.length === 0) return;
           const { providerThreads } = yield* projections.getThreadRecords(message.threadId, [
             "providerThreads",
           ]);
-          for (const event of queuedEvents) {
-            if (
-              event.type !== "run.created" ||
-              event.threadId !== message.threadId ||
-              event.payload.status !== "queued"
-            )
-              continue;
+          for (const event of runEvents) {
+            if (event.threadId !== message.threadId) continue;
             // A returned batch creates one run per message, and each message has its own choice.
             const { userMessageId } = event.payload;
             const choice =

@@ -201,6 +201,7 @@ export const makeServer = Effect.fn("CodexFailoverTestkit.makeServer")(function*
   peerArgs: Partial<Record<Account, string>>,
   enabled: ReadonlyArray<Account> = accounts,
   delayCancellation?: Effect.Effect<void>,
+  restartPreparationLayer?: Harness.ProviderReplayLayerOptions["restartPreparationLayer"],
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -294,6 +295,7 @@ export const makeServer = Effect.fn("CodexFailoverTestkit.makeServer")(function*
       {
         serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
         databaseLayer: database,
+        ...(restartPreparationLayer === undefined ? {} : { restartPreparationLayer }),
         runEffectWorker: true,
         wrapEventSink: (sink) => ({
           ...sink,

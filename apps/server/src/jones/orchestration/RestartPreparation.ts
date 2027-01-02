@@ -736,12 +736,15 @@ const make = Effect.gen(function* () {
             providerInstanceId: run.providerInstanceId,
             occurredAt: now,
           };
+          const refusedTransfer = findTransferRefusal(result.cause);
           const failure = {
             class: "provider_error" as const,
             message:
-              reportedStage === "terminal"
-                ? "Restart preparation failed during terminal. Durable terminal confirmation for the previous provider turn is unavailable. The replacement was not started."
-                : `Restart preparation failed during ${reportedStage}. The replacement was not started. Stop the previous runtime before trying again.`,
+              refusedTransfer !== undefined && reportedStage === "detach"
+                ? `${refusedTransfer.message} The replacement was not started.`
+                : reportedStage === "terminal"
+                  ? "Restart preparation failed during terminal. Durable terminal confirmation for the previous provider turn is unavailable. The replacement was not started."
+                  : `Restart preparation failed during ${reportedStage}. The replacement was not started. Stop the previous runtime before trying again.`,
             code:
               reportedStage === "terminal"
                 ? `restart_terminal_unpersisted_${terminalReason ?? "none_observed"}`
