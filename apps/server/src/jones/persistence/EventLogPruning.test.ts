@@ -409,6 +409,14 @@ const readers: ReadonlyArray<Reader> = [
     proof: "errorDesk/ErrorDesk.test.ts (pruned failure)",
   },
   {
+    file: "errorDesk/fixState.ts",
+    classification: "tolerate",
+    after:
+      "A pruned success is not counted, so a fix is verified later or ends as unproven. Nothing reads the gap as proof that a fix works.",
+    proof:
+      "errorDesk/ErrorDesk.test.ts (ten real starts verify it); pruning is reasoned from the count",
+  },
+  {
     file: "ws/resumeReplay.ts",
     classification: "tolerate",
     after:

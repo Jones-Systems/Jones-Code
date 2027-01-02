@@ -316,6 +316,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 223, name: "RefusedStarts" },
           { id: 224, name: "ThreadChecklistSubtasks" },
           { id: 225, name: "ErrorDesk" },
+          { id: 226, name: "ErrorDeskFixes" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);
