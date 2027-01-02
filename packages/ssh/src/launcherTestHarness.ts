@@ -122,23 +122,37 @@ await Effect.runPromise(
         },
       ],
       ssr: { noExternal: true, target: "node" },
-      build: { ssr: virtualHelperEntryId, write: false, minify: true, sourcemap: false },
+      build: {
+        ssr: virtualHelperEntryId,
+        write: false,
+        minify: true,
+        sourcemap: false,
+        rolldownOptions: { output: { codeSplitting: false } },
+      },
     });
     const outputs = (Array.isArray(out) ? out : [out]).flatMap((item) =>
       "output" in item ? item.output : [],
     );
-    const entryChunk = outputs.find((item) => item.type === "chunk" && item.isEntry);
-    if (!entryChunk || entryChunk.type !== "chunk") {
-      throw new Error("Failed to bundle sshHelperCommand for launcher tests");
+    const chunks = outputs.filter((item) => item.type === "chunk");
+    const entryChunk = chunks.length === 1 && chunks[0]?.isEntry ? chunks[0] : undefined;
+    if (!entryChunk) {
+      throw new Error(
+        `Failed to bundle sshHelperCommand into a single entry chunk (got ${chunks.length} chunks)`,
+      );
     }
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ssh-helper-bundle-"));
+    const bundlePath = NodePath.join(dir, "helper.mjs");
+    try {
+      NodeFS.writeFileSync(bundlePath, entryChunk.code);
+    } catch (error) {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
     archiveHelperBundleDir = dir;
     if (!exitCleanupRegistered) {
       exitCleanupRegistered = true;
       process.once("exit", disposeArchiveHelperBundle);
     }
-    const bundlePath = NodePath.join(dir, "helper.mjs");
-    NodeFS.writeFileSync(bundlePath, entryChunk.code);
     return bundlePath;
   })().catch((error) => {
     archiveHelperBundlePromise = undefined;

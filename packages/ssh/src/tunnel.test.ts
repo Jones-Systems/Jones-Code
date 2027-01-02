@@ -1593,9 +1593,16 @@ server.listen(Number(flag("--port")), "127.0.0.1", () => {
     });
   });
   const freeLoopbackPort = Effect.gen(function* () {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 64; attempt += 1) {
       const port = yield* probeFreeLoopbackPort;
       if (port > 0 && ![...reservedPorts].some((used) => Math.abs(used - port) < 10)) {
+        reservedPorts.add(port);
+        return port;
+      }
+    }
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const port = yield* probeFreeLoopbackPort;
+      if (port > 0 && !reservedPorts.has(port)) {
         reservedPorts.add(port);
         return port;
       }
@@ -2307,9 +2314,16 @@ const canBind = (port) =>
     });
   });
   const freeLoopbackPort = Effect.gen(function* () {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 64; attempt += 1) {
       const port = yield* probeFreeLoopbackPort;
       if (port > 0 && ![...reservedPorts].some((used) => Math.abs(used - port) < 10)) {
+        reservedPorts.add(port);
+        return port;
+      }
+    }
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const port = yield* probeFreeLoopbackPort;
+      if (port > 0 && !reservedPorts.has(port)) {
         reservedPorts.add(port);
         return port;
       }

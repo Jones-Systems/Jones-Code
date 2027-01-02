@@ -69,15 +69,24 @@ def cached_compile(source, filename, mode, *args, **kwargs):
         return compiled_library
     return real_compile(source, filename, mode, *args, **kwargs)
 
+def kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
 def run(request):
     out, err = os.pipe(), os.pipe()
     pid = os.fork()
     if pid == 0:
+        os.setpgrp()
         os.dup2(out[1], 1)
         os.dup2(err[1], 2)
         with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
         for fd in out + err: os.close(fd)
-        signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
         builtins.compile = cached_compile
         try:
             sys.argv = request['args']
@@ -115,8 +124,19 @@ def run(request):
     os.close(err[1])
     streams = {out[0]: bytearray(), err[0]: bytearray()}
     pending = list(streams)
+    deadline = time.monotonic() + request['timeout'] / 1000
+    exceeded = None
+    timed_out = False
     while pending:
-        for fd in select.select(pending, [], [])[0]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        ready = select.select(pending, [], [], remaining)[0]
+        if not ready:
+            timed_out = True
+            break
+        for fd in ready:
             block = os.read(fd, 65536)
             if not block:
                 pending.remove(fd)
@@ -124,11 +144,18 @@ def run(request):
             else:
                 streams[fd].extend(block)
                 if len(streams[fd]) > request['maxBuffer']:
-                    os.kill(pid, signal.SIGKILL)
-                    os.waitpid(pid, 0)
-                    raise RuntimeError('Python scenario exceeded maxBuffer')
+                    exceeded = 'maxBuffer'
+                    break
+        if exceeded is not None:
+            break
+    if timed_out or exceeded is not None:
+        kill_group(pid)
+        for fd in pending:
+            os.close(fd)
+        os.waitpid(pid, 0)
+        return [None, *(data.decode('utf8', 'replace') for data in streams.values()), exceeded]
     status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-    return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+    return [status, *(data.decode('utf8', 'replace') for data in streams.values()), None]
 
 for line in sys.stdin:
     print(json.dumps(run(json.loads(line))), flush=True)
@@ -143,21 +170,33 @@ interface WorkerRequest {
   readonly maxBuffer: number;
 }
 
-const shutdownWorkers: Array<() => Promise<void>> = [];
-const idleWorkers: Array<(request: WorkerRequest) => Promise<PythonResult>> = [];
+interface WorkerResponse {
+  readonly result: PythonResult;
+  readonly error: string | null;
+}
+
+interface PythonWorker {
+  readonly run: (request: WorkerRequest) => Promise<WorkerResponse>;
+  readonly discard: () => void;
+}
+
+const shutdownWorkers = new Set<() => Promise<void>>();
+const idleWorkers: Array<PythonWorker> = [];
 const useForkWorker = HostProcess.Platform.defaultValue() === "linux";
 
-function startWorker() {
+function startWorker(): PythonWorker {
   const child = NodeChildProcess.spawn("/usr/bin/python3", ["-c", pythonWorkerScript], {
     stdio: ["pipe", "pipe", "inherit"],
   });
   const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
   let failure: Error | undefined;
+  let discarded = false;
   child.once("error", (error) => {
     failure = error;
   });
   child.stdin.on("error", () => {});
-  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const rl = NodeReadline.createInterface({ input: child.stdout });
+  const lines = rl[Symbol.asyncIterator]();
   child.stdin.write(
     JSON.stringify({
       definitions: helperDefinitions!,
@@ -166,26 +205,68 @@ function startWorker() {
       rescueSource,
     }) + "\n",
   );
-  shutdownWorkers.push(async () => {
+  const shutdown = async () => {
+    if (discarded) {
+      await closed;
+      return;
+    }
     child.stdin.end();
-    const code = await closed;
-    if (failure) throw failure;
-    if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
-  });
-  return async (request: WorkerRequest): Promise<PythonResult> => {
-    child.stdin.write(JSON.stringify(request) + "\n");
-    const line = await lines.next();
-    if (line.done) throw new Error("Python worker closed before returning a result");
-    const [status, stdout, stderr] = JSON.parse(line.value) as [number, string, string];
-    return { status, stdout, stderr };
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bounded shutdown guard for an isolated test worker process.
+    const killTimer = setTimeout(() => {
+      child.kill("SIGKILL");
+    }, 2_000);
+    killTimer.unref();
+    try {
+      const code = await closed;
+      if (failure) throw failure;
+      if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
+    } finally {
+      clearTimeout(killTimer);
+      rl.close();
+    }
+  };
+  shutdownWorkers.add(shutdown);
+  return {
+    run: async (request: WorkerRequest): Promise<WorkerResponse> => {
+      child.stdin.write(JSON.stringify(request) + "\n");
+      const line = await lines.next();
+      if (line.done) throw new Error("Python worker closed before returning a result");
+      const [status, stdout, stderr, error] = JSON.parse(line.value) as [
+        number | null,
+        string,
+        string,
+        string | null,
+      ];
+      return { result: { status, stdout, stderr }, error };
+    },
+    discard: () => {
+      if (discarded) return;
+      discarded = true;
+      shutdownWorkers.delete(shutdown);
+      rl.close();
+      child.stdin.end();
+      child.kill("SIGKILL");
+    },
   };
 }
 
-function runWorkerRequest(request: WorkerRequest): Promise<PythonResult> {
+async function runWorkerRequest(request: WorkerRequest): Promise<PythonResult> {
   const worker = idleWorkers.pop() ?? startWorker();
-  return worker(request).finally(() => {
-    idleWorkers.push(worker);
-  });
+  let healthy = false;
+  try {
+    const response = await worker.run(request);
+    healthy = true;
+    if (response.error === "maxBuffer") {
+      throw new Error("Python scenario exceeded maxBuffer");
+    }
+    return response.result;
+  } finally {
+    if (healthy) {
+      idleWorkers.push(worker);
+    } else {
+      worker.discard();
+    }
+  }
 }
 
 function spawnPythonAsync(args: readonly string[], input?: string): Promise<PythonResult> {
@@ -211,7 +292,10 @@ function spawnPythonAsync(args: readonly string[], input?: string): Promise<Pyth
 
 afterAll(async () => {
   await Promise.all([...homes].map((home) => cleanupHome(home)));
-  await Promise.all(shutdownWorkers.map((close) => close()));
+  idleWorkers.length = 0;
+  const closers = [...shutdownWorkers];
+  shutdownWorkers.clear();
+  await Promise.all(closers.map((close) => close()));
 });
 
 function python(script: string, ...args: readonly string[]): Promise<PythonResult> {
@@ -323,6 +407,8 @@ async function openApp(home: string): Promise<string> {
         if (existing.has(key)) continue;
         try {
           lease.database.close();
+        } catch {
+          // Ensure remaining newly acquired leases are still closed and removed.
         } finally {
           current.delete(key);
         }
