@@ -32,8 +32,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -51,6 +53,7 @@ import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import * as Clock from "effect/Clock";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { expect } from "vite-plus/test";
 
@@ -165,16 +168,110 @@ const created = (calls: ReadonlyArray<FakeProviderCall>) =>
 
 type FakeGitTextGeneration = TextGeneration.TextGeneration["Service"];
 
-function runGitSyncForFakeCheckout(cwd: string, args: readonly string[]): void {
-  const result = NodeChildProcess.spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-  });
-  if (result.status === 0) {
-    return;
+let suiteProxySpawner: ChildProcessSpawner.ChildProcessSpawner["Service"] | undefined;
+
+const layerGitTestNodeServices = Layer.unwrap(
+  Effect.gen(function* () {
+    if ((yield* HostProcess.Platform) !== "linux") {
+      return NodeServices.layer;
+    }
+    const spawner = yield* Layer.build(
+      NodeChildProcessSpawner.layerProxyProcess({
+        executable: yield* HostProcess.ExecutablePath,
+        env: {
+          ...(yield* HostProcess.Environment),
+          ELECTRON_RUN_AS_NODE: "1",
+          NODE_OPTIONS: undefined,
+          WATCH_REPORT_DEPENDENCIES: undefined,
+        },
+      }).pipe(Layer.provide(NodeServices.layer)),
+    ).pipe(
+      Effect.map((ctx) => Context.get(ctx, ChildProcessSpawner.ChildProcessSpawner)),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (spawner === undefined) {
+      return NodeServices.layer;
+    }
+    suiteProxySpawner = spawner;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        suiteProxySpawner = undefined;
+      }),
+    );
+    return Layer.mergeAll(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+  }),
+).pipe(Layer.provide(NodeServices.layer));
+
+class FakeHostCheckoutGitError extends Schema.TaggedError<FakeHostCheckoutGitError>()(
+  "FakeHostCheckoutGitError",
+  {
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
+const isFakeHostCheckoutGitError = Schema.is(FakeHostCheckoutGitError);
+
+function runGitForFakeCheckout(
+  cwd: string,
+  args: readonly string[],
+  allowNonZeroExit = false,
+): Effect.Effect<number, FakeHostCheckoutGitError> {
+  const spawner = suiteProxySpawner;
+  if (spawner === undefined) {
+    return Effect.try({
+      try: () =>
+        NodeChildProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+        }),
+      catch: (cause) =>
+        new FakeHostCheckoutGitError({
+          message: `Failed to simulate a host checkout with git ${args.join(" ")}`,
+          cause,
+        }),
+    }).pipe(
+      Effect.flatMap((result) => {
+        const code = result.status ?? 1;
+        if (code !== 0 && !allowNonZeroExit) {
+          return new FakeHostCheckoutGitError({
+            message: `Failed to simulate a host checkout with git ${args.join(" ")}: ${result.stderr?.trim() || "unknown error"}`,
+          });
+        }
+        return Effect.succeed(code);
+      }),
+    );
   }
-  throw new Error(
-    `Failed to simulate a host checkout with git ${args.join(" ")}: ${result.stderr?.trim() || "unknown error"}`,
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const child = yield* spawner.spawn(
+        ChildProcess.make("git", args, { cwd, stdin: "ignore", stdout: "ignore", stderr: "pipe" }),
+      );
+      const [stderrChunks, exitCode] = yield* Effect.all(
+        [Stream.runCollect(child.stderr), child.exitCode],
+        { concurrency: "unbounded" },
+      );
+      const code = Number(exitCode);
+      if (code !== 0 && !allowNonZeroExit) {
+        const stderr = Buffer.concat(Array.from(stderrChunks)).toString("utf8").trim();
+        return yield* new FakeHostCheckoutGitError({
+          message: `Failed to simulate a host checkout with git ${args.join(" ")}: ${stderr || "unknown error"}`,
+        });
+      }
+      return code;
+    }),
+  ).pipe(
+    Effect.mapError((cause) =>
+      isFakeHostCheckoutGitError(cause)
+        ? cause
+        : new FakeHostCheckoutGitError({
+            message: `Failed to simulate a host checkout with git ${args.join(" ")}`,
+            cause,
+          }),
+    ),
   );
 }
 function makeTempDir(
@@ -674,35 +771,36 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
       state: "open",
     };
 
-  const checkout = (cwd: string, force: boolean) => {
-    const headBranch = scenario.pullRequest?.headRefName;
-    if (!headBranch) return;
-    const existingBranch = NodeChildProcess.spawnSync(
-      "git",
-      ["show-ref", "--verify", "--quiet", `refs/heads/${headBranch}`],
-      { cwd },
-    );
-    if (scenario.syncCheckoutWithPullHead) {
-      runGitSyncForFakeCheckout(cwd, [
-        "fetch",
-        "origin",
-        `refs/pull/${scenario.pullRequest?.number}/head`,
-      ]);
-      if (existingBranch.status === 0) {
-        runGitSyncForFakeCheckout(cwd, ["checkout", headBranch]);
-        runGitSyncForFakeCheckout(
-          cwd,
-          force ? ["reset", "--hard", "FETCH_HEAD"] : ["merge", "--ff-only", "FETCH_HEAD"],
-        );
+  const checkout = (cwd: string, force: boolean): Effect.Effect<void, FakeHostCheckoutGitError> =>
+    Effect.gen(function* () {
+      const headBranch = scenario.pullRequest?.headRefName;
+      if (!headBranch) return;
+      const existingBranchStatus = yield* runGitForFakeCheckout(
+        cwd,
+        ["show-ref", "--verify", "--quiet", `refs/heads/${headBranch}`],
+        true,
+      );
+      if (scenario.syncCheckoutWithPullHead) {
+        yield* runGitForFakeCheckout(cwd, [
+          "fetch",
+          "origin",
+          `refs/pull/${scenario.pullRequest?.number}/head`,
+        ]);
+        if (existingBranchStatus === 0) {
+          yield* runGitForFakeCheckout(cwd, ["checkout", headBranch]);
+          yield* runGitForFakeCheckout(
+            cwd,
+            force ? ["reset", "--hard", "FETCH_HEAD"] : ["merge", "--ff-only", "FETCH_HEAD"],
+          );
+        } else {
+          yield* runGitForFakeCheckout(cwd, ["checkout", "-b", headBranch, "FETCH_HEAD"]);
+        }
+      } else if (existingBranchStatus === 0) {
+        yield* runGitForFakeCheckout(cwd, ["checkout", headBranch]);
       } else {
-        runGitSyncForFakeCheckout(cwd, ["checkout", "-b", headBranch, "FETCH_HEAD"]);
+        yield* runGitForFakeCheckout(cwd, ["checkout", "-b", headBranch]);
       }
-    } else if (existingBranch.status === 0) {
-      runGitSyncForFakeCheckout(cwd, ["checkout", headBranch]);
-    } else {
-      runGitSyncForFakeCheckout(cwd, ["checkout", "-b", headBranch]);
-    }
-  };
+    });
 
   const headBranchProbe =
     scenario.headBranchProbe === null
@@ -808,17 +906,18 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
           force: input.force ?? false,
         }).pipe(
           Effect.flatMap(() =>
-            Effect.try({
-              try: () => checkout(input.cwd, input.force ?? false),
-              catch: (cause) =>
-                new SourceControlProviderFailure({
-                  provider: kind,
-                  operation: "checkoutChangeRequest",
-                  cwd: input.cwd,
-                  detail: "Host checkout failed.",
-                  cause,
-                }),
-            }),
+            checkout(input.cwd, input.force ?? false).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new SourceControlProviderFailure({
+                    provider: kind,
+                    operation: "checkoutChangeRequest",
+                    cwd: input.cwd,
+                    detail: "Host checkout failed.",
+                    cause,
+                  }),
+              ),
+            ),
           ),
         ),
     },
@@ -978,6 +1077,17 @@ function makeManager(input?: {
 
   const layerServerSettings = ServerSettings.ServerSettingsService.layerTest(input?.serverSettings);
 
+  const layerBaseNodeServices = Layer.unwrap(
+    Effect.sync(() =>
+      suiteProxySpawner === undefined
+        ? Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)
+        : Layer.mergeAll(
+            NodeServices.layer,
+            Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, suiteProxySpawner),
+            NodeCrypto.layer,
+          ),
+    ),
+  );
   const gitCommands = input?.gitCommands;
   const gitSpawnGate = input?.gitSpawnGate;
   const watchesGitSpawns = gitCommands !== undefined || gitSpawnGate !== undefined;
@@ -1009,7 +1119,7 @@ function makeManager(input?: {
               );
           });
         }),
-      ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)))
+      ).pipe(Layer.provide(layerBaseNodeServices))
     : Layer.empty;
   const defaultBranchRead = input?.defaultBranchRead;
   const gitConfigReads = input?.gitConfigReads;
@@ -1045,7 +1155,7 @@ function makeManager(input?: {
   const layerVcsDriver = (watchesGitSpawns ? Layer.fresh(gitVcsDriver) : gitVcsDriver).pipe(
     Layer.provide(layerGitDriverSpawner),
     Layer.provideMerge(VcsProcess.layer),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(layerBaseNodeServices),
     Layer.provideMerge(layerServerConfig),
   );
   const layerSourceControlRegistry = Layer.effect(
@@ -1104,7 +1214,7 @@ function makeManager(input?: {
   ).pipe(
     Layer.provideMerge(layerSourceControlRegistry),
     Layer.provideMerge(layerVcsDriver),
-    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(layerBaseNodeServices),
   );
   return Effect.gen(function* () {
     const stores =
@@ -1128,7 +1238,7 @@ const layerGitManagerTest = layerGitFixtureTemplates.pipe(
   Layer.provideMerge(GitVcsDriver.layer),
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-git-manager-test-" })),
   Layer.provideMerge(VcsProcess.layer),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  Layer.provideMerge(Layer.mergeAll(layerGitTestNodeServices, NodeCrypto.layer)),
 );
 
 const layerPerTestEnv = Layer.mergeAll(
@@ -3611,13 +3721,12 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
               manager,
               { cwd, action: "commit", featureBranch: true, commitMessage: "Initial commit" },
               {
-                beforeCheckout: Effect.sync(() => {
-                  NodeChildProcess.execFileSync(
-                    "git",
-                    ["commit", "--allow-empty", "-m", "External initial commit"],
-                    { cwd, stdio: "ignore" },
-                  );
-                }),
+                beforeCheckout: runGitForFakeCheckout(cwd, [
+                  "commit",
+                  "--allow-empty",
+                  "-m",
+                  "External initial commit",
+                ]).pipe(Effect.asVoid, Effect.orDie),
               },
             ).pipe(Effect.flip);
 
@@ -3643,12 +3752,10 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
             manager,
             { cwd, action: "commit", featureBranch: true, commitMessage: "Add local notes" },
             {
-              beforeCheckout: Effect.sync(() => {
-                NodeChildProcess.execFileSync("git", ["switch", "terminal-work"], {
-                  cwd,
-                  stdio: "ignore",
-                });
-              }),
+              beforeCheckout: runGitForFakeCheckout(cwd, ["switch", "terminal-work"]).pipe(
+                Effect.asVoid,
+                Effect.orDie,
+              ),
             },
           ).pipe(Effect.flip);
 
@@ -3855,12 +3962,10 @@ it.layer(layerGitManagerTest, { excludeTestServices: true, concurrent: true })(
           const { manager } = yield* makeManager({
             textGeneration: {
               generateCommitMessage: () =>
-                Effect.sync(() => {
-                  NodeChildProcess.execFileSync("git", ["switch", "--quiet", "feature/moved"], {
-                    cwd: repoDir,
-                  });
-                  return { subject: "Moved change", body: "" };
-                }),
+                runGitForFakeCheckout(repoDir, ["switch", "--quiet", "feature/moved"]).pipe(
+                  Effect.as({ subject: "Moved change", body: "" }),
+                  Effect.orDie,
+                ),
             },
           });
           const error = yield* runStackedAction(manager, {
