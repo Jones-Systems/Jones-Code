@@ -42,7 +42,7 @@ export async function loadLossJournal(options: {
   readonly stateFilePath?: string | undefined;
   readonly appVersion?: string | undefined;
   readonly nowMs: () => number;
-  /** How long a later capture can still take the same recording, whose words then arrive late. */
+  /** How long a loss waits for a later capture to bring the words of the same recording. */
   readonly holdMs: number;
 }) {
   const { stateFilePath, appVersion = null, nowMs, holdMs } = options;
@@ -118,7 +118,7 @@ export async function loadLossJournal(options: {
       const wasDelivering = failureCode === "app_closed" && entry.phase === "delivering";
       settle({ ...entry, failureCode: wasDelivering ? "delivery_unacknowledged" : failureCode });
     },
-    /** What can be reported now. While a recording can still be captured again, its loss waits. */
+    /** What can be reported now. A loss waits a little, and while its recording is captured again. */
     due(): ReadonlyArray<SuperwhisperLoss> {
       const now = nowMs();
       const recordings = new Set([...live.values()].map(({ recording }) => recording));
