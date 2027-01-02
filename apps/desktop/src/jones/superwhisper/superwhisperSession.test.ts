@@ -651,6 +651,15 @@ describe("a simulated Superwhisper session", () => {
     return play([one, next], arms, { sent: [["b", "next"]], failed: ["a"] });
   });
 
+  it.effect.each([
+    { seconds: 20, sent: "one" },
+    { seconds: 300, sent: "one, in full" },
+  ])("sends $sent when a is armed just after a recording of $seconds s finished", (played) => {
+    const one = { id: "one", startMs: 0, seconds: played.seconds };
+    const two = { id: "two", startMs: 400_000, seconds: 20 };
+    return play([one, two], [[doneAt(one) + 750, "a"]], { sent: [["a", played.sent]] });
+  });
+
   it.effect("leaves b the next recording when a is cancelled just after it began", () => {
     const one = { id: "one", startMs: 10_000, seconds: 10, cancelled: "left" } as const;
     const two = { id: "two", startMs: 30_000, seconds: 40 };

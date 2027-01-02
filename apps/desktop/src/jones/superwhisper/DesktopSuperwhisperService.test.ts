@@ -117,6 +117,16 @@ const fixture = Effect.fnUntraced(function* (
       if (metadata !== undefined) yield* replaceMeta(id, metadata);
     });
 
+  /** A recording whose transcript was finished `agoMs` before the simulated wall clock's time. */
+  const writeFinished = (id: string, metadata: Record<string, unknown>, agoMs: number) =>
+    Effect.gen(function* () {
+      yield* writeFolder(id, metadata);
+      const finished = (wallBase + wallOffset - agoMs) / 1_000;
+      yield* Effect.promise(() =>
+        NodeFSP.utimes(NodePath.join(dir, id, "meta.json"), finished, finished),
+      );
+    });
+
   /** Lets time pass while the app keeps scanning. */
   const tick = Effect.fnUntraced(function* (ms = 0) {
     for (let left = ms; left > 5_000; left -= 5_000) {
@@ -178,6 +188,7 @@ const fixture = Effect.fnUntraced(function* (
     watches,
     closed,
     writeFolder,
+    writeFinished,
     replaceMeta,
     jumpWall: (ms: number) => {
       wallOffset += ms;
@@ -713,29 +724,143 @@ describe("DesktopSuperwhisperService", () => {
     },
   );
 
-  check("ignores a completed folder born within the arm's fractional millisecond", function* () {
-    const armedAt = "2026-12-13T18:39:44.123Z";
-    const fractional = Date.parse(armedAt) + 0.7;
-    const { service, dir, writeFolder, settle } = yield* fixture({ nowWallIso: () => armedAt });
-    yield* writeFolder("existing", { rawResult: "old", modeName: "Voice" });
-    const readStats = MetaParser.readPathStats;
-    using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
-      const result = await readStats(path);
-      if (path === NodePath.join(dir, "existing") && result.kind === "ready") {
-        result.stats.birthtimeMs = fractional;
-      }
-      return result;
-    });
-    const readFiles = MetaParser.readRecordingFiles;
-    using _files = vi.spyOn(MetaParser, "readRecordingFiles").mockImplementation(async (path) => ({
-      ...(await readFiles(path)),
-      metaMtimeMs: fractional,
-    }));
-    yield* service.arm({ target: draft("same-ms") });
+  check("sends a recording that finished just before the press, once", function* () {
+    const { service, writeFinished, settle, deliveries, acknowledge } = yield* fixture();
+    const target = thread("pressed");
+    yield* writeFinished("spoken", { rawResult: "my words", modeName: "Voice" }, 750);
+    const arm = yield* service.arm({ target });
+    assert.include(arm, { state: "bound", boundFolderId: "spoken" });
     yield* settle;
-    assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
-    assert.deepEqual(yield* service.listPendingDeliveries, []);
+    assert.deepEqual(deliveries(), [[target, "my words"]]);
+    assert.deepEqual(yield* acknowledge, ["delivered", null]);
   });
+
+  it.effect.each([2_500, 60_000])(
+    "leaves a recording that finished %s ms before the press alone and waits for the next",
+    (agoMs) =>
+      run(function* () {
+        const { service, writeFinished, writeFolder, settle, deliveries } = yield* fixture();
+        const target = thread("pressed");
+        yield* writeFinished("elsewhere", { rawResult: "a note", modeName: "Voice" }, agoMs);
+        assert.include(yield* service.arm({ target }), { state: "armed", boundFolderId: null });
+        yield* settle;
+        assert.deepEqual(deliveries(), []);
+        yield* writeFolder("next", { rawResult: "my words", modeName: "Voice" });
+        yield* settle;
+        assert.deepEqual(deliveries(), [[target, "my words"]]);
+      }),
+  );
+
+  it.effect.each([
+    { was: "sent", rawResult: "first words" },
+    { was: "cancelled", rawResult: "first words" },
+    { was: "cancelled without any words", rawResult: "" },
+  ])("does not take a just-finished recording again after it was $was", ({ was, rawResult }) =>
+    run(function* () {
+      const { service, writeFinished, writeFolder, tick, settle, deliveries, acknowledge } =
+        yield* fixture();
+      const first = yield* service.arm({ target: thread("first") });
+      const metadata = { rawResult, modeName: "Voice", duration: 5_000, processingTime: 400 };
+      yield* writeFinished("one", metadata, 750);
+      yield* tick();
+      assert.deepEqual(yield* armStates(service), [["stabilizing", "one"]]);
+      if (was === "sent") {
+        yield* settle;
+        assert.deepEqual(yield* acknowledge, ["delivered", null]);
+      } else {
+        assert.isTrue((yield* service.cancel({ armId: first.armId })).cancelled);
+      }
+      const sent = was === "sent" ? [[first.target, rawResult] as const] : [];
+      assert.deepEqual(deliveries(), sent);
+
+      const target = thread("second");
+      assert.include(yield* service.arm({ target }), { state: "armed", boundFolderId: null });
+      yield* settle;
+      assert.deepEqual(deliveries(), sent);
+      yield* writeFolder("next", { rawResult: "next words", modeName: "Voice" });
+      yield* settle;
+      assert.deepEqual(deliveries(), [...sent, [target, "next words"]]);
+    }),
+  );
+
+  check("leaves a just-finished recording to the capture that has it", function* () {
+    const { service, writeFolder, replaceMeta, settle, deliveries } = yield* fixture();
+    const owner = thread("owner");
+    const target = thread("pressed");
+    yield* writeFolder("one");
+    assert.equal((yield* service.arm({ target: owner })).boundFolderId, "one");
+    yield* replaceMeta("one", { rawResult: "first words", modeName: "Voice" });
+    assert.include(yield* service.arm({ target }), { state: "armed", boundFolderId: null });
+    yield* settle;
+    assert.deepEqual(deliveries(), [[owner, "first words"]]);
+    yield* writeFolder("next", { rawResult: "next words", modeName: "Voice" });
+    yield* settle;
+    assert.deepEqual(deliveries(), [
+      [owner, "first words"],
+      [target, "next words"],
+    ]);
+  });
+
+  it.effect.each([
+    { when: "before it is sent", afterMs: 250, sentBefore: 0 },
+    { when: "after it is sent", afterMs: 600, sentBefore: 1 },
+  ])(
+    "sends a just-finished recording once when its metadata is rewritten $when",
+    ({ afterMs, sentBefore }) =>
+      run(function* () {
+        const { service, writeFinished, replaceMeta, tick, settle, deliveries, acknowledge } =
+          yield* fixture();
+        const target = thread("pressed");
+        const metadata = { rawResult: "my words", modeName: "Voice" };
+        yield* writeFinished("spoken", metadata, 750);
+        yield* service.arm({ target });
+        yield* tick();
+        yield* tick(afterMs);
+        assert.lengthOf(deliveries(), sentBefore);
+        yield* replaceMeta("spoken", { ...metadata, processingTime: 400 });
+        yield* settle;
+        assert.deepEqual(deliveries(), [[target, "my words"]]);
+        assert.deepEqual(yield* acknowledge, ["delivered", null]);
+
+        const later = yield* service.arm({ target: thread("later") });
+        assert.include(later, { state: "armed", boundFolderId: null });
+        yield* settle;
+        assert.lengthOf(deliveries(), 1);
+      }),
+  );
+
+  it.effect.each([
+    { edge: "just inside", beforeMs: 1_999.7, state: "delivering" },
+    { edge: "just outside", beforeMs: 2_000.3, state: "armed" },
+  ])(
+    "counts fractions of a millisecond for a recording finished $edge the two seconds before",
+    ({ beforeMs, state }) =>
+      run(function* () {
+        const armedAt = "2026-12-13T18:39:44.123Z";
+        const fractional = Date.parse(armedAt) - beforeMs;
+        const { service, dir, writeFolder, settle } = yield* fixture({ nowWallIso: () => armedAt });
+        yield* writeFolder("existing", { rawResult: "words", modeName: "Voice" });
+        const readStats = MetaParser.readPathStats;
+        using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
+          const result = await readStats(path);
+          if (path === NodePath.join(dir, "existing") && result.kind === "ready") {
+            result.stats.birthtimeMs = fractional;
+          }
+          return result;
+        });
+        const readFiles = MetaParser.readRecordingFiles;
+        using _files = vi
+          .spyOn(MetaParser, "readRecordingFiles")
+          .mockImplementation(async (path) => {
+            const files = await readFiles(path);
+            const wavStats = files.wavStats && { ...files.wavStats, mtimeMs: fractional };
+            return { ...files, wavStats, metaMtimeMs: fractional };
+          });
+        yield* service.arm({ target: draft("fraction") });
+        yield* settle;
+        assert.equal((yield* service.listActiveArms)[0]?.state, state);
+      }),
+  );
 
   it.effect.each([
     { action: "appears", ageMs: 30_000, atOnce: true },
@@ -804,8 +929,9 @@ describe("DesktopSuperwhisperService", () => {
   check(
     "re-arms after an empty folder disappears without replaying a past recording",
     function* () {
-      const { service, dir, writeFolder, tick, events, settle, deliveries } = yield* fixture();
-      yield* writeFolder("past", { rawResult: "old speech" });
+      const { service, dir, writeFolder, writeFinished, tick, events, settle, deliveries } =
+        yield* fixture();
+      yield* writeFinished("past", { rawResult: "old speech" }, 5_000);
       const arm = yield* service.arm({ target: draft("retry"), modeProfile: "raw" });
       const ghost = NodePath.join(dir, "ghost");
       yield* Effect.promise(() => NodeFSP.mkdir(ghost));
@@ -1168,8 +1294,8 @@ describe("DesktopSuperwhisperService", () => {
   });
 
   check("does not deliver a completed recording after a transient baseline read", function* () {
-    const { service, dir, writeFolder, tick, settle } = yield* fixture();
-    yield* writeFolder("existing", { rawResult: "old transcript", modeName: "Voice" });
+    const { service, dir, writeFinished, tick, settle } = yield* fixture();
+    yield* writeFinished("existing", { rawResult: "old transcript", modeName: "Voice" }, 5_000);
     const readStats = MetaParser.readPathStats;
     let attempts = 0;
     using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
@@ -1672,8 +1798,11 @@ describe("DesktopSuperwhisperService", () => {
       yield* Effect.scoped(secondRun);
 
       yield* Effect.promise(() => NodeFSP.writeFile(stateFilePath, "{corrupt json", "utf8"));
-      const { service, writeFolder, settle, deliveries } = yield* fixture(shared);
+      const { service, writeFolder, jumpWall, settle, deliveries } = yield* fixture(shared);
+      // Without its ledger, only the time since it finished keeps the sent recording out.
+      jumpWall(60_000);
       const { target } = yield* service.arm({ target: thread("recovered"), modeProfile: "raw" });
+      jumpWall(-60_000);
       yield* writeFolder("after-corrupt", { rawResult: "fresh after corrupt" });
       yield* settle;
       assert.deepEqual(deliveries(), [[target, "fresh after corrupt"]]);
@@ -1770,10 +1899,10 @@ describe("DesktopSuperwhisperService", () => {
     (old) =>
       run(function* () {
         let parent: string | null = null;
-        const { service, homeDir, dir, writeFolder, tick, settle, deliveries } = yield* fixture({
+        const { service, homeDir, dir, writeFinished, tick, settle, deliveries } = yield* fixture({
           readAppFolderDirectory: async () => parent,
         });
-        yield* writeFolder("history", { rawResult: "old words", modeName: "Voice" });
+        yield* writeFinished("history", { rawResult: "old words", modeName: "Voice" }, 5_000);
         const { target } = yield* service.arm({ target: thread("waiting") });
         yield* tick();
 
@@ -2269,8 +2398,9 @@ describe("DesktopSuperwhisperService", () => {
       assert.lengthOf(deliveries(), 1);
     });
     yield* Effect.scoped(firstRun);
-    const { service, importAudio, settle, deliveries } = yield* fixture(shared);
+    const { service, importAudio, jumpWall, settle, deliveries } = yield* fixture(shared);
     yield* importAudio("running", 300);
+    jumpWall(60_000);
     yield* service.arm({ target: thread("b") });
     yield* importAudio("running", 300, "late retry");
     yield* importAudio("later", 300, "later retry");
@@ -2925,7 +3055,7 @@ describe("DesktopSuperwhisperService", () => {
   check(
     "never caches active formatted recordings with llmResult null in finishedFolderCache",
     function* () {
-      const { service, writeFolder, replaceMeta } = yield* fixture({
+      const { service, writeFinished, replaceMeta } = yield* fixture({
         nowFsMs: settledFsNow,
       });
       const awaitingLlmMeta = {
@@ -2938,7 +3068,7 @@ describe("DesktopSuperwhisperService", () => {
         duration: 5_000,
         processingTime: 400,
       };
-      yield* writeFolder("awaiting-llm", awaitingLlmMeta);
+      yield* writeFinished("awaiting-llm", awaitingLlmMeta, 5_000);
 
       using reads = vi.spyOn(MetaParser, "readRecordingFiles");
 

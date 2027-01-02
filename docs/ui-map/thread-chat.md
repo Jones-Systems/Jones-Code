@@ -314,6 +314,8 @@ next waiting thread, which is told how to move the recording over. If a recordin
 fails, its thread waits 30 seconds for another and a notice says so.
 A capture started during a recording takes that one, even while
 an earlier recording is still being transcribed.
+It also takes one whose transcript was finished at most two seconds before the
+click, but nothing older.
 After a cancelled or expired capture, starting another one takes the same recording
 again until it has words.
 An empty retained draft should remain in the sidebar after cancellation.
