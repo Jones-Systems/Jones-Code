@@ -9,6 +9,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as SourceControlSignIn from "../sourceControl/SourceControlSignIn.ts";
 import * as TriageService from "../triage/TriageService.ts";
 import * as NativeChildWorkQuery from "./NativeChildWorkQuery.ts";
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -94,7 +95,7 @@ import {
   legacyPreparationReleaseBlocker,
 } from "./LegacyBootstrap.ts";
 import * as WsFileSystem from "effect/FileSystem";
-import { it as effectIt } from "@effect/vitest";
+import { beforeAll, it as effectIt } from "@effect/vitest";
 import * as WsSocket from "effect/socket/Socket";
 import * as WsQueue from "effect/Queue";
 import * as WsFiber from "effect/Fiber";
@@ -198,11 +199,12 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
 import * as WsPreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -229,6 +231,144 @@ import {
   RecordedThreadBoundedSnapshot,
 } from "./RecordedTypes.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+
+const sharedLauncher = vi.hoisted(() => ({
+  spawner: undefined as ChildProcessSpawner.ChildProcessSpawner["Service"] | undefined,
+}));
+
+vi.mock("@effect/platform-node/NodeServices", async (importOriginal) => {
+  const [actual, EffectMod, LayerMod, SpawnerMod] = await Promise.all([
+    importOriginal<typeof import("@effect/platform-node/NodeServices")>(),
+    import("effect/Effect"),
+    import("effect/Layer"),
+    import("effect/process/ChildProcessSpawner"),
+  ]);
+  const layer = LayerMod.unwrap(
+    EffectMod.sync(() =>
+      sharedLauncher.spawner === undefined
+        ? actual.layer
+        : LayerMod.mergeAll(
+            actual.layer,
+            LayerMod.succeed(SpawnerMod.ChildProcessSpawner, sharedLauncher.spawner),
+          ),
+    ),
+  );
+  return { ...actual, layer };
+});
+
+let nativeGitTemplate: { readonly dir: string; readonly oid: string };
+let migratedSqliteTemplate: string;
+const scenarioConcurrencyGate = Semaphore.makeUnsafe(4);
+
+beforeAll(() =>
+  Effect.gen(function* () {
+    const spawner =
+      (yield* HostProcess.Platform) === "linux"
+        ? yield* Layer.build(
+            NodeChildProcessSpawner.layerProxyProcess({
+              executable: yield* HostProcess.ExecutablePath,
+              env: {
+                ...(yield* HostProcess.Environment),
+                ELECTRON_RUN_AS_NODE: "1",
+                NODE_OPTIONS: undefined,
+                WATCH_REPORT_DEPENDENCIES: undefined,
+              },
+            }).pipe(Layer.provide(NodeServices.layer)),
+          ).pipe(
+            Effect.map((ctx) => Context.get(ctx, ChildProcessSpawner.ChildProcessSpawner)),
+            Effect.catch(() =>
+              Layer.build(NodeServices.layer).pipe(
+                Effect.map((ctx) => Context.get(ctx, ChildProcessSpawner.ChildProcessSpawner)),
+              ),
+            ),
+          )
+        : Context.get(
+            yield* Layer.build(NodeServices.layer),
+            ChildProcessSpawner.ChildProcessSpawner,
+          );
+    sharedLauncher.spawner = spawner;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedLauncher.spawner = undefined;
+      }),
+    );
+
+    const buildNativeGitTemplate = Effect.gen(function* () {
+      const fs = yield* WsFileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "legacy-ws-git-template-" });
+      const nativeRunner = yield* ProcessRunner.ProcessRunner.pipe(
+        Effect.provide(ProcessRunner.layer),
+      );
+      const runTemplateGit = (args: ReadonlyArray<string>) =>
+        nativeRunner
+          .run({
+            command: "git",
+            args: [
+              "-c",
+              "core.hooksPath=/dev/null",
+              "-c",
+              "commit.gpgSign=false",
+              "-c",
+              "maintenance.auto=false",
+              ...args,
+            ],
+            cwd: dir,
+            env: {
+              HOME: dir,
+              GIT_DIR: undefined,
+              GIT_WORK_TREE: undefined,
+              GIT_INDEX_FILE: undefined,
+              GIT_OBJECT_DIRECTORY: undefined,
+              GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+              GIT_CONFIG_GLOBAL: "/dev/null",
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_COUNT: "0",
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_AUTHOR_NAME: "Fixture",
+              GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+              GIT_COMMITTER_NAME: "Fixture",
+              GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+            },
+          })
+          .pipe(Effect.orDie);
+      const initResult = yield* runTemplateGit(["init", "-b", "main", "--template="]);
+      expect(initResult.code).toBe(0);
+      const commitResult = yield* runTemplateGit([
+        "commit",
+        "--allow-empty",
+        "-m",
+        "native admission fixture",
+      ]);
+      expect(commitResult.code).toBe(0);
+      const revResult = yield* runTemplateGit(["rev-parse", "HEAD"]);
+      expect(revResult.code).toBe(0);
+      return { dir, oid: revResult.stdout.trim() };
+    });
+
+    const buildMigratedSqliteTemplate = Effect.gen(function* () {
+      const fs = yield* WsFileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "legacy-ws-sqlite-template-" });
+      const dbPath = `${dir}/template.sqlite`;
+      yield* Effect.scoped(
+        Effect.void.pipe(
+          Effect.provide(
+            SqlitePersistence.layerFromPath(dbPath).pipe(
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        ),
+      );
+      return dbPath;
+    });
+
+    const [template, sqliteTemplate] = yield* Effect.all(
+      [buildNativeGitTemplate, buildMigratedSqliteTemplate],
+      { concurrency: 2 },
+    );
+    nativeGitTemplate = template;
+    migratedSqliteTemplate = sqliteTemplate;
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 // Building the GitHub source-control layer reads gh's Unix socket setting; none is configured here.
 // Any other VCS process from these transport scenarios is still a defect.
@@ -908,47 +1048,53 @@ const decodeEffectFromJsonStringStructTagStringRequestIdStringValuesOptional3 = 
   ),
 );
 
-effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })(
-  "Authenticated legacy WS serialized forwarding",
-  (it) => {
-    it.effect.each([
-      "operate",
-      "read_only",
-      "private_field",
-      "deleted_error",
-      "survivor_error",
-      "actual_release",
-      "actual_replaced_checkout",
-      "actual_guard_rejected",
-      "actual_sync",
-      "actual_async",
-      "actual_disconnect",
-      "actual_input_refused",
-      "actual_input_intent_lost",
-      "actual_input_outcome_lost",
-      "actual_entered_error",
-      "actual_worktree_started_cancel",
-      "actual_worktree_started_cancel_persistence_lost",
-      "actual_worktree_started_cancel_readback_lost",
-      "actual_worktree_started_cancel_reply_lost",
-      "actual_worktree_sync_card",
-      "actual_worktree_sync_disconnect_card",
-      "actual_required_non_repository",
-      "actual_required_missing_base",
-      "actual_required_fetch_failed",
-      "actual_required_fetch_unknown",
-      "actual_worktree_async_card",
-      "actual_worktree_cancel_pending",
-      "actual_worktree_cancel_partial",
-    ] as const)("preserves closed dispatch and authorization for %s", (scenario) =>
+effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), {
+  excludeTestServices: true,
+  concurrent: true,
+})("Authenticated legacy WS serialized forwarding", (it) => {
+  it.effect.each([
+    "operate",
+    "read_only",
+    "private_field",
+    "deleted_error",
+    "survivor_error",
+    "actual_release",
+    "actual_replaced_checkout",
+    "actual_guard_rejected",
+    "actual_sync",
+    "actual_async",
+    "actual_disconnect",
+    "actual_input_refused",
+    "actual_input_intent_lost",
+    "actual_input_outcome_lost",
+    "actual_entered_error",
+    "actual_worktree_started_cancel",
+    "actual_worktree_started_cancel_persistence_lost",
+    "actual_worktree_started_cancel_readback_lost",
+    "actual_worktree_started_cancel_reply_lost",
+    "actual_worktree_sync_card",
+    "actual_worktree_sync_disconnect_card",
+    "actual_required_non_repository",
+    "actual_required_missing_base",
+    "actual_required_fetch_failed",
+    "actual_required_fetch_unknown",
+    "actual_worktree_async_card",
+    "actual_worktree_cancel_pending",
+    "actual_worktree_cancel_partial",
+  ] as const)("preserves closed dispatch and authorization for %s", (scenario) =>
+    scenarioConcurrencyGate.withPermits(scenario.startsWith("actual_input_") ? 4 : 1)(
       Effect.gen(function* () {
         const fs = yield* WsFileSystem.FileSystem;
         const temporaryRoot = yield* fs.makeTempDirectoryScoped({
           prefix: "legacy-ws-forwarding-",
         });
         const cwd = yield* fs.realPath(temporaryRoot);
+        const sqliteFile = `${cwd}/lexical.sqlite`;
+        if (scenario.startsWith("actual_input_")) {
+          yield* fs.copyFile(migratedSqliteTemplate, sqliteFile);
+        }
         const receivingDatabase = scenario.startsWith("actual_input_")
-          ? SqlitePersistence.layerFromPath(`${cwd}/lexical.sqlite`).pipe(
+          ? SqlitePersistence.layerFromPath(sqliteFile).pipe(
               Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             )
           : SqlitePersistence.layerMemory;
@@ -1116,7 +1262,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
         const completeSetup = Effect.sync(() => {
           const sentinel = written.match(/__T3_SETUP_DONE___[a-f0-9]+:/u)?.[0];
           if (sentinel !== undefined)
-            for (const output of outputListeners) output(`${sentinel}0\r\n`);
+            for (const output of outputListeners) output(`${sentinel}0\r\n\u001b[?2004h$ `);
         });
         yield* Effect.addFinalizer(() => completeSetup);
         yield* Effect.addFinalizer(() => releaseWorktree);
@@ -1153,12 +1299,20 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 },
               }).pipe(Effect.provide(ProcessRunner.layer));
               const unsubscribeTerminal = yield* manager.subscribe((event) => {
-                if (!successfulWorktree || event.threadId !== threadId) return Effect.void;
-                if (event.type === "started")
+                if (event.threadId !== threadId) return Effect.void;
+                if (event.type === "started") {
+                  if (startedSetup) {
+                    queueMicrotask(() => {
+                      for (const output of outputListeners) output("\u001b[?2004h$ ");
+                    });
+                  }
+                  if (!successfulWorktree) return Effect.void;
                   return Effect.sync(() => {
                     expect(nativeCheckoutRoot).not.toBeNull();
                     expect(event.snapshot.worktreePath).toBe(nativeCheckoutRoot);
                   }).pipe(Effect.andThen(setupStage("terminal-started")));
+                }
+                if (!successfulWorktree) return Effect.void;
                 return event.type === "error" ? setupStage("terminal-error") : Effect.void;
               });
               yield* Effect.addFinalizer(() => Effect.sync(unsubscribeTerminal));
@@ -1324,13 +1478,12 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                       expect(result.code).toBe(0);
                       return result.stdout.trim();
                     });
-                    yield* nativeGit(["init", "-b", "main"]);
-                    yield* nativeGit(["commit", "--allow-empty", "-m", "native admission fixture"]);
+                    yield* fs.copy(nativeGitTemplate.dir, cwd, { overwrite: true });
                     const common = `${cwd}/.git`;
                     const gitDirectory = `${common}/worktrees/unresolved-checkout`;
                     let added = false;
                     const branch = "owned/forwarding";
-                    const oid = yield* nativeGit(["rev-parse", "HEAD"]);
+                    const oid = nativeGitTemplate.oid;
                     yield* setupStage("native-repository-ready");
                     const spawner = ChildProcessSpawner.make((command) =>
                       Effect.gen(function* () {
@@ -3239,6 +3392,6 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           }).pipe(Effect.provide(Layer.fresh(reopened)), Effect.scoped);
         }
       }),
-    );
-  },
-);
+    ),
+  );
+});
