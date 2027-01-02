@@ -162,7 +162,10 @@ its identity, its backend and the existing state. Its `status` is one of:
   Use the same command if the Mac restarted or lost power during apply. The
   transaction ID is the newest directory in
   `~/.t3/runtime/jones-updates/transactions`. The restore refuses a committed
-  switch, a running app and a restore that already stopped partway.
+  switch, a running app and a restore that already stopped partway. For a cut right
+  after the commit, or a restore that stopped partway, use the
+  [rescue tool](../../scripts/jones/updates/rescue-laptop-update.py), which reads the
+  same record and shows its plan before it acts.
 
 Each undone attempt moves to `~/.t3/runtime/jones-identity-bootstrap/`, because
 the previous app's updater cannot read it. It can contain a full database copy,
