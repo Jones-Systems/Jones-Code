@@ -70,7 +70,6 @@ import { cdp, commands, page, userEvent } from "vite-plus/test/browser";
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
 import { AppRoot } from "~/AppRoot";
-import { anchoredToastManager, toastManager } from "~/components/ui/toast";
 import { ensureLocalApi } from "~/localApi";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
@@ -81,7 +80,6 @@ import { environmentShell } from "~/state/shell";
 import { environmentThreadDetails } from "~/state/threads";
 import { waitForAtomValue } from "~/state/waitForAtomValue";
 import {
-  COMPOSER_DRAFT_STORAGE_KEY,
   composerFileNeedsReattach,
   DraftId,
   composerTargetKey,
@@ -137,7 +135,7 @@ import { act, render, fakeTimers, stubGlobal } from "../../test/render";
 // Sidebar chrome positions its width probe with these utilities; unstyled, it covers the composer.
 import "~/index.css";
 import { environmentContextRecord } from "~/lib/composerContextRecords";
-import { usePromptStashStore } from "~/promptStashStore";
+import { PROMPT_STASH_STORAGE_KEY, usePromptStashStore } from "~/promptStashStore";
 import { useDiffPanelSessionStore, useDiffPanelStore } from "~/diffPanelStore";
 import { selectThreadDiffPanelSelection } from "~/diffPanelStore";
 import { startWorkspaceFocus } from "~/lib/workspaceFocus";
@@ -186,40 +184,22 @@ async function chatViewport(width = 1400, height = 900) {
   return { [Symbol.asyncDispose]: () => setViewport(previous.width, previous.height) };
 }
 
-const hasVisibleToast = () =>
-  document.querySelector(
-    '[data-slot="toast-viewport"] [data-slot="toast-close"], [data-slot="toast-viewport-anchored"] [data-slot="toast-popup"]',
-  ) !== null;
-
-async function resetChatState() {
+function resetChatState() {
+  setSidebarEnabled(false);
   closeAllThreadPopouts();
   useThreadPopoutStore.setState({ popouts: [], citations: {}, workingKey: null });
-  const hadToast = hasVisibleToast();
-  if (hadToast || pendingSends.getSnapshot().length > 0) {
-    await act(() => {
-      toastManager.close();
-      anchoredToastManager.close();
-      for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
-    });
-  }
-  if (hadToast || hasVisibleToast()) {
-    await waitFor(
-      () => {
-        if (hasVisibleToast()) throw new Error("Waiting for toast to close");
-      },
-      { interval: 5, timeout: 1_000 },
-    );
-  }
+  for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
   useComposerDraftStore.setState(INITIAL_COMPOSER_DRAFT_STATE, true);
+  useComposerDraftStore.persist.clearStorage();
   useRightPanelStore.setState(INITIAL_RIGHT_PANEL_STATE, true);
   useDiffPanelStore.setState(INITIAL_DIFF_PANEL_STATE, true);
   useDiffPanelSessionStore.setState(INITIAL_DIFF_PANEL_SESSION_STATE, true);
   usePromptStashStore.setState(INITIAL_PROMPT_STASH_STATE, true);
+  localStorage.removeItem(PROMPT_STASH_STORAGE_KEY);
   useSuperwhisperStore.setState(INITIAL_SUPERWHISPER_STATE, true);
   useUiStateStore.getState().setSidebarProjectScopeKeys([]);
   useThreadSelectionStore.getState().clearSelection();
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-  localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
   sessionStorage.clear();
   if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
     document.activeElement.blur();
@@ -229,7 +209,6 @@ async function resetChatState() {
 type OpenAppOptions =
   | ((router: AppRouter) => void)
   | {
-      readonly fresh?: boolean;
       readonly sidebar?: boolean;
       readonly beforeRender?: (router: AppRouter) => void;
     };
@@ -273,7 +252,11 @@ async function openApp(path: string, optionsOrBeforeRender?: OpenAppOptions) {
     timeoutMs: 10_000,
   });
   if (!live) {
-    await screen[Symbol.asyncDispose]();
+    try {
+      await screen[Symbol.asyncDispose]();
+    } finally {
+      resetChatState();
+    }
     throw new Error("The fake environment never went live");
   }
   return {
@@ -283,7 +266,7 @@ async function openApp(path: string, optionsOrBeforeRender?: OpenAppOptions) {
       try {
         await screen[Symbol.asyncDispose]();
       } finally {
-        await resetChatState();
+        resetChatState();
       }
     },
   };
@@ -1263,7 +1246,7 @@ it("a file picked after the phone composer collapses still attaches", async () =
   await using _viewport = await chatViewport(390, 844);
   const thread = threadWithHistory("thread-40993", 1);
   using _environment = installFakeEnvironment([thread]);
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, { fresh: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   using _uploads = acceptAttachmentUploads();
   const editor = page.getByTestId("composer-editor");
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
@@ -1559,7 +1542,7 @@ it("opening a thread or returning to the window on a touch tablet does not focus
   const first = threadWithHistory("thread-29469-a", 1);
   const second = threadWithHistory("thread-29469-b", 1);
   using _environment = installFakeEnvironment([first, second]);
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${first.id}`, { fresh: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${first.id}`);
   const { router } = _app;
   const composer = page.getByTestId("composer-editor");
   await expect.element(page.getByText(`Answer 0 for ${first.id}.`)).toBeVisible();
@@ -1646,7 +1629,7 @@ it("compresses host readings before they reach the chat toolbar", async () => {
     } satisfies HostStatusSnapshot);
   });
 
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, { fresh: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
 
   const readings = page.getByRole("group", { name: "Host status" });
   const laptop = readings.getByRole("img", { name: /^Laptop: CPU 38%/ });
@@ -1660,13 +1643,13 @@ it("compresses host readings before they reach the chat toolbar", async () => {
   const pillRow = () => laptop.element().parentElement!.getBoundingClientRect();
   const wideRow = pillRow();
   const toolbarInset = window.innerWidth - toolbar.getBoundingClientRect().left;
-  await page.viewport(Math.floor(wideRow.right + toolbarInset - 24), 900);
+  await setViewport(Math.floor(wideRow.right + toolbarInset - 24), 900);
   await expect.poll(() => pillRow().width).toBeLessThan(wideRow.width);
   await expect.poll(clearance).toBeGreaterThanOrEqual(7.5);
   expect(pillRow().right).toBeLessThanOrEqual(readingsRight() + 0.5);
   expect(readings.element().querySelectorAll('[role="img"]')).toHaveLength(4);
 
-  await page.viewport(wideViewportWidth, 900);
+  await setViewport(wideViewportWidth, 900);
   await expect.poll(() => pillRow().width).toBe(wideRow.width);
   await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MB/s");
 });
@@ -1690,7 +1673,7 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
   useRightPanelStore.getState().openThread(parentRef, otherSide.id);
   useRightPanelStore.getState().openThread(parentRef, side.id);
-  await using screen = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`, { fresh: true });
+  await using screen = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
   using _focus = { [Symbol.dispose]: startWorkspaceFocus(screen.router) };
   const mainEditor = screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true });
   const sideEditor = screen.getByRole("textbox", { name: `Message ${side.title}`, exact: true });
@@ -2184,10 +2167,7 @@ it("copies selected Markdown and user context chips in a thread pop-out", async 
 });
 
 it("accepts a suggested prompt when clicking the Tab hint", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
+  await using _viewport = await chatViewport(1280, 800);
   const thread = threadWithHistory("thread-desktop-suggestion", 1);
   using _environment = installFakeEnvironment([thread], {
     settings: { promptSuggestionsEnabled: true },
@@ -2197,7 +2177,6 @@ it("accepts a suggested prompt when clicking the Tab hint", async () => {
       Stream.concat(Stream.never),
     ),
   );
-  await page.viewport(1280, 800);
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await page.getByRole("button", { name: "Use suggested prompt" }).click();
   const editor = page.getByTestId("composer-editor");
@@ -2206,10 +2185,7 @@ it("accepts a suggested prompt when clicking the Tab hint", async () => {
 });
 
 it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone composers", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
+  await using _viewport = await chatViewport(390, 844);
   const thread = threadWithHistory("thread-touch-suggestion", 1);
   const runId = thread.runs[0]!.id;
   using _environment = installFakeEnvironment([thread], {
@@ -2236,8 +2212,7 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
     }
     return realMatchMedia(query);
   });
-  await page.viewport(390, 844);
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, { fresh: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
 
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
   // Collapsed phone composer surfaces the suggestion before expanding.
@@ -2253,7 +2228,7 @@ it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone 
   await waitFor(() => expect(editor.element().textContent).toBe(""));
 
   // At iPad width with no fine pointer, the expanded composer shows and accepts the suggestion.
-  await page.viewport(820, 1180);
+  await setViewport(820, 1180);
   await expect.element(page.getByText(/Check the touch composer tests/)).toBeVisible();
   await page.getByRole("button", { name: "Use suggested prompt" }).click();
   await expect.element(editor).toHaveTextContent("Check the touch composer tests");
@@ -2420,7 +2395,6 @@ it("leaves a deleted thread's link when the environment has no other threads", a
   const deletedPath = `/${ENVIRONMENT_ID}/${deleted.id}`;
   const leftDeletedThread = Promise.withResolvers<string>();
   await using _app = await openApp(deletedPath, {
-    fresh: true,
     beforeRender: ({ history }) => {
       const unsubscribe = history.subscribe(() => {
         if (history.location.pathname === deletedPath) return;
@@ -2541,7 +2515,7 @@ it("recovers a saved voice recording from IndexedDB when reloaded mid-upload", a
 
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
   using _uploads = acceptAttachmentUploads();
-  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, { fresh: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
 
   await waitFor(() => {
@@ -3008,13 +2982,9 @@ it("a tool call's start and finish reach the timeline without rendering the chat
 
 // regression: #65493
 it("opening the sidebar sheet with its shortcut closes the composer model picker", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
+  await using _viewport = await chatViewport(700, 800);
   const thread = threadWithHistory("thread-65493", 1);
   using _environment = installFakeEnvironment([thread]);
-  await page.viewport(700, 800);
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, {
     sidebar: true,
     beforeRender: () => {
