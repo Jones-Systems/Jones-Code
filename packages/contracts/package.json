@@ -87,7 +87,6 @@
     "./jones/pictureNumbers": "./src/jones/pictureNumbers.ts",
     "./jones/previewDownloads": "./src/jones/previewDownloads.ts",
     "./jones/privateSignIn": "./src/jones/privateSignIn.ts",
-    "./jones/progressTripwire": "./src/jones/progressTripwire.ts",
     "./jones/providerConversationReselection": "./src/jones/providerConversationReselection.ts",
     "./jones/providerRuntimeIdentity": "./src/jones/providerRuntimeIdentity.ts",
     "./jones/pullRequestCheckObservation": "./src/jones/pullRequestCheckObservation.ts",
