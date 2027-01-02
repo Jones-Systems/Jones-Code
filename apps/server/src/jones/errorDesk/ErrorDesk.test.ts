@@ -1417,6 +1417,9 @@ it.live("one press starts one filed thread, and its own failure never reaches th
       assert.include(text, `Error-Desk: ${incident.incidentId}`);
       assert.include(text, `t3 errors link-pr ${incident.incidentId}`);
       assert.lengthOf(text.split("</untrusted-report>"), 2);
+      // A standard fix is merged, and anything else waits for a person.
+      assert.isBelow(text.indexOf("standard fix, merge it"), text.indexOf("Before you merge, ask"));
+      assert.include(text, `link-pr ${incident.incidentId} <pull request URL> --merged`);
 
       const personal = yield* PersonalWorkstreams.PersonalWorkstreams;
       const filed = yield* personal.readThread(threadId);

@@ -82,9 +82,10 @@ palette and on a failed thread's notice, shows the exact text before it is saved
 On a Mac it also records Superwhisper recordings whose words never reached a
 thread, and a recordings folder that is missing or that macOS keeps closed. It
 keeps the reason and the thread, never the words, title or folder. A lost
-recording shows about 3 hours later, because attaching it again can still bring
-its words. Recordings you cancel in Jones Code are left out. Cancelling in
-Superwhisper itself looks the same as a deleted recording, so that one is kept
+recording waits at least 10 minutes, in case attaching it again brings its
+words, and shows when you next return to the app or end a recording. Recordings
+you cancel in Jones Code are left out. Cancelling in Superwhisper itself looks
+the same as a deleted recording, so that one is kept
 with the verdict `unknown`.
 
 ```sh
@@ -99,7 +100,9 @@ t3 errors status
 ```
 
 `start`, like **Start fixer** in the app, opens one new thread in the Error Desk
-workstream. It tries one fix and stops at a pull request without merging it.
+workstream. It tries one fix. It is told to merge a standard fix, to ask you
+first when the fix changes how Jones Code works, touches settings, stored data,
+sign-in or safety checks, or is large, and not to install anything.
 It uses the model your saved model mode picks for repairs, or the server's
 default model when the computer has no saved mode, and an account with usage
 left. It refuses, and says why, when a fixer is already working, a pull request

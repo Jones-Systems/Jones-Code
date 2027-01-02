@@ -1902,7 +1902,7 @@ describe("DesktopSuperwhisperService", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  const HOLD_MS = 10_800_000;
+  const HOLD_MS = 600_000;
   const withLosses = Effect.fnUntraced(function* (homeDir?: string) {
     const home = homeDir ?? (yield* fixture()).homeDir;
     const lossFilePath = NodePath.join(home, "losses.json");
@@ -1910,7 +1910,7 @@ describe("DesktopSuperwhisperService", () => {
     return {
       ...run,
       savedLosses: Effect.promise(() => NodeFSP.readFile(lossFilePath, "utf8")),
-      /** What can be reported once no later capture can take the recording. */
+      /** What can be reported once the wait for a later capture is over. */
       lostLater: Effect.suspend(() => {
         run.jumpWall(HOLD_MS);
         return Effect.map(run.service.listLosses, (losses) =>
@@ -1927,7 +1927,7 @@ describe("DesktopSuperwhisperService", () => {
     { change: "silent", code: "recording_stalled", phase: "recording" },
     { change: "broken", code: "recording_file_invalid", phase: "recording" },
   ] as const)(
-    "reports a $change recording once its words can no longer arrive, without anything private",
+    "reports a $change recording after ten minutes, without anything private",
     ({ change, code, phase }) =>
       run(function* () {
         const run = yield* withLosses();

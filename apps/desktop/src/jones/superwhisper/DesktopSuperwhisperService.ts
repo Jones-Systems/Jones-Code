@@ -294,6 +294,8 @@ const SETUP_ENDINGS: Readonly<Record<string, readonly [Ending, SuperwhisperFailu
   [UNCLEAR_AFTER_SLEEP]: ["held_ambiguous_import", "recording_unclear_after_sleep"],
 };
 const FOLDER_CLOCK_SKEW_MS = 300_000;
+/** As long as the Error Desk waits for other failures. Attaching a recording again later still helps. */
+const LOSS_WAIT_MS = 600_000;
 const RACY_STAT_MARGIN_MS = 2_000;
 const MAX_FINISHED_FOLDER_CACHE_ENTRIES = 256;
 const MAX_MODE_HINTS_CACHE_ENTRIES = 16;
@@ -846,7 +848,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         stateFilePath: lossFilePath,
         appVersion,
         nowMs: () => Date.parse(nowWallIso()),
-        holdMs: lookbackMs,
+        holdMs: LOSS_WAIT_MS,
       }),
     );
     const mutex = yield* Semaphore.make(1);

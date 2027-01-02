@@ -78,7 +78,7 @@ function ErrorDeskList({ environmentId }: { readonly environmentId: EnvironmentI
     <SettingsSection
       id="error-desk"
       title={gt`Error Desk`}
-      description={gt`Errors that happened on this computer. Start fixer opens one new thread that tries one fix and stops at a pull request. Nothing starts by itself.`}
+      description={gt`Errors that happened on this computer. Start fixer opens one new thread that tries one fix. It merges a standard fix and asks you about anything else. Nothing starts by itself.`}
       headerAction={
         <Button
           size="sm"
