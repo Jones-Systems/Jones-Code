@@ -68,6 +68,7 @@ function lptPartitionBucket<T extends ShardableSpecification>(
   }>,
   index: number,
   count: number,
+  startOffset = 0,
 ): T[] {
   const sorted = entries.toSorted(
     (a, b) =>
@@ -78,8 +79,16 @@ function lptPartitionBucket<T extends ShardableSpecification>(
   const loads = Array.from({ length: count }, () => 0);
   const picked: T[] = [];
   for (const entry of sorted) {
-    const least = Math.min(...loads);
-    const lightest = loads.indexOf(least);
+    let lightest = startOffset % count;
+    let least = loads[lightest]!;
+    for (let slot = 1; slot < count; slot++) {
+      const candidate = (startOffset + slot) % count;
+      const load = loads[candidate]!;
+      if (load < least) {
+        least = load;
+        lightest = candidate;
+      }
+    }
     loads[lightest] = least + entry.weight;
     if (lightest === index - 1) {
       picked.push(entry.spec);
@@ -138,8 +147,8 @@ export function partitionWebSpecifications<T extends ShardableSpecification>(
     }
   }
   return [
-    ...lptPartitionBucket(browserEntries, index, count),
-    ...lptPartitionBucket(unitEntries, index, count),
+    ...lptPartitionBucket(browserEntries, index, count, 0),
+    ...lptPartitionBucket(unitEntries, index, count, browserEntries.length % count),
   ];
 }
 
@@ -166,13 +175,17 @@ export function cliFileShuffleOverride(
 ): boolean | undefined {
   let shuffle: boolean | undefined;
   let sawTestsOnly = false;
-  for (const arg of argv) {
-    if (
-      arg === "--sequence.shuffle" ||
-      arg === "--sequence.shuffle=true" ||
-      arg === "--sequence.shuffle.files" ||
-      arg === "--sequence.shuffle.files=true"
-    ) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--sequence.shuffle" || arg === "--sequence.shuffle.files") {
+      const next = argv[i + 1];
+      if (next === "true" || next === "false") {
+        shuffle = next === "true";
+        i += 1;
+      } else {
+        shuffle = true;
+      }
+    } else if (arg === "--sequence.shuffle=true" || arg === "--sequence.shuffle.files=true") {
       shuffle = true;
     } else if (
       arg === "--no-sequence.shuffle" ||
@@ -246,7 +259,9 @@ export class WebWeightedShardSequencer extends BaseSequencer {
       const key = webSpecificationKey(this.ctx.config.root, spec);
       const cached = cache?.getTestSpecificationResult(spec);
       const effectiveSeconds =
-        cached !== undefined
+        typeof cached?.duration === "number" &&
+        Number.isFinite(cached.duration) &&
+        cached.duration >= 0
           ? cached.duration / 1000
           : resolveWebSpecificationWeight(key, isBrowser);
       return {
