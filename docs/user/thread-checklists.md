@@ -68,4 +68,4 @@ The `t3 checklist` command talks to the running server using ordinary authentica
 - `t3 checklist set [--file PATH|-] [--title T] [--replace]`
 - `t3 checklist clear --yes` deletes the checklist
 
-Item references (`<item>`) match exact item IDs first, then 1-based numbers in `t3 checklist show` order. Scripts should pass explicit item IDs rather than display numbers. Use `--json` for machine-readable output.
+Item references (`<item>`) match exact item IDs first, then 1-based numbers in `t3 checklist show` order. Scripts should pass explicit item IDs rather than display numbers. Use `--json` for machine-readable output. Like `t3_thread_checklist_update`, commands that change a checklist print it without item details; `t3 checklist show --json` includes them.

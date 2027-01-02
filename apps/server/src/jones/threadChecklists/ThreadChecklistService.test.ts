@@ -55,7 +55,8 @@ const decodeLegacyItems = Schema.decodeEffect(Schema.Array(Schema.Struct(legacyI
 const { detailsOmittedItemIds: _detailsOmittedItemIds, ...olderToolResultFields } =
   ThreadChecklistToolResult.fields;
 // What a t3 CLI from before slim update replies decodes a checklist tool result with.
-const decodeOlderToolResult = Schema.decodeUnknownSync(Schema.Struct(olderToolResultFields));
+const decodeOlderToolResult = Schema.decodeUnknownEffect(Schema.Struct(olderToolResultFields));
+const decodeToolResult = Schema.decodeUnknownEffect(ThreadChecklistToolResult);
 
 const seedThread = (threadId: ThreadId, options?: { readonly deletedAt?: string | null }) =>
   Effect.gen(function* () {
@@ -804,6 +805,7 @@ describe("ThreadChecklistService", () => {
           }),
         );
         assert.strictEqual(created.summary.total, 2);
+        assert.isUndefined(created.detailsOmittedItemIds);
         assert.strictEqual(created.summary.done, 0);
 
         const toggled = parseToolResult(
@@ -895,7 +897,17 @@ describe("ThreadChecklistService", () => {
           heavyItems.filter((item) => item.details !== undefined).map((item) => item.id),
         );
         assert.isFalse(replyText.includes("migration ledger"));
-        assert.strictEqual(decodeOlderToolResult(heavy).checklist?.items.length, 24);
+        // Checking step-2 gave it a restore placement; only the read carries it and the details.
+        assert.isFalse(replyText.includes("restorePlacement"));
+        assert.isTrue(readText.includes("restorePlacement"));
+        assert.isFalse("details" in heavy.checklist.items[0]);
+        // The t3 CLI decodes structuredContent: an older CLI reads the slim reply, and this
+        // schema still reads an older server's reply, which carries details.
+        const olderCliView = yield* decodeOlderToolResult(heavyReply.structuredContent);
+        assert.strictEqual(olderCliView.checklist?.items.length, 24);
+        const olderServerReply = yield* decodeToolResult(heavyRead.structuredContent);
+        assert.isUndefined(olderServerReply.detailsOmittedItemIds);
+        assert.isTrue(olderServerReply.checklist?.items.some((item) => item.details != null));
         assert.isTrue(readText.includes("migration ledger"));
         // 22,031 bytes before; 6,844 after.
         assert.isBelow(

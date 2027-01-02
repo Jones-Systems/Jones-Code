@@ -322,7 +322,9 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
           new ThreadChecklistError({ code: "checklist_not_found" }),
         ).pipe(Effect.flatMap(Effect.fail));
       }
-      return yield* buildToolResult(service, threadId, checklist, input);
+      return yield* buildToolResult(service, threadId, checklist, {
+        showInChat: input.showInChat,
+      });
     }),
   ),
   t3_thread_checklist_update: McpToolAccess.writesThreads(
