@@ -105,6 +105,9 @@ export function makeRetirementLedger() {
     /** Unfinished retirements holding this thread, whichever session owns them. */
     pendingForThread: (threadId: ThreadId) =>
       [...pending].some((record) => record.threadIds.has(threadId)),
+    /** Any unfinished transfer retirement still attached to this session scope. */
+    pendingTransferForScope: (scope: Scope.Closeable) =>
+      [...pending].some((record) => record.scope === scope && record.kind === "transfer"),
     /** Any unfinished retirement of this session's runtime or of this thread's writer. */
     pendingFor: (input: {
       readonly providerSessionId: ProviderSessionId;

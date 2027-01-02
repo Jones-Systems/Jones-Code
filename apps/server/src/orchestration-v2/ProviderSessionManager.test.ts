@@ -17006,6 +17006,125 @@ it.effect.each(["still retiring", "failed to retire", "closed without proof"] as
     }),
 );
 
+it.effect.each(["still retiring", "failed to retire"] as const)(
+  "idle timeout never closes a session or clears a %s transfer fence, while explicit close still proves it",
+  (mode) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const retiring = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture(`idle-fence-${mode}`);
+        const binding = fixtureBinding(fixture);
+        const detach = yield* fixture.manager
+          .detach({
+            providerSessionId: fixture.providerSessionId,
+            threadId: fixture.threadId,
+            providerThreadId: fixture.providerThread.id,
+            requireWriterRetirement: true,
+          })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(retiring);
+        const observer = yield* fixture.manager.captureThreadRetirement!(binding);
+        assert.isNotNull(observer);
+        if (mode === "failed to retire")
+          assert.isTrue(Exit.isFailure(yield* Fiber.join(detach)), "native retirement failed");
+        const waiting = yield* observer!.awaitRetired.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        // Elapsed idle time and activity touches must not close the session or lift the fence.
+        yield* TestClock.adjust("5 minutes");
+        yield* fixture.manager.get(fixture.providerSessionId);
+        yield* TestClock.adjust("5 minutes");
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+        assert.isUndefined(waiting.pollUnsafe());
+        assert.isFalse(
+          yield* fixture.manager.proveThreadWriterAbsent!({
+            threadId: fixture.threadId,
+            providerSessionId: fixture.providerSessionId,
+            runtimeGeneration: binding.runtimeGeneration,
+          }),
+        );
+        // An explicit close still closes the session and releases the retained observer.
+        yield* fixture.manager.close(fixture.providerSessionId);
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.deepEqual(yield* Fiber.join(waiting), {
+          binding,
+          evidence: "producer_exited" as const,
+        });
+        if (mode === "still retiring")
+          assert.isTrue(
+            Exit.isFailure(yield* Fiber.join(detach)),
+            "detach timed out its caller wait while the transfer remained pending",
+          );
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(gate, undefined)),
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            retireThreadForTransfer: () =>
+              Deferred.succeed(retiring, undefined).pipe(
+                Effect.andThen(mode === "failed to retire" ? Effect.void : Deferred.await(gate)),
+                Effect.andThen(Effect.die("synthetic native retirement failure")),
+              ),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect("idle timeout resumes after a per-thread transfer retirement succeeds", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const gate = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("idle-resumes-after-transfer");
+      const binding = fixtureBinding(fixture);
+      const detach = yield* fixture.manager
+        .detach({
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          providerThreadId: fixture.providerThread.id,
+          requireWriterRetirement: true,
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("5 minutes");
+      assert.isTrue(
+        Exit.isFailure(yield* Fiber.join(detach)),
+        "detach's short caller deadline elapsed while the transfer worker kept running",
+      );
+      assert.equal((yield* Ref.get(state)).closeCount, 0, "idle timeout waits for transfer");
+      yield* Deferred.succeed(gate, undefined);
+      const observer = yield* fixture.manager.captureThreadRetirement!(binding);
+      assert.deepEqual(yield* observer!.awaitRetired, {
+        binding,
+        evidence: "thread_closed" as const,
+      });
+      yield* TestClock.adjust("61 seconds");
+      assert.equal((yield* Ref.get(state)).closeCount, 1, "idle timeout runs once transfer ends");
+    }).pipe(
+      Effect.ensuring(Deferred.succeed(gate, undefined)),
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          retireThreadForTransfer: ({ providerThread }) =>
+            Deferred.await(gate).pipe(
+              Effect.as({
+                binding: runtimeBinding(
+                  providerThread,
+                  providerThread.runtimeIdentity!.runtimeGeneration!,
+                )!,
+                evidence: "thread_closed" as const,
+              }),
+            ),
+        }),
+      ),
+    );
+  }),
+);
+
 it.effect("a delayed switch names the agent its command saw, not the one there now", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

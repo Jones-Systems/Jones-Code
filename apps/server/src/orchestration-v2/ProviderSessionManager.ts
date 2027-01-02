@@ -594,6 +594,7 @@ type TransferRetirementUpdate = readonly [
     | {
         readonly record: RetirementLedger.Retirement;
         readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
+        readonly idleFiber: LiveSessionEntry["idleFiber"];
       }
     | "ordinary"
     | undefined,
@@ -3331,7 +3332,8 @@ export const layerWithOptions = (
                 if (
                   (input.onlyIfIdleFiber !== undefined &&
                     (existing.busyTurns.size > 0 ||
-                      existing.idleFiber !== input.onlyIfIdleFiber)) ||
+                      existing.idleFiber !== input.onlyIfIdleFiber ||
+                      retirements.pendingTransferForScope(existing.scope))) ||
                   (input.onlyIfRuntime !== undefined && existing.runtime !== input.onlyIfRuntime)
                 ) {
                   return ["kept", current] as const;
@@ -3649,7 +3651,8 @@ export const layerWithOptions = (
             entry === undefined ||
             (input.onlyIfRuntime !== undefined && entry.runtime !== input.onlyIfRuntime) ||
             entry.busyTurns.size > 0 ||
-            entry.idleFiber !== input.idleFiber
+            entry.idleFiber !== input.idleFiber ||
+            retirements.pendingTransferForScope(entry.scope)
           ) {
             return;
           }
@@ -3853,6 +3856,7 @@ export const layerWithOptions = (
         if (
           entry === undefined ||
           entry.busyTurns.size > 0 ||
+          retirements.pendingTransferForScope(entry.scope) ||
           (options?.onlyIfRuntime !== undefined && entry.runtime !== options.onlyIfRuntime)
         ) {
           return;
@@ -3863,7 +3867,11 @@ export const layerWithOptions = (
           const idleFiber = yield* Effect.fiber;
           const previous = yield* Ref.modify(sessions, (latest) => {
             const latestEntry = latest.get(key);
-            if (latestEntry?.runtime !== entry.runtime || latestEntry.busyTurns.size > 0) {
+            if (
+              latestEntry?.runtime !== entry.runtime ||
+              latestEntry.busyTurns.size > 0 ||
+              retirements.pendingTransferForScope(latestEntry.scope)
+            ) {
               return [undefined, latest] as const;
             }
             const updated = new Map(latest);
@@ -7555,12 +7563,15 @@ export const layerWithOptions = (
                 input.threadId,
               );
               return [
-                { record, idleUnloadFibers },
+                { record, idleUnloadFibers, idleFiber: latest.idleFiber },
                 new Map(current).set(sessionKey(input.providerSessionId), {
                   ...latest,
                   attachedThreadIds,
                   loadedProviderThreadKeyByThread,
                   idleThreadUnloads,
+                  // Jones: idle timeout must not close a session out from under a pending or
+                  // failed transfer retirement and treat elapsed time as retirement proof.
+                  idleFiber: null,
                 }),
               ];
             }).pipe((capture) => refuseIfReplaced.pipe(Effect.andThen(capture))),
@@ -7577,7 +7588,7 @@ export const layerWithOptions = (
               yield* RetirementAdmission.awaitWriterRetirement(pending, UNLOAD_THREAD_TIMEOUT_MS);
             return true;
           }
-          const { record, idleUnloadFibers } = captured;
+          const { record, idleUnloadFibers, idleFiber } = captured;
           const nativeRetired = Deferred.makeUnsafe<void>();
           const receipts: Array<RuntimeRetirementReceipt> = [];
           let producerExited = false;
@@ -7662,6 +7673,7 @@ export const layerWithOptions = (
             Effect.gen(function* () {
               const retire = entry.runtime.retireThreadForTransfer;
               yield* Effect.gen(function* () {
+                yield* cancelIdleFiber(idleFiber);
                 yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
                   discard: true,
                 });
@@ -7902,6 +7914,9 @@ export const layerWithOptions = (
                         yield* physicalEvidence.invalidate(captured.binding);
                         if (capturedIdle !== null) {
                           yield* retirements.complete(capturedIdle.retired);
+                          yield* scheduleIdleReleaseInternal(captured.binding.providerSessionId, {
+                            onlyIfRuntime: entry.runtime,
+                          });
                         }
                         return receipt;
                       });
