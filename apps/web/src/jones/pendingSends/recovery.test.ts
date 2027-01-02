@@ -8,12 +8,15 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  ProjectId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
+import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import {
   OrchestrationV2DispatchCommandError,
+  OrchestrationV2ThreadLaunchError,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -23,7 +26,13 @@ import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
-import { createPendingComposerRecovery, notifyFailedSendKeptDraft } from "./composerRecovery";
+import {
+  canCopyPendingMessage,
+  copyPendingMessage,
+  createCopyFailedMessageAction,
+  createPendingComposerRecovery,
+  notifyFailedSendKeptDraft,
+} from "./composerRecovery";
 import { toastManager } from "../../components/ui/toast";
 import {
   copiedComposerAttachmentFile,
@@ -37,7 +46,11 @@ import {
   saveSend,
   type SavedSend,
 } from "./savedSends";
-import { sendPendingTurn } from "./send";
+import {
+  bindRecoveredRejectedTurn,
+  freshPreparedTurnAfterRejection,
+  sendPendingTurn,
+} from "./send";
 
 const target = scopeThreadRef(EnvironmentId.make("web-recovery"), ThreadId.make("thread"));
 const messageId = MessageId.make("original-message");
@@ -638,5 +651,294 @@ describe("a message saved until its server confirms it", () => {
     expect(adopted()).toEqual([]);
     expect(hasSavedSend(messageId)).toBe(false);
     expect(storage[key]).toBeDefined();
+  });
+
+  it("resends a kept confirmed-rejected dispatch with a fresh command and message identity", async () => {
+    const store = createPendingSendStore();
+    const dispatch = vi
+      .fn<Parameters<typeof sendPendingTurn>[0]["dispatch"]>()
+      .mockResolvedValueOnce(failure("rejected"))
+      .mockResolvedValueOnce(AsyncResult.success({ sequence: 2 }));
+    await send(store, dispatch);
+    const failed = store.getSnapshot()[0]!;
+    expect(failed.delivery).toBe("failed");
+    expect(failed.retry).toBeUndefined();
+    expect(failed.resend).toBeTypeOf("function");
+
+    await failed.resend!();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    const firstSent = dispatch.mock.calls[0]![0];
+    const secondSent = dispatch.mock.calls[1]![0];
+    expect(secondSent.method).toBe("orchestration.dispatchCommand");
+    expect(secondSent.payload.commandId).not.toBe(firstSent.payload.commandId);
+    if (
+      firstSent.method !== "orchestration.dispatchCommand" ||
+      secondSent.method !== "orchestration.dispatchCommand"
+    ) {
+      throw new Error("Expected dispatch commands");
+    }
+    expect(secondSent.payload.messageId).not.toBe(firstSent.payload.messageId);
+    expect(secondSent.payload.attachments).toEqual(firstSent.payload.attachments);
+    expect(secondSent.payload.context).toEqual(firstSent.payload.context);
+    expect(store.getSnapshot()).toHaveLength(1);
+    expect(store.getSnapshot()[0]).toMatchObject({
+      delivery: "accepted",
+      message: { id: secondSent.payload.messageId },
+    });
+    expect(phase()).toBeNull();
+  });
+
+  it("handles launch rejection resend safely without duplicating accepted thread creation", async () => {
+    const launchThreadId = ThreadId.make("launch-target-thread");
+    const launchCommandId = CommandId.make("launch-command-1");
+    const launchMessageId = MessageId.make("launch-message-1");
+    const projectId = ProjectId.make("launch-project");
+    const launchPrepared = decodePreparedThreadTurn({
+      method: "orchestration.launchThread",
+      payload: {
+        commandId: launchCommandId,
+        creationSource: "web",
+        threadId: launchThreadId,
+        projectId,
+        title: "Launch test",
+        generateTitle: false,
+        modelSelection: selection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        initialMessage: {
+          messageId: launchMessageId,
+          text: "First launch prompt",
+          attachments: [
+            {
+              type: "file",
+              id: "uploaded-doc",
+              name: "doc.txt",
+              mimeType: "text/plain",
+              sizeBytes: 8,
+            },
+          ],
+        },
+      },
+    });
+
+    // When creation succeeded and only the initial message was rejected, resend as message.dispatch.
+    const acceptedCreationEvidence = {
+      kind: "launch" as const,
+      commandId: launchCommandId,
+      projectId,
+      creation: { status: "accepted" as const, threadId: launchThreadId },
+      initialMessage: {
+        status: "rejected" as const,
+        commandId: initialMessageCommandId(launchCommandId),
+        messageId: launchMessageId,
+      },
+    };
+    const store = createPendingSendStore();
+    const dispatch = vi
+      .fn<Parameters<typeof sendPendingTurn>[0]["dispatch"]>()
+      .mockResolvedValueOnce(
+        AsyncResult.failure(
+          Cause.fail(
+            new OrchestrationV2ThreadLaunchError({
+              commandId: launchCommandId,
+              projectId,
+              message: "Initial message rejected",
+              deliveryEvidence: acceptedCreationEvidence,
+            }),
+          ),
+        ),
+      )
+      .mockResolvedValueOnce(AsyncResult.success({ sequence: 2 }));
+    await sendPendingTurn({
+      environmentId: target.environmentId,
+      input: {
+        ...input,
+        threadId: launchThreadId,
+        createdAt,
+        message: { ...input.message, messageId: launchMessageId, text: "First launch prompt" },
+      },
+      store,
+      prepare: async () => AsyncResult.success(launchPrepared),
+      dispatch,
+    });
+    const failedLaunch = store.getSnapshot()[0]!;
+    expect(failedLaunch.delivery).toBe("failed");
+    expect(failedLaunch.retry).toBeUndefined();
+    expect(failedLaunch.resend).toBeTypeOf("function");
+
+    await failedLaunch.resend!();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    const second = dispatch.mock.calls[1]![0];
+    expect(second.method).toBe("orchestration.dispatchCommand");
+    if (second.method !== "orchestration.dispatchCommand") {
+      throw new Error("Expected message.dispatch after accepted thread creation");
+    }
+    expect(second.payload.threadId).toBe(launchThreadId);
+    expect(second.payload.commandId).not.toBe(launchCommandId);
+    expect(second.payload.messageId).not.toBe(launchMessageId);
+    expect(second.payload.attachments).toEqual([
+      expect.objectContaining({ id: "uploaded-doc", name: "doc.txt" }),
+    ]);
+
+    // When thread creation itself was rejected, resend as a fresh launchThread.
+    const rejectedCreation = freshPreparedTurnAfterRejection(
+      launchPrepared,
+      { ...acceptedCreationEvidence, creation: { status: "rejected" } },
+      true,
+    );
+    expect(rejectedCreation?.method).toBe("orchestration.launchThread");
+    expect(rejectedCreation?.payload.commandId).not.toBe(launchCommandId);
+    if (rejectedCreation?.method === "orchestration.launchThread") {
+      expect(rejectedCreation.payload.initialMessage.messageId).not.toBe(launchMessageId);
+    }
+
+    // After reload with no deliveryEvidence, a rejected launchThread must not attach resend.
+    const reloaded = createPendingSendStore();
+    const reloadedKey = reloaded.admit(target.environmentId, launchThreadId, {
+      id: launchMessageId,
+      role: "user",
+      text: "First launch prompt",
+      runId: null,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+    });
+    reloaded.issuing(reloadedKey);
+    bindRecoveredRejectedTurn({
+      environmentId: target.environmentId,
+      threadId: launchThreadId,
+      messageId: launchMessageId,
+      key: reloadedKey,
+      prepared: launchPrepared,
+      dispatch: async () => AsyncResult.success({ sequence: 1 }),
+      store: reloaded,
+    });
+    expect(reloaded.getSnapshot()[0]?.resend).toBeUndefined();
+  });
+
+  it("copies prepared server attachments in live windows and omits uncopyable pre-prepare attachments", async () => {
+    const written: Array<Record<string, Blob>> = [];
+    const writeSpy = vi.fn(async (items: ReadonlyArray<ClipboardItem>) => {
+      for (const item of items) {
+        const entry: Record<string, Blob> = {};
+        for (const type of item.types) entry[type] = await item.getType(type);
+        written.push(entry);
+      }
+    });
+    const writeTextSpy = vi.fn(async () => undefined);
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", { clipboard: { write: writeSpy, writeText: writeTextSpy } });
+    class FakeClipboardItem {
+      readonly types: ReadonlyArray<string>;
+      readonly #data: Record<string, Blob>;
+      constructor(data: Record<string, Blob>) {
+        this.#data = data;
+        this.types = Object.keys(data);
+      }
+      async getType(type: string) {
+        return this.#data[type]!;
+      }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const m = ((value: string) => value) as unknown as Parameters<typeof copyPendingMessage>[1];
+
+    // Live entry with prepared server attachment copies the server attachment id, not local id.
+    copyPendingMessage(
+      {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        message: {
+          id: messageId,
+          role: "user",
+          text: input.message.text,
+          attachments: [
+            {
+              type: "file",
+              id: "local-draft-id",
+              name: "doc.txt",
+              mimeType: "text/plain",
+              sizeBytes: 8,
+              downloadable: false,
+            },
+          ],
+          runId: null,
+          createdAt,
+          updatedAt: createdAt,
+          streaming: false,
+        },
+        prepared: full,
+        savedKey: undefined,
+        copy: undefined,
+      },
+      m,
+    );
+    await vi.waitFor(() => expect(written).toHaveLength(1));
+    const preparedFragment = decodeComposerContextFragment(
+      await written[0]![COMPOSER_CONTEXT_CLIPBOARD_MIME]!.text(),
+    );
+    expect(preparedFragment?.records).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "file", attachmentId: "uploaded-doc" }),
+      ]),
+    );
+
+    // Pre-prepare failed row with text + uncopyable file copies text without broken file chips.
+    const uncopyableFile = {
+      type: "file" as const,
+      id: "unbacked-file-1",
+      name: "notes.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 12,
+      file: null,
+    };
+    const textCopyAction = createCopyFailedMessageAction({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      draftText: "See attached",
+      outgoingMessageContext: undefined,
+      attachments: [uncopyableFile],
+      m,
+    });
+    expect(textCopyAction).toBeTypeOf("function");
+    textCopyAction!();
+    await vi.waitFor(() => expect(writeTextSpy).toHaveBeenCalledWith("See attached"));
+
+    // Attachment-only with only uncopyable files has nothing copyable.
+    expect(
+      createCopyFailedMessageAction({
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        draftText: "",
+        outgoingMessageContext: undefined,
+        attachments: [uncopyableFile],
+        m,
+      }),
+    ).toBeNull();
+    expect(
+      canCopyPendingMessage({
+        message: {
+          id: messageId,
+          role: "user",
+          text: "",
+          attachments: [
+            {
+              type: "file",
+              id: "unbacked-file-1",
+              name: "notes.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 12,
+              downloadable: false,
+            },
+          ],
+          runId: null,
+          createdAt,
+          updatedAt: createdAt,
+          streaming: false,
+        },
+        savedKey: undefined,
+        copy: undefined,
+      }),
+    ).toBe(false);
   });
 });

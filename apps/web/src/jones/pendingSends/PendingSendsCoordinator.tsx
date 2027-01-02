@@ -8,7 +8,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import { usePendingSends } from "./hooks";
-import { adoptSavedSends, preparedMessage, savedChatMessage } from "./savedSends";
+import { adoptSavedSends, preparedMessage, savedChatMessage, saveSend } from "./savedSends";
 import { pendingSends, type PendingSend } from "./store";
 import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import { useEnvironmentConnected } from "../../state/environments";
@@ -24,7 +24,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readSavedAutoLaunch } from "../accountRouting/autoLaunchRecovery";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
-import { bindRecoveredPendingTurn } from "./send";
+import { bindRecoveredPendingTurn, bindRecoveredRejectedTurn } from "./send";
 import { presentLaunchedThreadShell } from "./launchedThreadShell";
 import { pendingNewThread } from "./newThread";
 
@@ -109,8 +109,18 @@ function useRecoverSavedSends() {
           for (const [draftKey, session] of draftsPromotedTo(threadRef))
             restoreFailedDraftThread(DraftId.make(draftKey), session, threadId);
         });
+        const save = (nextPrepared: PreparedThreadTurn, createdAt: string) =>
+          saveSend(environmentId, createdAt, nextPrepared);
         if (saved.phase === "rejected") {
-          pendingSends.finish(key, "rejected");
+          bindRecoveredRejectedTurn({
+            environmentId,
+            threadId,
+            messageId,
+            key,
+            prepared,
+            dispatch: (input, onIssuing) => dispatch(environmentId, input, onIssuing),
+            save,
+          });
           return;
         }
         const send = bindRecoveredPendingTurn({
@@ -120,6 +130,7 @@ function useRecoverSavedSends() {
           key,
           prepared,
           dispatch: (input, onIssuing) => dispatch(environmentId, input, onIssuing),
+          save,
         });
         if (provenUnissued) pendingSends.resumeWith(key, () => send(true));
         else pendingSends.restoreUncertain(key);

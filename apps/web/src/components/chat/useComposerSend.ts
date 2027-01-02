@@ -12,7 +12,12 @@ import {
   usesVerifiedDefault,
 } from "../../jones/composer/firstSendWorktree";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  type EnvironmentId,
+  type MessageId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   EnvironmentContextRecord,
   ResponseContextRecord,
@@ -26,8 +31,10 @@ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/provide
 import { awaitsRecoveredLaunch, pendingSends } from "../../jones/pendingSends/store";
 import { usePendingTurn } from "../../jones/pendingSends/usePendingTurn";
 import {
+  createCopyFailedMessageAction,
   createPendingComposerRecovery,
   notifyFailedSendKeptDraft,
+  notifyOffThreadFailedSend,
 } from "../../jones/pendingSends/composerRecovery";
 import {
   isClearComposerCommand,
@@ -1963,6 +1970,43 @@ export function useComposerSend(input: ComposerSendInput) {
     let savedAutoLaunch: AutoLaunchRecoveryRecord | undefined;
     let savedEditableAutoDraft: Parameters<typeof settleAutoDraftLaunch>[3];
     let backgroundDraftOpened = false;
+    let sendSettled = false;
+    let keptDraftRejected = false;
+    const notifyOffThreadRejection = (description: string, creationAccepted: boolean) => {
+      if (draftId) {
+        notifyOffThreadFailedSend({
+          title:
+            submissionIntent === "background"
+              ? m(msg("Background task failed"))
+              : m(msg("Could not start thread")),
+          description,
+          openLabel: creationAccepted ? m(msg("Open thread")) : m(msg("Open draft")),
+          onOpen: () => {
+            if (creationAccepted) {
+              void navigate({
+                to: "/$environmentId/$threadId",
+                params: buildThreadRouteParams(scopeThreadRef(environmentId, threadIdForSend)),
+              });
+            } else {
+              void navigate({ to: "/draft/$draftId", params: { draftId } });
+            }
+          },
+          m,
+        });
+        return;
+      }
+      notifyOffThreadFailedSend({
+        description,
+        openLabel: m(msg("Open thread")),
+        onOpen: () => {
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(scopeThreadRef(environmentId, threadIdForSend)),
+          });
+        },
+        m,
+      });
+    };
     const recoveryTarget = () =>
       draftId && !useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]
         ? scopeThreadRef(environmentId, threadIdForSend)
@@ -2029,17 +2073,18 @@ export function useComposerSend(input: ComposerSendInput) {
         !backgroundDraftOpened && currentRouteThreadKeyRef.current === routeThreadKey;
       const recoverInForeground = draftInForeground && isCurrentComposerSend();
       const restored = savedAutoLaunch ? false : composerRecovery.rejected();
-      if (restored) pendingSends.forgetSaved(entry.key);
+      if (restored) pendingSends.markRestored(entry.key);
       if (draftId && savedAutoLaunch)
         settleAutoDraftLaunch(draftId, savedAutoLaunch, creationAccepted, savedEditableAutoDraft);
-      if (
+      const hasKeptDraft =
         !savedAutoLaunch &&
         !restored &&
-        recoverInForeground &&
         composerDraftHasUserContent(
           useComposerDraftStore.getState().getComposerDraft(recoveryTarget()),
-        )
-      ) {
+        );
+      if (hasKeptDraft) keptDraftRejected = true;
+      let dismissed = false;
+      if (hasKeptDraft && recoverInForeground) {
         const canDismiss = notifyFailedSendKeptDraft({
           environmentId,
           threadId: threadIdForSend,
@@ -2048,7 +2093,27 @@ export function useComposerSend(input: ComposerSendInput) {
           attachments: composerAttachmentsSnapshot,
           m,
         });
-        if (canDismiss) pendingSends.dismiss(entry.key);
+        if (canDismiss) {
+          pendingSends.dismiss(entry.key);
+          dismissed = true;
+        }
+      }
+      if (!savedAutoLaunch && !restored && !dismissed) {
+        const copyAction = createCopyFailedMessageAction({
+          environmentId,
+          threadId: threadIdForSend,
+          draftText: sendSnapshot.draftText,
+          outgoingMessageContext,
+          attachments: composerAttachmentsSnapshot,
+          m,
+        });
+        if (copyAction) pendingSends.copyWith(entry.key, copyAction);
+      }
+      if (sendSettled && !draftInForeground) {
+        notifyOffThreadRejection(
+          hasKeptDraft ? m(msg("Your new draft was kept.")) : m(msg("Failed to send message.")),
+          creationAccepted,
+        );
       }
       if (
         isLocalDraftThread &&
@@ -2197,6 +2262,7 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     let turnStartSucceeded = false;
+    let resendBeforePrepare: (() => Promise<unknown>) | undefined;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
@@ -2336,6 +2402,91 @@ export function useComposerSend(input: ComposerSendInput) {
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
           ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
           : undefined;
+      const buildTurnInput = (nextMessageId: MessageId, createdAt: string) => ({
+        threadId: threadIdForSend,
+        serverResolvesWorktreeBase:
+          appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment
+            .capabilities.worktreeDefaultBase === true,
+        message: {
+          messageId: nextMessageId,
+          role: "user" as const,
+          attachments: turnAttachmentsResult.value,
+          ...withMessageContext({
+            text: outgoingMessageText,
+            supportsInlineMessageContext:
+              appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment
+                .capabilities.inlineMessageContext === true,
+            context: buildOutgoingMessageContext(
+              boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+            ),
+          }),
+        },
+        ...composerSelectionForDispatch(ctxSelectedModelSelection, submittedModelPick),
+        ...(accountRouting
+          ? {
+              accountRouting,
+              serverSupportsAccountAutoRouting:
+                serverSupportsAccountAutoRouting(shouldCreateWorktree),
+            }
+          : {}),
+        titleSeed: title,
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+        dispatchMode: turnDispatchMode,
+        ...(freshArm === undefined ? {} : { freshContext: true }),
+        ...(bootstrap ? { bootstrap } : {}),
+        createdAt,
+        waitForSession: true,
+      });
+      if (!accountRouting) {
+        let retryingBeforePrepare = false;
+        resendBeforePrepare = async () => {
+          if (retryingBeforePrepare) return;
+          const current = pendingSends.get(environmentId, threadIdForSend, messageIdForSend);
+          if (!current || current.delivery !== "failed" || current.restored) return;
+          retryingBeforePrepare = true;
+          const nextMessageId = newMessageId();
+          const nextCreatedAt = new Date().toISOString();
+          const nextTurnInput = buildTurnInput(nextMessageId, nextCreatedAt);
+          const nextKey = pendingSends.admit(environmentId, threadIdForSend, {
+            id: nextMessageId,
+            role: "user",
+            text: nextTurnInput.message.text,
+            ...(nextTurnInput.message.attachments.length > 0
+              ? { attachments: optimisticMessageAttachments(composerAttachmentsSnapshot) }
+              : {}),
+            ...(nextTurnInput.message.context ? { context: nextTurnInput.message.context } : {}),
+            runId: null,
+            createdAt: nextCreatedAt,
+            updatedAt: nextCreatedAt,
+            streaming: false,
+            ...(turnDispatchMode === "queue" ? { inputIntent: "queued_turn" as const } : {}),
+          });
+          if (current.sidebarThread) {
+            pendingSends.attachThread(environmentId, threadIdForSend, current.sidebarThread);
+          }
+          pendingSends.dismiss(current.key);
+          const retryResult = await startThreadTurn({
+            environmentId,
+            input: nextTurnInput,
+          });
+          if (retryResult._tag === "Failure") {
+            const nextPending = pendingSends.get(environmentId, threadIdForSend, nextMessageId);
+            if (nextPending?.delivery === "failed" && !nextPending.restored) {
+              const copyAction = createCopyFailedMessageAction({
+                environmentId,
+                threadId: threadIdForSend,
+                draftText: sendSnapshot.draftText,
+                outgoingMessageContext,
+                attachments: composerAttachmentsSnapshot,
+                m,
+              });
+              if (copyAction) pendingSends.copyWith(nextKey, copyAction);
+            }
+          }
+          return retryResult;
+        };
+      }
       const launch = startThreadTurn({
         environmentId,
         ...(accountRouting && draftId
@@ -2399,40 +2550,7 @@ export function useComposerSend(input: ComposerSendInput) {
             }
           : {}),
         input: {
-          threadId: threadIdForSend,
-          serverResolvesWorktreeBase:
-            appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment
-              .capabilities.worktreeDefaultBase === true,
-          message: {
-            messageId: messageIdForSend,
-            role: "user",
-            attachments: turnAttachmentsResult.value,
-            ...withMessageContext({
-              text: outgoingMessageText,
-              supportsInlineMessageContext:
-                appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment
-                  .capabilities.inlineMessageContext === true,
-              context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
-              ),
-            }),
-          },
-          ...composerSelectionForDispatch(ctxSelectedModelSelection, submittedModelPick),
-          ...(accountRouting
-            ? {
-                accountRouting,
-                serverSupportsAccountAutoRouting:
-                  serverSupportsAccountAutoRouting(shouldCreateWorktree),
-              }
-            : {}),
-          titleSeed: title,
-          runtimeMode,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: turnDispatchMode,
-          ...(freshArm === undefined ? {} : { freshContext: true }),
-          ...(bootstrap ? { bootstrap } : {}),
-          createdAt: messageCreatedAt,
-          waitForSession: true,
+          ...buildTurnInput(messageIdForSend, messageCreatedAt),
           onSent: markMessageSent,
         },
       }).then((result) => {
@@ -2517,7 +2635,18 @@ export function useComposerSend(input: ComposerSendInput) {
         );
         clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
       }
-      if (definitelyUnsent && !savedAutoLaunch) composerRecovery.rejected();
+      if (definitelyUnsent && !savedAutoLaunch) {
+        if (composerRecovery.rejected()) pendingSends.markRestored(pending.key);
+      }
+      const settledPending = pendingSends.get(environmentId, threadIdForSend, messageIdForSend);
+      if (
+        settledPending?.delivery === "failed" &&
+        !settledPending.restored &&
+        !settledPending.resend &&
+        resendBeforePrepare
+      ) {
+        pendingSends.resendWith(settledPending.key, resendBeforePrepare);
+      }
       if (pending?.delivery === "uncertain") {
         if (
           isCurrentComposerSend() &&
@@ -2538,42 +2667,21 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       } else if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
-        setThreadError(
-          threadIdForSend,
-          thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
-        );
-        if (
-          draftId &&
-          (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
-        ) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title:
-                submissionIntent === "background"
-                  ? m(msg("Background task failed"))
-                  : m(msg("Could not start thread")),
-              description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
-              actionProps: {
-                children: creationAccepted ? "Open thread" : "Open draft",
-                onClick: () => {
-                  if (creationAccepted) {
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: buildThreadRouteParams(
-                        scopeThreadRef(environmentId, threadIdForSend),
-                      ),
-                    });
-                  } else {
-                    void navigate({ to: "/draft/$draftId", params: { draftId } });
-                  }
-                },
-              },
-            }),
+        const errorMessage = thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
+        setThreadError(threadIdForSend, errorMessage);
+        if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
+          notifyOffThreadRejection(
+            draftId
+              ? errorMessage
+              : keptDraftRejected
+                ? m(msg("Your new draft was kept."))
+                : errorMessage,
+            creationAccepted,
           );
         }
       }
     }
+    sendSettled = true;
     markMessageSent();
     sendInFlightRef.current = false;
     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));

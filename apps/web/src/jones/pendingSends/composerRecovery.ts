@@ -2,8 +2,10 @@ import {
   collectInlineContextIds,
   formatInlineContextReference,
 } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextFragment,
@@ -96,28 +98,87 @@ function writeMessageToClipboard(text: string, fragment: string | null, m: M) {
   });
 }
 
-/** Copies a saved message with its contexts and the files its server already has. */
+function preparedCopySource(prepared: PreparedThreadTurn) {
+  const message =
+    prepared.method === ORCHESTRATION_V2_WS_METHODS.launchThread
+      ? prepared.payload.initialMessage
+      : prepared.payload;
+  return {
+    text: message.text,
+    attachments: message.attachments,
+    context: message.context,
+  };
+}
+
+/** Whether Copy on this pending row can reproduce at least some message text or attachment. */
+export function canCopyPendingMessage(
+  entry: Pick<PendingSend, "message" | "prepared" | "savedKey" | "copy">,
+): boolean {
+  if (entry.prepared !== undefined || entry.savedKey !== undefined) {
+    const source = entry.prepared ? preparedCopySource(entry.prepared) : entry.message;
+    return (
+      source.text.trim().length > 0 ||
+      (source.attachments?.some(
+        (attachment) => isImageAttachment(attachment) || isFileAttachment(attachment),
+      ) ??
+        false)
+    );
+  }
+  if (entry.copy !== undefined) return true;
+  if (entry.message.text.trim().length > 0) return true;
+  return (
+    entry.message.attachments?.some(
+      (attachment) =>
+        (isImageAttachment(attachment) || isFileAttachment(attachment)) &&
+        readAttachmentUpload(attachment.id)?.status === "ready",
+    ) ?? false
+  );
+}
+
+/** Copies a saved, prepared, or failed message with any server-backed or in-memory attachments. */
 export function copyPendingMessage(
-  { environmentId, threadId, message }: Pick<PendingSend, "environmentId" | "threadId" | "message">,
+  entry: Pick<
+    PendingSend,
+    "environmentId" | "threadId" | "message" | "prepared" | "savedKey" | "copy"
+  >,
   m: M,
 ) {
-  const records = [...(message.context?.records ?? [])];
-  const inline = new Set(collectInlineContextIds(message.text));
+  const { environmentId, threadId } = entry;
+  if (entry.prepared === undefined && entry.savedKey === undefined && entry.copy !== undefined) {
+    entry.copy();
+    return;
+  }
+  const serverBacked = entry.prepared !== undefined || entry.savedKey !== undefined;
+  const source = entry.prepared ? preparedCopySource(entry.prepared) : entry.message;
+  const inline = new Set(collectInlineContextIds(source.text));
+  const records: ComposerContextRecord[] = serverBacked
+    ? [...(source.context?.records ?? [])]
+    : (source.context?.records ?? []).filter((candidate) => {
+        const record = asKnownContextRecord(candidate);
+        if (record?.kind === "image" || record?.kind === "file") return false;
+        return inline.has(candidate.contextId);
+      });
   const chips: string[] = [];
-  for (const attachment of message.attachments ?? []) {
+  for (const attachment of source.attachments ?? []) {
     if (!isImageAttachment(attachment) && !isFileAttachment(attachment)) continue;
+    let attachmentId = attachment.id;
+    if (!serverBacked) {
+      const upload = readAttachmentUpload(attachment.id);
+      if (upload?.status !== "ready") continue;
+      attachmentId = upload.attachmentId;
+    }
     const known = records
       .map(asKnownContextRecord)
       .find(
         (record) =>
           (record?.kind === "image" || record?.kind === "file") &&
-          record.attachmentId === attachment.id,
+          record.attachmentId === attachmentId,
       );
-    const record = known ?? attachmentContextRecord({ attachment, attachmentId: attachment.id });
+    const record = known ?? attachmentContextRecord({ attachment, attachmentId });
     if (!known) records.push(record);
     if (!inline.has(record.contextId)) chips.push(formatInlineContextReference(record));
   }
-  const text = [message.text, chips.join(" ")].filter(Boolean).join("\n");
+  const text = [source.text, chips.join(" ")].filter(Boolean).join("\n");
   writeMessageToClipboard(
     text,
     records.length === 0
@@ -127,11 +188,7 @@ export function copyPendingMessage(
   );
 }
 
-/**
- * Returns true only when Copy reproduces the full failed message (text or copyable attachments,
- * no uncopyable attachment, and no non-inline/top-level context lost), allowing row dismissal.
- */
-export function notifyFailedSendKeptDraft(input: {
+interface FailedDraftCopyInput {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly draftText: string;
@@ -145,23 +202,10 @@ export function notifyFailedSendKeptDraft(input: {
       }
     | undefined;
   readonly attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>;
-  readonly m: M;
-  readonly uncertain?: boolean;
-}): boolean {
-  const { environmentId, threadId, draftText, outgoingMessageContext, attachments, m, uncertain } =
-    input;
-  if (uncertain) {
-    toastManager.add(
-      stackedThreadToast({
-        type: "warning",
-        title: m(msg("Message may not have been sent")),
-        description: m(msg("Your new draft was kept.")),
-        timeout: 0,
-        data: { hideCopyButton: true },
-      }),
-    );
-    return false;
-  }
+}
+
+function buildCopyableDraftPayload(input: FailedDraftCopyInput) {
+  const { environmentId, threadId, draftText, outgoingMessageContext, attachments } = input;
   const hasText = draftText.trim().length > 0;
   let hasUnrestorableContext =
     outgoingMessageContext !== undefined &&
@@ -218,6 +262,7 @@ export function notifyFailedSendKeptDraft(input: {
     }
   }
   const hasContent = hasText || attachments.length > 0;
+  const hasCopyableContent = hasText || copiedAttachmentIds.size > 0;
   const canRestoreByCopy = hasContent && allAttachmentsCopyable && !hasUnrestorableContext;
   // Attachments sent beside the text get a chip, so the copy carries every one of them.
   const failedText =
@@ -234,6 +279,74 @@ export function notifyFailedSendKeptDraft(input: {
           source: { environmentId, threadId },
           records: failedRecords,
         });
+  return { canRestoreByCopy, hasCopyableContent, failedText, failedFragment, failedFiles };
+}
+
+/**
+ * Builds a Copy action for a kept failed row before server preparation completes, preserving
+ * copyable text and in-memory attachments without emitting chips for uncopyable attachments.
+ */
+export function createCopyFailedMessageAction(
+  input: FailedDraftCopyInput & { readonly m: M },
+): (() => void) | null {
+  const { hasCopyableContent, failedText, failedFragment, failedFiles } =
+    buildCopyableDraftPayload(input);
+  if (!hasCopyableContent) return null;
+  return () => {
+    if (failedFragment) {
+      rememberCopiedComposerAttachments(input.environmentId, failedFiles);
+    }
+    writeMessageToClipboard(failedText, failedFragment, input.m);
+  };
+}
+
+/** Notifies the user when a send rejects after they switched to another thread or draft. */
+export function notifyOffThreadFailedSend(input: {
+  readonly title?: string;
+  readonly description: string;
+  readonly openLabel: string;
+  readonly onOpen: () => void;
+  readonly m: M;
+}) {
+  toastManager.add(
+    stackedThreadToast({
+      type: "error",
+      title: input.title ?? input.m(msg("Message not sent")),
+      description: input.description,
+      timeout: 0,
+      actionProps: {
+        children: input.openLabel,
+        onClick: input.onOpen,
+      },
+    }),
+  );
+}
+
+/**
+ * Returns true only when Copy reproduces the full failed message (text or copyable attachments,
+ * no uncopyable attachment, and no non-inline/top-level context lost), allowing row dismissal.
+ */
+export function notifyFailedSendKeptDraft(
+  input: FailedDraftCopyInput & {
+    readonly m: M;
+    readonly uncertain?: boolean;
+  },
+): boolean {
+  const { environmentId, m, uncertain } = input;
+  if (uncertain) {
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: m(msg("Message may not have been sent")),
+        description: m(msg("Your new draft was kept.")),
+        timeout: 0,
+        data: { hideCopyButton: true },
+      }),
+    );
+    return false;
+  }
+  const { canRestoreByCopy, failedText, failedFragment, failedFiles } =
+    buildCopyableDraftPayload(input);
   toastManager.add(
     stackedThreadToast({
       type: "error",
