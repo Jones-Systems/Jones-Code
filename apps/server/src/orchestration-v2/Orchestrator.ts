@@ -6026,6 +6026,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
     mode: "all" | "ordered" | "validate" | "recovery" = "all",
+    holdReturned = false,
   ) {
     // A live PR watch update also scans the whole thread. Only startup holds restored input.
     const recovering = mode === "recovery";
@@ -6361,7 +6362,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // Live failures are admitted by the queue planner after account selection.
         // Process recovery has no later live decision and holds at insertion. An unread launch
         // result is not the user's steer, so its thread continues with it after a restart.
-        hold: lostProcess && disposition === "hold" && item.type === "user_message",
+        hold:
+          (holdReturned || (lostProcess && disposition === "hold")) && item.type === "user_message",
         ...(livePromotion === undefined ? {} : { livePromotion }),
         steer,
         promotedRun,
@@ -6537,8 +6539,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return false;
   });
 
-  const restoreLiveSteers = (threadId: ThreadId, runId: RunId, orderedOnly = false) =>
-    requeueUnreadSteers(threadId, [runId], orderedOnly ? "ordered" : "all").pipe(
+  const restoreLiveSteers = (
+    threadId: ThreadId,
+    runId: RunId,
+    options?: { readonly orderedOnly?: boolean; readonly hold?: boolean },
+  ) =>
+    requeueUnreadSteers(
+      threadId,
+      [runId],
+      options?.orderedOnly ? "ordered" : "all",
+      options?.hold,
+    ).pipe(
       Effect.andThen(restoreRefusedMailboxSteers(threadId, runId)),
       // A retry reads the committed prefix and recomputes placement for the remaining members.
       Effect.retry({ times: 2 }),
@@ -6567,7 +6578,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         delegatedTaskTerminalStatus(source.status) !== null &&
         !active
       ) {
-        yield* restoreLiveSteers(threadId, source.id, true);
+        yield* restoreLiveSteers(threadId, source.id, { orderedOnly: true });
       }
       return source;
     },
@@ -28951,25 +28962,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
   const activated = (yield* ServerActivation) ?? Effect.void;
+  // Takes the sender's lock, so it runs outside this thread's.
+  const reportDroppedSteers = (threadId: ThreadId, runId: RunId) =>
+    notifyDroppedSteerSenders(threadId, runId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to tell a sender its steer was dropped", { threadId, cause }),
+      ),
+    );
   // Jones: repeats what a failed run-end reaction still owes, except releasing holds.
   const retryRunEnd = (threadId: ThreadId, run: OrchestrationV2Run) =>
-    threadDispatch.withLock(
-      threadId,
-      Effect.gen(function* () {
-        yield* consumeSelfSettlement(threadId);
-        const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-          latestStartedRunOnly: true,
-        });
-        // A newer run that ended since has its own reaction.
-        if (latestStartedRun(runs)?.id === run.id) {
-          if (run.status === "failed") yield* codexFailover.afterFailedRun(threadId, run.id);
-          // Steers join the queue; one the user has since stopped keeps them unread for recovery.
-          if ((yield* projectionStore.getHeldQueuedRuns(threadId)).length === 0)
-            yield* restoreLiveSteers(threadId, run.id);
-        }
-        yield* startNextQueuedRun(threadId, { latestRunEnded: true });
-      }),
-    );
+    threadDispatch
+      .withLock(
+        threadId,
+        Effect.gen(function* () {
+          yield* consumeSelfSettlement(threadId);
+          const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+            latestStartedRunOnly: true,
+          });
+          // A newer run that ended since has its own reaction, but not to this run's steers.
+          if (run.status === "failed" && latestStartedRun(runs)?.id === run.id)
+            yield* codexFailover.afterFailedRun(threadId, run.id);
+          // The user may have stopped the queue since, so a returned steer waits with it.
+          const held = yield* projectionStore.getHeldQueuedRuns(threadId);
+          yield* restoreLiveSteers(threadId, run.id, { hold: held.length > 0 });
+          yield* startNextQueuedRun(threadId, { latestRunEnded: true });
+        }),
+      )
+      // A later step can fail after a steer was settled, and its sender should not wait for that.
+      .pipe(
+        Effect.exit,
+        Effect.tap(() => reportDroppedSteers(threadId, run.id)),
+        Effect.flatten,
+      );
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
       if (stored.event.type !== "run.updated") return;
@@ -29103,17 +29127,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }).pipe(
                 Effect.andThen(
-                  queueAdvances.schedule(`run-end:${threadId}`, retryRunEnd(threadId, run)),
+                  // Per run: a newer run's retry must not replace one that still owes steers.
+                  queueAdvances.schedule(
+                    `run-end:${threadId}:${run.id}`,
+                    retryRunEnd(threadId, run),
+                  ),
                 ),
               ),
             ),
           );
-        // Outside this thread's lock: the notice takes the sender's.
-        yield* notifyDroppedSteerSenders(threadId, run.id).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to tell a sender its steer was dropped", { threadId, cause }),
-          ),
-        );
+        yield* reportDroppedSteers(threadId, run.id);
       }
       yield* parentUpdates.run(threadId, updateDelegatedParentTask(threadId, run.id));
     },

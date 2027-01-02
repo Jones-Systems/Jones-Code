@@ -839,6 +839,7 @@ export const layer: Layer.Layer<
                 ? { onNativeSteerOutcome: input.onNativeSteerOutcome }
                 : {}),
               ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
+              ...(input.retry === true ? { retry: true } : {}),
               // Wakes and notifications have their own redelivery.
               ...(input.onRefused === undefined ||
               storedMessage.notification !== undefined ||

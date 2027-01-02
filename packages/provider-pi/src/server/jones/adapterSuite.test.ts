@@ -6185,6 +6185,42 @@ describe("PiAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("declines a steer that arrives after its turn ended, except on a retry", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      yield* fake.emit({ type: "agent_start" });
+      fake.queueState({ isStreaming: false, isCompacting: false, pendingMessageCount: 0 });
+      yield* fake.emit({ type: "agent_settled" });
+      const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
+      if (terminal.type !== "turn.terminal") return yield* Effect.die("Expected a terminal");
+      const steer = {
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: terminal.providerTurnId,
+        message: {
+          messageId: "message:thread-pi-test:too-late" as never,
+          text: "Add a table",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      } satisfies ProviderAdapter.ProviderAdapterSteerInput;
+      const late = yield* runtime.steerTurn(steer).pipe(Effect.flip);
+      assert.equal(late._tag, "ProviderAdapterSteerDeclinedError");
+      const retried = yield* runtime.steerTurn({ ...steer, retry: true }).pipe(Effect.flip);
+      assert.equal(retried._tag, "ProviderAdapterSteerRunError");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each([{ handled: false, steer: "starts" }])(
     "ignores stale idle probes, handled=$handled steer=$steer",
     ({ handled, steer }) =>

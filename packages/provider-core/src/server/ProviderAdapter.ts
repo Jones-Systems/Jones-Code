@@ -1005,6 +1005,8 @@ export interface ProviderAdapterSteerInput {
    * that could not be submitted as `cancelled`, and tell nobody to resend one dropped unread.
    */
   readonly requeuedIfUnread?: boolean;
+  /** An earlier attempt at this offer ended without a saved outcome and may have been sent. */
+  readonly retry?: boolean;
   /**
    * Called on proof that the provider refused this offer, before `steerTurn` fails or the turn ends.
    * The caller saves the refusal and never offers the steer again, so leave it `pending`: the end of
@@ -1018,6 +1020,24 @@ export interface ProviderAdapterSteerInput {
    */
   readonly onUnconfirmed?: Effect.Effect<boolean>;
 }
+
+/**
+ * A steer whose turn cannot take it, found before anything was sent. The caller queues a declined
+ * steer as the next turn. A retry proves nothing about the attempt before it, so that one stays
+ * unconfirmed, unless the caller tracks native evidence for the offer itself.
+ */
+export const inactiveSteerError = (
+  driver: ProviderDriverKind,
+  input: ProviderAdapterSteerInput,
+  detail: string,
+) =>
+  input.retry === true && input.onNativeSteerOutcome === undefined
+    ? new ProviderAdapterProtocolError({ driver, detail })
+    : new ProviderAdapterSteerDeclinedError({
+        driver,
+        providerThreadId: input.providerThread.id,
+        providerTurnId: input.providerTurnId,
+      });
 
 export interface ProviderAdapterInterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;

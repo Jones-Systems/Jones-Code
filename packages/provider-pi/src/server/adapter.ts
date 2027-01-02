@@ -5103,13 +5103,11 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         steerTurn: Effect.fn("PiAdapter.steerTurn")(
           function* (steerInput: ProviderAdapter.ProviderAdapterSteerInput) {
             const inactive = () =>
-              steerInput.onNativeSteerOutcome === undefined
-                ? protocolError(`Pi turn ${steerInput.providerTurnId} is not active`)
-                : new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-                    driver: PI_PROVIDER,
-                    providerThreadId: steerInput.providerThread.id,
-                    providerTurnId: steerInput.providerTurnId,
-                  });
+              ProviderAdapter.inactiveSteerError(
+                PI_PROVIDER,
+                steerInput,
+                `Pi turn ${steerInput.providerTurnId} is not active`,
+              );
             const turn = threadState?.activeTurn ?? null;
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
               return yield* inactive();

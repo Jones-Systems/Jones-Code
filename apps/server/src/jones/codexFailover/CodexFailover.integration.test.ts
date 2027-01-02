@@ -40,6 +40,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -95,6 +96,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import { CodexSteerTimeout } from "../orchestration/LateSteer.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
+import { makeSqlFault } from "../testing/SqlFaults.testkit.ts";
 
 const accounts = ["A", "B", "C", "D", "E"] as const;
 const instanceId = (account: string) => ProviderInstanceId.make(`synthetic-codex-${account}`);
@@ -1840,6 +1842,215 @@ describe("a steer Codex never confirms", () => {
         assert.lengthOf(notices, members.length);
         for (const marker of members) assert.deepEqual(yield* server.startedOn(marker), []);
       }).pipe(provideFailoverTest),
+  );
+});
+
+describe("a steer whose turn's first ending reaction failed", () => {
+  const senderId = ThreadId.make("synthetic-steer-sender");
+  const warning = (projection: OrchestrationV2ThreadProjection) =>
+    projection.turnItems.filter(
+      (row) => row.type === "system_notice" && row.title === "Steer delivery not confirmed",
+    );
+  const steerStatus = (projection: OrchestrationV2ThreadProjection) =>
+    projection.turnItems.find(
+      (row) => row.type === "user_message" && row.messageId === "SYNTHETIC_STEER",
+    )?.status;
+  const settled = (projection: OrchestrationV2ThreadProjection) =>
+    steerStatus(projection) === "cancelled" && warning(projection).length === 1;
+  const senderNotices = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const { messages } = yield* orchestrator.getThreadProjection(senderId);
+    return messages.filter((message) => message.text.includes("may not have been delivered"));
+  });
+  const stopThread = Effect.gen(function* () {
+    yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("owner-stop"),
+      threadId,
+    });
+  });
+  /**
+   * Another thread steers a turn on C, which ends without reporting a read, while the matching
+   * reads fail. Returns once they have, before the retry a second later.
+   */
+  const endWithFailedReads = Effect.fn("endWithFailedReads")(function* (
+    server: Effect.Success<ReturnType<typeof makeServer>>,
+    fault: Effect.Success<ReturnType<typeof makeSqlFault>>,
+    failures: number,
+    waiting?: "queued" | "held since an earlier Stop",
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("synthetic:create-sender"),
+      threadId: senderId,
+      projectId: ProjectId.make("synthetic-project"),
+      title: "Synthetic sender",
+      modelSelection: selectionOn("D"),
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    if (waiting === "held since an earlier Stop") {
+      yield* send("SYNTHETIC_EARLIER", { modelSelection: selectionOn("C") });
+      yield* awaitHeldOn("C");
+      yield* send("SYNTHETIC_QUEUED", { dispatchMode: queued });
+      yield* stopThread;
+      yield* awaitThread((current) => runOf(current, "SYNTHETIC_EARLIER")?.completedAt != null);
+    }
+    yield* send("SYNTHETIC_ORIGINAL", { modelSelection: selectionOn("C") });
+    const { run, projection, nativeTurnId } = yield* awaitHeldOn("C");
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:SYNTHETIC_STEER"),
+      threadId,
+      messageId: MessageId.make("SYNTHETIC_STEER"),
+      text: "SYNTHETIC_STEER",
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: senderId,
+      dispatchMode: { type: "steer_active", targetRunId: run.id },
+    });
+    const turn = projection.providerTurns.find(
+      (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+    )!;
+    yield* (yield* EffectOutbox.EffectOutboxV2).awaitSettled(
+      `effect:send:SYNTHETIC_STEER:provider-turn.steer:${turn.id}`,
+    );
+    if (waiting === "queued") yield* send("SYNTHETIC_QUEUED", { dispatchMode: queued });
+    fault.state.remaining = failures;
+    yield* server.release(nativeTurnId);
+    for (let read = 0; read < failures; read++)
+      yield* Queue.take(fault.state.failed).pipe(Effect.timeout("10 seconds"));
+  });
+  // The reaction's own read of the ended run's steers. It runs three times before it gives up.
+  const isSteerRead = (_query: string, parameters: ReadonlyArray<unknown>) =>
+    parameters.includes('["user_message","notification"]') &&
+    parameters.includes('["pending","completed","cancelled"]');
+
+  const isQueueRead = (query: string) => query.includes("SELECT 1 AS ready FROM");
+  const heldRun = (projection: OrchestrationV2ThreadProjection, marker: string) => {
+    const run = runOf(projection, marker);
+    return run?.status === "queued" && run.queueHeld === true;
+  };
+  const firstNotice = Effect.gen(function* () {
+    yield* (yield* Sink.EventSinkV2)
+      .stream({ threadId: senderId, afterSequence: 0, eventType: "message.updated" })
+      .pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "message.updated" &&
+            event.payload.text.includes("may not have been delivered"),
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.timeout("10 seconds"),
+      );
+    return yield* senderNotices;
+  });
+
+  it.live.each(["a held queue", "a newer run"] as const)(
+    "is settled by the retry behind %s, and its sender hears once",
+    (trigger) =>
+      Effect.gen(function* () {
+        const fault = yield* makeSqlFault(isSteerRead);
+        const server = yield* makeServer(`retried-end-${trigger.replaceAll(" ", "-")}`, {
+          C: "--hold",
+        });
+        yield* server
+          .run(
+            Effect.gen(function* () {
+              yield* endWithFailedReads(
+                server,
+                fault,
+                3,
+                trigger === "a held queue" ? "queued" : undefined,
+              );
+              if (trigger === "a held queue") yield* stopThread;
+              else yield* send("SYNTHETIC_NEWER", { modelSelection: selectionOn("C") });
+              const after = yield* awaitThread(settled);
+              assert.isUndefined(runOf(after, "SYNTHETIC_STEER"));
+              if (trigger === "a held queue") assert.isTrue(heldRun(after, "SYNTHETIC_QUEUED"));
+              assert.lengthOf(yield* firstNotice, 1);
+            }),
+          )
+          .pipe(Effect.provide(fault.layer));
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+      }).pipe(provideFailoverTest),
+  );
+
+  it.live("waits with the held queue when Codex had refused it", () =>
+    Effect.gen(function* () {
+      const fault = yield* makeSqlFault(isSteerRead);
+      const server = yield* makeServer("retried-end-refused", { C: "--hold --steer refuse" });
+      yield* server
+        .run(
+          Effect.gen(function* () {
+            yield* endWithFailedReads(server, fault, 3, "held since an earlier Stop");
+            const after = yield* awaitThread((current) => heldRun(current, "SYNTHETIC_STEER"));
+            assert.isTrue(heldRun(after, "SYNTHETIC_QUEUED"));
+            assert.lengthOf(warning(after), 0);
+            assert.lengthOf(yield* senderNotices, 0);
+          }),
+        )
+        .pipe(Effect.provide(fault.layer));
+      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("is still settled when a newer run's ending reaction fails as well", () =>
+    Effect.gen(function* () {
+      const fault = yield* makeSqlFault(isSteerRead);
+      const server = yield* makeServer("retried-end-twice", { C: "--hold" });
+      const bothFailed = yield* Deferred.make<void>();
+      let failedEndings = 0;
+      const countEndings = Logger.make(({ message }) => {
+        if (
+          Array.isArray(message) &&
+          message.includes("Failed to start the next queued V2 run") &&
+          ++failedEndings === 2
+        )
+          Deferred.doneUnsafe(bothFailed, Effect.void);
+      });
+      yield* server
+        .run(
+          Effect.gen(function* () {
+            yield* endWithFailedReads(server, fault, 3);
+            yield* send("SYNTHETIC_NEWER", { modelSelection: selectionOn("C") });
+            fault.state.remaining = Number.POSITIVE_INFINITY;
+            const { nativeTurnId } = yield* awaitHeldOn("C");
+            yield* server.release(nativeTurnId);
+            yield* Deferred.await(bothFailed).pipe(Effect.timeout("10 seconds"));
+            fault.state.remaining = 0;
+            yield* awaitThread(settled);
+          }),
+        )
+        .pipe(Effect.provide(Layer.merge(fault.layer, Logger.layer([countEndings]))));
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("is reported to its sender once when only the next start keeps failing", () =>
+    Effect.gen(function* () {
+      const fault = yield* makeSqlFault(isQueueRead);
+      const server = yield* makeServer("retried-start", { C: "--hold" });
+      yield* server
+        .run(
+          Effect.gen(function* () {
+            // The first reaction and the first retry both settle and report before they fail.
+            yield* endWithFailedReads(server, fault, 2, "queued");
+            const after = yield* awaitThread(
+              (current) => runOf(current, "SYNTHETIC_QUEUED")?.status === "running",
+            );
+            assert.isTrue(settled(after));
+            assert.lengthOf(yield* firstNotice, 1);
+          }),
+        )
+        .pipe(Effect.provide(fault.layer));
+    }).pipe(provideFailoverTest),
   );
 });
 
