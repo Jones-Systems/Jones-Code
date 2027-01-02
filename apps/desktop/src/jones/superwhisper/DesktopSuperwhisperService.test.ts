@@ -231,10 +231,6 @@ const check = <A, E>(
   name: string,
   play: () => Generator<Effect.Effect<unknown, E, NodeServices.NodeServices | Scope.Scope>, A>,
 ) => it.effect(name, () => run(play));
-const checkSerial = <A, E>(
-  name: string,
-  play: () => Generator<Effect.Effect<unknown, E, NodeServices.NodeServices | Scope.Scope>, A>,
-) => it.effect(name, () => run(play), { concurrent: false });
 
 const ready = { autoRetranscribe: Effect.succeed("ready" as const) };
 type Service = Effect.Success<ReturnType<typeof fixture>>["service"];
@@ -273,7 +269,7 @@ const armStates = (service: Service) =>
     arms.map(({ state, boundFolderId }) => [state, boundFolderId]),
   );
 
-describe("DesktopSuperwhisperService", { concurrent: true }, () => {
+describe("DesktopSuperwhisperService", () => {
   it.effect.each(["cancel", "timeout"] as const)(
     "releases a stalled setup on %s without watching or sending and allows a retry",
     (action) =>
@@ -450,28 +446,25 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     },
   );
 
-  checkSerial(
-    "skips archived folders without opening files or polling their old contents",
-    function* () {
-      const { service, dir, writeFolder, jumpWall, tick, grow } = yield* fixture();
-      const ids = ["1000000000", "1000000000000", "archive", ".hidden"];
-      for (const id of ids) yield* writeFolder(id, { rawResult: "" });
-      jumpWall(10_900_000);
-      using stats = vi.spyOn(MetaParser, "readPathStats");
-      using reads = vi.spyOn(MetaParser, "readRecordingFiles");
-      const arm = yield* service.arm({ target: draft("archive") });
-      assert.equal(arm.state, "armed");
-      for (const id of ids) yield* grow(id);
-      yield* tick(250);
-      yield* tick(250);
-      assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
-      const folderStats = stats.mock.calls
-        .map(([path]) => path)
-        .filter((path) => NodePath.dirname(path) === dir);
-      assert.deepEqual(folderStats, [NodePath.join(dir, "archive")]);
-      assert.equal(reads.mock.calls.length, 0);
-    },
-  );
+  check("skips archived folders without opening files or polling their old contents", function* () {
+    const { service, dir, writeFolder, jumpWall, tick, grow } = yield* fixture();
+    const ids = ["1000000000", "1000000000000", "archive", ".hidden"];
+    for (const id of ids) yield* writeFolder(id, { rawResult: "" });
+    jumpWall(10_900_000);
+    using stats = vi.spyOn(MetaParser, "readPathStats");
+    using reads = vi.spyOn(MetaParser, "readRecordingFiles");
+    const arm = yield* service.arm({ target: draft("archive") });
+    assert.equal(arm.state, "armed");
+    for (const id of ids) yield* grow(id);
+    yield* tick(250);
+    yield* tick(250);
+    assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+    const folderStats = stats.mock.calls
+      .map(([path]) => path)
+      .filter((path) => NodePath.dirname(path) === dir);
+    assert.deepEqual(folderStats, [NodePath.join(dir, "archive")]);
+    assert.equal(reads.mock.calls.length, 0);
+  });
 
   check(
     "allows five minutes of timestamp skew and uses the configured directory age",
@@ -669,7 +662,6 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
           [later, "next words"],
         ]);
       }),
-    { concurrent: false },
   );
 
   check("does not switch an exact arm from an empty folder to a later recording", function* () {
@@ -890,7 +882,6 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
         yield* settle;
         assert.equal((yield* service.listActiveArms)[0]?.state, state);
       }),
-    { concurrent: false },
   );
 
   it.effect.each([
@@ -1023,7 +1014,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
       }),
   );
 
-  checkSerial("keeps the original folder if its first WAV arrives during the search", function* () {
+  check("keeps the original folder if its first WAV arrives during the search", function* () {
     const { service, dir, writeFolder, tick } = yield* fixture();
     yield* service.arm({ target: draft("first-write") });
     const original = NodePath.join(dir, "original");
@@ -1119,47 +1110,42 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     { scenario: "stays", bound: null },
     { scenario: "disappears before the deadline", bound: "late" },
     { scenario: "disappears after the deadline", bound: null },
-  ])(
-    "enforces the start deadline on an empty folder that $scenario",
-    ({ scenario, bound }) =>
-      run(function* () {
-        let now = 0;
-        const options = { nowMonotonicMs: () => now, armStartTimeoutMs: 5_000 };
-        const { service, dir, writeFolder, ended } = yield* fixture(options);
-        yield* service.arm({ target: draft("deadline"), modeProfile: "raw" });
-        const emptyDir = NodePath.join(dir, "empty");
-        yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
-        now = 1_000;
-        yield* service.scanNow;
-        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
+  ])("enforces the start deadline on an empty folder that $scenario", ({ scenario, bound }) =>
+    run(function* () {
+      let now = 0;
+      const options = { nowMonotonicMs: () => now, armStartTimeoutMs: 5_000 };
+      const { service, dir, writeFolder, ended } = yield* fixture(options);
+      yield* service.arm({ target: draft("deadline"), modeProfile: "raw" });
+      const emptyDir = NodePath.join(dir, "empty");
+      yield* Effect.promise(() => NodeFSP.mkdir(emptyDir));
+      now = 1_000;
+      yield* service.scanNow;
+      assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "empty");
 
-        yield* writeFolder("late", { rawResult: "too late" });
-        const readFiles = MetaParser.readRecordingFiles;
-        let removed = false;
-        using _files = vi
-          .spyOn(MetaParser, "readRecordingFiles")
-          .mockImplementation(async (path) => {
-            if (scenario !== "stays" && path === NodePath.join(dir, "late") && !removed) {
-              removed = true;
-              if (scenario === "disappears after the deadline") now = 5_000;
-              await NodeFSP.rm(emptyDir, { recursive: true });
-            }
-            return readFiles(path);
-          });
-        now = scenario === "stays" ? 5_000 : 4_999;
-        yield* service.scanNow;
-        assert.equal(removed, scenario !== "stays");
-        assert.equal((yield* service.listActiveArms)[0]?.boundFolderId ?? null, bound);
-        if (bound) return;
-        const reason = "No Superwhisper recording started before the arm timed out.";
-        assert.deepEqual(ended(), ["expired", reason]);
-        assert.deepEqual(yield* service.listActiveArms, []);
-        assert.deepEqual(yield* service.listPendingDeliveries, []);
-      }),
-    { concurrent: false },
+      yield* writeFolder("late", { rawResult: "too late" });
+      const readFiles = MetaParser.readRecordingFiles;
+      let removed = false;
+      using _files = vi.spyOn(MetaParser, "readRecordingFiles").mockImplementation(async (path) => {
+        if (scenario !== "stays" && path === NodePath.join(dir, "late") && !removed) {
+          removed = true;
+          if (scenario === "disappears after the deadline") now = 5_000;
+          await NodeFSP.rm(emptyDir, { recursive: true });
+        }
+        return readFiles(path);
+      });
+      now = scenario === "stays" ? 5_000 : 4_999;
+      yield* service.scanNow;
+      assert.equal(removed, scenario !== "stays");
+      assert.equal((yield* service.listActiveArms)[0]?.boundFolderId ?? null, bound);
+      if (bound) return;
+      const reason = "No Superwhisper recording started before the arm timed out.";
+      assert.deepEqual(ended(), ["expired", reason]);
+      assert.deepEqual(yield* service.listActiveArms, []);
+      assert.deepEqual(yield* service.listPendingDeliveries, []);
+    }),
   );
 
-  checkSerial(
+  check(
     "does not commit a provisional empty folder on a transient metadata stat failure",
     function* () {
       const { service, dir, tick, events } = yield* fixture();
@@ -1222,7 +1208,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
       }),
   );
 
-  checkSerial(
+  check(
     "retries instead of holding when output.wav arrives during the provisional empty check",
     function* () {
       const { service, dir, replaceMeta, tick, events } = yield* fixture();
@@ -1329,29 +1315,26 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     });
   });
 
-  checkSerial(
-    "does not deliver a completed recording after a transient baseline read",
-    function* () {
-      const { service, dir, writeFinished, tick, settle } = yield* fixture();
-      yield* writeFinished("existing", { rawResult: "old transcript", modeName: "Voice" }, 5_000);
-      const readStats = MetaParser.readPathStats;
-      let attempts = 0;
-      using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
-        if (path === NodePath.join(dir, "existing") && ++attempts <= 2) {
-          return { kind: "transient" };
-        }
-        return readStats(path);
-      });
-      yield* service.arm({ target: draft("retry") });
-      yield* tick();
-      yield* settle;
-      assert.isAbove(attempts, 2);
-      assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
-      assert.deepEqual(yield* service.listPendingDeliveries, []);
-    },
-  );
+  check("does not deliver a completed recording after a transient baseline read", function* () {
+    const { service, dir, writeFinished, tick, settle } = yield* fixture();
+    yield* writeFinished("existing", { rawResult: "old transcript", modeName: "Voice" }, 5_000);
+    const readStats = MetaParser.readPathStats;
+    let attempts = 0;
+    using _stats = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
+      if (path === NodePath.join(dir, "existing") && ++attempts <= 2) {
+        return { kind: "transient" };
+      }
+      return readStats(path);
+    });
+    yield* service.arm({ target: draft("retry") });
+    yield* tick();
+    yield* settle;
+    assert.isAbove(attempts, 2);
+    assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+    assert.deepEqual(yield* service.listPendingDeliveries, []);
+  });
 
-  checkSerial("retries a transient directory observation during setup", function* () {
+  check("retries a transient directory observation during setup", function* () {
     const { service, dir, writeFolder } = yield* fixture();
     yield* writeFolder("retry");
     const readStats = MetaParser.readPathStats;
@@ -2594,10 +2577,9 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
           [b.target, "newer"],
         ]);
       }),
-    { concurrent: false },
   );
 
-  checkSerial(
+  check(
     "early-exits newest-first in detectRecording across 55 historical folders and reuses stat-validated caches into arm",
     function* () {
       const baseMs = 1_800_000_000_000;
@@ -2736,7 +2718,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     },
   );
 
-  checkSerial(
+  check(
     "invalidates finished-folder and mode-hints caches on mutation or symlink swap and fails closed",
     function* () {
       const { service, dir, writeFolder, replaceMeta } = yield* fixture({
@@ -2869,7 +2851,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     },
   );
 
-  checkSerial(
+  check(
     "skips re-hashing unchanged files in scanBound while bound and performs fresh reads during stabilization and mutations",
     function* () {
       const { service, writeFolder, replaceMeta, tick, deliveries } = yield* fixture({
@@ -2958,7 +2940,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     },
   );
 
-  checkSerial(
+  check(
     "does not populate or hit caches for unsettled racy-clock or future stat tuples, including same-tick same-size rewrites",
     function* () {
       const maxStatMs = async (paths: ReadonlyArray<string>) => {
@@ -3092,7 +3074,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     },
   );
 
-  checkSerial(
+  check(
     "never caches active formatted recordings with llmResult null in finishedFolderCache",
     function* () {
       const { service, writeFinished, replaceMeta } = yield* fixture({
@@ -3142,7 +3124,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     },
   );
 
-  checkSerial(
+  check(
     "performs fresh reads during stabilization in scanBound and scanRetry before deliver",
     function* () {
       const { service, dir, writeFolder, replaceMeta, tick, deliveries, acknowledge } =
@@ -3224,7 +3206,7 @@ describe("DesktopSuperwhisperService", { concurrent: true }, () => {
     },
   );
 
-  checkSerial(
+  check(
     "does not poison modeHintsCache on transient read errors or mid-write SyntaxError and self-heals",
     function* () {
       // 1. Mid-write SyntaxError on a mode JSON file must not be cached and must self-heal.

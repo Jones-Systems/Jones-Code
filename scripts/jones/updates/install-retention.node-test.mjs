@@ -540,9 +540,10 @@ async function python(body) {
   });
 }
 
+// Five Vitest groups run concurrently; avoid oversubscribing 4-vCPU runners (where floor(4/4) = 1).
 const inGroupConcurrency =
   NodeProcess.platform === "linux"
-    ? Math.max(2, Math.min(4, Math.floor(NodeOS.availableParallelism() / 3)))
+    ? Math.max(1, Math.min(4, Math.floor(NodeOS.availableParallelism() / 4)))
     : 1;
 
 NodeTest.describe("install-retention", { concurrency: inGroupConcurrency }, () => {
