@@ -2,6 +2,8 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as AgentSettings from "../jones/settings/AgentSettingsService.ts";
 import * as AgentSettingsHandlers from "../jones/mcp/settings/handlers.ts";
 import { AgentSettingsToolkit } from "../jones/mcp/settings/tools.ts";
+import * as ErrorDesk from "../jones/errorDesk/ErrorDesk.ts";
+import * as ErrorDeskMcp from "../jones/errorDesk/mcp.ts";
 import * as AccountRoutingControl from "../jones/mcp/accountRoutingControl.ts";
 import * as DispatcherTools from "../jones/dispatcher/tools.ts";
 import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
@@ -2183,6 +2185,11 @@ const layerAgentSettingsToolkit = toolkitRegistration(
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
+const layerErrorDeskToolkit = toolkitRegistration(
+  ErrorDeskMcp.ErrorDeskToolkit,
+  ErrorDeskMcp.handlers,
+).pipe(Layer.provide(ErrorDesk.layer.pipe(Layer.provide(ServerEnvironment.layerIdentity))));
+
 /** The common tool registrations measured by the agent context budget. */
 export const layerTools = Layer.mergeAll(
   Layer.unwrap(
@@ -2202,6 +2209,7 @@ export const layerTools = Layer.mergeAll(
   layerWorkstreamToolkit,
   toolkitRegistration(SidebarProfileTools.toolkit, SidebarProfileTools.handlers),
   layerAgentSettingsToolkit,
+  layerErrorDeskToolkit,
   toolkitRegistration(UserResponseRequestToolkit, userResponseRequestHandlers).pipe(
     Layer.provide(UserResponseRequest.layer),
   ),

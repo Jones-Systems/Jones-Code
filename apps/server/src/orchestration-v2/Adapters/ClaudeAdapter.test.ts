@@ -966,6 +966,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
         "mcp__t3-code__get_invocation_context",
         "mcp__t3-code__t3_provider_usage_limits",
         "mcp__t3-code__t3_settings_read",
+        "mcp__t3-code__t3_errors_list",
       ])
       .sort();
     // regression: #32022 Claude Plan mode asks before every non-read-only MCP call

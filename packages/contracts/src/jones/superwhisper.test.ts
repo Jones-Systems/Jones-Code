@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId } from "../baseSchemas.ts";
 import {
+  SuperwhisperArmStatusSchema,
   getSuperwhisperTargetKey,
   isSuperwhisperKeyInThread,
   SuperwhisperArmRequestSchema,
@@ -52,6 +53,11 @@ const {
   ...olderDeliveryFields
 } = SuperwhisperDeliveryPayloadSchema.fields;
 const decodeDeliveryAsOlderClient = Schema.decodeUnknownSync(Schema.Struct(olderDeliveryFields));
+const { failureCode: _failureCode, ...olderArmStatusFields } = SuperwhisperArmStatusSchema.fields;
+const decodeStatusOfArm = Schema.decodeUnknownSync(SuperwhisperArmStatusSchema);
+const decodeStatusOfArmAsOlderClient = Schema.decodeUnknownSync(
+  Schema.Struct(olderArmStatusFields),
+);
 
 const olderStatus = {
   supported: true,
@@ -118,6 +124,26 @@ describe("Superwhisper compatibility", () => {
       recordingEndedAtMs: 251,
     });
     expect(decodeDeliveryAsOlderClient(newer)).toEqual(olderDelivery);
+  });
+
+  it("lets an older window read why a newer desktop ended a capture, and the reverse", () => {
+    const older = {
+      armId: "arm-1",
+      target: { kind: "draft", draftId: "draft-1" },
+      state: "held",
+      modeProfile: "auto",
+      armedAt: "2027-01-01T00:00:00.000Z",
+      boundFolderId: null,
+      boundAt: null,
+      modeName: null,
+      languageModelName: null,
+      deliveryId: null,
+      reason: "It disappeared.",
+    };
+    const newer = { ...older, failureCode: "recording_folder_missing" };
+    expect(decodeStatusOfArmAsOlderClient(newer)).toEqual(older);
+    expect(decodeStatusOfArm(older)).toEqual(older);
+    expect(decodeStatusOfArm(newer)).toEqual(newer);
   });
 
   it("accepts a null timeline and rejects one with impossible times", () => {

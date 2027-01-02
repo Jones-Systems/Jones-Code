@@ -1,11 +1,12 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Persisting the consumed recording ledger uses Node filesystem I/O.
-import * as NodeFSP from "node:fs/promises";
+// oxlint-disable effecttsgo/node-builtin-import -- Recording folders are compared as native paths.
 import * as NodePath from "node:path";
 
 import {
   isSuperwhisperKeyInThread,
   type SuperwhisperTarget,
 } from "@t3tools/contracts/jones/superwhisper";
+
+import { makeStateFile, readStateFile } from "./stateFile.ts";
 
 type ConsumedSuperwhisperOutcome = "delivered" | "cancelled" | "held" | "expired";
 
@@ -114,59 +115,24 @@ export async function loadConsumedLedger(stateFilePath?: string) {
     rebuildIndexes();
   };
 
-  if (stateFilePath !== undefined) {
-    try {
-      const raw = await NodeFSP.readFile(stateFilePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<PersistedConsumedLedger> | null;
-      if (parsed && parsed.version === 1) {
-        if (Array.isArray(parsed.entries)) {
-          for (const item of parsed.entries) {
-            const entry = parseEntry(item);
-            if (entry) upsert(entry);
-          }
-        }
-        const persistedLast = parseEntry(parsed.lastAutoSent);
-        if (persistedLast && persistedLast.outcome === "delivered") {
-          lastAutoSent = persistedLast;
-        }
+  // Missing or corrupted ledger files start cleanly without blocking capture.
+  const stored = (await readStateFile(stateFilePath)) as Partial<PersistedConsumedLedger> | null;
+  if (stored?.version === 1) {
+    if (Array.isArray(stored.entries)) {
+      for (const item of stored.entries) {
+        const entry = parseEntry(item);
+        if (entry) upsert(entry);
       }
-    } catch {
-      // Missing or corrupted ledger files start cleanly without blocking capture.
     }
+    const persistedLast = parseEntry(stored.lastAutoSent);
+    if (persistedLast?.outcome === "delivered") lastAutoSent = persistedLast;
   }
 
-  let writeChain = Promise.resolve();
-  let writeSeq = 0;
-  let dirty = false;
-  let writeError: string | null = null;
-
-  const writeSnapshot = async () => {
-    if (stateFilePath === undefined || !dirty) return;
-    dirty = false;
-    const payload: PersistedConsumedLedger = {
-      version: 1,
-      lastAutoSent,
-      entries: [...entries],
-    };
-    const temporary = `${stateFilePath}.${process.pid}.${++writeSeq}.tmp`;
-    try {
-      await NodeFSP.mkdir(NodePath.dirname(stateFilePath), { recursive: true });
-      await NodeFSP.writeFile(temporary, JSON.stringify(payload, null, 2), "utf8");
-      await NodeFSP.rename(temporary, stateFilePath);
-      writeError = null;
-    } catch (error) {
-      // The next write, or the one at quit, holds these entries too.
-      dirty = true;
-      writeError = (error as NodeJS.ErrnoException).code ?? "unknown";
-      await NodeFSP.rm(temporary, { force: true }).catch(() => undefined);
-    }
-  };
-
-  const scheduleWrite = () => {
-    if (stateFilePath === undefined) return;
-    dirty = true;
-    writeChain = writeChain.then(writeSnapshot);
-  };
+  const file = makeStateFile(stateFilePath, (): PersistedConsumedLedger => ({
+    version: 1,
+    lastAutoSent,
+    entries,
+  }));
 
   const find = (rootDir: string, folderId: string, key?: string) => {
     const root = normalizeRoot(rootDir);
@@ -200,13 +166,8 @@ export async function loadConsumedLedger(stateFilePath?: string) {
     },
     record(entry: ConsumedSuperwhisperRecording): void {
       upsert(entry);
-      scheduleWrite();
+      file.save();
     },
-    /** Waits until everything is saved. Resolves to the error code if it could not be. */
-    async flush(): Promise<string | null> {
-      await writeChain;
-      if (dirty) await (writeChain = writeChain.then(writeSnapshot));
-      return writeError;
-    },
+    flush: file.flush,
   };
 }

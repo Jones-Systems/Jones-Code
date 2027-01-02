@@ -4,7 +4,11 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  SuperwhisperForgetLossesRequest,
+  SuperwhisperLoss,
+} from "@t3tools/contracts/jones/superwhisper";
 import {
   addPreparingComposerImages,
   getPreparingComposerImages,
@@ -13,14 +17,25 @@ import {
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { usePendingUserInputAnswers } from "~/questionAttachments";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { dispatchedCommands, ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
+import {
+  dispatchedCommands,
+  ENVIRONMENT_ID,
+  type FakeThread,
+  updateFakeServerConfig,
+} from "../../../test/fakeEnvironment";
 import { act, fakeTimers, stubGlobal } from "../../../test/render";
 import { makeQuestion } from "../questionAnswer/questionAppFixtures";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
+import { recordDeliveryStep } from "./captureRecords";
 import * as enter from "./enterAppFixtures";
 import { finishQuestionFill } from "./finishQuestionFill";
 import { useSuperwhisperStore } from "./superwhisperStore";
-import { armFixture, deliveryFixture, screenshotFixture } from "./superwhisperTestFixtures";
+import {
+  armFixture,
+  bridgeFixture,
+  deliveryFixture,
+  screenshotFixture,
+} from "./superwhisperTestFixtures";
 
 const { button, click, keys, multi, newThread, openRecording, pick, single, text } = enter;
 const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, startApp, visible } = enter;
@@ -704,6 +719,91 @@ it("after a restart, the thread that was waiting says its recording was not atta
   await using _run = await startApp([thread]);
   await enter.settle();
   await expect.element(lost).not.toBeInTheDocument();
+});
+
+it("lost captures go once to the connected server that takes them, and stay here until it does", async () => {
+  using _recorder = freshRecorder();
+  const thread = newThread();
+  const loss: SuperwhisperLoss = {
+    captureId: "lost-1",
+    environmentId: ENVIRONMENT_ID,
+    threadId: thread.id,
+    draftId: null,
+    failureCode: "recording_stalled",
+    phase: "recording",
+    hadAudio: true,
+    ageMs: 5,
+    deliveryId: null,
+    appVersion: "1.2.3",
+  };
+  const elsewhere = { ...loss, captureId: "lost-2", environmentId: EnvironmentId.make("offline") };
+  let kept = [loss, elsewhere];
+  const desktop = bridgeFixture({ questionTargets: true });
+  const listLosses = vi.fn(async () => kept);
+  const settleInterrupted = vi.fn(async () => {});
+  Object.assign(desktop.bridge, {
+    listLosses,
+    settleInterrupted,
+    forgetLosses: vi.fn(async ({ captureIds }: SuperwhisperForgetLossesRequest) => {
+      kept = kept.filter(({ captureId }) => !captureIds.includes(captureId));
+    }),
+  });
+  for (const [armId, step] of [
+    ["waited", "waiting"],
+    ["sent", "sending"],
+    ["kept", "drafted"],
+  ] as const) {
+    const target = { kind: "thread", environmentId: ENVIRONMENT_ID, threadId: thread.id } as const;
+    recordDeliveryStep({ armId, deliveryId: armId, target }, step);
+  }
+  await using _run = await startApp([thread], desktop);
+  await vi.waitFor(() =>
+    expect(settleInterrupted.mock.calls).toEqual([
+      [{ armId: "waited", failureCode: "app_closed" }],
+      [{ armId: "sent", failureCode: "delivery_unacknowledged" }],
+      [{ armId: "kept", failureCode: null }],
+    ]),
+  );
+
+  const posted: unknown[] = [];
+  let status = 500;
+  const before = window.fetch;
+  using _fetch = vi.spyOn(window, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    if (!request.url.endsWith("/api/jones/error-desk/superwhisper")) return before(input, init);
+    posted.push(await request.json());
+    return new Response("{}", { status, headers: { "content-type": "application/json" } });
+  });
+  const end = (armId: string) => {
+    const arm = armFixture({ kind: "draft", draftId: "draft" }, armId);
+    return act(() => desktop.emit({ type: "arm-ended", arm: { ...arm, state: "cancelled" } }));
+  };
+  // An older server does not say that it takes them.
+  await end("older server");
+  await enter.settle();
+  expect(posted).toEqual([]);
+
+  const { environmentId: _environmentId, draftId: _draftId, ...sent } = loss;
+  await act(() =>
+    updateFakeServerConfig((config) => ({
+      ...config,
+      environment: {
+        ...config.environment,
+        capabilities: { ...config.environment.capabilities, superwhisperLosses: true },
+      },
+    })),
+  );
+  await vi.waitFor(() => expect(posted).toEqual([{ losses: [sent] }]));
+  await enter.settle();
+  expect(posted).toHaveLength(1);
+  expect(kept).toEqual([loss, elsewhere]);
+
+  status = 200;
+  await end("server answers");
+  await vi.waitFor(() => expect(kept).toEqual([elsewhere]));
+  await end("nothing left for it");
+  await enter.settle();
+  expect(posted).toEqual([{ losses: [sent] }, { losses: [sent] }]);
 });
 
 it.each([

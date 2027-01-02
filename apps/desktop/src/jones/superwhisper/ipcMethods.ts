@@ -7,9 +7,12 @@ import {
   SuperwhisperCancelRequestSchema,
   SuperwhisperCancelResultSchema,
   SuperwhisperDeliveryPayloadSchema,
+  SuperwhisperForgetLossesRequestSchema,
+  SuperwhisperLossSchema,
   SuperwhisperRecordingCheckSchema,
   SuperwhisperRootResolutionSchema,
   SuperwhisperSetRootOverrideRequestSchema,
+  SuperwhisperSettleInterruptedRequestSchema,
   SuperwhisperStatusSchema,
 } from "@t3tools/contracts/jones/superwhisper";
 import * as Effect from "effect/Effect";
@@ -70,5 +73,25 @@ export const methods = [
     payload: Schema.Void,
     result: SuperwhisperRecordingCheckSchema,
     handler: () => Effect.flatMap(DesktopSuperwhisperService, (service) => service.detectRecording),
+  }),
+  DesktopIpc.makeIpcMethod({
+    channel: channels.listLosses,
+    payload: Schema.Void,
+    result: Schema.Array(SuperwhisperLossSchema),
+    handler: () => Effect.flatMap(DesktopSuperwhisperService, (service) => service.listLosses),
+  }),
+  DesktopIpc.makeIpcMethod({
+    channel: channels.forgetLosses,
+    payload: SuperwhisperForgetLossesRequestSchema,
+    result: Schema.Void,
+    handler: (input) =>
+      Effect.flatMap(DesktopSuperwhisperService, (service) => service.forgetLosses(input)),
+  }),
+  DesktopIpc.makeIpcMethod({
+    channel: channels.settleInterrupted,
+    payload: SuperwhisperSettleInterruptedRequestSchema,
+    result: Schema.Void,
+    handler: (input) =>
+      Effect.flatMap(DesktopSuperwhisperService, (service) => service.settleInterrupted(input)),
   }),
 ] as const;

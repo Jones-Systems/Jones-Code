@@ -47,6 +47,10 @@ interface IncidentRow {
   readonly last_seen_at: string;
   readonly pr_url: string | null;
   readonly prior_incident_id: string | null;
+  readonly latest_summary: string | null;
+  readonly fixer_thread_id: string | null;
+  readonly fixer_started_at: string | null;
+  readonly fixer_state: string;
 }
 
 const toIncident = (row: IncidentRow): ErrorDeskIncident => ({
@@ -65,12 +69,49 @@ const toIncident = (row: IncidentRow): ErrorDeskIncident => ({
   lastSeenAt: row.last_seen_at,
   prUrl: row.pr_url,
   priorIncidentId: row.prior_incident_id,
+  latestSummary: row.latest_summary,
+  fixer:
+    row.fixer_thread_id === null
+      ? null
+      : {
+          threadId: row.fixer_thread_id,
+          startedAt: row.fixer_started_at!,
+          state: row.fixer_state,
+        },
 });
 
+/** One started thread. The request stays until its launch is confirmed. */
+interface FixerStart {
+  readonly threadId: string;
+  readonly attempt: number;
+  readonly requestJson: string | null;
+}
+
 export const makeStore = (sql: SqlClient.SqlClient) => {
+  /** Every incident with its latest text and fixer. A fixer's state comes from its thread. */
+  const incidents = sql`(SELECT incident.*,
+      (SELECT seen.redacted_summary FROM jones_error_desk_occurrences seen
+        WHERE seen.incident_id = incident.incident_id AND seen.redacted_summary IS NOT NULL
+        ORDER BY seen.occurred_at DESC, seen.occurrence_id DESC LIMIT 1) AS latest_summary,
+      desk.thread_id AS fixer_thread_id,
+      desk.created_at AS fixer_started_at,
+      CASE
+        WHEN desk.request_json IS NOT NULL THEN 'starting'
+        WHEN thread.thread_id IS NOT NULL AND thread.deleted_at IS NULL
+          AND thread.archived_at IS NULL
+          AND json_extract(thread.payload_json, '$.settledOverride') IS NOT 'settled'
+          THEN 'active'
+        ELSE 'ended'
+      END AS fixer_state
+    FROM jones_error_desk_incidents incident
+    LEFT JOIN jones_error_desk_threads desk ON desk.incident_id = incident.incident_id
+      AND desk.attempt = (SELECT max(attempt) FROM jones_error_desk_threads started
+        WHERE started.incident_id = incident.incident_id)
+    LEFT JOIN orchestration_v2_projection_threads thread ON thread.thread_id = desk.thread_id)`;
+
   const find = Effect.fn("ErrorDeskStore.find")(function* (incidentId: string) {
     const rows = yield* sql<IncidentRow>`
-      SELECT * FROM jones_error_desk_incidents WHERE incident_id = ${incidentId}`;
+      SELECT * FROM ${incidents} WHERE incident_id = ${incidentId}`;
     return rows[0] === undefined ? undefined : toIncident(rows[0]);
   });
 
@@ -80,7 +121,7 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     operationId: string,
   ) {
     const rows = yield* sql<IncidentRow>`SELECT incident.* FROM jones_error_desk_occurrences seen
-      JOIN jones_error_desk_incidents incident ON incident.incident_id = seen.incident_id
+      JOIN ${incidents} incident ON incident.incident_id = seen.incident_id
       WHERE seen.environment_id = ${environmentId} AND seen.source = ${source}
         AND seen.operation_id = ${operationId}`;
     return rows[0] === undefined ? undefined : toIncident(rows[0]);
@@ -98,7 +139,7 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
           WHERE environment_id = ${input.environmentId} AND source = ${input.source}
             AND operation_id = ${input.operationId}`;
         if (seen.length > 0) return undefined;
-        const [last] = yield* sql<IncidentRow>`SELECT * FROM jones_error_desk_incidents
+        const [last] = yield* sql<IncidentRow>`SELECT * FROM ${incidents}
           WHERE fingerprint = ${fingerprint} ORDER BY episode_seq DESC LIMIT 1`;
         let incidentId = last?.incident_id;
         if (last === undefined || last.state === "dismissed") {
@@ -176,11 +217,39 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     find,
     findByOperation,
     setState,
+    latestFixer: Effect.fn("ErrorDeskStore.latestFixer")(function* (incidentId: string) {
+      const rows = yield* sql<FixerStart>`SELECT thread_id AS "threadId", attempt,
+          request_json AS "requestJson"
+        FROM jones_error_desk_threads WHERE incident_id = ${incidentId}
+        ORDER BY attempt DESC LIMIT 1`;
+      return rows[0];
+    }),
+    /** Saved before the launch, so nothing the thread does can come back to the desk. */
+    saveFixer: Effect.fn("ErrorDeskStore.saveFixer")(function* (
+      incidentId: string,
+      start: FixerStart,
+    ) {
+      yield* sql`INSERT INTO jones_error_desk_threads ${sql.insert({
+        thread_id: start.threadId,
+        incident_id: incidentId,
+        created_at: DateTime.formatIso(yield* DateTime.now),
+        attempt: start.attempt,
+        request_json: start.requestJson,
+      })}`;
+    }),
+    confirmFixer: Effect.fn("ErrorDeskStore.confirmFixer")(function* (threadId: string) {
+      yield* sql`UPDATE jones_error_desk_threads SET request_json = NULL
+        WHERE thread_id = ${threadId}`;
+    }),
+    /** Only for a launch that is known to have changed nothing. */
+    forgetFixer: Effect.fn("ErrorDeskStore.forgetFixer")(function* (threadId: string) {
+      yield* sql`DELETE FROM jones_error_desk_threads WHERE thread_id = ${threadId}`;
+    }),
     list: Effect.fn("ErrorDeskStore.list")(function* (input: {
       readonly includeDismissed: boolean;
       readonly limit: number;
     }) {
-      const rows = yield* sql<IncidentRow>`SELECT * FROM jones_error_desk_incidents
+      const rows = yield* sql<IncidentRow>`SELECT * FROM ${incidents}
         WHERE ${input.includeDismissed ? 1 : 0} = 1 OR state NOT IN ('dismissed', 'regressed')
         ORDER BY last_seen_at DESC, incident_id LIMIT ${input.limit}`;
       return rows.map(toIncident);

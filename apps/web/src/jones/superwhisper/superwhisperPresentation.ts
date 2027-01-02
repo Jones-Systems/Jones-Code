@@ -16,6 +16,7 @@ import { type MessageResolver } from "../../i18n/messages";
 import { m } from "../i18n/messages";
 import { readCaptureRecords, removeCaptureRecord, type CaptureRecord } from "./captureRecords";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
+import { settleInterruptedCapture } from "./superwhisperLosses";
 import { useSuperwhisperStore } from "./superwhisperStore";
 
 export function composerTargetForSuperwhisper(target: SuperwhisperTarget): ComposerThreadTarget {
@@ -93,6 +94,7 @@ export function notifyLostSuperwhisperCaptures(armIds: ReadonlyArray<string>, ro
   for (const armId of armIds) {
     const record = records[armId];
     if (!record || armsById[armId]) continue;
+    settleInterruptedCapture(armId, record);
     if (record.step === "handled") {
       removeCaptureRecord(armId);
       continue;

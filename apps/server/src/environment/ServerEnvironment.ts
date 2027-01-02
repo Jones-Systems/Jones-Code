@@ -279,6 +279,7 @@ export const make = Effect.gen(function* () {
       sidebarProfiles: { version: SIDEBAR_PROFILES_ICON_VERSION },
       // Version 2 adds the review-time settings routes.
       voiceReview: { version: 2 },
+      superwhisperLosses: true,
       settlementOrigins: SETTLEMENT_ORIGINS_CAPABILITY,
       // Startup refuses to serve until Jones migrations, including the restore table, have run.
       settlementRestore: SETTLEMENT_RESTORE_CAPABILITY,

@@ -42,6 +42,7 @@ import {
   JonesInstallDiagnosticsReport,
 } from "./jonesUpdateDiagnostics.ts";
 import { WorkQueueMetadataResult } from "./workQueueMetadata.ts";
+import { ERROR_DESK_SUPERWHISPER_ROUTE, SuperwhisperLossReport } from "./errorDesk.ts";
 import { SettlementOriginsRequest, SettlementOriginsResult } from "./settlementOrigins.ts";
 import {
   SettlementRestoreInspectRequest,
@@ -391,6 +392,15 @@ export const makeJonesHttpGroups = ({
     }).middleware(EnvironmentAuthenticatedAuth),
   ) {}
 
+  class EnvironmentErrorDeskHttpApi extends HttpApiGroup.make("errorDesk").add(
+    HttpApiEndpoint.post("reportSuperwhisper", ERROR_DESK_SUPERWHISPER_ROUTE, {
+      headers: OptionalBearerHeaders,
+      payload: SuperwhisperLossReport,
+      success: Schema.Struct({}),
+      error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+    }).middleware(EnvironmentAuthenticatedAuth),
+  ) {}
+
   class EnvironmentSettlementRestoreHttpApi extends HttpApiGroup.make("settlementRestore").add(
     HttpApiEndpoint.post("inspect", "/api/jones/settlement-restores/inspect", {
       headers: OptionalBearerHeaders,
@@ -629,6 +639,7 @@ export const makeJonesHttpGroups = ({
     EnvironmentImportedHistoryHttpApi,
     EnvironmentJonesUpdatesHttpApi,
     EnvironmentWorkQueueMetadataHttpApi,
+    EnvironmentErrorDeskHttpApi,
     EnvironmentSettlementOriginsHttpApi,
     EnvironmentSettlementRestoreHttpApi,
     EnvironmentVoiceReviewHttpApi,

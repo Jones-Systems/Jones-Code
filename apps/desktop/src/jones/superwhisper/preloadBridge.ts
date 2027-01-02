@@ -14,6 +14,9 @@ const PRELOAD_SUPERWHISPER_CHANNELS = {
   acknowledgeDelivery: "desktop:superwhisper:acknowledge-delivery",
   setRootOverride: "desktop:superwhisper:set-root-override",
   detectRecording: "desktop:superwhisper:detect-recording",
+  listLosses: "desktop:superwhisper:list-losses",
+  forgetLosses: "desktop:superwhisper:forget-losses",
+  settleInterrupted: "desktop:superwhisper:settle-interrupted",
   event: "desktop:superwhisper:event",
 } as const;
 
@@ -105,6 +108,10 @@ export function createSuperwhisperBridge(
       ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.acknowledgeDelivery, input),
     setRootOverride: (input) => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.setRootOverride, input),
     detectRecording: () => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.detectRecording),
+    listLosses: () => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.listLosses),
+    forgetLosses: (input) => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.forgetLosses, input),
+    settleInterrupted: (input) =>
+      ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.settleInterrupted, input),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
         if (isSuperwhisperEvent(value)) listener(value);
