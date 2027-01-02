@@ -61,7 +61,6 @@
     "./jones/dispatcher": "./src/jones/dispatcher.ts",
     "./jones/documentSections": "./src/jones/documentSections.ts",
     "./jones/errorDesk": "./src/jones/errorDesk.ts",
-    "./jones/fallback": "./src/jones/fallback.ts",
     "./jones/fleet-updates": "./src/jones/fleetUpdates/index.ts",
     "./jones/fleetCheckpoint": "./src/jones/fleetCheckpoint.ts",
     "./jones/goalContinuity": "./src/jones/goalContinuity.ts",

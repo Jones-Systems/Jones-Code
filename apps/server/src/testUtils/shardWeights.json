@@ -462,8 +462,6 @@
   "src/jones/peerTransport/PeerWireFixtures.test.ts": 2.561,
   "src/jones/peerTransport/RequestContextSender.test.ts": 2.412,
   "src/jones/peerTransport/SendOrigin.test.ts": 3.494,
-  "src/jones/peerTransport/twoTierDecode.compatibility.test.ts": 0.241,
-  "src/jones/peerTransport/twoTierDecode.test.ts": 0.266,
   "src/jones/performance/v2Workload.test.ts": 2.224,
   "src/jones/persistence/EventLogPruning.test.ts": 2.045,
   "src/jones/persistence/ForeignHistoryCompatibility.test.ts": 6.613,
