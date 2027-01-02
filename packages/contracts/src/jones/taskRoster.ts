@@ -54,21 +54,24 @@ export type OrchestratorMcpTaskListInput = typeof OrchestratorMcpTaskListInput.T
 
 export const OrchestratorMcpTaskListItem = Schema.Struct({
   taskId: NodeId,
-  title: Schema.NullOr(Schema.String),
+  /** Omitted when null; legacy payloads may pass `null`. */
+  title: Schema.optional(Schema.NullOr(Schema.String)),
   status: OrchestratorMcpDelegatedTaskStatus,
   workState: Schema.Literals(["working", "waiting_for_children", "result_available"]),
   liveness: DelegatedTaskLiveness,
-  /** Null for a task that runs in a linked environment; see `remoteChild`. */
-  childThreadId: Schema.NullOr(ThreadId),
+  /** Omitted for remote tasks (see `remoteChild`); legacy payloads may pass `null`. */
+  childThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   /** The linked environment and thread a remote task runs as. */
   remoteChild: Schema.optional(
     Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId, label: Schema.String }),
   ),
   link: Schema.optional(Schema.String),
   providerInstanceId: ProviderInstanceId,
-  model: Schema.NullOr(Schema.String),
+  /** Omitted when null; legacy payloads may pass `null`. */
+  model: Schema.optional(Schema.NullOr(Schema.String)),
   lastEvidenceAt: Schema.NullOr(IsoDateTime),
-  hasPendingQuestion: Schema.Boolean,
+  /** Present (`true`) only when the task has a pending question; omitted when false. */
+  hasPendingQuestion: Schema.optional(Schema.Boolean),
   pendingApproval: Schema.optional(
     Schema.NullOr(
       Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
@@ -95,5 +98,7 @@ export const OrchestratorMcpTaskListResult = Schema.Struct({
   tasks: Schema.Array(OrchestratorMcpTaskListItem),
   counts: OrchestratorMcpTaskListCounts,
   truncated: Schema.Boolean,
+  /** Terminal tasks omitted by the default unfiltered view; pass `status: "terminal"` or a specific terminal status to list them. */
+  terminalOmitted: Schema.optional(NonNegativeInt),
 });
 export type OrchestratorMcpTaskListResult = typeof OrchestratorMcpTaskListResult.Type;

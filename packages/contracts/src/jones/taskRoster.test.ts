@@ -129,4 +129,50 @@ describe("task roster and delegated task liveness contracts", () => {
     };
     expect(decodeTaskListResult(payload)).toEqual(payload);
   });
+
+  it("decodes slimmed task_list results omitting default null/false fields and reporting terminalOmitted", () => {
+    const slimPayload = {
+      parentThreadId: "thread:parent",
+      tasks: [
+        {
+          taskId: "task:local-unknown",
+          status: "running" as const,
+          workState: "working" as const,
+          liveness: "unknown" as const,
+          childThreadId: "thread:child-missing-run",
+          providerInstanceId: "codex",
+          lastEvidenceAt: null,
+        },
+        {
+          taskId: "task:remote-question",
+          title: "Remote worker",
+          status: "running" as const,
+          workState: "working" as const,
+          liveness: "needs_input" as const,
+          remoteChild: {
+            environmentId: "env:remote",
+            threadId: "thread:remote-1",
+            label: "Mac Mini",
+          },
+          providerInstanceId: "claude",
+          model: "claude-opus-4-6",
+          lastEvidenceAt: "2026-12-02T05:10:00.000Z",
+          hasPendingQuestion: true,
+        },
+      ],
+      counts: {
+        active: 0,
+        starting: 0,
+        needsInput: 1,
+        unknown: 1,
+        completed: 12,
+        failed: 1,
+        cancelled: 0,
+        totalLaunches: 15,
+      },
+      truncated: false,
+      terminalOmitted: 13,
+    };
+    expect(decodeTaskListResult(slimPayload)).toEqual(slimPayload);
+  });
 });
