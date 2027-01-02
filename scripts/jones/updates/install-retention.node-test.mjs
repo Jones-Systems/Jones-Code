@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import * as NodeReadline from "node:readline";
 import { jonesNativeHelperSource } from "../../../apps/desktop/src/jones/updates/jonesNativeHelperSource.ts";
 import {
   INSTALL_RETENTION_STATUS_FILE,
@@ -14,10 +15,128 @@ import {
   runBoundedInstallRetention,
 } from "../../../apps/desktop/src/jones/updates/installRetentionGc.ts";
 
-const definitions = jonesNativeHelperSource.slice(
-  0,
-  jonesNativeHelperSource.indexOf("\nparser = argparse.ArgumentParser()"),
-);
+const definitionsIndex = jonesNativeHelperSource.indexOf("\nparser = argparse.ArgumentParser()");
+const definitions = jonesNativeHelperSource.slice(0, definitionsIndex);
+const platformGuard =
+  "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
+NodeAssert.strict.equal(jonesNativeHelperSource.split(platformGuard).length, 2);
+const cliParserTail = jonesNativeHelperSource.slice(definitionsIndex).replace(platformGuard, "\n");
+
+// Linux only. Precompile and execute the common helper definitions once, then run
+// every scenario in a fresh fork so monkey patches, process state and locks die
+// with the test case. Standalone CLI subprocesses inside tests stay real.
+const pythonWorkerSource = String.raw`
+import json, os, select, signal, sys
+
+header = json.loads(sys.stdin.readline())
+compiled = compile(header['definitions'], '<jones-native-helper>', 'exec')
+compiled_cli = compile(header['cli'], '<jones-native-helper-cli>', 'exec')
+base_scope = {'__name__': '__main__', '__file__': '<stdin>'}
+exec(compiled, base_scope)
+
+def run(request):
+    out, err = os.pipe(), os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.dup2(out[1], 1)
+        os.dup2(err[1], 2)
+        with open(os.devnull) as empty: os.dup2(empty.fileno(), 0)
+        for fd in out + err: os.close(fd)
+        signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
+        if request.get('cli'):
+            sys.argv = request['args']
+            base_scope['__file__'] = sys.argv[0]
+            exec(compiled_cli, base_scope)
+        else:
+            sys.argv = ['-', *request['args']]
+            exec(compile(request['body'], '<stdin>', 'exec'), base_scope)
+        sys.exit(0)
+
+    os.close(out[1])
+    os.close(err[1])
+    streams = {out[0]: bytearray(), err[0]: bytearray()}
+    pending = list(streams)
+    while pending:
+        for fd in select.select(pending, [], [])[0]:
+            block = os.read(fd, 65536)
+            if not block:
+                pending.remove(fd)
+                os.close(fd)
+            else:
+                streams[fd].extend(block)
+                if len(streams[fd]) > request['maxBuffer']:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    raise RuntimeError('Python scenario exceeded maxBuffer')
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    return [status, *(data.decode('utf8', 'replace') for data in streams.values())]
+
+for line in sys.stdin:
+    print(json.dumps(run(json.loads(line))), flush=True)
+`;
+
+let activeWorker;
+const workerShutdown = [];
+NodeTest.after(async () => {
+  await Promise.all(workerShutdown.map((close) => close()));
+});
+
+function getPythonWorker() {
+  if (activeWorker) return activeWorker;
+  const child = NodeChildProcess.spawn("python3", ["-B", "-c", pythonWorkerSource], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  let failure;
+  child.once("error", (error) => {
+    failure = error;
+  });
+  child.stdin.on("error", () => {});
+  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  child.stdin.write(`${JSON.stringify({ definitions, cli: cliParserTail })}\n`);
+  workerShutdown.push(async () => {
+    child.stdin.end();
+    const code = await closed;
+    if (failure) throw failure;
+    if (code !== 0) throw new Error(`Python worker exited with status ${code}`);
+  });
+  activeWorker = async (request) => {
+    child.stdin.write(`${JSON.stringify({ maxBuffer: 1024 * 1024, ...request })}\n`);
+    const line = await lines.next();
+    if (line.done) throw new Error("Python worker closed before returning a result");
+    const [status, stdout, stderr] = JSON.parse(line.value);
+    if (status !== 0) {
+      throw new Error(`Python scenario exited with status ${status}\n${stderr}\n${stdout}`);
+    }
+    return stdout;
+  };
+  return activeWorker;
+}
+
+async function runHelperPython(body, args, timeout) {
+  if (NodeProcess.platform === "linux") {
+    return getPythonWorker()({ body, args, timeout });
+  }
+  return NodeChildProcess.execFileSync("python3", ["-B", "-", ...args], {
+    input: `${definitions}\n${body}\n`,
+    encoding: "utf8",
+    timeout,
+  });
+}
+
+async function runHelperCli(helperPath, args, timeout) {
+  if (NodeProcess.platform === "linux") {
+    return getPythonWorker()({ cli: true, args: [helperPath, ...args], timeout });
+  }
+  return new Promise((resolve, reject) =>
+    NodeChildProcess.execFile(
+      "python3",
+      ["-B", helperPath, ...args],
+      { encoding: "utf8", timeout },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    ),
+  );
+}
 const seed = String.raw`
 root = pathlib.Path(sys.argv[1])
 manifest_path = root / 'runtime' / 'jones-active-install.json'
@@ -140,11 +259,7 @@ async function fixture(action) {
 
 async function python(body) {
   await fixture(async (root) => {
-    NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
-      input: `${definitions}\n${seed}\n${body}\n`,
-      encoding: "utf8",
-      timeout: 15000,
-    });
+    await runHelperPython(`${seed}\n${body}`, [root], 15000);
   });
 }
 
@@ -554,11 +669,8 @@ NodeTest.test(
         NodeAssert.strict.notEqual(native.status, 0);
         NodeAssert.strict.match(native.stderr, /The Jones native helper requires macOS\./);
       }
-      NodeChildProcess.execFileSync("python3", ["-B", "-", root, helper], {
-        encoding: "utf8",
-        timeout: 15000,
-        input:
-          `${definitions}\n${seed}\n` +
+      await runHelperPython(
+        `${seed}\n` +
           String.raw`
 helper = sys.argv[2]
 retention_lock.close()
@@ -585,7 +697,9 @@ durable(plan_path, {'protocol': 1, 'restart': 'ordinary', 'expectedManifestSha25
 value = subprocess.run([sys.executable, '-B', helper, '--manifest', str(manifest_path), '--inspect-manual-install', str(plan_path), '--plan-sha256', digest(plan_path)], capture_output=True, text=True, timeout=3)
 assert value.returncode != 0 and 'Unfinished manual installation requires reconciliation.' in value.stderr, value.stderr
 `,
-      });
+        [root, helper],
+        15000,
+      );
     }),
 );
 
@@ -648,11 +762,7 @@ def complete(p):
 `;
 async function databasePython(body) {
   await fixture(async (root) => {
-    NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
-      input: `${definitions}\n${databaseSeed}\n${body}\n`,
-      encoding: "utf8",
-      timeout: 20000,
-    });
+    await runHelperPython(`${databaseSeed}\n${body}`, [root], 20000);
   });
 }
 
@@ -1275,9 +1385,8 @@ NodeTest.test("DBR T2/T9: actual CLI uses existing read-only lock, exact flags a
       "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
     NodeAssert.strict.equal(jonesNativeHelperSource.split(platformGuard).length, 2);
     await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
-    NodeChildProcess.execFileSync("python3", ["-B", "-", root, helper], {
-      input:
-        `${definitions}\n${databaseSeed}\n` +
+    await runHelperPython(
+      `${databaseSeed}\n` +
         String.raw`
 helper = sys.argv[2]
 base = [sys.executable, '-B', helper, '--manifest', str(manifest_path)]
@@ -1318,9 +1427,9 @@ assert cli('--retire-database-snapshots', ['--plan-sha256', p])['status'] == 're
 assert cli('--inspect-database-retirement')['status'] == 'retired'
 assert tree() == before
 `,
-      encoding: "utf8",
-      timeout: 20000,
-    });
+      [root, helper],
+      20000,
+    );
   }),
 );
 
@@ -1398,11 +1507,7 @@ def tree():
 `;
 async function lineagePython(body) {
   await fixture(async (root) => {
-    NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
-      input: `${definitions}\n${lineageSeed}\n${body}\n`,
-      encoding: "utf8",
-      timeout: 30000,
-    });
+    await runHelperPython(`${lineageSeed}\n${body}`, [root], 30000);
   });
 }
 
@@ -1589,9 +1694,8 @@ NodeTest.test("R1: actual CLI retirement is exact-plan, idempotent and reports h
       "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
     NodeAssert.strict.equal(jonesNativeHelperSource.split(platformGuard).length, 2);
     await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
-    NodeChildProcess.execFileSync("python3", ["-B", "-", root, helper], {
-      input:
-        `${definitions}\n${lineageSeed}\n` +
+    await runHelperPython(
+      `${lineageSeed}\n` +
         String.raw`
 helper = sys.argv[2]
 enable_retire()
@@ -1619,34 +1723,23 @@ assert again['status'] == 'removed' and again['bundles'] == [] and again['transa
 doctor = cli('--install-doctor')
 assert doctor['installRetention']['pending'] == {'receipts': 0, 'bundles': 0, 'databaseSnapshots': 3}, doctor['installRetention']
 `,
-      encoding: "utf8",
-      timeout: 60000,
-    });
+      [root, helper],
+      60000,
+    );
   }),
 );
 
 async function automaticRetentionFixture(root, setup = "") {
   const helper = NodePath.join(root, "helper.py");
-  const platformGuard =
-    "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
-  await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
-  NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
-    input: `${definitions}\n${lineageSeed}\n${setup}\nlock.close()\n`,
-    encoding: "utf8",
-    timeout: 30000,
-  });
+  if (NodeProcess.platform !== "linux") {
+    await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
+  }
+  await runHelperPython(`${lineageSeed}\n${setup}\nlock.close()`, [root], 30000);
   const manifestPath = NodePath.join(root, "runtime", "jones-active-install.json");
   const calls = [];
   const run = (args) => {
     calls.push(args[0]);
-    return new Promise((resolve, reject) =>
-      NodeChildProcess.execFile(
-        "python3",
-        ["-B", helper, "--manifest", manifestPath, ...args],
-        { encoding: "utf8", timeout: 60000 },
-        (error, stdout) => (error ? reject(error) : resolve(stdout)),
-      ),
-    );
+    return runHelperCli(helper, ["--manifest", manifestPath, ...args], 60000);
   };
   return { manifestPath, calls, run };
 }

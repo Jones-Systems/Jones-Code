@@ -15,7 +15,7 @@ export default defineConfig({
         test: {
           name: "evals",
           isolate: false,
-          maxWorkers: 1,
+          maxWorkers: 4,
           // The MCP and workflow evals import much of the server. Node can load that
           // TypeScript directly, and these tests use neither vi.mock nor import.meta.vitest.
           experimental: { viteModuleRunner: false, nodeLoader: false },
