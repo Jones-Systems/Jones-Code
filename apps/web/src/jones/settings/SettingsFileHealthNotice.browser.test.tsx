@@ -20,8 +20,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { SidebarMenu, SidebarProvider } from "~/components/ui/sidebar";
-import { act, render } from "../../../test/render";
+import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "~/components/ui/sidebar";
+import { acknowledgeRpcRequest, trackRpcRequestSent } from "~/jones/hostStatus/requestLatencyState";
+import { SidebarSlowRequestWarning } from "~/jones/hostStatus/SidebarSlowRequestWarning";
+import { act, fakeTimers, render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   configs: new Map<string, Atom.Writable<ServerConfig | null>>(),
@@ -377,5 +379,65 @@ describe("SidebarPullRequestWatchWarning", () => {
     await expect
       .element(screen.getByTestId("sidebar-pull-request-watch-warning"))
       .not.toBeInTheDocument();
+  });
+
+  it("prefers serverConfig environment label and stays right-aligned beside slow request and update controls", async () => {
+    await setPresentations([
+      makePresentation(remote, "Target fallback label", {
+        serverLabel: "Server authoritative label",
+        issues: [watchUnavailable],
+      }),
+    ]);
+
+    const footerRow = (showUpdatePill: boolean) => (
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SidebarProvider>
+          <SidebarMenu className="w-80 flex-row items-center justify-end">
+            {showUpdatePill ? (
+              <SidebarMenuItem data-sidebar-update="" className="ms-auto shrink-0">
+                <span>Update</span>
+              </SidebarMenuItem>
+            ) : null}
+            <SidebarSlowRequestWarning />
+            <SidebarPullRequestWatchWarning />
+          </SidebarMenu>
+        </SidebarProvider>
+      </RegistryContext.Provider>
+    );
+
+    try {
+      await act(() => {
+        using _timers = fakeTimers({ now: new Date("2027-01-02T12:00:00Z") });
+        trackRpcRequestSent("watch-layout-1", {
+          environmentId: remote,
+          environmentLabel: "Server authoritative label",
+          method: "pullRequest.list",
+        });
+        vi.advanceTimersByTime(15_000);
+      });
+
+      for (const showUpdatePill of [false, true]) {
+        await using screen = await render(footerRow(showUpdatePill));
+        const watchButton = screen.getByTestId("sidebar-pull-request-watch-warning");
+        await expect.element(watchButton).toBeVisible();
+        expect(watchButton.element().getAttribute("aria-label")).toContain(
+          "Server authoritative label",
+        );
+        expect(watchButton.element().getAttribute("aria-label")).not.toContain(
+          "Target fallback label",
+        );
+
+        const slowButton = screen.container.querySelector("[data-slow-requests]");
+        expect(slowButton).not.toBeNull();
+        const slowRect = slowButton!.getBoundingClientRect();
+        const watchRect = watchButton.element().getBoundingClientRect();
+        // Both warnings stay clustered flush-right instead of splitting across an ms-auto gap.
+        expect(watchRect.left - slowRect.right).toBeGreaterThanOrEqual(0);
+        expect(watchRect.left - slowRect.right).toBeLessThanOrEqual(16);
+        expect(slowRect.left).toBeGreaterThan(160);
+      }
+    } finally {
+      acknowledgeRpcRequest("watch-layout-1");
+    }
   });
 });

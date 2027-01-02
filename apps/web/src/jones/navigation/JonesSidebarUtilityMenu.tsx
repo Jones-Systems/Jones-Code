@@ -204,8 +204,8 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
           <SidebarThreadUndoNotice />
           <SidebarUpdatePill />
           <SidebarDatabaseLogWarning />
-          <SidebarPullRequestWatchWarning />
           <SidebarSlowRequestWarning />
+          <SidebarPullRequestWatchWarning />
           {account ? (
             <SidebarMenuItem className="shrink-0 empty:hidden">{account}</SidebarMenuItem>
           ) : null}
