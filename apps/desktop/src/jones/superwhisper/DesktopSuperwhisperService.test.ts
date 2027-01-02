@@ -763,7 +763,7 @@ describe("DesktopSuperwhisperService", () => {
       const metadata = { rawResult, modeName: "Voice", duration: 5_000, processingTime: 400 };
       yield* writeFinished("one", metadata, 750);
       yield* tick();
-      assert.deepEqual(yield* armStates(service), [["bound", "one"]]);
+      assert.deepEqual(yield* armStates(service), [["stabilizing", "one"]]);
       if (was === "sent") {
         yield* settle;
         assert.deepEqual(yield* acknowledge, ["delivered", null]);
