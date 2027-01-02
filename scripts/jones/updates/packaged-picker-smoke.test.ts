@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Fail-closed native consumer preflight and exact producer binding.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { Rolldown } from "vite-plus/pack";
 import { afterEach, beforeAll, expect, it } from "vite-plus/test";
 import {
@@ -61,12 +62,14 @@ it("scans the real picker core source graph without indirect module loaders", ()
   );
 });
 it("scans the emitted picker main and preload bundles without indirect module loaders", async () => {
+  const repoRoot = NodeURL.fileURLToPath(new URL("../../..", import.meta.url));
   for (const [entry, kind] of [
     ["apps/desktop/src/jones/updates/pickerVerificationMain.ts", "main"],
     ["apps/desktop/src/jones/updates/pickerVerificationPreload.ts", "preload"],
   ] as const) {
     const bundle = await Rolldown.rolldown({
-      input: entry,
+      input: NodePath.join(repoRoot, entry),
+      cwd: repoRoot,
       platform: "node",
       external: (id) => id === "electron" || id.startsWith("node:"),
     });

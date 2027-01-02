@@ -207,6 +207,13 @@ describe("native bundle integrity filesystem", () => {
           code: "ENOENT",
         },
       );
+      await NodeFSP.writeFile(asar, "archive");
+      await NodeFSP.unlink(executablePath);
+      await expect(checkStagedMacAppReadability({ appPath, executablePath })).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
     }));
 
   it("hashes archive bytes and detects a same-size content change", () =>
