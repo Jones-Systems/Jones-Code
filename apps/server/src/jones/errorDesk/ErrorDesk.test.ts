@@ -1296,12 +1296,19 @@ const withFixer = <A, E, R>(
       deletedAt: null,
       ...setup.project,
     };
+    const worktreeDir = `${home}/worktree`;
+    yield* fs.makeDirectory(worktreeDir, { recursive: true });
+    const worktreePath = yield* fs.realPath(worktreeDir);
     const launch = makeClientLaunchHarness({
       projectRecord: project,
       providers: [fixture.provider],
       adapters: [
         { ...clientLaunchTestAdapter, instanceId: fixture.instanceId, driver: fixture.driver },
       ],
+      createWorktree: (input) =>
+        Effect.succeed({
+          worktree: { path: worktreePath, refName: input.newRefName, headSha: "abc" },
+        } as never),
     });
     const services = Layer.effect(
       ProjectService.ProjectService,
@@ -1429,9 +1436,28 @@ it.live("one press starts one filed thread, and its own failure never reaches th
         filed.workstream!.id,
       ]);
 
-      const at = yield* ago(20);
-      const run = { ...runs[0]!, status: "failed" as const, completedAt: at };
       const sink = yield* EventSink.EventSinkV2;
+      // Wait for the background worktree preparation to release the run before injecting a failure.
+      const prepared = yield* sink
+        .stream({ threadId, afterSequence: 0, eventType: "run.updated" })
+        .pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" &&
+              stored.event.payload.id === runs[0]!.id &&
+              stored.event.payload.status !== "preparing",
+          ),
+          Stream.runHead,
+        );
+      const settledEvent = Option.getOrUndefined(prepared)?.event;
+      if (settledEvent?.type !== "run.updated") {
+        return assert.fail("expected prepared run.updated event");
+      }
+      const settledRun = settledEvent.payload;
+      assert.equal(settledRun.status, "starting");
+
+      const at = yield* ago(20);
+      const run = { ...settledRun, status: "failed" as const, completedAt: at };
       yield* sink.write({
         events: [
           {

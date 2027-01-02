@@ -1,5 +1,5 @@
 diff --git a/dist/NodeChildProcessSpawner.d.ts b/dist/NodeChildProcessSpawner.d.ts
-index 8326d81..2a3c3cf 100644
+index 8326d81a369f876e7edf4c829241dfa162c7dd73..2a3c3cff3fc70d3e6923c31fb00f2370847463ca 100644
 --- a/dist/NodeChildProcessSpawner.d.ts
 +++ b/dist/NodeChildProcessSpawner.d.ts
 @@ -38,6 +38,8 @@
@@ -32,7 +32,7 @@ index 8326d81..2a3c3cf 100644
      readonly currentPid: Effect.Effect<Option.Option<ProcessId>>;
  }>;
 diff --git a/dist/NodeChildProcessSpawner.js b/dist/NodeChildProcessSpawner.js
-index 61de16b..49d090f 100644
+index 61de16b82ac5ef6a328b75ed081703ccfeb9222c..49d090f4e1a73be1af700990416e1a7d0b778559 100644
 --- a/dist/NodeChildProcessSpawner.js
 +++ b/dist/NodeChildProcessSpawner.js
 @@ -149,14 +149,30 @@ const isProcessAlive = (command, childProcess) => {
@@ -254,41 +254,77 @@ index aa481514522573c3d707c362e8bce49ac43af1fa..646c98263471d1d64c4b60f59ca386ea
        current = new Proxy(options);
        retired.add(previous);
 diff --git a/dist/internal/proxyProcessSource.js b/dist/internal/proxyProcessSource.js
-index 3cd0dabe30e9f90ac854462cdb65440d9acd5c83..ff5b0299419a2cae6e41a8f00571302fdb45a653 100644
+index 3cd0dabe30e9f90ac854462cdb65440d9acd5c83..dac25fe86049408fcf44e92519bb6b56fb8afae0 100644
 --- a/dist/internal/proxyProcessSource.js
 +++ b/dist/internal/proxyProcessSource.js
-@@ -54,6 +54,8 @@ export const run = ()       => {
+@@ -32,7 +32,10 @@ export const run = ()       => {
+     return
+   }
+   const send = (message        ) => {
+-    if (process.connected) process.send?.(message)
++    if (!process.connected) return
++    try {
++      process.send?.(message, () => {})
++    } catch {}
+   }
+   const serializeError = (error                       ) => ({
+     message: error.message,
+@@ -54,6 +57,15 @@ export const run = ()       => {
          socket.write(header, (error) => error ? reject(error) : resolve(socket))
        })
      })
 +  // Each spawned command by ID, with the process or group that kills it
 +  const running = new Map()
++  let closing = false
++  let disconnected = false
++  const killTarget = (target        ) => {
++    try {
++      process.kill(target, "SIGKILL")
++    } catch {}
++  }
    const spawn = async (socketPath        , token        , { args, command, id, options }         ) => {
      const stdio = await Promise.allSettled(
        options.stdio.map((mode, fd) => mode === "pipe" ? connect(socketPath, token, id, fd) : mode)
-@@ -71,6 +73,8 @@ export const run = ()       => {
+@@ -63,6 +75,7 @@ export const run = ()       => {
+     try {
+       const failure = stdio.find((result) => result.status === "rejected")
+       if (failure) throw failure.reason
++      if (disconnected && !closing) return
+       // The command shares the file status flags of each socket, and libuv only
+       // makes fds 0 to 2 blocking
+       for (const socket of sockets) {
+@@ -71,6 +84,19 @@ export const run = ()       => {
          if (errno) throw new Error(\`setBlocking failed: \${Util.getSystemErrorName(errno)}\`)
        }
        const child = ChildProcess.spawn(command, args, { ...options, stdio: values                                  })
-+      child.on("spawn", () => running.set(id, { target: options.detached ? -child.pid : child.pid, referenced: true }))
++      const track = () => {
++        if (child.pid === undefined || running.has(id)) return
++        const target = options.detached ? -child.pid : child.pid
++        if (disconnected && !closing) {
++          killTarget(target)
++          return
++        }
++        running.set(id, { target, referenced: true })
++      }
++      track()
++      child.on("spawn", track)
++      child.on("error", () => running.delete(id))
 +      child.on("exit", () => running.delete(id))
        child.on("error", (error) => send({ _tag: "Error", id, error: serializeError(error) }))
        child.on("spawn", () => send({ _tag: "Spawned", id, pid: child.pid }))
        child.on("exit", (code, signal) => send({ _tag: "Exit", id, code, signal }))
-@@ -85,8 +89,26 @@ export const run = ()       => {
+@@ -85,8 +111,24 @@ export const run = ()       => {
    // the proxy process exits when its commands have exited.
    process.on("SIGINT", () => {})
    process.on("SIGTERM", () => {})
 +  // An application that was killed never stops its commands, so they die with its channel.
 +  // Unreferenced commands may outlive it, as may every command after a deliberate close.
-+  let closing = false
 +  process.on("disconnect", () => {
++    disconnected = true
 +    if (closing) return
 +    for (const { target, referenced } of running.values()) {
 +      if (!referenced) continue
-+      try {
-+        process.kill(target, "SIGKILL")
-+      } catch {}
++      killTarget(target)
 +    }
 +  })
    process.once("message", ({ socketPath, token }                                                         ) => {
@@ -304,41 +340,77 @@ index 3cd0dabe30e9f90ac854462cdb65440d9acd5c83..ff5b0299419a2cae6e41a8f00571302f
    })
  }
 diff --git a/dist/internal/proxyProcessWorker.js b/dist/internal/proxyProcessWorker.js
-index 6694313fefcd21da1d020c46e616a2cb9c318bfd..105e1c9ace5799d132cf96dcbe8e1d4cbdf4a438 100644
+index 6694313fefcd21da1d020c46e616a2cb9c318bfd..5d335b1513644e926f080be1bcfdc6dae16dfb10 100644
 --- a/dist/internal/proxyProcessWorker.js
 +++ b/dist/internal/proxyProcessWorker.js
-@@ -49,6 +49,8 @@ export const run = () => {
+@@ -28,7 +28,10 @@ export const run = () => {
+     return;
+   }
+   const send = message => {
+-    if (process.connected) process.send?.(message);
++    if (!process.connected) return;
++    try {
++      process.send?.(message, () => {});
++    } catch {}
+   };
+   const serializeError = error => ({
+     message: error.message,
+@@ -49,6 +52,15 @@ export const run = () => {
        socket.write(header, error => error ? reject(error) : resolve(socket));
      });
    });
 +  // Each spawned command by ID, with the process or group that kills it
 +  const running = new Map();
++  let closing = false;
++  let disconnected = false;
++  const killTarget = target => {
++    try {
++      process.kill(target, "SIGKILL");
++    } catch {}
++  };
    const spawn = async (socketPath, token, {
      args,
      command,
-@@ -72,6 +74,8 @@ export const run = () => {
+@@ -61,6 +73,7 @@ export const run = () => {
+     try {
+       const failure = stdio.find(result => result.status === "rejected");
+       if (failure) throw failure.reason;
++      if (disconnected && !closing) return;
+       // The command shares the file status flags of each socket, and libuv only
+       // makes fds 0 to 2 blocking
+       for (const socket of sockets) {
+@@ -72,6 +85,19 @@ export const run = () => {
          ...options,
          stdio: values
        });
-+      child.on("spawn", () => running.set(id, { target: options.detached ? -child.pid : child.pid, referenced: true }));
++      const track = () => {
++        if (child.pid === undefined || running.has(id)) return;
++        const target = options.detached ? -child.pid : child.pid;
++        if (disconnected && !closing) {
++          killTarget(target);
++          return;
++        }
++        running.set(id, { target, referenced: true });
++      };
++      track();
++      child.on("spawn", track);
++      child.on("error", () => running.delete(id));
 +      child.on("exit", () => running.delete(id));
        child.on("error", error => send({
          _tag: "Error",
          id,
-@@ -103,11 +107,29 @@ export const run = () => {
+@@ -103,11 +129,27 @@ export const run = () => {
    // the proxy process exits when its commands have exited.
    process.on("SIGINT", () => {});
    process.on("SIGTERM", () => {});
 +  // An application that was killed never stops its commands, so they die with its channel.
 +  // Unreferenced commands may outlive it, as may every command after a deliberate close.
-+  let closing = false;
 +  process.on("disconnect", () => {
++    disconnected = true;
 +    if (closing) return;
 +    for (const { target, referenced } of running.values()) {
 +      if (!referenced) continue;
-+      try {
-+        process.kill(target, "SIGKILL");
-+      } catch {}
++      killTarget(target);
 +    }
 +  });
    process.once("message", ({
