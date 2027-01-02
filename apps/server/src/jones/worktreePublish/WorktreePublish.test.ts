@@ -2,12 +2,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Test fixture manages temporary Git repositories and worktrees.
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeStream from "node:stream";
 import * as NodeUtil from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { beforeAll, it } from "@effect/vitest";
@@ -58,6 +60,327 @@ const testFixture = new NodeAsyncHooks.AsyncLocalStorage<{
   beforePush?: () => void;
   cleanups: Array<() => unknown>;
 }>();
+
+// On Linux, libuv forks the whole Vitest worker (hundreds of MiB RSS) on every `execFile("git")`,
+// stalling the event loop while the kernel copies page tables. Route async `execFile` calls through
+// a tiny long-lived helper process that runs real `node:child_process.execFile`.
+interface ExecFileHelper {
+  readonly execFile: typeof NodeChildProcess.execFile;
+  readonly close: () => void;
+}
+const execFileProxy = vi.hoisted(() => ({
+  helper: undefined as ExecFileHelper | undefined,
+  realSpawn: undefined as typeof NodeChildProcess.spawn | undefined,
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  execFileProxy.realSpawn = actual.spawn;
+  const execFile = ((...args: Parameters<typeof actual.execFile>) => {
+    if (execFileProxy.helper !== undefined) {
+      return execFileProxy.helper.execFile(...args);
+    }
+    return actual.execFile(...args);
+  }) as typeof actual.execFile;
+  const { promisify } = await import("node:util");
+  Object.defineProperty(execFile, promisify.custom, {
+    value: (...args: unknown[]) =>
+      new Promise<{ stdout: string | Buffer; stderr: string | Buffer }>((resolve, reject) => {
+        (execFile as (...callArgs: unknown[]) => unknown)(
+          ...args,
+          (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => {
+            if (error !== null) reject(error);
+            else resolve({ stdout, stderr });
+          },
+        );
+      }),
+  });
+  return {
+    ...actual,
+    execFile,
+  };
+});
+
+const LINUX_EXEC_FILE_HELPER_SCRIPT = `
+const cp = require("node:child_process");
+const inflight = new Map();
+process.on("message", (msg) => {
+  if (!msg) return;
+  if (msg.type === "abort") {
+    const controller = inflight.get(msg.id);
+    if (controller) controller.abort();
+    return;
+  }
+  const controller = new AbortController();
+  inflight.set(msg.id, controller);
+  const opts = {
+    cwd: msg.cwd,
+    env: msg.env,
+    encoding: "buffer",
+    timeout: msg.timeout,
+    killSignal: msg.killSignal,
+    maxBuffer: msg.maxBuffer,
+    signal: controller.signal,
+  };
+  const child = cp.execFile(msg.file, msg.args, opts, (error, stdout, stderr) => {
+    inflight.delete(msg.id);
+    const serializedError = error
+      ? {
+          message: error.message,
+          name: error.name,
+          code: error.code,
+          errno: error.errno,
+          syscall: error.syscall,
+          path: error.path,
+          killed: error.killed,
+          signal: error.signal,
+          cmd: error.cmd,
+        }
+      : null;
+    try {
+      process.send({
+        id: msg.id,
+        error: serializedError,
+        stdout: stdout ?? Buffer.alloc(0),
+        stderr: stderr ?? Buffer.alloc(0),
+      });
+    } catch {
+      // Parent disconnected during teardown.
+    }
+  });
+  if (msg.stdin !== undefined) {
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(Buffer.from(msg.stdin));
+  }
+});
+`;
+
+function createSingleLinuxExecFileHelper(): ExecFileHelper | undefined {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Linux-only fork page-table offload for test subprocesses.
+  if (process.platform !== "linux" || execFileProxy.realSpawn === undefined) return undefined;
+  const helper = execFileProxy.realSpawn(process.execPath, ["-e", LINUX_EXEC_FILE_HELPER_SCRIPT], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    serialization: "advanced",
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      NODE_OPTIONS: undefined,
+      WATCH_REPORT_DEPENDENCIES: undefined,
+    },
+  });
+  helper.unref();
+  type PendingCall = {
+    readonly encoding: BufferEncoding | "buffer" | null | undefined;
+    readonly callback: (
+      error: Error | null,
+      stdout: string | Buffer,
+      stderr: string | Buffer,
+    ) => void;
+    readonly cleanup: () => void;
+  };
+  const pending = new Map<number, PendingCall>();
+  let nextId = 1;
+  let closed = false;
+
+  const failAll = (reason: string) => {
+    closed = true;
+    const error = new Error(reason);
+    for (const [id, entry] of pending) {
+      pending.delete(id);
+      entry.cleanup();
+      entry.callback(error, "", "");
+    }
+  };
+
+  helper.on(
+    "message",
+    (message: {
+      readonly id: number;
+      readonly error: Record<string, unknown> | null;
+      readonly stdout: Uint8Array;
+      readonly stderr: Uint8Array;
+    }) => {
+      const entry = pending.get(message.id);
+      if (entry === undefined) return;
+      pending.delete(message.id);
+      entry.cleanup();
+      const stdoutBuf = Buffer.from(message.stdout);
+      const stderrBuf = Buffer.from(message.stderr);
+      const rawOutput = entry.encoding === "buffer" || entry.encoding === null;
+      const textEncoding: BufferEncoding =
+        !rawOutput && typeof entry.encoding === "string" ? entry.encoding : "utf8";
+      const stdout = rawOutput ? stdoutBuf : stdoutBuf.toString(textEncoding);
+      const stderr = rawOutput ? stderrBuf : stderrBuf.toString(textEncoding);
+      if (message.error !== null) {
+        const reconstructed = Object.assign(
+          new Error(String(message.error.message ?? "execFile failed")),
+          message.error,
+          { stdout, stderr },
+        );
+        entry.callback(reconstructed, stdout, stderr);
+        return;
+      }
+      entry.callback(null, stdout, stderr);
+    },
+  );
+  helper.once("exit", (code, signal) => {
+    failAll(`Linux execFile test helper exited unexpectedly (${String(code)}, ${String(signal)})`);
+  });
+  helper.once("error", (cause) => {
+    failAll(`Linux execFile test helper failed: ${String(cause)}`);
+  });
+
+  const execFile = ((
+    file: string,
+    argsOrOptions?:
+      | readonly string[]
+      | NodeChildProcess.ExecFileOptions
+      | ((...a: unknown[]) => void),
+    optionsOrCallback?: NodeChildProcess.ExecFileOptions | ((...a: unknown[]) => void),
+    maybeCallback?: (...a: unknown[]) => void,
+  ) => {
+    let args: readonly string[] = [];
+    let options: NodeChildProcess.ExecFileOptions = {};
+    let callback:
+      | ((error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void)
+      | undefined;
+
+    if (Array.isArray(argsOrOptions)) {
+      args = argsOrOptions;
+      if (typeof optionsOrCallback === "function") {
+        callback = optionsOrCallback as typeof callback;
+      } else {
+        options = (optionsOrCallback ?? {}) as NodeChildProcess.ExecFileOptions;
+        callback = maybeCallback as typeof callback;
+      }
+    } else if (typeof argsOrOptions === "function") {
+      callback = argsOrOptions as typeof callback;
+    } else {
+      options = (argsOrOptions ?? {}) as NodeChildProcess.ExecFileOptions;
+      callback = optionsOrCallback as typeof callback;
+    }
+
+    const done = callback ?? (() => {});
+    const stdin = new NodeStream.PassThrough();
+    const child = Object.assign(new NodeEvents.EventEmitter(), { stdin });
+    const signal = options.signal;
+    if (signal?.aborted) {
+      queueMicrotask(() => {
+        done(
+          Object.assign(new Error("The operation was aborted"), {
+            name: "AbortError",
+            code: "ABORT_ERR",
+          }),
+          "",
+          "",
+        );
+      });
+      return child;
+    }
+
+    const id = nextId++;
+    const onAbort = () => {
+      if (!closed && helper.connected) {
+        helper.send({ type: "abort", id });
+      }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    pending.set(id, {
+      encoding: options.encoding as BufferEncoding | "buffer" | null | undefined,
+      callback: done,
+      cleanup: () => signal?.removeEventListener("abort", onAbort),
+    });
+
+    const rawEnv = options.env ?? process.env;
+    const cleanEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(rawEnv)) {
+      if (value !== undefined) cleanEnv[key] = value;
+    }
+    const cwd =
+      options.cwd instanceof URL
+        ? options.cwd.pathname
+        : options.cwd !== undefined
+          ? String(options.cwd)
+          : process.cwd();
+
+    const dispatch = (stdinBytes: Buffer | undefined) => {
+      if (closed || !helper.connected) {
+        const entry = pending.get(id);
+        if (entry !== undefined) {
+          pending.delete(id);
+          entry.cleanup();
+          entry.callback(new Error("Linux execFile test helper is not connected"), "", "");
+        }
+        return;
+      }
+      helper.send({
+        id,
+        file,
+        args: [...args],
+        cwd,
+        env: cleanEnv,
+        timeout: options.timeout,
+        killSignal: options.killSignal,
+        maxBuffer: options.maxBuffer,
+        stdin: stdinBytes,
+      });
+    };
+
+    const chunks: Buffer[] = [];
+    let stdinTouched = false;
+    stdin.on("data", (chunk: Buffer) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    const origWrite = stdin.write.bind(stdin);
+    const origEnd = stdin.end.bind(stdin);
+    stdin.write = ((...writeArgs: Parameters<typeof stdin.write>) => {
+      stdinTouched = true;
+      return origWrite(...writeArgs);
+    }) as typeof stdin.write;
+    stdin.end = ((...endArgs: Parameters<typeof stdin.end>) => {
+      stdinTouched = true;
+      return origEnd(...endArgs);
+    }) as typeof stdin.end;
+    stdin.once("finish", () => {
+      if (stdinTouched) dispatch(Buffer.concat(chunks));
+    });
+    queueMicrotask(() => {
+      if (!stdinTouched) dispatch(undefined);
+    });
+
+    return child;
+  }) as unknown as typeof NodeChildProcess.execFile;
+
+  return {
+    execFile,
+    close: () => {
+      closed = true;
+      helper.kill("SIGKILL");
+    },
+  };
+}
+
+function createLinuxExecFileHelper(poolSize = 4): ExecFileHelper | undefined {
+  const workers: ExecFileHelper[] = [];
+  for (let i = 0; i < poolSize; i++) {
+    const worker = createSingleLinuxExecFileHelper();
+    if (worker === undefined) {
+      for (const started of workers) started.close();
+      return undefined;
+    }
+    workers.push(worker);
+  }
+  let cursor = 0;
+  return {
+    execFile: ((...args: Parameters<typeof NodeChildProcess.execFile>) => {
+      const worker = workers[cursor++ % workers.length]!;
+      return worker.execFile(...args);
+    }) as typeof NodeChildProcess.execFile,
+    close: () => {
+      for (const worker of workers) worker.close();
+    },
+  };
+}
 
 vi.mock("./publishGit.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./publishGit.ts")>();
@@ -187,6 +510,17 @@ let template: {
 };
 beforeAll(() =>
   Effect.gen(function* () {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        execFileProxy.helper = createLinuxExecFileHelper();
+        return execFileProxy.helper;
+      }),
+      (helper) =>
+        Effect.sync(() => {
+          if (execFileProxy.helper === helper) execFileProxy.helper = undefined;
+          helper?.close();
+        }),
+    );
     const root = yield* Effect.acquireRelease(
       Effect.sync(() =>
         NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-wt-publish-template-")),
@@ -3798,9 +4132,7 @@ describe("WorktreePublishService remote chosen outside the repository", () => {
       const branch = "feat/chosen-elsewhere";
       const fx = setupRepoFixture(branch);
       const fork = NodePath.join(fx.tmpDir, "fork.git");
-      runGit(fx.tmpDir, ["init", "--bare", "--initial-branch=main", fork]);
-      runGit(fx.repoDir, ["remote", "add", "fork", fork]);
-      runGit(fx.repoDir, ["push", "fork", "main"]);
+      NodeFS.cpSync(template.remote, fork, { recursive: true });
       const chosen = NodePath.join(fx.tmpDir, "chosen.gitconfig");
       const including = NodePath.join(fx.tmpDir, "including.gitconfig");
       NodeFS.writeFileSync(chosen, "[remote]\n\tpushDefault = fork\n");
@@ -3815,9 +4147,10 @@ describe("WorktreePublishService remote chosen outside the repository", () => {
         },
       }[source];
       testFixture.getStore()!.cleanups.push(() => vi.unstubAllEnvs());
-      for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
 
       return Effect.gen(function* () {
+        yield* runGitAsync(fx.repoDir, ["remote", "add", "fork", fork]);
+        for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
         yield* fx.seed;
         const attempt = yield* attemptBranchPublish(fx, "auto_clean_push", "req-chosen-elsewhere");
         expect(attempt.status).toBe("published");
@@ -3893,7 +4226,7 @@ exec '${git}' "$@"
   );
 });
 
-describe("Worktree publish authorization", () => {
+describe.concurrent("Worktree publish authorization", () => {
   const threadId = ThreadId.make("caller");
   const sourceEnvironmentId = EnvironmentId.make("source");
   const input = { sourceEnvironmentId, requestId: "request" };

@@ -6,10 +6,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import { GitCommandError } from "@t3tools/contracts/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { assert, beforeAll, describe, expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -31,6 +33,49 @@ import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import { allocateManagedWorktree } from "./managedWorktreeDestination.ts";
 import { readManagedRegistration } from "./managedWorktreeRollback.ts";
 import { worktreeBranchFolder, worktreeProjectFolder } from "./worktreeFolders.ts";
+
+let sharedSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"] | undefined;
+const nodeLayer = () =>
+  sharedSpawner === undefined
+    ? Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)
+    : Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sharedSpawner),
+      );
+
+beforeAll(() =>
+  Effect.gen(function* () {
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Linux-only fork page-table offload for test subprocesses.
+    if (process.platform !== "linux") return;
+    const spawners: Array<ChildProcessSpawner.ChildProcessSpawner["Service"]> = [];
+    for (let i = 0; i < 4; i++) {
+      const ctx = yield* Layer.build(
+        Layer.fresh(
+          NodeChildProcessSpawner.layerProxyProcess({
+            executable: process.execPath,
+            env: {
+              ...process.env,
+              ELECTRON_RUN_AS_NODE: "1",
+              NODE_OPTIONS: undefined,
+              WATCH_REPORT_DEPENDENCIES: undefined,
+            },
+          }),
+        ).pipe(Layer.provide(NodeServices.layer)),
+      );
+      spawners.push(Context.get(ctx, ChildProcessSpawner.ChildProcessSpawner));
+    }
+    let cursor = 0;
+    sharedSpawner = ChildProcessSpawner.make((command) =>
+      spawners[cursor++ % spawners.length]!.spawn(command),
+    );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedSpawner = undefined;
+      }),
+    );
+  }),
+);
 
 describe("worktreeProjectFolder", () => {
   it.effect("separates projects whose folders share a name and keeps each one stable", () =>
@@ -79,6 +124,23 @@ describe("worktreeBranchFolder", () => {
 
 describe.concurrent("managed worktree folders on disk", () => {
   let repositoryTemplate: string;
+  let templateStartCommit: string;
+  let templateTree: string;
+  const fsHooks = {
+    afterReaddir: new Set<(target: unknown) => void>(),
+    afterLstat: new Set<(target: unknown) => void>(),
+    beforeLinkSync: new Set<(from: unknown, to: unknown) => void>(),
+    afterLinkSync: new Set<(from: unknown, to: unknown) => void>(),
+    afterUnlinkSync: new Set<(target: unknown) => void>(),
+    beforeRmdirSync: new Set<(dir: unknown) => void>(),
+    afterRmdirSync: new Set<(dir: unknown) => void>(),
+  };
+  const registerHook = <T extends (...args: never[]) => void>(set: Set<T>, listener: T) => {
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+    };
+  };
   const fixture = Effect.fn("worktreeFolders.test.fixture")(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -89,10 +151,7 @@ describe.concurrent("managed worktree folders on disk", () => {
     const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(configLayer));
     const driver = yield* GitVcsDriver.GitVcsDriver.pipe(
       Effect.provide(
-        GitVcsDriver.layer.pipe(
-          Layer.provide(configLayer),
-          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
+        GitVcsDriver.layer.pipe(Layer.provide(configLayer), Layer.provide(nodeLayer())),
       ),
     );
     const classify = yield* makeClassifyManagedWorktreePath.pipe(
@@ -133,7 +192,48 @@ describe.concurrent("managed worktree folders on disk", () => {
       yield* fs.writeFileString(path.join(repositoryTemplate, "README.md"), "synthetic\n");
       yield* git(repositoryTemplate, ["add", "."]);
       yield* git(repositoryTemplate, ["commit", "-qm", "synthetic base"]);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      templateStartCommit = yield* git(repositoryTemplate, ["rev-parse", "HEAD"]);
+      templateTree = yield* git(repositoryTemplate, ["ls-tree", "-rtz", "HEAD"]);
+
+      // Install path-scoped FS interception dispatchers once so tests with isolated temp dirs
+      // can run concurrently without racing on global spies or ESM export sync.
+      const { readdir, lstat } = NodeFS.promises;
+      const builtins = process.getBuiltinModule("node:fs");
+      const { linkSync, unlinkSync, rmdirSync } = builtins;
+      const spies = [
+        vi.spyOn(NodeFS.promises, "readdir").mockImplementation(async (...args) => {
+          const names = await readdir(...args);
+          for (const listener of fsHooks.afterReaddir) listener(args[0]);
+          return names;
+        }),
+        vi.spyOn(NodeFS.promises, "lstat").mockImplementation(async (...args) => {
+          const stat = await lstat(...args);
+          for (const listener of fsHooks.afterLstat) listener(args[0]);
+          return stat;
+        }),
+        vi.spyOn(builtins, "linkSync").mockImplementation((from, to) => {
+          for (const listener of fsHooks.beforeLinkSync) listener(from, to);
+          linkSync(from, to);
+          for (const listener of fsHooks.afterLinkSync) listener(from, to);
+        }),
+        vi.spyOn(builtins, "unlinkSync").mockImplementation((target) => {
+          unlinkSync(target);
+          for (const listener of fsHooks.afterUnlinkSync) listener(target);
+        }),
+        vi.spyOn(builtins, "rmdirSync").mockImplementation((dir, options) => {
+          for (const listener of fsHooks.beforeRmdirSync) listener(dir);
+          rmdirSync(dir, options);
+          for (const listener of fsHooks.afterRmdirSync) listener(dir);
+        }),
+      ];
+      NodeModule.syncBuiltinESMExports();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const spy of spies) spy.mockRestore();
+          NodeModule.syncBuiltinESMExports();
+        }),
+      );
+    }).pipe(Effect.provide(nodeLayer())),
   );
 
   it.effect.each(["ordinary", "observed"] as const)(
@@ -180,7 +280,7 @@ describe.concurrent("managed worktree folders on disk", () => {
         assert.deepEqual(claimed, [physical]);
         if (mode === "observed")
           assert.deepEqual(journal, [physical, "settled_success", physical, physical, physical]);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect(
@@ -249,7 +349,7 @@ describe.concurrent("managed worktree folders on disk", () => {
           { worktreesDirectory: dangling },
         );
         assert.equal(created.worktree.path, requested);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect("rejects a root replaced at the same path during the observed add intent", () =>
@@ -277,7 +377,7 @@ describe.concurrent("managed worktree folders on disk", () => {
       assert.equal(error.operation, "GitVcsDriver.createWorktree.preparationJournal");
       assert.deepEqual(yield* fs.readDirectory(disk), []);
       assert.equal(yield* git(cwd, ["branch", "--list", "swapped"]), "");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each(["ordinary", "failed-hook", "sparse", "observed"] as const)(
@@ -336,13 +436,13 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
           }
           assert.match(yield* git(cwd, ["worktree", "list", "--porcelain"]), /locked t3-create-/);
         }
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   const rollbackFixture = Effect.fn("worktreeFolders.test.rollback")(function* () {
     const { path, root, git, repository, fs } = yield* fixture();
     const cwd = yield* repository(path.join(root, "project"));
-    const startCommit = yield* git(cwd, ["rev-parse", "HEAD"]);
+    const startCommit = templateStartCommit;
     const add = (name: string) =>
       Effect.gen(function* () {
         const checkout = path.join(root, name);
@@ -364,7 +464,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     const prepare = yield* Effect.promise(() =>
       readManagedRegistration(admin, checkout, { name: "paused", startCommit }, "paused"),
     );
-    const tree = yield* git(cwd, ["ls-tree", "-rtz", "HEAD"]);
+    const tree = templateTree;
     const lock = NodeFS.lstatSync(path.join(admin, "locked"), { bigint: true });
     const rollback = prepare(
       checkout,
@@ -387,36 +487,24 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     return { path, root, git, fs, cwd, startCommit, add, checkout, admin, rollback, snapshot };
   });
 
-  const afterEnumeration = (directory: string, replace: () => void) => {
-    const { readdir } = NodeFS.promises;
-    return vi.spyOn(NodeFS.promises, "readdir").mockImplementation(async (...args) => {
-      const names = await readdir(...args);
-      if (args[0] === directory) replace();
-      return names;
+  const afterEnumeration = (directory: string, replace: () => void) =>
+    registerHook(fsHooks.afterReaddir, (target) => {
+      if (target === directory) replace();
     });
-  };
   const afterStage = (target: () => string, replace: () => void) => {
-    const { lstat } = NodeFS.promises;
     let staged = false;
-    return vi.spyOn(NodeFS.promises, "lstat").mockImplementation(async (...args) => {
-      const stat = await lstat(...args);
-      if (!staged && args[0] === target()) {
+    return registerHook(fsHooks.afterLstat, (arg) => {
+      if (!staged && arg === target()) {
         staged = true;
         replace();
       }
-      return stat;
     });
   };
-  const withInterception = async (
-    spy: { mockRestore: () => void },
-    action: () => Promise<void>,
-  ) => {
+  const withInterception = async (dispose: () => void, action: () => Promise<void>) => {
     try {
-      NodeModule.syncBuiltinESMExports();
       await action();
     } finally {
-      spy.mockRestore();
-      NodeModule.syncBuiltinESMExports();
+      dispose();
     }
   };
 
@@ -465,8 +553,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
           assert.deepEqual(yield* fs.readDirectory(outside), ["local-backup.patch"]);
         const retained = conflict ? path.join(common, saved[0]!) : admin;
         assert.equal(yield* fs.readFileString(path.join(retained, "logs", "HEAD")), reflog);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    { concurrent: false },
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each([
@@ -474,58 +561,52 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     "admin partially staged",
     "checkout enumerated",
     "checkout partially staged",
-  ] as const)(
-    "leaves a replacement worktree intact (%s)",
-    (mode) =>
-      Effect.gen(function* () {
-        const { path, root, git, cwd, startCommit, add, checkout, admin, rollback, snapshot } =
-          yield* rollbackFixture();
-        const peer = yield* add("peer");
-        const registration = mode.startsWith("admin");
-        const first = registration ? "HEAD" : "README.md";
-        const partial = mode.endsWith("partially staged");
-        const source = registration ? admin : checkout;
-        const displaced = path.join(root, "original");
-        const peerCheckout = registration ? peer.checkout : checkout;
-        const peerAdmin = registration ? admin : peer.admin;
-        NodeFS.writeFileSync(path.join(peer.checkout, "README.md"), "peer work\n");
-        NodeFS.writeFileSync(path.join(peer.checkout, ".git"), `gitdir: ${peerAdmin}\n`);
-        NodeFS.writeFileSync(
-          path.join(peer.admin, "gitdir"),
-          `${path.join(peerCheckout, ".git")}\n`,
-        );
-        const original = snapshot(source);
-        const peerFiles = snapshot(peer.checkout);
-        const peerRegistration = snapshot(peer.admin);
-        if (registration) yield* Effect.promise(() => rollback.files.drain());
-        const tree = registration ? rollback.registration : rollback.files;
-        let replaced = false;
-        const replace = () => {
-          NodeFS.renameSync(source, displaced);
-          NodeFS.renameSync(registration ? peer.admin : peer.checkout, source);
-          replaced = true;
-        };
-        // Return the old names or the stat of the first staged file after the swap.
-        yield* Effect.promise(() =>
-          expect(
-            withInterception(
-              partial
-                ? afterStage(() => path.join(tree.saved, first), replace)
-                : afterEnumeration(source, replace),
-              () => tree.drain().finally(rollback.restore),
-            ),
-          ).rejects.toThrow(/retained.*\.t3-files-/i),
-        );
-        assert.isTrue(replaced);
-        assert.deepEqual(snapshot(peerAdmin), peerRegistration);
-        assert.deepEqual(snapshot(peerCheckout), peerFiles);
-        assert.equal(yield* git(peerCheckout, ["branch", "--show-current"]), "peer");
-        assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), startCommit);
-        assert.deepEqual(Object.keys(snapshot(tree.saved)), partial ? [first] : []);
-        assert.deepEqual({ ...snapshot(displaced), ...snapshot(tree.saved) }, original);
-        if (registration) assert.isFalse(NodeFS.existsSync(checkout));
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    { concurrent: false },
+  ] as const)("leaves a replacement worktree intact (%s)", (mode) =>
+    Effect.gen(function* () {
+      const { path, root, git, cwd, startCommit, add, checkout, admin, rollback, snapshot } =
+        yield* rollbackFixture();
+      const peer = yield* add("peer");
+      const registration = mode.startsWith("admin");
+      const first = registration ? "HEAD" : "README.md";
+      const partial = mode.endsWith("partially staged");
+      const source = registration ? admin : checkout;
+      const displaced = path.join(root, "original");
+      const peerCheckout = registration ? peer.checkout : checkout;
+      const peerAdmin = registration ? admin : peer.admin;
+      NodeFS.writeFileSync(path.join(peer.checkout, "README.md"), "peer work\n");
+      NodeFS.writeFileSync(path.join(peer.checkout, ".git"), `gitdir: ${peerAdmin}\n`);
+      NodeFS.writeFileSync(path.join(peer.admin, "gitdir"), `${path.join(peerCheckout, ".git")}\n`);
+      const original = snapshot(source);
+      const peerFiles = snapshot(peer.checkout);
+      const peerRegistration = snapshot(peer.admin);
+      if (registration) yield* Effect.promise(() => rollback.files.drain());
+      const tree = registration ? rollback.registration : rollback.files;
+      let replaced = false;
+      const replace = () => {
+        NodeFS.renameSync(source, displaced);
+        NodeFS.renameSync(registration ? peer.admin : peer.checkout, source);
+        replaced = true;
+      };
+      // Return the old names or the stat of the first staged file after the swap.
+      yield* Effect.promise(() =>
+        expect(
+          withInterception(
+            partial
+              ? afterStage(() => path.join(tree.saved, first), replace)
+              : afterEnumeration(source, replace),
+            () => tree.drain().finally(rollback.restore),
+          ),
+        ).rejects.toThrow(/retained.*\.t3-files-/i),
+      );
+      assert.isTrue(replaced);
+      assert.deepEqual(snapshot(peerAdmin), peerRegistration);
+      assert.deepEqual(snapshot(peerCheckout), peerFiles);
+      assert.equal(yield* git(peerCheckout, ["branch", "--show-current"]), "peer");
+      assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), startCommit);
+      assert.deepEqual(Object.keys(snapshot(tree.saved)), partial ? [first] : []);
+      assert.deepEqual({ ...snapshot(displaced), ...snapshot(tree.saved) }, original);
+      if (registration) assert.isFalse(NodeFS.existsSync(checkout));
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each([
@@ -539,64 +620,61 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
     { change: "checkout reuse", boundary: "logs" },
     { change: "checkout reuse", boundary: "refs" },
     { change: "checkout reuse", boundary: "locked" },
-  ] as const)(
-    "stops draining on counterpart $change after $boundary",
-    ({ change, boundary }) =>
-      Effect.gen(function* () {
-        const { path, root, git, cwd, startCommit, add, checkout, admin, rollback, snapshot } =
-          yield* rollbackFixture();
-        const registration = change === "checkout reuse";
-        const tree = registration ? rollback.registration : rollback.files;
-        const source = registration ? admin : checkout;
-        const peer = registration ? yield* add("peer") : undefined;
-        if (peer) {
-          NodeFS.writeFileSync(path.join(peer.admin, "gitdir"), `${path.join(checkout, ".git")}\n`);
-          NodeFS.writeFileSync(path.join(peer.checkout, "README.md"), "peer work\n");
-          yield* Effect.promise(() => rollback.files.drain());
+  ] as const)("stops draining on counterpart $change after $boundary", ({ change, boundary }) =>
+    Effect.gen(function* () {
+      const { path, root, git, cwd, startCommit, add, checkout, admin, rollback, snapshot } =
+        yield* rollbackFixture();
+      const registration = change === "checkout reuse";
+      const tree = registration ? rollback.registration : rollback.files;
+      const source = registration ? admin : checkout;
+      const peer = registration ? yield* add("peer") : undefined;
+      if (peer) {
+        NodeFS.writeFileSync(path.join(peer.admin, "gitdir"), `${path.join(checkout, ".git")}\n`);
+        NodeFS.writeFileSync(path.join(peer.checkout, "README.md"), "peer work\n");
+        yield* Effect.promise(() => rollback.files.drain());
+      }
+      const state = () => ({
+        source: NodeFS.lstatSync(source, { bigint: true }).ino,
+        remaining: NodeFS.readdirSync(source, { recursive: true }).sort(),
+        checkout: snapshot(checkout),
+        admin: snapshot(admin),
+        staged: snapshot(rollback.files.saved),
+        registration: registration ? snapshot(tree.saved) : undefined,
+        peer: peer && snapshot(peer.admin),
+      });
+      let interrupted: ReturnType<typeof state> | undefined;
+      const replace = () => {
+        const original = path.join(root, "original");
+        if (peer) NodeFS.renameSync(peer.checkout, checkout);
+        else if (change === "admin swap") {
+          // Even the backlink, HEAD and creation lock have the expected bytes.
+          NodeFS.renameSync(admin, original);
+          NodeFS.cpSync(original, admin, { recursive: true });
+        } else {
+          const lock = path.join(admin, "locked");
+          NodeFS.renameSync(lock, original);
+          NodeFS.writeFileSync(lock, "user-kept\n", { flag: "wx" });
         }
-        const state = () => ({
-          source: NodeFS.lstatSync(source, { bigint: true }).ino,
-          remaining: NodeFS.readdirSync(source, { recursive: true }).sort(),
-          checkout: snapshot(checkout),
-          admin: snapshot(admin),
-          staged: snapshot(rollback.files.saved),
-          registration: registration ? snapshot(tree.saved) : undefined,
-          peer: peer && snapshot(peer.admin),
-        });
-        let interrupted: ReturnType<typeof state> | undefined;
-        const replace = () => {
-          const original = path.join(root, "original");
-          if (peer) NodeFS.renameSync(peer.checkout, checkout);
-          else if (change === "admin swap") {
-            // Even the backlink, HEAD and creation lock have the expected bytes.
-            NodeFS.renameSync(admin, original);
-            NodeFS.cpSync(original, admin, { recursive: true });
-          } else {
-            const lock = path.join(admin, "locked");
-            NodeFS.renameSync(lock, original);
-            NodeFS.writeFileSync(lock, "user-kept\n", { flag: "wx" });
-          }
-          interrupted = state();
-        };
-        yield* Effect.promise(() =>
-          expect(
-            withInterception(
-              boundary === "enumeration" || boundary === "logs" || boundary === "refs"
-                ? afterEnumeration(
-                    boundary === "enumeration" ? source : path.join(source, boundary),
-                    replace,
-                  )
-                : afterStage(() => path.join(tree.saved, boundary), replace),
-              () => tree.drain().finally(rollback.restore),
-            ),
-          ).rejects.toThrow(/retained.*\.t3-files-/i),
-        );
-        assert.isDefined(interrupted);
-        assert.deepEqual(state(), interrupted);
-        assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), startCommit);
-        if (peer) assert.equal(yield* git(checkout, ["branch", "--show-current"]), "peer");
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    { concurrent: false },
+        interrupted = state();
+      };
+      yield* Effect.promise(() =>
+        expect(
+          withInterception(
+            boundary === "enumeration" || boundary === "logs" || boundary === "refs"
+              ? afterEnumeration(
+                  boundary === "enumeration" ? source : path.join(source, boundary),
+                  replace,
+                )
+              : afterStage(() => path.join(tree.saved, boundary), replace),
+            () => tree.drain().finally(rollback.restore),
+          ),
+        ).rejects.toThrow(/retained.*\.t3-files-/i),
+      );
+      assert.isDefined(interrupted);
+      assert.deepEqual(state(), interrupted);
+      assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/paused"]), startCommit);
+      if (peer) assert.equal(yield* git(checkout, ["branch", "--show-current"]), "peer");
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each(["restore", "release"] as const)(
@@ -616,18 +694,14 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
           NodeFS.writeFileSync(path.join(checkout, "foreign"), "only copy");
           interrupted = state();
         };
-        const builtins = process.getBuiltinModule("node:fs");
-        const { linkSync, unlinkSync } = builtins;
         yield* Effect.promise(() =>
           expect(
             withInterception(
               phase === "restore"
-                ? vi.spyOn(builtins, "linkSync").mockImplementation((from, to) => {
-                    linkSync(from, to);
+                ? registerHook(fsHooks.afterLinkSync, (_from, to) => {
                     if (to === path.join(admin, "HEAD")) replace();
                   })
-                : vi.spyOn(builtins, "unlinkSync").mockImplementation((target) => {
-                    unlinkSync(target);
+                : registerHook(fsHooks.afterUnlinkSync, (target) => {
                     if (target === path.join(registration.saved, "HEAD")) replace();
                   }),
               rollback.restore,
@@ -638,8 +712,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
         assert.deepEqual(state(), interrupted);
         assert.deepEqual(NodeFS.readdirSync(checkout), ["foreign"]);
         assert.equal(NodeFS.readFileSync(path.join(checkout, "foreign"), "utf8"), "only copy");
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    { concurrent: false },
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each(["logs", "refs", "index", "staging root", "staged logs", "staged lock"] as const)(
@@ -707,8 +780,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
         );
         assert.equal(NodeFS.readFileSync(path.join(admin, "locked"), "utf8"), "paused\n");
         assert.equal(yield* git(checkout, ["branch", "--show-current"]), "paused");
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    { concurrent: false },
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   const cancellationCases = [
@@ -946,53 +1018,43 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         };
         if (mode === "checkout-reused-during-drain") {
           // The branch transaction is prepared, but the admin files are still in place.
-          const spy = afterEnumeration(admin, () => {
+          const dispose = afterEnumeration(admin, () => {
             if (isolated && !NodeFS.existsSync(isolated)) reuseCheckout();
           });
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              spy.mockRestore();
-              NodeModule.syncBuiltinESMExports();
-            }),
-          );
-          NodeModule.syncBuiltinESMExports();
+          yield* Effect.addFinalizer(() => Effect.sync(dispose));
         }
         let backlinkFailed = false;
         if (rmdirInterceptionModes.has(mode)) {
           // Git is waiting for commit or abort. A new physical root can take the
           // same name either side of rmdir, even if the replacement has no lock.
-          const builtins = process.getBuiltinModule("node:fs");
-          const rmdir = builtins.rmdirSync;
-          const spy = vi.spyOn(builtins, "rmdirSync").mockImplementation((dir, options) => {
+          const disposeBeforeRmdir = registerHook(fsHooks.beforeRmdirSync, (dir) => {
             if (dir === admin && mode === "admin-swapped") {
               NodeFS.renameSync(admin, path.join(root, "original-admin"));
               replaceAdmin();
             }
-            rmdir(dir, options);
+          });
+          const disposeAfterRmdir = registerHook(fsHooks.afterRmdirSync, (dir) => {
             if (dir !== admin) return;
             if (mode === "admin-reused") replaceAdmin();
             else if (mode === "checkout-reused") reuseCheckout();
             else writeThroughDescriptor();
           });
-          const link = NodeFS.linkSync;
-          const failedLink =
+          const disposeLink =
             mode === "backlink-failure"
-              ? vi.spyOn(builtins, "linkSync").mockImplementation((from, to) => {
+              ? registerHook(fsHooks.beforeLinkSync, (_from, to) => {
                   if (to === path.join(admin, "gitdir")) {
                     backlinkFailed = true;
                     throw new Error("Cannot restore backlink");
                   }
-                  link(from, to);
                 })
               : undefined;
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => {
-              spy.mockRestore();
-              failedLink?.mockRestore();
-              NodeModule.syncBuiltinESMExports();
+              disposeBeforeRmdir();
+              disposeAfterRmdir();
+              disposeLink?.();
             }),
           );
-          NodeModule.syncBuiltinESMExports();
         }
         yield* Fiber.interrupt(creation);
         if (replacedAdmin || reusedCheckout || mode === "backlink-failure") {
@@ -1135,19 +1197,10 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
           assert.notInclude(yield* list, original);
           assert.equal(yield* git(cwd, ["branch", "--list", "paused"]), "");
         }
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   };
 
-  // Built-in spying and export synchronization are process-wide.
-  const interceptsFs = (mode: (typeof cancellationCases)[number]) =>
-    mode === "checkout-reused-during-drain" || rmdirInterceptionModes.has(mode);
-  it.effect.each(cancellationCases.filter((mode) => !interceptsFs(mode)))(
-    cancellation.title,
-    cancellation.run,
-  );
-  it.effect.each(cancellationCases.filter(interceptsFs))(cancellation.title, cancellation.run, {
-    concurrent: false,
-  });
+  it.effect.each(cancellationCases)(cancellation.title, cancellation.run);
 
   it.effect.each(["ordinary", "failed-hook", "sparse", "observed"] as const)(
     "withholds custody when the %s checkout points at another registration",
@@ -1201,7 +1254,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
         assert.equal(yield* git(other, ["branch", "--show-current"]), "other");
         if (mode === "observed") assert.deepEqual(outcomes, ["failed_or_unknown"]);
         else assert.match(retained, /locked t3-create-/);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each(["journal", "claim"] as const)(
@@ -1243,7 +1296,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
         } else {
           assert.equal(error.operation, "GitVcsDriver.createWorktree.preparationJournal");
         }
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each([
@@ -1427,7 +1480,7 @@ require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3
       if (mode === "index") assert.equal(yield* git(checkout, ["ls-files"]), "README.md");
       if (mode === "files" || mode === "moved" || mode === "interrupt")
         assert.equal(yield* fs.readFileString(path.join(checkout, "keep")), "local work");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect.each(["unchanged", "foreign", "switched"] as const)(
@@ -1471,7 +1524,7 @@ require("node:fs").appendFileSync(${JSON.stringify(hookReceipt)}, process.argv[3
         assert.equal(result._tag, mode === "unchanged" ? "Success" : "Failure");
         assert.equal(yield* git(other, ["branch", "--show-current"]), "other");
         assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), claimed);
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect("preserves both branches when a failed add redirects the project cwd", () =>
@@ -1510,7 +1563,7 @@ process.exitCode = 1;
       assert.equal(yield* git(b, ["show-ref"]), before);
       assert.match(yield* git(a, ["worktree", "list", "--porcelain"]), /locked t3-create-/);
       assert.equal(yield* fs.readFileString(path.join(moved, "README.md")), "synthetic\n");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect("gives same-named projects separate folders and keeps earlier checkouts managed", () =>
@@ -1551,7 +1604,7 @@ process.exitCode = 1;
       for (const checkout of [legacy, fromA, fromB, againFromA]) {
         assert.strictEqual(yield* classify(checkout), "ordinary", checkout);
       }
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 
   it.effect("populates a managed worktree from cache in place using a real recursive clone", () =>
@@ -1595,25 +1648,40 @@ process.exitCode = 1;
         "nested content\n",
       );
       assert.notInclude(yield* git(cwd, ["worktree", "list", "--porcelain", "-z"]), "locked");
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.scoped, Effect.provide(nodeLayer())),
   );
 });
 
-describe.skipIf(!symlinksSupported)("managed worktree checkout cache recovery", () => {
-  const layerTest = ServerConfig.layerTest(process.cwd(), {
-    prefix: "t3-worktree-checkout-cache-test-",
-  }).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+describe.skipIf(!symlinksSupported).concurrent("managed worktree checkout cache recovery", () => {
+  const layerTest = Layer.suspend(() =>
+    ServerConfig.layerTest(process.cwd(), {
+      prefix: "t3-worktree-checkout-cache-test-",
+    }).pipe(Layer.provideMerge(nodeLayer())),
+  );
 
   // macOS clones for real; elsewhere `cp -a` stands in, keeping mtimes like a clone does.
   const testCloner = Effect.gen(function* () {
     const native = yield* CheckoutCloner.CheckoutCloner.pipe(Effect.provide(CheckoutCloner.layer));
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     return (
       native ??
       ((source: string, destination: string) =>
-        Effect.try({
-          try: () => void NodeChildProcess.execFileSync("cp", ["-a", source, destination]),
-          catch: (cause) => new CheckoutCloner.CheckoutCloneError({ source, destination, cause }),
-        }))
+        spawner.exitCode(ChildProcess.make("cp", ["-a", source, destination])).pipe(
+          Effect.mapError(
+            (cause) => new CheckoutCloner.CheckoutCloneError({ source, destination, cause }),
+          ),
+          Effect.flatMap((code) =>
+            code === 0
+              ? Effect.void
+              : Effect.fail(
+                  new CheckoutCloner.CheckoutCloneError({
+                    source,
+                    destination,
+                    cause: `cp -a exited with status ${String(code)}`,
+                  }),
+                ),
+          ),
+        ))
     );
   });
 
@@ -1625,27 +1693,41 @@ describe.skipIf(!symlinksSupported)("managed worktree checkout cache recovery", 
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     }).replace(/\r?\n$/u, "");
 
+  let cacheRepoTemplate: string;
+  beforeAll(() =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "worktree-checkout-cache-seed-",
+      });
+      cacheRepoTemplate = NodePath.join(root, "repo");
+      NodeFS.mkdirSync(cacheRepoTemplate);
+      sh(cacheRepoTemplate, ["init", "-q", "-b", "main"]);
+      sh(cacheRepoTemplate, ["config", "user.name", "Test"]);
+      sh(cacheRepoTemplate, ["config", "user.email", "test@test.com"]);
+      sh(cacheRepoTemplate, ["config", "filter.probe.smudge", "cat"]);
+      sh(cacheRepoTemplate, ["config", "filter.probe.clean", "cat"]);
+      NodeFS.writeFileSync(
+        NodePath.join(cacheRepoTemplate, ".gitattributes"),
+        "*.bat text eol=crlf\n*.gen filter=probe\n",
+      );
+      NodeFS.writeFileSync(NodePath.join(cacheRepoTemplate, "README.md"), "# test\n");
+      NodeFS.writeFileSync(NodePath.join(cacheRepoTemplate, "run.bat"), "echo hi\r\n");
+      NodeFS.mkdirSync(NodePath.join(cacheRepoTemplate, "src"));
+      NodeFS.writeFileSync(NodePath.join(cacheRepoTemplate, "src", "tool.sh"), "#!/bin/sh\n", {
+        mode: 0o755,
+      });
+      NodeFS.symlinkSync("README.md", NodePath.join(cacheRepoTemplate, "readme-link"));
+      sh(cacheRepoTemplate, ["add", "."]);
+      sh(cacheRepoTemplate, ["commit", "-qm", "initial"]);
+    }).pipe(Effect.provide(nodeLayer())),
+  );
+
   const setup = Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "worktree-checkout-cache-" });
     const repo = NodePath.join(root, "repo");
-    NodeFS.mkdirSync(repo);
-    sh(repo, ["init", "-q", "-b", "main"]);
-    sh(repo, ["config", "user.name", "Test"]);
-    sh(repo, ["config", "user.email", "test@test.com"]);
-    sh(repo, ["config", "filter.probe.smudge", "cat"]);
-    sh(repo, ["config", "filter.probe.clean", "cat"]);
-    NodeFS.writeFileSync(
-      NodePath.join(repo, ".gitattributes"),
-      "*.bat text eol=crlf\n*.gen filter=probe\n",
-    );
-    NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# test\n");
-    NodeFS.writeFileSync(NodePath.join(repo, "run.bat"), "echo hi\r\n");
-    NodeFS.mkdirSync(NodePath.join(repo, "src"));
-    NodeFS.writeFileSync(NodePath.join(repo, "src", "tool.sh"), "#!/bin/sh\n", { mode: 0o755 });
-    NodeFS.symlinkSync("README.md", NodePath.join(repo, "readme-link"));
-    sh(repo, ["add", "."]);
-    sh(repo, ["commit", "-qm", "initial"]);
+    yield* fileSystem.copy(cacheRepoTemplate, repo);
 
     const spawnHooks = {
       before: undefined as ((args: ReadonlyArray<string>) => void) | undefined,
