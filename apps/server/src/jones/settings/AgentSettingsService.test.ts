@@ -381,8 +381,8 @@ it.effect(
       Effect.gen(function* () {
         const agent = yield* Agent.AgentSettingsService;
         const list = yield* agent.read({});
-        expect(list.entries).toHaveLength(92);
-        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(85);
+        expect(list.entries).toHaveLength(93);
+        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(86);
         for (const [key, access] of Object.entries(agentSettingsPolicy)) {
           if (access === "read_write") continue;
           const code = access === "read_only" ? "read_only" : "excluded_setting";
@@ -468,6 +468,55 @@ it.effect("turns the Error Desk off and on, and refuses a mode this version does
     }),
   ),
 );
+
+it.effect("changes single overnight install fields and refuses an unusable window or zone", () =>
+  withSettings(
+    Effect.gen(function* () {
+      const agent = yield* Agent.AgentSettingsService;
+      const unattendedUpdates = {
+        enabled: false,
+        windowStart: "01:00",
+        windowEnd: "05:00",
+        timeZone: null,
+      };
+      const set = (change: unknown) => agent.update({ set: { unattendedUpdates: change } });
+      expect(values(yield* set({ timeZone: "America/Detroit" }))).toEqual({
+        unattendedUpdates: { ...unattendedUpdates, timeZone: "America/Detroit" },
+      });
+      expect(values(yield* set({ enabled: true, windowEnd: "04:30" }))).toEqual({
+        unattendedUpdates: {
+          enabled: true,
+          windowStart: "01:00",
+          windowEnd: "04:30",
+          timeZone: "America/Detroit",
+        },
+      });
+      for (const refused of [
+        { timeZone: "Mars/Olympus" },
+        { windowStart: "24:00" },
+        { windowEnd: "5:00" },
+        { enabled: "yes" },
+        "on",
+      ])
+        expect((yield* Effect.flip(set(refused))).code).toBe("invalid_value");
+      expect(values(yield* agent.update({ reset: ["unattendedUpdates"] }))).toEqual({
+        unattendedUpdates,
+      });
+    }),
+  ),
+);
+
+it("keeps overnight installs off until someone turns them on, whatever was saved", () => {
+  const decode = Schema.decodeUnknownSync(ServerSettings);
+  expect(decode({}).unattendedUpdates.enabled).toBe(false);
+  // A newer version's window still reads; it never opens here, and it does not fail the settings.
+  expect(decode({ unattendedUpdates: { windowStart: "dusk" } }).unattendedUpdates).toEqual({
+    enabled: false,
+    windowStart: "dusk",
+    windowEnd: "05:00",
+    timeZone: null,
+  });
+});
 
 it("reads an Error Desk mode saved by a newer version as recording", () => {
   const decode = Schema.decodeUnknownSync(ServerSettings);

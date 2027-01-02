@@ -153,6 +153,56 @@ async function fixture() {
 }
 
 describe("retained install diagnostics", () => {
+  it.effect("explains the night from the unattended record", () =>
+    Effect.gen(function* () {
+      const { baseDir, write } = yield* Effect.promise(fixture);
+      const inspect = readHostInstallDiagnostics(
+        { includePlan: false },
+        { baseDir, updateState: state },
+      );
+      const before = yield* inspect;
+      expect(before.unattendedUpdates).toBeUndefined();
+      expect(formatHostInstallDiagnostics(before)).not.toContain("Overnight installs");
+
+      const night = {
+        enabled: true,
+        windowStart: "01:00",
+        windowEnd: "05:00",
+        timeZone: "America/Detroit",
+        window: {
+          startsAt: oldAt,
+          endsAt: at,
+          skips: [
+            {
+              code: "on-battery",
+              reason: "The laptop was not on AC power.",
+              firstAt: oldAt,
+              lastAt: at,
+            },
+          ],
+        },
+        attempts: [{ sourceSha: sha, attemptedAt: oldAt, outcome: "not-installed" }],
+      };
+      yield* Effect.promise(() =>
+        write("jones-unattended/state.json", {
+          schema: 1,
+          ...night,
+          installed: { version: "1", since: oldAt },
+        }),
+      );
+      const report = yield* inspect;
+      expect(report.unattendedUpdates).toEqual(night);
+      const text = formatHostInstallDiagnostics(report);
+      expect(text).toContain("on-battery");
+      expect(text).toContain("The laptop was not on AC power.");
+
+      yield* Effect.promise(() => write("jones-unattended/state.json", { schema: 9 }));
+      const damaged = yield* inspect;
+      expect(damaged.unattendedUpdates).toBeUndefined();
+      expect(damaged.warnings).toContain("The unattended install record could not be read.");
+    }),
+  );
+
   it.effect.each([
     { message: '{"recoveryToken":"opaque-value"}', expected: "[redacted]" },
     { message: '{"access_token":"opaque-value"}', expected: "[redacted]" },

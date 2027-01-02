@@ -244,6 +244,130 @@ describe("DesktopRemoteUpdates Jones selection", () => {
     );
   });
 
+  it.effect("answers readiness and replacement requests without preparing anything", () => {
+    const jones = makeJonesUpdates();
+    const asked: string[] = [];
+    const updates = DesktopUpdates.DesktopUpdates.of({
+      ...jones.updates,
+      unattended: {
+        readiness: (handle) =>
+          Effect.sync(() => {
+            asked.push(handle);
+            return handle === jones.stagedHandle
+              ? undefined
+              : { guard: "on-battery", reason: "The laptop was not on AC power." };
+          }),
+        replace: (handle, attemptedSources) =>
+          Effect.sync(() => {
+            asked.push(`replace:${handle}:${attemptedSources.join()}`);
+            return undefined;
+          }),
+        install: () => Effect.die("A readiness request must not install"),
+      },
+    });
+    return runRemoteUpdatesTest(
+      makeHarness(),
+      ({ reports, requests }) =>
+        Effect.gen(function* () {
+          const ask = (requestId: string, stagedHandle: string) =>
+            Queue.offer(requests, {
+              ...request(requestId),
+              action: "unattended-readiness",
+              stagedHandle,
+            }).pipe(Effect.andThen(settle));
+          yield* ask("ready", jones.stagedHandle);
+          assert.equal(terminalReports(reports).at(-1)?.outcome, "ready-to-install");
+          yield* ask("refused", "other");
+          const refused = terminalReports(reports).at(-1);
+          assert.equal(refused?.requestId, "refused");
+          assert.equal(refused?.outcome, "failed");
+          assert.equal(refused?.unattendedGuard, "on-battery");
+          assert.equal(refused?.reason, "The laptop was not on AC power.");
+          assert.deepEqual(asked, [jones.stagedHandle, "other"]);
+          const replace = (requestId: string, attempted: { attemptedSources?: string[] }) =>
+            Queue.offer(requests, {
+              ...request(requestId),
+              action: "unattended-replace",
+              stagedHandle: jones.stagedHandle,
+              ...attempted,
+            }).pipe(Effect.andThen(settle));
+          yield* replace("replaced", { attemptedSources: ["spent"] });
+          assert.equal(terminalReports(reports).at(-1)?.outcome, "ready-to-install");
+          // Without the attempts, a build that already failed could be selected again.
+          yield* replace("unlisted", {});
+          assert.equal(terminalReports(reports).at(-1)?.unattendedGuard, "guards-unavailable");
+          assert.deepEqual(asked.slice(2), [`replace:${jones.stagedHandle}:spent`]);
+          assert.deepEqual(jones.selectedDownloads, []);
+          assert.equal(jones.checkCount(), 0);
+        }),
+      updates,
+    );
+  });
+
+  it.effect.each(["accepts", "refuses", "cannot guard"] as const)(
+    "sends an unattended commit through the guards when the desktop %s",
+    (answer) => {
+      const jones = makeJonesUpdates();
+      const guarded: string[] = [];
+      const updates = DesktopUpdates.DesktopUpdates.of({
+        ...jones.updates,
+        ...(answer === "cannot guard"
+          ? {}
+          : {
+              unattended: {
+                readiness: () => Effect.undefined,
+                replace: () => Effect.undefined,
+                install: (handle: string) =>
+                  Effect.gen(function* () {
+                    guarded.push(handle);
+                    return {
+                      accepted: answer === "accepts",
+                      completed: false,
+                      failed: false,
+                      state: yield* Ref.get(jones.state),
+                      ...(answer === "accepts"
+                        ? {}
+                        : { refusal: { guard: "not-awake", reason: "The laptop was asleep." } }),
+                    };
+                  }),
+              },
+            }),
+      });
+      return runRemoteUpdatesTest(
+        makeHarness(),
+        ({ reports, requests, commits }) =>
+          Effect.gen(function* () {
+            yield* Queue.offer(requests, {
+              ...request("overnight"),
+              action: "download",
+              ...jones.selection,
+            });
+            yield* settle;
+            yield* Queue.offer(commits, {
+              version: 1,
+              type: "commitDesktopUpdate",
+              requestId: "overnight",
+              unattended: true,
+            });
+            yield* settle;
+            // The unguarded install is never used for a commit nobody confirmed.
+            assert.deepEqual(jones.preparedInstalls, []);
+            assert.deepEqual(guarded, answer === "cannot guard" ? [] : [jones.stagedHandle]);
+            const last = terminalReports(reports).at(-1);
+            if (answer === "accepts") assert.equal(last?.outcome, "ready-to-install");
+            else {
+              assert.equal(last?.outcome, "failed");
+              assert.equal(
+                last?.unattendedGuard,
+                answer === "refuses" ? "not-awake" : "guards-unavailable",
+              );
+            }
+          }),
+        updates,
+      );
+    },
+  );
+
   it.effect("re-reports a prepared Jones stage only to a retry of the same selection", () => {
     const jones = makeJonesUpdates();
     return runRemoteUpdatesTest(

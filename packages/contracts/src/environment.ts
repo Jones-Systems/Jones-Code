@@ -280,6 +280,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadActiveReorderExpectedPosition: Schema.optionalKey(Schema.Boolean),
   workMode: Schema.optionalKey(Schema.Boolean),
   providerAutoUpdate: Schema.optionalKey(Schema.Boolean),
+  /** The server knows `unattendedUpdates`; whether it ever installs still depends on its host. */
+  unattendedUpdates: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
   threadProjectFromScratch: Schema.optionalKey(Schema.Boolean),
   threadTitleRegeneration: Schema.optionalKey(Schema.Boolean),

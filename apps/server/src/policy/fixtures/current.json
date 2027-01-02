@@ -146,6 +146,15 @@
       "locked": true
     },
     "usagePriceOverrides": { "value": {}, "locked": true },
+    "unattendedUpdates": {
+      "value": {
+        "enabled": false,
+        "windowStart": "01:00",
+        "windowEnd": "05:00",
+        "timeZone": null
+      },
+      "locked": true
+    },
     "errorDesk": { "value": { "mode": "record" }, "locked": true },
     "workModeEnabled": { "value": false, "locked": true },
     "workflowSkippedRunsKept": { "value": 500, "locked": true },

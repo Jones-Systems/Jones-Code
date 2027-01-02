@@ -5745,6 +5745,17 @@
         "apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"
       ],
       "scope": "The server records provider starts that failed, refused launches, failed provider switches, and errors reported with t3 errors, in Jones-owned tables, and follows a merged fix until real use proves it. It reads saved events, command receipts and Codex failover steps from stored positions on a timer, keeps listed codes and redacted text only. Start fixer, in Settings or with t3 errors start, saves one attempt and then launches one ordinary thread through the client launch service; nothing starts without it. The command palette, the thread error banner and the app root each hold one small hook. ThreadLaunchService keeps a safe stage and code beside its preparation failure log, and binCli registers the errors command, so the server-compile-cache resolution anchor hash is refreshed."
+    },
+    {
+      "id": "unattended-overnight-installs",
+      "tests": [
+        "apps/server/src/jones/unattendedUpdates/overnight.test.ts",
+        "apps/server/src/jones/unattendedUpdates/unattendedUpdates.test.ts",
+        "apps/desktop/src/jones/unattendedInstall/unattendedInstall.test.ts",
+        "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
+        "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx"
+      ],
+      "scope": "An opt-in server setting, off by default, installs new builds inside an overnight window. The desktop-mode server checks, downloads and applies the owner's rules, then hands the ordinary staged install to the desktop behind the update admission fence, with no install plan. The desktop telemetry protocol gains a read-only unattended-readiness request and an unattended commit flag, and the desktop refuses either unless its power, wake, keychain, recovery and Developer ID guards pass. An unattended-replace request swaps a stage the overnight pass selected, after its one attempt failed, for a newer build through background preparation's recorded replacement. A following host may use the same rules inside its own window. Each build gets one recorded attempt, and install diagnostics report every skip reason. DesktopRemoteUpdates, DesktopTelemetryReceiver, server.ts, the settings schema and the Maintenance settings panel each hold one small hook. server.ts and the web catalogs are resolution anchors, so their hashes are refreshed; neither loader changed."
     }
   ]
 }

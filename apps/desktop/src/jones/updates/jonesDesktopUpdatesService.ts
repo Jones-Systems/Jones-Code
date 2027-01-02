@@ -14,6 +14,7 @@ import type * as Duration from "effect/Duration";
 import { DesktopUpdates, makeDesktopUpdateStateCell } from "../../updates/DesktopUpdatesService.ts";
 import { createInstallPlanStore } from "../installPlan/store.ts";
 import { createInstallPlanCoordinator } from "../installPlan/coordinator.ts";
+import { createUnattendedInstall } from "../unattendedInstall/unattendedInstall.ts";
 import { createDesktopFleetStore } from "../fleetUpdates/store.ts";
 import { createJonesDesktopPreparation } from "./desktopPreparationRuntime.ts";
 import {
@@ -160,7 +161,37 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     Effect.promise(() => background.track(() => controller.install(handle, campaignId))).pipe(
       Effect.map((result) => ({ ...result, state: controller.state })),
     );
+  const unattended = createUnattendedInstall({
+    controller,
+    planHolds: async (source) => {
+      if (coordinator === undefined || coordinator.laptopWorkActive()) return true;
+      return (
+        (await coordinator.preparationHeld()) || (await coordinator.backgroundSuppressed(source))
+      );
+    },
+    install: (handle, preflightId) =>
+      background.track(() =>
+        controller.install(handle, undefined, undefined, {
+          recovery: { policy: "clone-or-copy", preflightId },
+        }),
+      ),
+    replaceStage: (handle, source) => background.replaceStage(handle, source),
+    now: input.now,
+  });
   return DesktopUpdates.of({
+    unattended: {
+      readiness: Effect.fn("DesktopUpdates.unattendedReadiness")((handle) =>
+        Effect.promise(() => unattended.readiness(handle)),
+      ),
+      replace: Effect.fn("DesktopUpdates.unattendedReplace")((handle, attemptedSources) =>
+        Effect.promise(() => unattended.replace(handle, attemptedSources)),
+      ),
+      install: Effect.fn("DesktopUpdates.unattendedInstall")((handle) =>
+        Effect.promise(() => unattended.install(handle)).pipe(
+          Effect.map((result) => ({ ...result, state: controller.state })),
+        ),
+      ),
+    },
     getState: Effect.promise(() => controller.refreshStageAvailability()).pipe(
       Effect.andThen(Ref.get(updateStateRef)),
     ),

@@ -316,13 +316,62 @@ backend run. When that proof is missing, Laptop evidence carries
 `unproved` withheld publication message repeats it. The code is diagnostic only
 and grants no proof.
 
-Ordinary automatic activation waits for 30 minutes without client input, at least
+Ordinary automatic activation waits for 10 minutes without client input, at least
 15 minutes since the previous automatic activation, and no work a restart would
 cut. Its time is recorded before dispatch and its final check runs under the
 admission fence. A message-answerable request survives restart; a live or
 non-resumable approval holds activation until its provider adapter can establish
 that it rebinds to the resumed session. These automatic rules do not authorize a
 plan-target Install, which is separately reviewed.
+
+## Unattended overnight installs
+
+Off by default. The [server setting](../../packages/contracts/src/jones/unattendedUpdates.ts)
+`unattendedUpdates` holds a window and an explicit time zone, because a server's own
+clock is often UTC. Each host judges only its own setting, window and work. The
+[rules](../../apps/server/src/jones/unattendedUpdates/policy.ts) are pure; change their
+values there.
+
+A following host keeps its ordinary rule. Its overnight rules apply only while its own
+window is open and can only add a way to start, so clients and laptops that predate the
+setting see the blocker kinds they already decode.
+
+Work is counted in agents: runs, queued runs and native subagents. A tool call inside a
+running turn belongs to its agent and does not block. Restart continuation resumes the
+same native conversation and ignores such calls itself; blocking on them would rule out
+almost every running agent. The call's process and output are lost, so the resumed agent
+has to check what took effect. Terminals, native background tasks and subagents, live
+approvals, provider requests in flight and any run continuation would not resume still
+block. A queued run blocks on a laptop, whose restart leaves the queue held, and not on a
+host, whose planned update carries it over.
+
+Only the server a desktop app hosts starts a laptop install. It uses the ordinary check,
+download and install, and creates no install plan: a plan would withhold the publication
+that followers wait for. An install someone confirms still runs without the admission
+fence. An unattended one raises the fence, checks the rules again under it, and withdraws
+if work arrived. The fence stays closed until the desktop restarts or reports a failure.
+
+The desktop holds the commit to
+[its own guards](../../apps/desktop/src/jones/unattendedInstall/guards.ts): AC power, fully
+awake, an unlocked login keychain, no open plan, an admissible recovery preflight, and one
+Developer ID bundle ID and Team on both builds. An answer it cannot get counts as a
+refusal. Ad-hoc builds never pass, because each has a new identity and macOS would ask for
+approvals again with nobody there. The keychain check turns interaction off in its own
+process first; `security show-keychain-info` can open a dialog, so do not use it here. Nor does it
+run `/usr/bin/python3`, a stub that offers to install the developer tools where they are missing.
+
+A build gets one unattended attempt, saved before the commit in
+`runtime/jones-unattended` rather than in the database, which a rollback restores.
+Withdrawing before the commit does not spend it. The same record keeps the last window's
+skip reasons for `t3_install_status`.
+
+A failed build can stay staged, which would hide every newer one. The pass then asks the
+desktop to replace it through background preparation's
+[recorded replacement](../../apps/desktop/src/jones/updates/backgroundPreparation.ts), on or
+off, and sends every attempted source so none is selected again. It replaces only a stage it
+selected itself, which the record names. A stage handle identifies a build, not a download, so
+the desktop also keeps a build someone discarded and then downloaded again. A claimed install,
+an open plan or a refused native discard keeps the stage and becomes the skip reason.
 
 ## Mac hosts and the signed build
 

@@ -20,6 +20,10 @@ import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 import {
+  answerUnattended,
+  installCommitted,
+} from "../jones/unattendedInstall/unattendedInstall.ts";
+import {
   nextRemoteDesktopUpdateStep,
   offersNotAppliedVersion,
   normalizeRemoteUpdateReason,
@@ -95,6 +99,7 @@ export const listen: Effect.Effect<
       readonly outcome: DesktopUpdateRemoteOutcome;
       readonly reason?: string;
       readonly preparedRequestId?: string;
+      readonly unattendedGuard?: string;
     },
     explicitRequestId?: string,
   ): Effect.Effect<void> => {
@@ -113,6 +118,9 @@ export const listen: Effect.Effect<
           ...(terminal?.preparedRequestId === undefined
             ? {}
             : { preparedRequestId: terminal.preparedRequestId }),
+          ...(terminal?.unattendedGuard === undefined
+            ? {}
+            : { unattendedGuard: terminal.unattendedGuard }),
           ...(reason ? { reason } : {}),
           state,
         }),
@@ -188,6 +196,12 @@ export const listen: Effect.Effect<
           ] as const;
         });
         if (!shouldStart) return;
+        // Jones: neither request needs or takes a preparation, so a held one does not matter.
+        if (request.action === "unattended-readiness" || request.action === "unattended-replace") {
+          const answer = yield* answerUnattended(updates, request);
+          yield* publishReport(yield* updates.getState, answer, request.requestId);
+          return;
+        }
 
         const now = yield* Clock.currentTimeMillis;
         // One snapshot decides both clearing and reuse, so a replacement download landing between
@@ -676,10 +690,7 @@ export const listen: Effect.Effect<
         }
         return;
       }
-      const result = yield* updates.installPrepared(
-        claim.prepared.downloadedVersion,
-        claim.prepared.stagedHandle,
-      );
+      const result = yield* installCommitted(updates, claim.prepared, commit.unattended === true);
       if (
         !result.accepted &&
         result.state.downloadedVersion === claim.prepared.downloadedVersion &&
@@ -692,9 +703,20 @@ export const listen: Effect.Effect<
         return;
       }
       if (!result.accepted || result.failed) {
-        const reason = result.state.message ?? "The desktop app could not start the install.";
+        const reason =
+          result.refusal?.reason ??
+          result.state.message ??
+          "The desktop app could not start the install.";
         if (yield* recordPreparedFailure(commit.requestId, reason)) {
-          yield* publishReport(result.state, { outcome: "failed", reason }, commit.requestId);
+          yield* publishReport(
+            result.state,
+            {
+              outcome: "failed",
+              reason,
+              ...(result.refusal === undefined ? {} : { unattendedGuard: result.refusal.guard }),
+            },
+            commit.requestId,
+          );
         }
         return;
       }
