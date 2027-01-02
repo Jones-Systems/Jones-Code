@@ -594,6 +594,7 @@ type TransferRetirementUpdate = readonly [
     | {
         readonly record: RetirementLedger.Retirement;
         readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
+        readonly idleFiber: LiveSessionEntry["idleFiber"];
       }
     | "ordinary"
     | undefined,
@@ -3331,7 +3332,8 @@ export const layerWithOptions = (
                 if (
                   (input.onlyIfIdleFiber !== undefined &&
                     (existing.busyTurns.size > 0 ||
-                      existing.idleFiber !== input.onlyIfIdleFiber)) ||
+                      existing.idleFiber !== input.onlyIfIdleFiber ||
+                      retirements.pendingTransferForScope(existing.scope))) ||
                   (input.onlyIfRuntime !== undefined && existing.runtime !== input.onlyIfRuntime)
                 ) {
                   return ["kept", current] as const;
@@ -3649,7 +3651,8 @@ export const layerWithOptions = (
             entry === undefined ||
             (input.onlyIfRuntime !== undefined && entry.runtime !== input.onlyIfRuntime) ||
             entry.busyTurns.size > 0 ||
-            entry.idleFiber !== input.idleFiber
+            entry.idleFiber !== input.idleFiber ||
+            retirements.pendingTransferForScope(entry.scope)
           ) {
             return;
           }
@@ -3853,6 +3856,7 @@ export const layerWithOptions = (
         if (
           entry === undefined ||
           entry.busyTurns.size > 0 ||
+          retirements.pendingTransferForScope(entry.scope) ||
           (options?.onlyIfRuntime !== undefined && entry.runtime !== options.onlyIfRuntime)
         ) {
           return;
@@ -3863,7 +3867,11 @@ export const layerWithOptions = (
           const idleFiber = yield* Effect.fiber;
           const previous = yield* Ref.modify(sessions, (latest) => {
             const latestEntry = latest.get(key);
-            if (latestEntry?.runtime !== entry.runtime || latestEntry.busyTurns.size > 0) {
+            if (
+              latestEntry?.runtime !== entry.runtime ||
+              latestEntry.busyTurns.size > 0 ||
+              retirements.pendingTransferForScope(latestEntry.scope)
+            ) {
               return [undefined, latest] as const;
             }
             const updated = new Map(latest);
@@ -7542,6 +7550,10 @@ export const layerWithOptions = (
                   : { conversationKey: options.conversationKey }),
                 bindings,
               });
+              // Jones: fenced before the lock is released, so a concurrent close cannot complete
+              // a record whose proof also needs its processes' exit.
+              if (TransferPreflight.closeProvesTransfer(latest, attachedThreadIds.size === 0))
+                retirements.completeByOwner(record);
               const loadedProviderThreadKeyByThread = new Map(
                 latest.loadedProviderThreadKeyByThread,
               );
@@ -7551,12 +7563,15 @@ export const layerWithOptions = (
                 input.threadId,
               );
               return [
-                { record, idleUnloadFibers },
+                { record, idleUnloadFibers, idleFiber: latest.idleFiber },
                 new Map(current).set(sessionKey(input.providerSessionId), {
                   ...latest,
                   attachedThreadIds,
                   loadedProviderThreadKeyByThread,
                   idleThreadUnloads,
+                  // Jones: idle timeout must not close a session out from under a pending or
+                  // failed transfer retirement and treat elapsed time as retirement proof.
+                  idleFiber: null,
                 }),
               ];
             }).pipe((capture) => refuseIfReplaced.pipe(Effect.andThen(capture))),
@@ -7573,15 +7588,30 @@ export const layerWithOptions = (
               yield* RetirementAdmission.awaitWriterRetirement(pending, UNLOAD_THREAD_TIMEOUT_MS);
             return true;
           }
-          const { record, idleUnloadFibers } = captured;
+          const { record, idleUnloadFibers, idleFiber } = captured;
           const nativeRetired = Deferred.makeUnsafe<void>();
           const receipts: Array<RuntimeRetirementReceipt> = [];
           let producerExited = false;
           let cleaned = false;
           const cleanupPermit = Semaphore.makeUnsafe(1);
+          // Jones: a proven close of the source's scope completes the ledger record without native
+          // proof, even after a failed retirement. Its observers and cleanup accept that proof.
+          const ledgerProved = Deferred.await(record.proved);
           const finishRetirement = Effect.gen(function* () {
-            yield* Deferred.await(nativeRetired);
+            // Native proof takes precedence whenever it is already recorded.
+            const native =
+              Deferred.isDoneUnsafe(nativeRetired) ||
+              (yield* Effect.raceFirst(
+                Deferred.await(nativeRetired).pipe(Effect.as(true)),
+                ledgerProved.pipe(Effect.as(false)),
+              ));
             if (cleaned) return;
+            // Jones: the session's own release owns the rest of a scope close, so only the
+            // writer's evidence is dropped here. A later native proof still finishes below.
+            if (!native) {
+              for (const binding of record.bindings) yield* physicalEvidence.invalidate(binding);
+              return;
+            }
             if (producerExited) {
               yield* Deferred.await(entry.eventPumpSettled);
               yield* releaseEntry({
@@ -7634,11 +7664,16 @@ export const layerWithOptions = (
             ),
           );
           for (const binding of record.bindings)
-            recoveryRetirements.retain(binding, finishRetirement);
+            recoveryRetirements.retain(
+              binding,
+              finishRetirement,
+              ledgerProved.pipe(Effect.as({ binding, evidence: "producer_exited" as const })),
+            );
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
               const retire = entry.runtime.retireThreadForTransfer;
               yield* Effect.gen(function* () {
+                yield* cancelIdleFiber(idleFiber);
                 yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
                   discard: true,
                 });
@@ -7693,9 +7728,12 @@ export const layerWithOptions = (
                   producerExited ||= receipt.evidence === "producer_exited";
                   receipts.push(receipt);
                 }
-                yield* Deferred.succeed(nativeRetired, undefined);
+                // Jones: every native receipt is recorded before cleanup may proceed, so the
+                // ledger's completion never stands in for one of them.
                 for (const receipt of receipts) yield* recoveryRetirements.complete(receipt);
+                yield* Deferred.succeed(nativeRetired, undefined);
                 yield* finishRetirement;
+                for (const binding of record.bindings) recoveryRetirements.settled(binding);
               }).pipe(
                 Effect.catchCause((cause) =>
                   Deferred.fail(
@@ -7876,6 +7914,9 @@ export const layerWithOptions = (
                         yield* physicalEvidence.invalidate(captured.binding);
                         if (capturedIdle !== null) {
                           yield* retirements.complete(capturedIdle.retired);
+                          yield* scheduleIdleReleaseInternal(captured.binding.providerSessionId, {
+                            onlyIfRuntime: entry.runtime,
+                          });
                         }
                         return receipt;
                       });

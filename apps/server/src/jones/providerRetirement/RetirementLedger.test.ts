@@ -120,9 +120,60 @@ it.effect(
         }),
       );
       assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
+      assert.isTrue(
+        ledger.pendingTransferForScope(scope),
+        "a failed transfer stays pending on its scope",
+      );
+      assert.isFalse(yield* Deferred.isDone(record.proved), "a failure proves nothing");
       yield* ledger.completeScope(scope);
       assert.isUndefined(ledger.find(sessionId, threadId));
+      assert.isFalse(ledger.pendingTransferForScope(scope));
+      assert.isTrue(yield* Deferred.isDone(record.proved), "the proven close is still proof");
     }),
+);
+
+it.effect("pendingTransferForScope tracks only unfinished transfers on that exact scope", () =>
+  Effect.gen(function* () {
+    const ledger = makeRetirementLedger();
+    const scope = yield* Scope.make();
+    const otherScope = yield* Scope.make();
+    const sibling = ThreadId.make("sibling");
+    assert.isFalse(ledger.pendingTransferForScope(scope));
+    ledger.retain({
+      source: {},
+      scope,
+      providerSessionId: sessionId,
+      threadIds: new Set([threadId]),
+      kind: "session",
+      sessionWide: true,
+      bindings: [],
+    });
+    assert.isFalse(ledger.pendingTransferForScope(scope), "session teardown is not a transfer");
+    const first = ledger.retain({
+      source: {},
+      scope,
+      providerSessionId: sessionId,
+      threadIds: new Set([threadId]),
+      kind: "transfer",
+      sessionWide: false,
+      bindings: [binding],
+    });
+    const second = ledger.retain({
+      source: {},
+      scope,
+      providerSessionId: sessionId,
+      threadIds: new Set([sibling]),
+      kind: "transfer",
+      sessionWide: false,
+      bindings: [{ ...binding, threadId: sibling }],
+    });
+    assert.isTrue(ledger.pendingTransferForScope(scope));
+    assert.isFalse(ledger.pendingTransferForScope(otherScope));
+    yield* ledger.complete(first);
+    assert.isTrue(ledger.pendingTransferForScope(scope), "the second transfer is still pending");
+    yield* ledger.complete(second);
+    assert.isFalse(ledger.pendingTransferForScope(scope));
+  }),
 );
 
 it.effect("a retirement its owner completes outlives the close of its scope", () =>
@@ -142,8 +193,10 @@ it.effect("a retirement its owner completes outlives the close of its scope", ()
     yield* ledger.completeScope(scope);
     assert.isTrue(ledger.blocks({ providerSessionId: sessionId, threadId }));
     assert.isFalse(yield* Deferred.isDone(record.completion));
+    assert.isFalse(yield* Deferred.isDone(record.proved));
     yield* ledger.complete(record);
     assert.isUndefined(ledger.find(sessionId, threadId));
+    assert.isTrue(yield* Deferred.isDone(record.proved));
   }),
 );
 

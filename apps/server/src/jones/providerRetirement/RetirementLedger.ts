@@ -24,6 +24,8 @@ export interface Retirement {
   readonly conversationKey?: string;
   readonly bindings: ReadonlyArray<ProviderRuntimeBinding>;
   readonly completion: Deferred.Deferred<void, WriterRetirementError>;
+  /** Jones: completed with the ledger record, even after `completion` already failed. */
+  readonly proved: Deferred.Deferred<void>;
 }
 
 const equivalentBinding = Schema.toEquivalence(ProviderRuntimeBinding);
@@ -43,7 +45,7 @@ export function makeRetirementLedger() {
   const unprovable = new WeakSet<Scope.Closeable>();
   // Retirements whose owner still has work after the scope closes, so the close must not finish them.
   const ownerCompleted = new WeakSet<Retirement>();
-  const retain = (input: Omit<Retirement, "completion">): Retirement => {
+  const retain = (input: Omit<Retirement, "completion" | "proved">): Retirement => {
     if (input.kind === "transfer") {
       const threads = retiredWriters.get(input.source) ?? new Set<ThreadId>();
       for (const threadId of input.threadIds) threads.add(threadId);
@@ -62,12 +64,17 @@ export function makeRetirementLedger() {
         [...input.threadIds].every((threadId) => record.threadIds.has(threadId)),
     );
     if (existing !== undefined) return existing;
-    const record = { ...input, completion: Deferred.makeUnsafe<void, WriterRetirementError>() };
+    const record = {
+      ...input,
+      completion: Deferred.makeUnsafe<void, WriterRetirementError>(),
+      proved: Deferred.makeUnsafe<void>(),
+    };
     pending.add(record);
     return record;
   };
   const complete = (record: Retirement) =>
     Effect.sync(() => pending.delete(record)).pipe(
+      Effect.andThen(Deferred.succeed(record.proved, undefined)),
       Effect.andThen(Deferred.succeed(record.completion, undefined)),
       Effect.asVoid,
     );
@@ -98,6 +105,9 @@ export function makeRetirementLedger() {
     /** Unfinished retirements holding this thread, whichever session owns them. */
     pendingForThread: (threadId: ThreadId) =>
       [...pending].some((record) => record.threadIds.has(threadId)),
+    /** Any unfinished transfer retirement still attached to this session scope. */
+    pendingTransferForScope: (scope: Scope.Closeable) =>
+      [...pending].some((record) => record.scope === scope && record.kind === "transfer"),
     /** Any unfinished retirement of this session's runtime or of this thread's writer. */
     pendingFor: (input: {
       readonly providerSessionId: ProviderSessionId;
