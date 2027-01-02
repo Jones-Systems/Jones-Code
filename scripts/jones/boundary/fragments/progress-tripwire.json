@@ -1,8 +1,0 @@
-{
-  "schema": "jones.boundary-fragment/v1",
-  "feature": "progress-tripwire",
-  "jonesOwnedPaths": ["apps/server/src/jones/progressTripwire/"],
-  "hookPaths": [],
-  "tombstones": [],
-  "allowedImports": []
-}

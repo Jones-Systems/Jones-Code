@@ -3836,39 +3836,6 @@
       ]
     },
     {
-      "id": "jones-progress-tripwire",
-      "tests": [
-        "packages/contracts/src/jones/progressTripwire.test.ts",
-        "apps/server/src/jones/progressTripwire/evaluateTripwires.test.ts",
-        "apps/server/src/jones/progressTripwire/repeatedEffectGate.test.ts",
-        "apps/server/src/jones/progressTripwire/tripwireEpisodes.test.ts",
-        "apps/server/src/jones/progressTripwire/progressTripwire.simulations.test.ts",
-        "apps/server/src/jones/progressTripwire/progressTripwire.properties.test.ts"
-      ],
-      "commands": [
-        "vp test run packages/contracts/src/jones/progressTripwire.test.ts apps/server/src/jones/progressTripwire/evaluateTripwires.test.ts apps/server/src/jones/progressTripwire/repeatedEffectGate.test.ts apps/server/src/jones/progressTripwire/tripwireEpisodes.test.ts apps/server/src/jones/progressTripwire/progressTripwire.simulations.test.ts apps/server/src/jones/progressTripwire/progressTripwire.properties.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp run --filter @t3tools/contracts typecheck",
-        "vp run --filter t3 typecheck",
-        "node scripts/jones/check-boundary.ts --strict",
-        "vp exec effect-tsgo vp lint packages/contracts/src/jones/progressTripwire.ts packages/contracts/src/jones/progressTripwire.test.ts apps/server/src/jones/progressTripwire/evaluateTripwires.ts apps/server/src/jones/progressTripwire/evaluateTripwires.test.ts apps/server/src/jones/progressTripwire/repeatedEffectGate.ts apps/server/src/jones/progressTripwire/repeatedEffectGate.test.ts apps/server/src/jones/progressTripwire/tripwireEpisodes.ts apps/server/src/jones/progressTripwire/tripwireEpisodes.test.ts apps/server/src/jones/progressTripwire/progressTripwire.testkit.ts apps/server/src/jones/progressTripwire/progressTripwire.simulations.test.ts apps/server/src/jones/progressTripwire/progressTripwire.properties.test.ts"
-      ]
-    },
-    {
-      "id": "jones-send-safety",
-      "tests": [
-        "apps/server/src/jones/sendSafety/sendSafetyGuard.test.ts",
-        "apps/server/src/jones/sendSafety/sendGraceWindow.test.ts",
-        "apps/server/src/jones/sendSafety/sendGraceWindowRunner.test.ts",
-        "apps/server/src/jones/sendSafety/sendSafety.properties.test.ts"
-      ],
-      "commands": [
-        "vp test run apps/server/src/jones/sendSafety/sendSafetyGuard.test.ts apps/server/src/jones/sendSafety/sendGraceWindow.test.ts apps/server/src/jones/sendSafety/sendGraceWindowRunner.test.ts apps/server/src/jones/sendSafety/sendSafety.properties.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp run --filter t3 typecheck",
-        "node scripts/jones/check-boundary.ts --strict",
-        "vp exec effect-tsgo vp lint apps/server/src/jones/sendSafety/sendSafetyGuard.ts apps/server/src/jones/sendSafety/sendSafetyGuard.test.ts apps/server/src/jones/sendSafety/sendGraceWindow.ts apps/server/src/jones/sendSafety/sendGraceWindow.test.ts apps/server/src/jones/sendSafety/sendGraceWindowRunner.ts apps/server/src/jones/sendSafety/sendGraceWindowRunner.test.ts apps/server/src/jones/sendSafety/sendSafety.testkit.ts apps/server/src/jones/sendSafety/sendSafety.properties.test.ts"
-      ]
-    },
-    {
       "id": "jones-question-answer-field",
       "tests": [
         "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",
@@ -4417,21 +4384,6 @@
         "node scripts/jones/check-boundary.ts --strict",
         "vp test run apps/server/src/jones/peerTransport/RequestContextSender.test.ts apps/server/src/jones/peerTransport/LinkedRequestContext.test.ts apps/server/src/peer/PeerForwarding.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts --maxWorkers=1 --no-file-parallelism"
-      ]
-    },
-    {
-      "id": "jones-peer-two-tier-decode",
-      "tests": [
-        "packages/contracts/src/jones/fallback.test.ts",
-        "apps/server/src/jones/peerTransport/twoTierDecode.test.ts",
-        "apps/server/src/jones/peerTransport/twoTierDecode.compatibility.test.ts"
-      ],
-      "commands": [
-        "vp test run packages/contracts/src/jones/fallback.test.ts apps/server/src/jones/peerTransport/twoTierDecode.test.ts apps/server/src/jones/peerTransport/twoTierDecode.compatibility.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp run --filter @t3tools/contracts typecheck",
-        "vp run --filter t3 typecheck",
-        "node scripts/jones/check-boundary.ts --strict",
-        "vp exec effect-tsgo vp lint packages/contracts/src/jones/fallback.ts packages/contracts/src/jones/fallback.test.ts apps/server/src/jones/peerTransport/twoTierDecode.ts apps/server/src/jones/peerTransport/twoTierDecode.test.ts apps/server/src/jones/peerTransport/twoTierDecode.compatibility.test.ts"
       ]
     },
     {
@@ -7893,22 +7845,6 @@
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "vp exec effect-tsgo vp lint apps/server/src/jones/launchAdmission/launchAdmission.ts apps/server/src/jones/launchAdmission/launchAdmission.test.ts apps/server/src/jones/launchAdmission/policy.ts apps/server/src/jones/launchAdmission/sampleRing.ts apps/server/src/jones/launchAdmission/untrusted.ts apps/server/src/jones/launchAdmission/PressureReading.ts apps/server/src/jones/launchAdmission/observeAdmission.ts apps/server/src/resourceTelemetry/HostResources.ts apps/server/src/server.ts"
-      ]
-    },
-    {
-      "id": "jones-settlement-journal",
-      "tests": [
-        "packages/contracts/src/jones/settlementJournal.test.ts",
-        "apps/server/src/jones/settlementJournal/projectRecentlySettledTray.test.ts",
-        "apps/server/src/jones/settlementJournal/SettlementJournal.test.ts",
-        "apps/server/src/jones/settlementJournal/SettlementJournal.prop.test.ts"
-      ],
-      "commands": [
-        "vp test run packages/contracts/src/jones/settlementJournal.test.ts apps/server/src/jones/settlementJournal/projectRecentlySettledTray.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.prop.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp run --filter @t3tools/contracts typecheck",
-        "vp run --filter t3 typecheck",
-        "node scripts/jones/check-boundary.ts --strict",
-        "vp exec effect-tsgo vp lint packages/contracts/src/jones/settlementJournal.ts packages/contracts/src/jones/settlementJournal.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.ts apps/server/src/jones/settlementJournal/SettlementJournalMemory.ts apps/server/src/jones/settlementJournal/SettlementJournalSqlite.ts apps/server/src/jones/settlementJournal/projectRecentlySettledTray.ts apps/server/src/jones/settlementJournal/testkit.ts apps/server/src/jones/settlementJournal/projectRecentlySettledTray.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.prop.test.ts"
       ]
     },
     {
