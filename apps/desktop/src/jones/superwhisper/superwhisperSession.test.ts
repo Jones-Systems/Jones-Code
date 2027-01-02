@@ -10,7 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import { vi } from "vite-plus/test";
+import { afterAll, beforeAll, vi } from "vite-plus/test";
 
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
@@ -20,8 +20,34 @@ import { findRetry, isImportedRecording, type RetryCandidate } from "./retranscr
 import { EARLY_META, wav } from "./superwhisperFixtures.ts";
 
 const START = 1_800_000_000_000;
+const SETTLED_FS_NOW_MS = 4_000_000_000_000;
+const settledFsNow = () => SETTLED_FS_NOW_MS;
 const STEP_MS = 2_000;
 const FORMAT_MS = 4_500;
+
+const birthsByPath = new Map<string, number>();
+const foldersByPath = new Map<string, SimulatedFolder>();
+let readPathStatsSpy: { mockRestore(): void } | undefined;
+
+beforeAll(() => {
+  const readStats = MetaParser.readPathStats;
+  readPathStatsSpy = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
+    const result = await readStats(path);
+    const birth = birthsByPath.get(path);
+    if (birth !== undefined && result.kind === "ready") {
+      result.stats.birthtimeMs = birth;
+      result.stats.mtimeMs = foldersByPath.get(path)?.mtimeMs ?? birth;
+    }
+    return result;
+  });
+});
+
+afterAll(() => {
+  readPathStatsSpy?.mockRestore();
+  readPathStatsSpy = undefined;
+  birthsByPath.clear();
+  foldersByPath.clear();
+});
 
 /** A small seeded generator (mulberry32), so a failing session can be replayed. */
 function seeded(seed: number) {
@@ -88,7 +114,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
   let clockError = 0;
   let asleepMs = 0;
   const wall = () => START + time + asleepMs + clockError;
-  const births = new Map<string, number>();
+  const ownedPaths = new Set<string>();
   const folders = new Map<string, SimulatedFolder>();
   const events: Array<{ readonly at: number; readonly run: () => Promise<void> | void }> = [];
   const at = (when: number, run: () => Promise<void> | void) => {
@@ -96,17 +122,15 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     events.sort((left, right) => left.at - right.at);
   };
 
-  const readStats = MetaParser.readPathStats;
-  const spy = vi.spyOn(MetaParser, "readPathStats").mockImplementation(async (path) => {
-    const result = await readStats(path);
-    const birth = births.get(path);
-    if (birth !== undefined && result.kind === "ready") {
-      result.stats.birthtimeMs = birth;
-      result.stats.mtimeMs = folders.get(NodePath.basename(path))?.mtimeMs ?? birth;
-    }
-    return result;
-  });
-  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const path of ownedPaths) {
+        birthsByPath.delete(path);
+        foldersByPath.delete(path);
+      }
+      ownedPaths.clear();
+    }),
+  );
 
   const sent: Array<readonly [string, string]> = [];
   const failed: string[] = [];
@@ -120,6 +144,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     homeDir,
     nowMonotonicMs: () => time + asleepMs,
     nowWallIso: () => DateTime.formatIso(DateTime.makeUnsafe(wall())),
+    nowFsMs: settledFsNow,
     pollIntervalMs: 0,
     autoRetranscribe: Effect.succeed("ready"),
     watcherFactory: () => ({ close: () => undefined }),
@@ -153,9 +178,13 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
     await NodeFSP.rename(temporary, NodePath.join(dir, id, file));
   };
   const create = async (id: string) => {
-    births.set(NodePath.join(dir, id), wall());
-    folders.set(id, { id, mtimeMs: wall(), wavMtimeMs: null, finished: false });
-    await NodeFSP.mkdir(NodePath.join(dir, id));
+    const folderPath = NodePath.join(dir, id);
+    const folder: SimulatedFolder = { id, mtimeMs: wall(), wavMtimeMs: null, finished: false };
+    ownedPaths.add(folderPath);
+    birthsByPath.set(folderPath, wall());
+    foldersByPath.set(folderPath, folder);
+    folders.set(id, folder);
+    await NodeFSP.mkdir(folderPath);
   };
   const writeAudio = async (id: string, seconds: number, open = false) => {
     const folder = folders.get(id)!;
@@ -242,8 +271,11 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
       }
       if (cancelled === "deleted") {
         at(end, () => {
+          const folderPath = NodePath.join(dir, id);
           folders.delete(id);
-          return NodeFSP.rm(NodePath.join(dir, id), { recursive: true });
+          birthsByPath.delete(folderPath);
+          foldersByPath.delete(folderPath);
+          return NodeFSP.rm(folderPath, { recursive: true });
         });
       }
       if (cancelled === "failed") {
@@ -283,13 +315,16 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
         await place("meta.json", JSON.stringify({ ...EARLY_META, ...said, ...mode }), doneMs);
       }
       const finished = holds === "transcript";
-      births.set(to, copied ? wall() : START + startMs);
-      folders.set(id, {
+      const folder: SimulatedFolder = {
         id,
         mtimeMs: START + startMs,
         wavMtimeMs: holds === "nothing" ? null : wavMtimeMs,
         finished,
-      });
+      };
+      ownedPaths.add(to);
+      birthsByPath.set(to, copied ? wall() : START + startMs);
+      foldersByPath.set(to, folder);
+      folders.set(id, folder);
       await NodeFSP.rename(from, to);
     },
     /** Only the first `seconds` of the audio have been copied so far. */
@@ -461,7 +496,7 @@ const play = (
 
 const elsewhere = [["b", "only paused the last"]] as const;
 
-describe("a simulated Superwhisper session", () => {
+describe("a simulated Superwhisper session", { concurrent: true }, () => {
   it.effect.each(Array.from({ length: 25 }, (_, seed) => seed))(
     "sends every recording once, to its own thread (seed %s)",
     (seed) => Effect.map(playSession(seed), (wrong) => assert.deepEqual(wrong, [])).pipe(simulated),
@@ -763,7 +798,7 @@ describe("a simulated Superwhisper session", () => {
   });
 });
 
-describe("a folder moved in while a thread waits", () => {
+describe("a folder moved in while a thread waits", { concurrent: true }, () => {
   const HOURS_AGO = -3 * 3_600_000;
   const fresh = { id: "fresh", startMs: 40_000, seconds: 30 };
   type Session = Effect.Success<ReturnType<typeof makeSession>>;

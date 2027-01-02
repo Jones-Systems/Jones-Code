@@ -7,9 +7,9 @@ import { describe, it } from "vite-plus/test";
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
-// Keep subprocess groups inside the desktop test budget. Cases stay serial within a
-// group while five balanced groups run concurrently in one Vitest wave (matching
-// Vitest's default maxConcurrency of 5) in separate temporary roots.
+// Keep subprocess groups inside the desktop test budget. Five balanced groups run
+// concurrently in one Vitest wave (matching Vitest's default maxConcurrency of 5),
+// with bounded in-group concurrency in separate temporary roots.
 const namedGroups = [
   {
     group: "cleanup safety interruptions and database retirement CLI",
