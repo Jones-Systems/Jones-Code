@@ -42,8 +42,10 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -75,6 +77,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
+import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
 import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
@@ -632,6 +635,9 @@ interface HarnessOptions {
   readonly onCloseIdle?: () => Effect.Effect<void>;
   readonly acquireDomainEvents?: Orchestrator.OrchestratorV2Shape["acquireDomainEvents"];
   readonly onMerges?: Effect.Effect<void>;
+  readonly onSettingsChanges?: Effect.Effect<void>;
+  readonly onRefreshes?: Effect.Effect<void>;
+  readonly dependencyChanges?: DependencyChanges.DependencyChanges["Service"];
   readonly hasActiveSubprocess?: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
@@ -728,7 +734,14 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
     streamChanges: Stream.fromPubSub(settingsChanges),
     subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
-      Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      Effect.map((subscription) =>
+        Stream.unwrap(
+          Effect.as(
+            options.onSettingsChanges ?? Effect.void,
+            Stream.fromSubscription(subscription),
+          ),
+        ),
+      ),
     ),
   });
 
@@ -844,12 +857,17 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
           ),
         ),
       ),
-      subscribeRefreshes: Stream.fromPubSub(pullRequestRefreshes),
+      subscribeRefreshes: Stream.unwrap(
+        Effect.as(options.onRefreshes ?? Effect.void, Stream.fromPubSub(pullRequestRefreshes)),
+      ),
     }),
     Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
       resolve: options.resolveRepositoryIdentity ?? (() => Effect.succeed(null)),
     }),
     Layer.succeed(ServerSettings.ServerSettingsService, serverSettings),
+    ...(options.dependencyChanges === undefined
+      ? []
+      : [Layer.succeed(DependencyChanges.DependencyChanges, options.dependencyChanges)]),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
     FileSystem.layerNoop({
@@ -3789,6 +3807,202 @@ it.effect("settles later merges after a merge sweep inherits an interrupt, until
     yield* Queue.clear(fixture.snapshotReads);
     yield* fixture.publishMerge;
     yield* TestClock.adjust("10 minutes");
+    assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+  }),
+);
+
+it.effect.each(["ready", "interrupted"] as const)(
+  "resumes dependency changes after an inherited interrupt and stops on shutdown (startup %s)",
+  (startup) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const firstThread = makeThread("dep-first", {
+        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+      });
+      const nextThread = makeThread("dep-next", {
+        latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+      });
+      const firstPubSub = yield* PubSub.unbounded<DependencyChanges.Change>();
+      const livePubSub = yield* PubSub.unbounded<DependencyChanges.Change>();
+      let subscribes = 0;
+      const dependencyChanges: DependencyChanges.DependencyChanges["Service"] = {
+        generation: () => 0,
+        beginSend: () => {},
+        endSend: () => {},
+        isSending: () => false,
+        subscribe: Effect.suspend(() => {
+          subscribes += 1;
+          if (startup === "interrupted" && subscribes === 1) {
+            return Effect.interrupt;
+          }
+          if (startup === "ready" && subscribes === 1) {
+            return PubSub.subscribe(firstPubSub);
+          }
+          return PubSub.subscribe(livePubSub);
+        }),
+        publish: (change) => PubSub.publish(livePubSub, change).pipe(Effect.asVoid),
+      };
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([firstThread, nextThread]),
+        dependencyChanges,
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* service.start();
+        if (startup === "ready") {
+          assert.strictEqual(subscribes, 1);
+          // Publish before activation to verify the initial subscription is preserved.
+          yield* PubSub.publish(firstPubSub, { threadIds: [firstThread.id], sequence: 1 });
+        }
+        yield* Deferred.succeed(fixture.activation, undefined);
+        yield* Queue.take(fixture.snapshotReads);
+        if (startup === "ready") {
+          yield* Queue.take(fixture.snapshotReads);
+          yield* service.drain;
+          assert.isTrue((yield* Ref.get(fixture.candidateReads)).includes(firstThread.id));
+          // End the first subscription so the stream exits and must re-subscribe.
+          yield* PubSub.shutdown(firstPubSub);
+          yield* TestClock.adjust("1 second");
+          assert.strictEqual(subscribes, 2);
+        } else {
+          yield* TestClock.adjust("1 second");
+          assert.strictEqual(subscribes, 2);
+        }
+
+        yield* PubSub.publish(livePubSub, { threadIds: [nextThread.id], sequence: 2 });
+        yield* Queue.take(fixture.snapshotReads);
+        yield* service.drain;
+        assert.isTrue((yield* Ref.get(fixture.candidateReads)).includes(nextThread.id));
+      }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+
+      yield* Queue.clear(fixture.snapshotReads);
+      yield* PubSub.publish(livePubSub, { threadIds: [nextThread.id], sequence: 3 });
+      yield* TestClock.adjust("10 minutes");
+      assert.strictEqual(subscribes, 2);
+      assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+    }),
+);
+
+it.effect("resumes periodic full sweeps after an inherited interrupt, until shutdown", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(NOW));
+    const baseClock = yield* Clock.Clock;
+    const sleepInterrupted = yield* Deferred.make<void>();
+    let interruptedPeriodicSleep = false;
+    const interruptingClock: Clock.Clock = Object.assign(Object.create(baseClock), {
+      sleep: (duration: Duration.Duration) =>
+        Duration.toMillis(duration) === 60_000 && !interruptedPeriodicSleep
+          ? Effect.sync(() => {
+              interruptedPeriodicSleep = true;
+            }).pipe(
+              Effect.andThen(Deferred.succeed(sleepInterrupted, undefined)),
+              Effect.andThen(Effect.interrupt),
+            )
+          : baseClock.sleep(duration),
+    });
+    const fixture = yield* makeHarness({
+      snapshot: makeSnapshot([]),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+      yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+      yield* Deferred.await(sleepInterrupted);
+      assert.strictEqual(yield* Ref.get(fixture.snapshotReadCount), 1);
+
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(yield* Ref.get(fixture.snapshotReadCount), 2);
+      yield* Queue.take(fixture.snapshotReads);
+      yield* service.drain;
+
+      yield* TestClock.adjust("1 minute");
+      assert.strictEqual(yield* Ref.get(fixture.snapshotReadCount), 3);
+      yield* Queue.take(fixture.snapshotReads);
+      yield* service.drain;
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(fixture.layer),
+      Effect.provideService(Clock.Clock, interruptingClock),
+    );
+
+    yield* Queue.clear(fixture.snapshotReads);
+    yield* TestClock.adjust("10 minutes");
+    assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+  }),
+);
+
+it.effect("resumes settings changes after an inherited interrupt, until shutdown", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(NOW));
+    let starts = 0;
+    const fixture = yield* makeHarness({
+      snapshot: makeSnapshot([]),
+      onSettingsChanges: Effect.suspend(() => (++starts === 1 ? Effect.interrupt : Effect.void)),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+      yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(starts, 2);
+
+      yield* fixture.updateSettings({ sidebarAutoSettleAfterDays: 4 });
+      yield* Queue.take(fixture.snapshotReads);
+      yield* service.drain;
+      assert.strictEqual(yield* Ref.get(fixture.snapshotReadCount), 2);
+    }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+
+    yield* Queue.clear(fixture.snapshotReads);
+    yield* fixture.updateSettings({ sidebarAutoSettleAfterDays: 5 });
+    yield* TestClock.adjust("10 minutes");
+    assert.strictEqual(starts, 2);
+    assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+  }),
+);
+
+it.effect("resumes pull request refresh stream after an inherited interrupt, until shutdown", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(NOW));
+    let starts = 0;
+    const thread = makeThread("quiet-refresh", {
+      latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+      linkedPullRequest: {
+        projectId: PROJECT_ID,
+        repository: "owner/repository",
+        number: 42,
+        url: "https://example.test/owner/repository/pull/42",
+      },
+    });
+    const fixture = yield* makeHarness({
+      snapshot: makeSnapshot([thread]),
+      pullRequestSummary: (input) =>
+        Effect.succeed(
+          makePullRequestSummary({
+            ...input,
+            state: "open",
+            updatedAt: "2026-08-27T00:00:00.000Z",
+          }),
+        ),
+      onRefreshes: Effect.suspend(() => (++starts === 1 ? Effect.interrupt : Effect.void)),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+      yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+      assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 1);
+
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(starts, 2);
+
+      // Refresh clears quiet throttling so the next 1-minute sweep rereads immediately.
+      yield* fixture.publishRefresh;
+      yield* TestClock.adjust("1 minute");
+      yield* Queue.take(fixture.snapshotReads);
+      yield* service.drain;
+      assert.strictEqual((yield* Ref.get(fixture.summaryCalls)).length, 2);
+    }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+
+    yield* Queue.clear(fixture.snapshotReads);
+    yield* fixture.publishRefresh;
+    yield* TestClock.adjust("10 minutes");
+    assert.strictEqual(starts, 2);
     assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
   }),
 );

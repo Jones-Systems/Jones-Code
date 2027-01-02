@@ -112,6 +112,8 @@ const CHECKS_INTERVAL = "30 seconds";
 type PassTrigger = "sweep" | "checks" | { readonly pullRequests: ReadonlySet<string> };
 /** A push can target another branch, so an unchanged head cannot hold the thread forever. */
 const PUSH_GRACE_MS = 30_000;
+/** Opening one pull request's live change feed cannot stall the remaining feeds or the sweep loop. */
+const FOLLOW_LIMIT_MS = 60_000;
 const READ_FAILURE_LIMIT = 8;
 const CURSOR_FAILURE_LIMIT = 3;
 /** Group reads in flight at once, inside the host's own request limit. */
@@ -1458,13 +1460,36 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       for (const [pullRequest, group] of wanted) {
         if (yield* FiberMap.has(feeds, pullRequest)) continue;
         // An ended feed restarts here, so a host that refused it is asked again each sweep.
-        const feed = yield* inBackgroundVcs(pullRequests.changes(referenceOf(group)));
+        const result = yield* bounded(
+          inBackgroundVcs(pullRequests.changes(referenceOf(group))),
+          FOLLOW_LIMIT_MS,
+        ).pipe(
+          Effect.map((feed) =>
+            Option.match(feed, {
+              onNone: () => ({ status: "timed-out" as const }),
+              onSome: (stream) => ({ status: "opened" as const, stream }),
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            logFailure("pull request watch feed failed", { pullRequest })(cause).pipe(
+              Effect.as({ status: "failed" as const }),
+            ),
+          ),
+        );
+        if (result.status === "timed-out") {
+          yield* Effect.logWarning("pull request watch feed timed out", {
+            pullRequest,
+            limitMs: FOLLOW_LIMIT_MS,
+          });
+          continue;
+        }
+        if (result.status !== "opened") continue;
         yield* FiberMap.run(
           feeds,
           pullRequest,
         )(
           inBackgroundVcs(
-            feed.pipe(
+            result.stream.pipe(
               // A review sends an event per comment; those landing during a read make one more.
               Stream.buffer({ capacity: 1, strategy: "sliding" }),
               Stream.runForEach(() => readOnChange(pullRequest)),
