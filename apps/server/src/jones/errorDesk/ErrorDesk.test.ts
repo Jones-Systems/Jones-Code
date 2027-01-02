@@ -1779,7 +1779,7 @@ it.live("leaves out captures that lost nothing, whatever their desktop says", ()
     yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${at}
       WHERE thread_id = ${deleted!}`;
     const seed = yield* ask({ action: "report", requestId: "seed", summary: "A known fault" });
-    yield* sql`INSERT INTO jones_error_desk_threads
+    yield* sql`INSERT INTO jones_error_desk_threads (thread_id, incident_id, created_at)
       VALUES (${desk!}, ${seed.incident!.incidentId}, ${at})`;
     yield* sql`INSERT INTO orchestration_v2_projection_messages
       (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)

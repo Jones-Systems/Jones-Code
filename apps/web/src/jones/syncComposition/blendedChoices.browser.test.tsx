@@ -259,12 +259,12 @@ it("words every known fault plainly and keeps unknown ones readable", () => {
   expect(words({ code: "new_code", source: "new_source", stage: "paste" }).title).toBe(
     "Something went wrong in Jones Code.",
   );
-  expect(words({ code: "recording_stalled", source: "superwhisper" }).title).toContain(
-    "did not reach the thread",
-  );
-  expect(words({ code: "recording_folder_missing", source: "superwhisper" }).title).toContain(
-    "cancelled in Superwhisper",
-  );
+  expect(
+    words({ code: "recording_stalled", source: "superwhisper", stage: "recording" }).title,
+  ).toContain("did not reach the thread");
+  expect(
+    words({ code: "recording_folder_missing", source: "superwhisper", stage: "recording" }).title,
+  ).toContain("cancelled in Superwhisper");
   expect(
     words({ code: "macos_access_missing", source: "superwhisper", verdict: "needs_owner" }).advice,
   ).toContain("System Settings");
