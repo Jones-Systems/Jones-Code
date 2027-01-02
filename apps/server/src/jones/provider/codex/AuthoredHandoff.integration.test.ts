@@ -1,10 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeURL from "node:url";
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { describe, expect, it } from "@effect/vitest";
+import { beforeAll, describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
@@ -22,18 +23,24 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
+import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import { vi } from "vite-plus/test";
 import { ServerConfig } from "../../../config.ts";
 import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
 import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
@@ -43,14 +50,234 @@ import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
 import { ProviderSessionManagerV2 } from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as Adapters from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
+import * as ProviderTurnStartFixtures from "../../../../testkit/ProviderTurnStartFixtures.ts";
 import * as PortScanner from "../../../preview/PortScanner.ts";
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.ts";
 import { makeRestartAdapter, type RestartAdapterState } from "../../threadConfiguration/testkit.ts";
 import type { ManagedHandoffAccess } from "./ManagedSourceHandoffs.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+
+const sharedFixtureState = vi.hoisted(() => ({
+  scratchWorkspaces: new Set<string>(),
+  supportContext: undefined as
+    | Context.Context<Layer.Success<typeof ProviderTurnStartFixtures.layer>>
+    | undefined,
+  spawner: undefined as ChildProcessSpawner.ChildProcessSpawner["Service"] | undefined,
+  psLstart: undefined as string | undefined,
+  cwdGitRevParse: new Map<string, string | Buffer>(),
+}));
+
+vi.mock("@effect/platform-node/NodeServices", async (importOriginal) => {
+  const [actual, EffectMod, LayerMod, SpawnerMod] = await Promise.all([
+    importOriginal<typeof import("@effect/platform-node/NodeServices")>(),
+    import("effect/Effect"),
+    import("effect/Layer"),
+    import("effect/process/ChildProcessSpawner"),
+  ]);
+  const layer = LayerMod.unwrap(
+    EffectMod.sync(() =>
+      sharedFixtureState.spawner === undefined
+        ? actual.layer
+        : LayerMod.mergeAll(
+            actual.layer,
+            LayerMod.succeed(SpawnerMod.ChildProcessSpawner, sharedFixtureState.spawner),
+          ),
+    ),
+  );
+  return { ...actual, layer };
+});
+
+vi.mock("../../../../testkit/ProviderTurnStartFixtures.ts", async (importOriginal) => {
+  const [actual, EffectMod, LayerMod, BackgroundCompactionMod] = await Promise.all([
+    importOriginal<typeof import("../../../../testkit/ProviderTurnStartFixtures.ts")>(),
+    import("effect/Effect"),
+    import("effect/Layer"),
+    import("../../../orchestration-v2/BackgroundCompactionService.ts"),
+  ]);
+  const layer = LayerMod.unwrap(
+    EffectMod.sync(() =>
+      sharedFixtureState.supportContext === undefined
+        ? actual.layer
+        : LayerMod.mergeAll(
+            LayerMod.succeedContext(sharedFixtureState.supportContext as never),
+            BackgroundCompactionMod.layer,
+          ),
+    ),
+  );
+  return { ...actual, layer };
+});
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFile = ((
+    file: string,
+    argsOrOptions?: unknown,
+    optionsOrCallback?: unknown,
+    maybeCallback?: unknown,
+  ) => {
+    const args = Array.isArray(argsOrOptions) ? (argsOrOptions as readonly string[]) : undefined;
+    const callback =
+      typeof maybeCallback === "function"
+        ? maybeCallback
+        : typeof optionsOrCallback === "function"
+          ? optionsOrCallback
+          : typeof argsOrOptions === "function"
+            ? argsOrOptions
+            : undefined;
+    if (
+      callback !== undefined &&
+      file === "/bin/ps" &&
+      args?.length === 4 &&
+      args[0] === "-p" &&
+      args[1] === String(process.pid) &&
+      args[2] === "-o" &&
+      args[3] === "lstart="
+    ) {
+      if (sharedFixtureState.psLstart !== undefined) {
+        queueMicrotask(() => callback(null, sharedFixtureState.psLstart, ""));
+        return undefined as never;
+      }
+      const wrapped = (error: unknown, stdout: unknown, stderr: unknown) => {
+        if (!error && typeof stdout === "string" && stdout.trim()) {
+          sharedFixtureState.psLstart = stdout;
+        }
+        callback(error, stdout, stderr);
+      };
+      if (typeof maybeCallback === "function") {
+        return actual.execFile(file, args, optionsOrCallback as never, wrapped as never);
+      }
+      return actual.execFile(file, args, wrapped as never);
+    }
+    if (callback !== undefined && file === "git" && args !== undefined) {
+      const cIndex = args.indexOf("-C");
+      const cwd = cIndex >= 0 ? args[cIndex + 1] : undefined;
+      if (cwd !== undefined && sharedFixtureState.scratchWorkspaces.has(cwd)) {
+        const error = Object.assign(new Error("fatal: not a git repository"), { code: 128 });
+        queueMicrotask(() =>
+          callback(error, Buffer.alloc(0), Buffer.from("fatal: not a git repository\n")),
+        );
+        return undefined as never;
+      }
+      const revParseIndex = args.indexOf("rev-parse");
+      if (cwd === process.cwd() && revParseIndex >= 0) {
+        const options =
+          typeof maybeCallback === "function" &&
+          typeof optionsOrCallback === "object" &&
+          optionsOrCallback !== null
+            ? (optionsOrCallback as { readonly encoding?: unknown })
+            : undefined;
+        const encodingKey = options?.encoding === undefined ? "" : String(options.encoding);
+        const key = `${cwd}\0${args.slice(revParseIndex).join("\0")}\0${encodingKey}`;
+        const cached = sharedFixtureState.cwdGitRevParse.get(key);
+        if (cached !== undefined) {
+          queueMicrotask(() =>
+            callback(
+              null,
+              Buffer.isBuffer(cached) ? Buffer.from(cached) : cached,
+              Buffer.isBuffer(cached) ? Buffer.alloc(0) : "",
+            ),
+          );
+          return undefined as never;
+        }
+        const wrapped = (error: unknown, stdout: unknown, stderr: unknown) => {
+          if (!error && (typeof stdout === "string" || Buffer.isBuffer(stdout))) {
+            const text = typeof stdout === "string" ? stdout : stdout.toString("utf8");
+            if (text.trim()) {
+              sharedFixtureState.cwdGitRevParse.set(
+                key,
+                Buffer.isBuffer(stdout) ? Buffer.from(stdout) : stdout,
+              );
+            }
+          }
+          callback(error, stdout, stderr);
+        };
+        if (typeof maybeCallback === "function") {
+          return actual.execFile(file, args, optionsOrCallback as never, wrapped as never);
+        }
+        return actual.execFile(file, args, wrapped as never);
+      }
+    }
+    return actual.execFile(
+      file as never,
+      argsOrOptions as never,
+      optionsOrCallback as never,
+      maybeCallback as never,
+    );
+  }) as typeof actual.execFile;
+  return { ...actual, execFile };
+});
+
+beforeAll(() =>
+  Effect.gen(function* () {
+    const { scratchWorkspaces } = sharedFixtureState;
+    const spawner =
+      (yield* HostProcess.Platform) === "linux"
+        ? yield* Layer.build(
+            NodeChildProcessSpawner.layerProxyProcess({
+              executable: yield* HostProcess.ExecutablePath,
+              env: {
+                ...(yield* HostProcess.Environment),
+                ELECTRON_RUN_AS_NODE: "1",
+                NODE_OPTIONS: undefined,
+                WATCH_REPORT_DEPENDENCIES: undefined,
+              },
+            }).pipe(Layer.provide(NodeServices.layer)),
+          ).pipe(
+            Effect.map((ctx) => Context.get(ctx, ChildProcessSpawner.ChildProcessSpawner)),
+            Effect.orElseSucceed(() => undefined),
+          )
+        : undefined;
+    sharedFixtureState.spawner = spawner;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedFixtureState.spawner = undefined;
+        sharedFixtureState.psLstart = undefined;
+        sharedFixtureState.cwdGitRevParse.clear();
+      }),
+    );
+    const original = ReplayWorkspace.checkpointWorkspace;
+    const makeScratchWorkspace = Effect.fn("AuthoredHandoff.scratchWorkspace")(function* (
+      name: string,
+    ) {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: `t3-authored-handoff-${name}-` });
+      scratchWorkspaces.add(dir);
+      yield* Effect.addFinalizer(() => Effect.sync(() => scratchWorkspaces.delete(dir)));
+      return dir;
+    }, Effect.provide(NodeServices.layer));
+    const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
+    const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
+      originalMakeVcsDriver.pipe(
+        Effect.map((driver) => ({
+          ...driver,
+          detectRepository: (cwd) =>
+            scratchWorkspaces.has(cwd) ? Effect.succeed(null) : driver.detectRepository(cwd),
+        })),
+      ),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => vcsSpy.mockRestore()));
+    // Warm up and verify the process migration template before concurrent tests start.
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    sharedFixtureState.supportContext = yield* Layer.build(ProviderTurnStartFixtures.layer);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedFixtureState.supportContext = undefined;
+      }),
+    );
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : original(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  }),
+);
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -945,9 +1172,12 @@ const scenario = (
       ProviderEventLoggers.ProviderEventLoggers,
       ProviderEventLoggers.NoOpProviderEventLoggers,
     ),
+    Effect.provideService(Logger.CurrentLoggers, new Set()),
+    Effect.provideService(References.MinimumLogLevel, "None"),
+    Effect.provideService(References.TracerEnabled, false),
   );
 
-describe("managed outgoing Codex portable switches", () => {
+describe.concurrent("managed outgoing Codex portable switches", () => {
   it.live("summarizes only the current cohort after clearing context", () =>
     scenario("immediate", "cleared"),
   );
