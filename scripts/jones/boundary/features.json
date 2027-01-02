@@ -5747,11 +5747,10 @@
     {
       "id": "picture-numbers",
       "tests": [
-        "apps/mobile/src/jones/pictureNumbers/draftPictureNumbers.test.ts",
-        "apps/server/src/jones/pictureNumbers/restartSteerPictureNumbers.test.ts",
-        "apps/web/src/jones/composer/PictureNumberBadge.browser.test.tsx",
-        "apps/web/src/jones/composer/pictureNumbers.test.ts",
-        "packages/client-runtime/src/jones/pictureNumbers.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
+        "apps/server/src/orchestration-v2/QueueCompatibility.test.ts",
+        "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx",
+        "apps/web/src/jones/composer/attachmentCapacity.test.ts",
         "packages/contracts/src/jones/pictureNumbers.test.ts",
         "packages/provider-copilot/src/jones/pictureNumbers.test.ts",
         "packages/provider-cursor/src/jones/pictureNumbers.test.ts",
