@@ -69,20 +69,25 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
   const activation = yield* Deferred.make<void>();
   const registryChanges = yield* PubSub.unbounded<readonly ServerProvider[]>();
   const settingsChanges = yield* PubSub.unbounded<ServerSettings>();
+  let activeSettingsSubscriptions = 0;
   const settingsLayer = Layer.mock(ServerSettingsService)({
     getSettings: Effect.sync(() => settings),
     streamChanges: Stream.fromPubSub(settingsChanges),
-    subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
-      Effect.map((sub) =>
-        input.interruptSettingsChanges === undefined
-          ? Stream.fromSubscription(sub)
-          : Stream.merge(
-              Stream.fromSubscription(sub),
-              Stream.fromEffect(
-                Queue.take(input.interruptSettingsChanges).pipe(Effect.andThen(Effect.interrupt)),
+    subscribeChanges: Effect.acquireRelease(
+      PubSub.subscribe(settingsChanges).pipe(
+        Effect.tap(() => Effect.sync(() => (activeSettingsSubscriptions += 1))),
+        Effect.map((sub) =>
+          input.interruptSettingsChanges === undefined
+            ? Stream.fromSubscription(sub)
+            : Stream.merge(
+                Stream.fromSubscription(sub),
+                Stream.fromEffect(
+                  Queue.take(input.interruptSettingsChanges).pipe(Effect.andThen(Effect.interrupt)),
+                ),
               ),
-            ),
+        ),
       ),
+      () => Effect.sync(() => (activeSettingsSubscriptions -= 1)),
     ),
   });
   const power = yield* HostPowerMonitor.make();
@@ -148,6 +153,7 @@ const fixture = Effect.fn("ProviderAutoUpdater.testFixture")(function* (input: {
     calls,
     power,
     fence,
+    activeSettingsSubscriptions: () => activeSettingsSubscriptions,
     activate: Deferred.succeed(activation, undefined).pipe(Effect.andThen(drain)),
     setProviders: (next: readonly ServerProvider[]) =>
       Effect.sync(() => {
@@ -426,15 +432,21 @@ it.layer(Sqlite.layerMemory)("background provider updates and inherited interrup
       }).pipe(Scope.provide(scope));
       yield* f.activate;
       assert.deepEqual(f.calls, []);
+      assert.strictEqual(f.activeSettingsSubscriptions(), 1);
 
       yield* Queue.offer(interruptSettingsChanges, undefined);
       yield* drain;
+      // Initial subscription is released when attempt 1 exits, before attempt 2 subscribes.
+      assert.strictEqual(f.activeSettingsSubscriptions(), 0);
+      // Enable during restart backoff so restart catch-up wake reconciles the missed change.
+      yield* f.setSettings({ autoUpdateProviders: true });
       yield* TestClock.adjust("1 second");
       yield* drain;
-      yield* f.setSettings({ autoUpdateProviders: true });
+      assert.strictEqual(f.activeSettingsSubscriptions(), 1);
       assert.deepEqual(f.calls, ["personal"]);
 
       yield* Scope.close(scope, Exit.void);
+      assert.strictEqual(f.activeSettingsSubscriptions(), 0);
       yield* f.setProviders([provider("work", "3.0.0")]);
       yield* f.setSettings({ autoUpdateProviders: false });
       yield* f.setSettings({ autoUpdateProviders: true });

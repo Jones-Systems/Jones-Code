@@ -2861,6 +2861,7 @@ describe("fleet follower and inherited interrupts", () => {
 
         let latest = makeSnapshot(baseTime + 1_000);
         let subscriptions = 0;
+        let activeSubscriptions = 0;
         const updates = yield* PubSub.unbounded<BackgroundPolicySnapshot>();
         const interruptStream = yield* Queue.unbounded<void>();
         const scope = yield* Scope.make();
@@ -2871,19 +2872,23 @@ describe("fleet follower and inherited interrupts", () => {
               Sqlite.layerMemory,
               Layer.mock(BackgroundPolicy)({
                 snapshot: Effect.succeed(makeSnapshot()),
-                subscribe: PubSub.subscribe(updates).pipe(
-                  Effect.map((sub) => {
-                    subscriptions++;
-                    return {
-                      latest,
-                      changes: Stream.merge(
-                        Stream.fromSubscription(sub),
-                        Stream.fromEffect(
-                          Queue.take(interruptStream).pipe(Effect.andThen(Effect.interrupt)),
+                subscribe: Effect.acquireRelease(
+                  PubSub.subscribe(updates).pipe(
+                    Effect.map((sub) => {
+                      subscriptions++;
+                      activeSubscriptions++;
+                      return {
+                        latest,
+                        changes: Stream.merge(
+                          Stream.fromSubscription(sub),
+                          Stream.fromEffect(
+                            Queue.take(interruptStream).pipe(Effect.andThen(Effect.interrupt)),
+                          ),
                         ),
-                      ),
-                    };
-                  }),
+                      };
+                    }),
+                  ),
+                  () => Effect.sync(() => (activeSubscriptions -= 1)),
                 ),
               }),
               Layer.mock(TerminalManager)({
@@ -2896,14 +2901,17 @@ describe("fleet follower and inherited interrupts", () => {
 
         // Initial subscribe + note(latest) applies immediately at startup.
         expect(subscriptions).toBe(1);
+        expect(activeSubscriptions).toBe(1);
         expect(yield* signals.lastInputAt).toBe(baseTime + 1_000);
 
-        // Inherited interrupt on the changes stream recovers via re-subscribe + note(latest).
+        // Inherited interrupt on the changes stream releases the initial subscription and recovers via re-subscribe + note(latest).
         yield* Queue.offer(interruptStream, undefined);
         yield* TestClock.adjust("10 millis");
+        expect(activeSubscriptions).toBe(0);
         latest = makeSnapshot(baseTime + 5_000);
         yield* TestClock.adjust("1 second");
         expect(subscriptions).toBe(2);
+        expect(activeSubscriptions).toBe(1);
         expect(yield* signals.lastInputAt).toBe(baseTime + 5_000);
 
         // Live updates continue flowing after restart.
@@ -2911,11 +2919,13 @@ describe("fleet follower and inherited interrupts", () => {
         yield* TestClock.adjust("10 millis");
         expect(yield* signals.lastInputAt).toBe(baseTime + 9_000);
 
-        // Scope shutdown stops cleanly.
+        // Scope shutdown stops cleanly and releases the active subscription.
         yield* Scope.close(scope, Exit.void);
+        expect(activeSubscriptions).toBe(0);
         yield* PubSub.publish(updates, makeSnapshot(baseTime + 20_000));
         yield* TestClock.adjust("10 minutes");
         expect(subscriptions).toBe(2);
+        expect(activeSubscriptions).toBe(0);
         expect(yield* signals.lastInputAt).toBe(baseTime + 9_000);
       }),
   );

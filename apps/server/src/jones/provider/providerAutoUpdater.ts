@@ -6,6 +6,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ManagedPolicy } from "../../policy/ManagedPolicy.ts";
@@ -81,17 +82,22 @@ export const layer = Layer.effectDiscard(
           Effect.map((value) => value.enableProviderUpdateChecks && value.autoUpdateProviders),
           Effect.orElseSucceed(() => false),
         );
+        const outerScope = yield* Effect.scope;
+        let initialSettingsScope: Scope.Closeable | undefined = yield* Scope.fork(outerScope);
         let initialSettingsChanges: Effect.Success<typeof settings.subscribeChanges> | undefined =
-          yield* settings.subscribeChanges;
+          yield* settings.subscribeChanges.pipe(Scope.provide(initialSettingsScope));
         let settingsRestarted = false;
         yield* keepRunning(
           "provider-auto-updater.settings",
           Effect.scoped(
             Effect.gen(function* () {
               let stream: Effect.Success<typeof settings.subscribeChanges>;
-              if (initialSettingsChanges !== undefined) {
+              if (initialSettingsChanges !== undefined && initialSettingsScope !== undefined) {
                 stream = initialSettingsChanges;
+                const ownedScope = initialSettingsScope;
                 initialSettingsChanges = undefined;
+                initialSettingsScope = undefined;
+                yield* Effect.addFinalizer((exit) => Scope.close(ownedScope, exit));
               } else {
                 stream = yield* settings.subscribeChanges;
               }

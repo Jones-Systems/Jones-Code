@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { BackgroundPolicy } from "../../background/BackgroundPolicy.ts";
@@ -42,7 +43,9 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
       if (lease.recentlyInteracted)
         lastInput = Math.max(lastInput, DateTime.toEpochMillis(lease.updatedAt));
   };
-  const initial = yield* background.subscribe;
+  const outerScope = yield* Effect.scope;
+  let initialScope: Scope.Closeable | undefined = yield* Scope.fork(outerScope);
+  const initial = yield* background.subscribe.pipe(Scope.provide(initialScope));
   note(initial.latest);
   let pendingChanges: typeof initial.changes | undefined = initial.changes;
   yield* keepRunning(
@@ -50,9 +53,12 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
     Effect.scoped(
       Effect.gen(function* () {
         let changes: typeof initial.changes;
-        if (pendingChanges !== undefined) {
+        if (pendingChanges !== undefined && initialScope !== undefined) {
           changes = pendingChanges;
+          const ownedScope = initialScope;
           pendingChanges = undefined;
+          initialScope = undefined;
+          yield* Effect.addFinalizer((exit) => Scope.close(ownedScope, exit));
         } else {
           const subscription = yield* background.subscribe;
           note(subscription.latest);
