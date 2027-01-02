@@ -156,11 +156,18 @@ const makeServerConfig = (
   }),
   keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
 });
-let baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
+const defaultServerConfig = makeServerConfig([CODEX_PROVIDER]);
+const defaultServerConfigWithFamilies: ServerConfig = {
+  ...defaultServerConfig,
+  shellThreadFamilies: true,
+};
+let baseServerConfig = defaultServerConfig;
 // A server only leaves threads out of the shell when it serves their families.
 const serverConfig = (): ServerConfig =>
   threads.some((thread) => thread.olderSettled)
-    ? { ...baseServerConfig, shellThreadFamilies: true }
+    ? baseServerConfig === defaultServerConfig
+      ? defaultServerConfigWithFamilies
+      : { ...baseServerConfig, shellThreadFamilies: true }
     : baseServerConfig;
 
 const project: OrchestrationProjectShell = {
@@ -501,11 +508,6 @@ let pendingDispatches: Array<{
 }> = [];
 let pendingAssetUrls: Array<Deferred.Deferred<AssetCreateUrlResult>> = [];
 let sequence = 1;
-const configSnapshot = () => ({
-  version: 1 as const,
-  type: "snapshot" as const,
-  config: serverConfig(),
-});
 const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
   kind: "snapshot",
   snapshot: {
@@ -518,9 +520,14 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     archivedThreads: [],
   },
 });
+const lastPublishedConfig = new WeakMap<Queue.Queue<ServerConfigStreamEvent>, ServerConfig>();
 const publishSnapshots = () => {
+  const nextConfig = serverConfig();
   for (const subscriber of configSubscribers) {
-    Effect.runSync(Queue.offer(subscriber, configSnapshot()));
+    if (lastPublishedConfig.get(subscriber) !== nextConfig) {
+      lastPublishedConfig.set(subscriber, nextConfig);
+      Effect.runSync(Queue.offer(subscriber, { version: 1, type: "snapshot", config: nextConfig }));
+    }
   }
   if (shellSubscribers.size > 0) {
     sequence += 1;
@@ -544,14 +551,17 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
     }),
   );
 
-const subscribeServerConfig = () =>
-  subscribe<ServerConfigStreamEvent>(
-    [{ version: 1, type: "snapshot", config: serverConfig() }],
+const subscribeServerConfig = () => {
+  const initialConfig = serverConfig();
+  return subscribe<ServerConfigStreamEvent>(
+    [{ version: 1, type: "snapshot", config: initialConfig }],
     (queue) => {
+      lastPublishedConfig.set(queue, initialConfig);
       configSubscribers.add(queue);
       return () => configSubscribers.delete(queue);
     },
   );
+};
 
 type FakeSendError = OrchestrationDispatchCommandError | OrchestrationV2ThreadLaunchError;
 let sendHandler:
@@ -828,15 +838,26 @@ export function installFakeEnvironment(
 ): Disposable {
   threads = fixtures;
   secondaryFixture = options?.secondary;
-  baseServerConfig = {
-    ...makeServerConfig(
-      options?.providers ?? [CODEX_PROVIDER],
-      fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
-      options?.settings,
-      options?.scratchWorkspaceRoot,
-    ),
-    keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
-  };
+  const hasIssues = fixtures.some((thread) => (thread.issues?.length ?? 0) > 0);
+  const usesDefaultConfig =
+    !hasIssues &&
+    options?.providers === undefined &&
+    options?.settings === undefined &&
+    options?.scratchWorkspaceRoot === undefined &&
+    options?.keybindings === undefined &&
+    !options?.activeThreadReorder &&
+    !options?.pinnedThreadReorder;
+  baseServerConfig = usesDefaultConfig
+    ? defaultServerConfig
+    : {
+        ...makeServerConfig(
+          options?.providers ?? [CODEX_PROVIDER],
+          hasIssues,
+          options?.settings,
+          options?.scratchWorkspaceRoot,
+        ),
+        keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+      };
   if (options?.activeThreadReorder || options?.pinnedThreadReorder) {
     baseServerConfig = {
       ...baseServerConfig,
@@ -887,7 +908,7 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
-      baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
+      baseServerConfig = defaultServerConfig;
       sendHandler = null;
       dispatched = [];
       secondaryFixture = undefined;
@@ -908,9 +929,11 @@ export async function updateFakeServerConfig(update: (config: ServerConfig) => S
 
 /** Updates the config on a retained fixture connection after its advertised capabilities change. */
 export async function refreshFakeServerConfig(): Promise<void> {
+  const nextConfig = serverConfig();
   for (const queue of configSubscribers) {
+    lastPublishedConfig.set(queue, nextConfig);
     await Effect.runPromise(
-      Queue.offer(queue, { version: 1, type: "snapshot", config: serverConfig() }),
+      Queue.offer(queue, { version: 1, type: "snapshot", config: nextConfig }),
     );
   }
 }

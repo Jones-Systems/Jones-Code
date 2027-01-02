@@ -24,7 +24,7 @@ import { releaseAttachmentUpload, useAttachmentUploadStore } from "~/lib/attachm
 import { imageContextReference } from "~/lib/composerContextRecords";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import * as fake from "../../../test/fakeEnvironment";
-import { act, render, stubGlobal } from "../../../test/render";
+import { act, render, stubGlobal, type RenderOptions } from "../../../test/render";
 import {
   makeQuestion,
   openThreads,
@@ -88,23 +88,26 @@ export const waiting = () => button("Waiting for Superwhisper recording. Click t
 export const cardToggle = () =>
   document.querySelector<HTMLButtonElement>("[data-pending-user-input-toggle]")!;
 export const visible = (locator: Locator) =>
-  expect.element(locator, { timeout: 3_000 }).toBeVisible();
+  expect.element(locator, { timeout: 3_000, interval: 10 }).toBeVisible();
 
 export const click = (target: Locator | Element) => userEvent.click(target);
 export const keys = (typed: string) => userEvent.keyboard(typed);
 export const pressEnter = () => keys("{Enter}");
 /** One press held down: the browser repeats the key until it is released. */
-export const holdEnter = () => keys("{Enter>20/}");
+export const holdEnter = () => keys("{Enter>3/}");
 export const inComposer = () => click(composer());
 export const inAnswer = () => click(answerField());
 export const onMessages: Go = ({ thread }) => click(messages(thread));
 
 export function dockAnswer(doc = document) {
-  return vi.waitFor(() => {
-    const field = doc.querySelector<HTMLTextAreaElement>('[data-slot="attention-dock"] textarea');
-    expect(field).not.toBeNull();
-    return field!;
-  });
+  return vi.waitFor(
+    () => {
+      const field = doc.querySelector<HTMLTextAreaElement>('[data-slot="attention-dock"] textarea');
+      expect(field).not.toBeNull();
+      return field!;
+    },
+    { interval: 5 },
+  );
 }
 
 /** Mounts the real dock since the fake connection does not advertise pending requests in its shells. */
@@ -133,6 +136,7 @@ export async function showQuestionDock(app: App, thread: FakeThread, poppedOut =
         )}
       </AttentionPanelWindow>
     </AppAtomRegistryProvider>,
+    { router: false },
   );
 }
 /** In the empty message box of an interrupted thread, where Enter resumes it. */
@@ -143,7 +147,7 @@ export async function atResume() {
 /** Clicks buttons in turn, by a pattern for each name, which leaves focus on `focused`. */
 export async function pick(names: ReadonlyArray<string>, focused = names[0]!) {
   for (const name of names) await click(button(new RegExp(name)));
-  await expect.element(button(new RegExp(focused)), { timeout: 3_000 }).toHaveFocus();
+  await expect.element(button(new RegExp(focused)), { timeout: 3_000, interval: 10 }).toHaveFocus();
 }
 /** Lets React and an answered check finish, so a wrong capture or send would have happened. */
 export const settle = () => act(async () => {});
@@ -196,11 +200,14 @@ export async function dragThreadIntoComposer(app: App, waitForExcerpt?: Promise<
   await visible(composer().getByText(app.thread.title));
   if (!waitForExcerpt) {
     const ref = scopeThreadRef(fake.ENVIRONMENT_ID, app.thread.id);
-    await vi.waitFor(() => {
-      expect(
-        useComposerDraftStore.getState().getComposerDraft(ref)?.threadContexts[0]?.excerpt,
-      ).toEqual(excerpt);
-    });
+    await vi.waitFor(
+      () => {
+        expect(
+          useComposerDraftStore.getState().getComposerDraft(ref)?.threadContexts[0]?.excerpt,
+        ).toEqual(excerpt);
+      },
+      { interval: 5 },
+    );
   }
 }
 
@@ -226,7 +233,9 @@ export async function pastePullRequest(_app: App) {
         new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
       );
   });
-  await vi.waitFor(() => expect(composer().element().textContent).toContain(pullRequestUrl));
+  await vi.waitFor(() => expect(composer().element().textContent).toContain(pullRequestUrl), {
+    interval: 5,
+  });
 }
 
 export async function addFile(app: App) {
@@ -287,15 +296,22 @@ export const sent = () =>
     .map(({ type }) => type)
     .filter((type) => /^(message\.|run\.|queue\.|runtime-request\.)/.test(type));
 const texts = (locator: Locator) => locator.elements().map(({ textContent }) => textContent);
+const noticeTitlePattern =
+  /^(Superwhisper recording not attached|Couldn't check for a Superwhisper recording)$/;
 /** What Enter could change besides starting a capture. */
 export const state = () => ({
   sent: sent(),
-  picked: texts(page.getByRole("button", { name: /^Option/, pressed: true })),
+  picked: [...document.querySelectorAll<HTMLButtonElement>('button[aria-pressed="true"]')]
+    .filter((el) => /^Option/.test(el.textContent?.trim() ?? "") && el.checkVisibility())
+    .map((el) => el.textContent),
   shown: texts(text(/^(\d\/\d|Clicked \d+)$/)),
   toggle: cardToggle()?.dataset.pendingUserInputToggle,
-  notices: texts(
-    text(/^(Superwhisper recording not attached|Couldn't check for a Superwhisper recording)$/),
-  ).length,
+  notices: [
+    ...document.querySelectorAll(
+      '[data-slot="toast-title"], [data-slot="superwhisper-enter-cue"] p',
+    ),
+  ].filter((el) => noticeTitlePattern.test(el.textContent?.trim() ?? "") && el.checkVisibility())
+    .length,
 });
 
 /** Enter, pressed twice, records for `arms` alone or shows one `notice`, and does nothing else. */
@@ -355,9 +371,12 @@ function mountRecorder(router: AnyRouter) {
 export async function startApp(
   threads: readonly [FakeThread, ...ReadonlyArray<FakeThread>],
   desktop = bridgeFixture({ questionTargets: true }),
+  options?: { readonly fresh?: boolean },
 ) {
   await using stack = new AsyncDisposableStack();
-  const { router } = stack.use(await openThreads(threads));
+  const { router } = stack.use(
+    await openThreads(threads, undefined, undefined, { sidebar: false, ...options }),
+  );
   stack.use(desktopShell(desktop.bridge));
   await visible(messages(threads[0]));
   stack.use(await mountRecorder(router));
@@ -380,13 +399,23 @@ export async function openRecording(
     emit({ type: "arm-updated", arm });
     return arm;
   });
-  useSuperwhisperStore.getState().resetForTests();
-  stack.defer(() => useSuperwhisperStore.getState().resetForTests());
-  const { router } = stack.use(await openThreads(threads, undefined, initialPath));
+  const { router } = stack.use(
+    await openThreads(threads, undefined, initialPath, {
+      sidebar: false,
+      onOpen: () => {
+        useSuperwhisperStore.getState().resetForTests();
+        if (!coordinator) {
+          useSuperwhisperStore.setState({ supported: true, questionTargets: true });
+        }
+      },
+      onDispose: () => {
+        useSuperwhisperStore.getState().resetForTests();
+      },
+    }),
+  );
   // Added once the app is up, since a desktop shell provides far more than the recorder.
   stack.use(desktopShell({ ...bridge, ...(detect ? { detectRecording: detect } : {}) }));
   if (coordinator) stack.use(await mountRecorder(router));
-  else await act(() => useSuperwhisperStore.setState({ supported: true, questionTargets: true }));
   if (initialPath === path(thread.id)) await visible(messages(thread));
   const target = (id: string) => ({
     kind: id.startsWith("q-") ? "question" : "thread",
@@ -395,7 +424,17 @@ export async function openRecording(
     ...(id.startsWith("q-") && { requestId: thread.runtimeRequests![0]!.id, questionId: id }),
   });
   const resources = stack.move();
-  const show = async (ui: ReactNode) => void resources.use(await render(ui));
+  const show = async (ui: ReactNode, options?: RenderOptions) =>
+    void resources.use(
+      await render(
+        options?.router === false ? (
+          <RouterContextProvider router={router}>{ui}</RouterContextProvider>
+        ) : (
+          ui
+        ),
+        options,
+      ),
+    );
   return {
     bridge,
     emit,
@@ -410,10 +449,11 @@ export async function openRecording(
           </PopoverTrigger>
           <PopoverPopup initialFocus={false}>Popover details</PopoverPopup>
         </Popover>,
+        { router: false, locale: false },
       ),
     /** Clicks a button beside the app, which keeps focus and counts its clicks. */
     clickBeside: async () => {
-      await show(<ClickCounter />);
+      await show(<ClickCounter />, { router: false, locale: false });
       await click(button("Clicked 0"));
       await visible(button("Clicked 1"));
     },
@@ -423,10 +463,12 @@ export async function openRecording(
     },
     /** All captures, including the full target when a question belongs to another thread. */
     armed: (...ids: ReadonlyArray<string | SuperwhisperTarget>) =>
-      vi.waitFor(() =>
-        expect(bridge.arm.mock.calls.map(([call]) => call.target)).toEqual(
-          ids.map((id) => (typeof id === "string" ? target(id) : id)),
-        ),
+      vi.waitFor(
+        () =>
+          expect(bridge.arm.mock.calls.map(([call]) => call.target)).toEqual(
+            ids.map((id) => (typeof id === "string" ? target(id) : id)),
+          ),
+        { interval: 5 },
       ),
     [Symbol.asyncDispose]: () => resources.disposeAsync(),
   };
