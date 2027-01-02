@@ -321,6 +321,9 @@ const NO_AUDIO_MS = 100;
 const FAILED_RESTART_MS = 30_000;
 // Some disks only store even seconds, so a file can seem a little older than it is.
 const FILE_TIME_MARGIN_MS = 2_000;
+// The press and the end of the transcription can cross, so a recording that finished this shortly
+// before is still meant. Kept small: one that finished earlier was dictated into another app.
+const JUST_FINISHED_MS = 2_000;
 const RECORDING_FAILED =
   "The last recording failed, but this thread is still waiting. Start another within 30 seconds.";
 const BELONGS_ELSEWHERE =
@@ -2271,9 +2274,15 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         baseline.push(recent);
       }
       const folders = baseline.map((folder) => {
+        const { id, stats } = folder.folder;
+        const finishedAfterMs = (folder.finishedAtMs ?? 0) - armedAtMs;
         // Finished while this arm was being set up, so it was still running when it was pressed.
-        const finishedAfterMs = Math.floor(folder.finishedAtMs ?? 0) - armedAtMs;
-        return finishedAfterMs > 0 && finishedAfterMs <= armStartTimeoutMs
+        const finishedDuringSetup = finishedAfterMs > 0 && finishedAfterMs <= armStartTimeoutMs;
+        const justFinished =
+          finishedAfterMs <= 0 &&
+          finishedAfterMs >= -JUST_FINISHED_MS &&
+          !consumedLedger.isConsumed(dir, id, folderKey(stats));
+        return finishedDuringSetup || justFinished
           ? { ...folder, phase: "unfinished" as const }
           : folder;
       });
