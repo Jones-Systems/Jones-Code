@@ -70,18 +70,31 @@ from the computer it runs on or signs in to, so change it there.
 ### Recorded errors
 
 A running server keeps a list of errors that really happened, such as a thread
-that could not start. It only records them; nothing starts an agent. Stopped
-runs, usage limits, and starts that work again within 10 minutes are left out,
-so an error shows about 10 minutes after it happened.
+that could not start. Stopped runs, usage limits, and starts that work again
+within 10 minutes are left out, so an error shows about 10 minutes after it
+happened. Nothing starts an agent until you ask for a fixer.
+
+To see the list in the app, open **Settings → Jones Code → Error Desk**, or
+choose **Open Error Desk** in the command palette. **Report this error**, in the
+palette and on a failed thread's notice, shows the exact text before it is saved.
 
 ```sh
 t3 errors list
 t3 errors show <incident-id>
 t3 errors report "The sidebar froze after I renamed a project" --code sidebar_freezes
+t3 errors start <incident-id>
 t3 errors link-pr <incident-id> https://github.com/<owner>/<repo>/pull/<number>
 t3 errors dismiss <incident-id>
 t3 errors status
 ```
+
+`start`, like **Start fixer** in the app, opens one new thread in the Error Desk
+workstream. It tries one fix and stops at a pull request without merging it.
+It uses the model your saved model mode picks for repairs, or the server's
+default model when the computer has no saved mode, and an account with usage
+left. It refuses, and says why, when a fixer is already working, a pull request
+is open, the error was dismissed or needs a person, or no account has usage left.
+To try again after a fixer stops, settle or archive its thread first.
 
 Repeats of one error add to its count. Reports group by `--code`, or by their
 wording without one. Paths, links, addresses and IDs are removed from a report,

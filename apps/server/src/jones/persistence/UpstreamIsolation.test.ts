@@ -509,6 +509,7 @@ it.effect(
         [223, "RefusedStarts"],
         [224, "ThreadChecklistSubtasks"],
         [225, "ErrorDesk"],
+        [226, "ErrorDeskFixers"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

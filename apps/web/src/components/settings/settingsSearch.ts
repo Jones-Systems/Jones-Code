@@ -25,6 +25,7 @@ import type { ResolvedSettingsScope } from "./settingsScope";
 export type SettingsPath =
   | "/settings/jones-code"
   | "/settings/jones-code/appearance"
+  | "/settings/jones-code/error-desk"
   | "/settings/projects"
   | "/settings/general"
   | "/settings/diagnostics"
@@ -140,12 +141,14 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   })`Archive`,
   "/settings/jones-code": msg("Workflows"),
   "/settings/jones-code/appearance": msg("Appearance"),
+  "/settings/jones-code/error-desk": msg("Error Desk"),
 };
 
 const JONES_CODE_SETTINGS_HEADING = msg("Jones Code");
 const JONES_CODE_SETTINGS_PATHS = [
   "/settings/jones-code/appearance",
   "/settings/jones-code",
+  "/settings/jones-code/error-desk",
 ] as const;
 
 export function settingsSectionCategoryLabel(path: string) {
@@ -343,6 +346,13 @@ const SETTINGS_ROWS = [
     title: msg("Sidebar thread title brightness"),
     to: "/settings/jones-code/appearance",
     searchTerms: ["read thread text contrast sidebar title"],
+  },
+  {
+    id: "error-desk",
+    title: msg("Error Desk"),
+    to: "/settings/jones-code/error-desk",
+    searchTerms: [msg("errors failures faults crash report start fixer dismiss pull request")],
+    environmentOnly: true,
   },
   {
     id: "thread-activity-window",
@@ -2228,6 +2238,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/archived": "project-defaults",
   "/settings/jones-code": null,
   "/settings/jones-code/appearance": null,
+  "/settings/jones-code/error-desk": "environment",
 };
 
 const RENAMED_SETTINGS_PATHS: ReadonlyMap<string, SettingsPath> = new Map([

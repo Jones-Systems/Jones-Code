@@ -20,6 +20,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as ErrorDesk from "./ErrorDesk.ts";
+import * as Fixer from "./Fixer.ts";
 
 const MAX_BODY_BYTES = ByteSize.bytes(32 * 1024);
 const decodeRequest = Schema.decodeUnknownEffect(ErrorDeskRequest);
@@ -29,7 +30,7 @@ const respond = (body: unknown, status = 200) =>
     status,
     headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
   });
-const refuse = (status: number, failure: typeof ErrorDeskFailure.Type) => respond(failure, status);
+const refuse = (status: number, failure: ErrorDeskFailure) => respond(failure, status);
 
 const handlePost = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -46,13 +47,17 @@ const handlePost = Effect.gen(function* () {
     return refuse(400, { code: "invalid_request", message: "The request could not be read." });
   const { action } = input.value;
   const scope =
-    action === "list" || action === "show" || action === "status"
+    action === "list" || action === "show" || action === "status" || action === "preview-report"
       ? AuthOrchestrationReadScope
       : AuthOrchestrationOperateScope;
   if (!session.value.scopes.includes(scope))
     return respond({ code: "scope_required", ...authScopeRequiredResponse(scope) }, 403);
   const desk = yield* ErrorDesk.ErrorDesk;
-  return yield* desk.handle(input.value).pipe(
+  const fixer = yield* Fixer.ErrorDeskFixer;
+  const asked = input.value;
+  return yield* Effect.gen(function* () {
+    return asked.action === "start" ? yield* fixer.start(asked) : yield* desk.handle(asked);
+  }).pipe(
     Effect.map((result) => respond(result)),
     Effect.catchTags({
       ErrorDeskRefused: (error) =>
@@ -60,6 +65,15 @@ const handlePost = Effect.gen(function* () {
           refuse(error.code === "not_found" ? 404 : 409, {
             code: error.code,
             message: error.message,
+          }),
+        ),
+      FixerRefused: ({ code, message, threadId, prUrl }) =>
+        Effect.succeed(
+          refuse(code === "not_found" ? 404 : 409, {
+            code,
+            message,
+            ...(threadId === undefined ? {} : { threadId }),
+            ...(prUrl === undefined ? {} : { prUrl }),
           }),
         ),
     }),
@@ -75,12 +89,14 @@ const handlePost = Effect.gen(function* () {
 
 export const routeLayer = HttpRouter.use(
   Effect.fnUntraced(function* (router) {
-    const services = yield* Effect.context<EnvironmentAuth.EnvironmentAuth | ErrorDesk.ErrorDesk>();
+    const services = yield* Effect.context<
+      EnvironmentAuth.EnvironmentAuth | ErrorDesk.ErrorDesk | Fixer.ErrorDeskFixer
+    >();
     yield* router.add("POST", ERROR_DESK_ROUTE, Effect.provideContext(handlePost, services));
   }),
 );
 
 /** The route and the collector share one desk, so `status` shows the running collector. */
 export const layer = Layer.merge(routeLayer, ErrorDesk.collectorLayer).pipe(
-  Layer.provide(ErrorDesk.layer),
+  Layer.provide(Layer.merge(ErrorDesk.layer, Fixer.layer)),
 );

@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2027-01-02 EST on `main` at `93bfafca19`. The
+catalog contains 205 tools. `t3_errors_list` and `t3_errors_report` let agents
+read and report recorded errors. All other entries are unchanged.
+
 Regenerated in write mode on 2027-01-01 EST while merging `main` at
 `bc96fe2c3d` into checklist subtasks. Only `t3_thread_checklist_update`
 changes, adding nullable `parentId` to items and updates.
