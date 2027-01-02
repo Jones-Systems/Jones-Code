@@ -37,6 +37,52 @@ interface CompilerEvent {
   };
 }
 
+interface AstNode {
+  readonly type: string;
+  readonly [key: string]: unknown;
+}
+
+const isAstNode = (value: unknown): value is AstNode =>
+  typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
+
+function walkAst(
+  value: unknown,
+  visit: (node: AstNode, ancestors: readonly AstNode[]) => void,
+  ancestors: readonly AstNode[] = [],
+) {
+  if (typeof value !== "object" || value === null) return;
+  const node = isAstNode(value) ? value : null;
+  if (node) visit(node, ancestors);
+  const childAncestors = node ? [...ancestors, node] : ancestors;
+  for (const child of Object.values(value)) walkAst(child, visit, childAncestors);
+}
+
+// For each call to a requested `callee`, whether it runs only on the cache-miss
+// branch of an `if ($[n] !== dep)` block rather than on every render.
+function collectCachedCallsFromAst(
+  ast: unknown,
+  callees: readonly string[],
+): Record<string, boolean[]> {
+  const results: Record<string, boolean[]> = Object.fromEntries(
+    callees.map((callee) => [callee, [] as boolean[]]),
+  );
+  const wanted = new Set(callees);
+  walkAst(ast, (node, ancestors) => {
+    if (node.type !== "CallExpression" || !isAstNode(node.callee)) return;
+    if (node.callee.type !== "Identifier" || typeof node.callee.name !== "string") return;
+    if (!wanted.has(node.callee.name)) return;
+    results[node.callee.name]!.push(
+      ancestors.some(
+        (ancestor, index) =>
+          ancestor.type === "IfStatement" &&
+          ancestors[index + 1] === ancestor.consequent &&
+          JSON.stringify(ancestor.test).includes('"name":"$"'),
+      ),
+    );
+  });
+  return results;
+}
+
 let events: CompilerEvent[] = [];
 
 // babel.config.js is the file Metro loads; the logger rides on the preset's
@@ -70,32 +116,60 @@ export function compileLikeMetro(file: string, output: Record<string, unknown> =
   });
 }
 
-export function compilerBailouts(file: string): string[] {
+export interface CompilerFileCheckResult {
+  readonly bailouts: readonly string[];
+  readonly cachedCalls?: Readonly<Record<string, readonly boolean[]>>;
+}
+
+export function compilerFileCheck(
+  file: string,
+  cachedCallCallees?: readonly string[],
+): CompilerFileCheckResult {
   events = [];
-  compileLikeMetro(file);
-  return events
+  const needAst = cachedCallCallees !== undefined && cachedCallCallees.length > 0;
+  const result = compileLikeMetro(file, needAst ? { ast: true } : undefined);
+  const bailouts = events
     .filter((event) => event.kind === "CompileError" || event.kind === "CompileSkip")
     .map(
       (event) =>
         `line ${(event.detail?.options?.loc ?? event.detail?.options?.details?.[0]?.loc)?.start?.line ?? "?"}: ${event.detail?.options?.category ?? event.kind} ${event.detail?.options?.reason ?? ""}`,
     );
+  if (!needAst) return { bailouts };
+  const ast =
+    typeof result === "object" && result !== null && "ast" in result ? result.ast : undefined;
+  return {
+    bailouts,
+    cachedCalls:
+      ast !== undefined
+        ? collectCachedCallsFromAst(ast, cachedCallCallees)
+        : Object.fromEntries(cachedCallCallees.map((callee) => [callee, [] as boolean[]])),
+  };
+}
+
+export function compilerBailouts(file: string): readonly string[] {
+  return compilerFileCheck(file).bailouts;
 }
 
 export interface CompilerWorkerData {
   readonly kind: "react-compiler-coverage";
   readonly files: readonly string[];
+  readonly cachedCallChecks?: Readonly<Record<string, readonly string[]>>;
   readonly nextIndex: Int32Array<SharedArrayBuffer>;
 }
 
 export type CompilerWorkerMessage =
-  | { readonly file: string; readonly bailouts: readonly string[] }
+  | {
+      readonly file: string;
+      readonly bailouts: readonly string[];
+      readonly cachedCalls?: Readonly<Record<string, readonly boolean[]>>;
+    }
   | { readonly file: string; readonly error: unknown };
 
 // The test imports this module too, and may itself run in a Vitest worker thread.
 const { parentPort } = NodeWorkerThreads;
 const workerData: CompilerWorkerData | null = NodeWorkerThreads.workerData;
 if (parentPort && workerData?.kind === "react-compiler-coverage") {
-  const { files, nextIndex } = workerData;
+  const { files, cachedCallChecks, nextIndex } = workerData;
   const send = (message: CompilerWorkerMessage) => {
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- worker_threads MessagePort has no targetOrigin.
     parentPort.postMessage(message);
@@ -104,7 +178,12 @@ if (parentPort && workerData?.kind === "react-compiler-coverage") {
     const file = files[Atomics.add(nextIndex, 0, 1)];
     if (file === undefined) break;
     try {
-      send({ file, bailouts: compilerBailouts(file) });
+      const checked = compilerFileCheck(file, cachedCallChecks?.[file]);
+      send({
+        file,
+        bailouts: checked.bailouts,
+        ...(checked.cachedCalls ? { cachedCalls: checked.cachedCalls } : {}),
+      });
     } catch (error) {
       send({ file, error });
     }
