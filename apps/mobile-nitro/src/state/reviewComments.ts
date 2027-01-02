@@ -82,6 +82,20 @@ const inFlight = new Map<string, { count: number }>();
 let writes: Promise<boolean> = Promise.resolve(true);
 /** Whether the last save failed, so the next flush saves again without an edit. */
 let unsaved = false;
+let generation = 0;
+
+/** Resets module-level review comment state to simulate a fresh app launch in tests. */
+export function resetReviewCommentsForTest(): void {
+  generation += 1;
+  loading = undefined;
+  loaded = false;
+  clearedBeforeLoad.clear();
+  inFlight.clear();
+  writes = Promise.resolve(true);
+  unsaved = false;
+  appAtomRegistry.set(stateAtom, {});
+  appAtomRegistry.set(readyAtom, false);
+}
 
 function mergePendingComments(
   saved: ReadonlyArray<PendingReviewComment>,
@@ -105,9 +119,11 @@ function mergePendingComments(
 
 /** Resolves false when the file could not be read; the next call reads it again. */
 function load(): Promise<boolean> {
+  const launch = generation;
   loading ??= Promise.resolve()
     .then(() => readDocumentFileMovedFromCache(t3Platform(), COMMENTS_FILE))
     .then((raw) => {
+      if (launch !== generation) return false;
       const document = raw === undefined ? undefined : decodeDocument(raw);
       if (document?._tag === "None") throw new Error("Unreadable comments document");
       const current = appAtomRegistry.get(stateAtom);
@@ -134,7 +150,7 @@ function load(): Promise<boolean> {
       return true;
     })
     .catch(() => {
-      loading = undefined;
+      if (launch === generation) loading = undefined;
       return false;
     });
   return loading;
@@ -157,10 +173,12 @@ function dropRemovedComputers(): boolean {
 }
 
 function save(): Promise<boolean> {
+  const launch = generation;
   // After the read, so a save never drops comments the file holds.
   writes = writes
-    .then(load)
+    .then(() => (launch === generation ? load() : false))
     .then(async (read) => {
+      if (launch !== generation) return false;
       if (!read) throw new Error("The saved review comments could not be read.");
       dropRemovedComputers();
       const comments = Object.fromEntries(
@@ -169,12 +187,13 @@ function save(): Promise<boolean> {
         ),
       );
       await t3Platform().writeDocumentFile(COMMENTS_FILE, encodeDocument({ version: 1, comments }));
+      if (launch !== generation) return false;
       unsaved = false;
       return true;
     })
     // A failed write leaves the comments in memory; the next edit or flush writes again.
     .catch(() => {
-      unsaved = true;
+      if (launch === generation) unsaved = true;
       return false;
     });
   return writes;

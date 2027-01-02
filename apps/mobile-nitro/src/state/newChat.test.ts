@@ -71,6 +71,8 @@ vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
 }));
 vi.mock("../i18n/messages.ts", () => ({ m: String }));
+// The simulated phone has no native list to draw a first frame.
+vi.mock("../platform/startupTrace.ts", () => ({ whenLaunchSettled: async () => {} }));
 vi.mock("./newThreadProject.ts", () => ({ readNewChatSeed: (seed: object) => seed }));
 vi.mock("./preferences.ts", () => ({
   readPreferences: () => saved.preferences,

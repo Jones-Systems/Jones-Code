@@ -195,14 +195,32 @@ let writes: Promise<boolean> = Promise.resolve(true);
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** Whether the last save failed, so the next flush saves again without an edit. */
 let unsaved = false;
-const reportDraftSave = createDraftSaveReporter(() => {
-  void import("../ui/uikit.ts").then(({ showAlert }) =>
-    showAlert(
-      m(msg("Draft not saved")),
-      m(msg("Storage may be full. Copy your text before you close T3 Code.")),
-    ),
-  );
-});
+let generation = 0;
+const makeDraftSaveReporter = () =>
+  createDraftSaveReporter(() => {
+    void import("../ui/uikit.ts").then(({ showAlert }) =>
+      showAlert(
+        m(msg("Draft not saved")),
+        m(msg("Storage may be full. Copy your text before you close T3 Code.")),
+      ),
+    );
+  });
+let reportDraftSave = makeDraftSaveReporter();
+
+/** Resets module-level draft persistence state to simulate a fresh app launch in tests. */
+export function resetComposerDraftsForTest(): void {
+  generation += 1;
+  clearTimeout(timer);
+  timer = undefined;
+  unsentMessages.clear();
+  discarded.clear();
+  unreadableDrafts = [];
+  loading = undefined;
+  writes = Promise.resolve(true);
+  unsaved = false;
+  reportDraftSave = makeDraftSaveReporter();
+  appAtomRegistry.set(state, { drafts: {}, ready: false });
+}
 
 function mergeNewChatPicks(
   existing: ComposerDraft["newChatPicks"],
@@ -261,8 +279,10 @@ function dropRemovedComputers(): boolean {
 
 /** Resolves false when the file could not be read; the next call reads it again. */
 function load(): Promise<boolean> {
+  const launch = generation;
   loading ??= readDocumentFileMovedFromCache(t3Platform(), DRAFTS_FILE)
     .then(async (raw) => {
+      if (launch !== generation) return false;
       const document = raw === undefined ? undefined : decodeDocument(raw);
       if (document?._tag === "None") throw new Error("Unreadable drafts document");
       const saved: Record<string, ComposerDraft> = {};
@@ -303,9 +323,11 @@ function load(): Promise<boolean> {
         ),
         keepAttachmentFiles(unreadableDrafts.flatMap(({ draft }) => unreadableFiles(draft))),
       ]).catch(() => {
+        if (launch !== generation) return;
         unsaved = true;
         reportDraftSave(false);
       });
+      if (launch !== generation) return false;
       // Edits made before the file was read win over what it holds.
       const current = appAtomRegistry.get(state).drafts;
       const drafts = { ...saved, ...current };
@@ -355,20 +377,23 @@ function load(): Promise<boolean> {
       return true;
     })
     .catch(() => {
-      loading = undefined;
+      if (launch === generation) loading = undefined;
       return false;
     });
   return loading;
 }
 
 function save() {
+  const launch = generation;
   // After the read, so a save never drops drafts the file holds.
   writes = writes
-    .then(load)
+    .then(() => (launch === generation ? load() : false))
     .then(async (read) => {
+      if (launch !== generation) return false;
       if (!read) throw new Error("The saved drafts could not be read.");
       // Review comments a failed send gave back are saved before the draft stops carrying them.
       if (!(await flushReviewComments())) throw new Error("The comments could not be saved.");
+      if (launch !== generation) return false;
       dropRemovedComputers();
       const current = { ...appAtomRegistry.get(state).drafts };
       const files = new Map(
@@ -446,7 +471,9 @@ function save() {
         ...Object.values(current).flatMap((draft) => draft.newChatPicks?.attachments ?? []),
         ...unreadableDrafts.flatMap(({ draft }) => unreadableFiles(draft)),
       ]);
+      if (launch !== generation) return false;
       await t3Platform().writeDocumentFile(DRAFTS_FILE, document);
+      if (launch !== generation) return false;
       reportDraftSave(true);
       unsaved = false;
       deleteDiscardedFiles(document);
@@ -454,8 +481,10 @@ function save() {
     })
     // The draft stays in memory; the next edit or flush writes again.
     .catch(() => {
-      unsaved = true;
-      reportDraftSave(false);
+      if (launch === generation) {
+        unsaved = true;
+        reportDraftSave(false);
+      }
       return false;
     });
 }

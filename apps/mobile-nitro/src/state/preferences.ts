@@ -11,7 +11,11 @@ import {
   encodePreferences,
   type Preferences,
 } from "./preferences.logic.ts";
-import { PREFERENCES_FILE, readPreferencesFile } from "./preferencesFile.ts";
+import {
+  PREFERENCES_FILE,
+  readPreferencesFile,
+  resetPreferencesFileForTest,
+} from "./preferencesFile.ts";
 import { appAtomRegistry } from "./registry.ts";
 
 export const preferencesAtom = Atom.make<Preferences>(DEFAULT_PREFERENCES).pipe(
@@ -41,6 +45,17 @@ let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let readFailed = false;
 let pending: Partial<Preferences> = {};
+
+/** Resets module-level preference state to simulate a fresh app launch in tests. */
+export function resetPreferencesForTest(): void {
+  resetPreferencesFileForTest();
+  loading = undefined;
+  writes = Promise.resolve();
+  readFailed = false;
+  pending = {};
+  appAtomRegistry.set(preferencesAtom, DEFAULT_PREFERENCES);
+  appAtomRegistry.set(preferencesLoadedAtom, false);
+}
 
 /**
  * Reads and applies the saved preferences, once. Launch waits for it before the app module loads, so

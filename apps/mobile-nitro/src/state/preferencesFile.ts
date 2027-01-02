@@ -17,3 +17,8 @@ export function readPreferencesFile(): Promise<string | undefined | null> {
     return null;
   }));
 }
+
+/** Clears the cached preferences read to simulate a fresh app launch in tests. */
+export function resetPreferencesFileForTest(): void {
+  reading = undefined;
+}

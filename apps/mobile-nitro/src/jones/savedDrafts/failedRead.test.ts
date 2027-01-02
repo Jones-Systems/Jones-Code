@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Only the phone's file store and atom registry are replaced; the draft stores are real. */
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ReviewCommentTarget } from "@t3tools/shared/reviewCommentFormat";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const disk = vi.hoisted(() => ({ files: new Map<string, string>(), locked: false, uuid: 0 }));
@@ -13,6 +14,8 @@ vi.mock("app-t3voice", () => ({
   },
 }));
 vi.mock("nitro-ui-renderer", () => ({ Appearance: { setColorScheme: vi.fn() } }));
+// The simulated phone has no native list to draw a first frame on each relaunch.
+vi.mock("../../platform/startupTrace.ts", () => ({ whenLaunchSettled: async () => {} }));
 vi.mock("../../state/connectionTraces.ts", () => ({
   applyLoadedConnectionTraces: vi.fn(),
   setConnectionTracesEnabled: vi.fn(),
@@ -38,16 +41,31 @@ vi.mock("../../platform/native.ts", () => ({
     removeCacheFiles: async () => {},
   }),
 }));
-vi.mock("../../state/registry.ts", async () => {
-  const AtomRegistry = await import("effect/reactivity/AtomRegistry");
-  return { appAtomRegistry: AtomRegistry.make() };
-});
+let registry = AtomRegistry.make();
+vi.mock("../../state/registry.ts", () => ({
+  get appAtomRegistry() {
+    return registry;
+  },
+}));
 
-// The first import compiles everything, which would count against the first test's time limit.
-await import("../../state/composerDrafts.ts");
+const attachmentCache = await import("../../state/attachmentCache.ts");
+const drafts = await import("../../state/composerDrafts.ts");
+const draftFiles = await import("./draftFiles.ts");
+const comments = await import("../../state/reviewComments.ts");
+const preferences = await import("../../state/preferences.ts");
+
+function restart() {
+  drafts.resetComposerDraftsForTest();
+  draftFiles.resetDraftFilesForTest();
+  comments.resetReviewCommentsForTest();
+  preferences.resetPreferencesForTest();
+  attachmentCache.resetAttachmentCacheForTest();
+  registry.dispose();
+  registry = AtomRegistry.make();
+}
 
 beforeEach(() => {
-  vi.resetModules();
+  restart();
   disk.files.clear();
   disk.locked = false;
 });
@@ -58,7 +76,6 @@ it("keeps the saved drafts when an edit follows a read that failed", async () =>
     JSON.stringify({ version: 1, drafts: { "env:kept": { text: "Written last night" } } }),
   );
   disk.locked = true;
-  const drafts = await import("../../state/composerDrafts.ts");
   await drafts.waitForComposerDraftsLoaded();
   disk.locked = false;
 
@@ -76,7 +93,6 @@ it("writes nothing over the saved drafts while they still cannot be read", async
   const saved = JSON.stringify({ version: 1, drafts: { "env:kept": { text: "Last night" } } });
   disk.files.set("composer-drafts.json", saved);
   disk.locked = true;
-  const drafts = await import("../../state/composerDrafts.ts");
 
   drafts.setComposerDraftText("env:other", "Written now");
   await drafts.flushComposerDrafts();
@@ -107,13 +123,11 @@ it("keeps the saved review comments when a new one follows a read that failed", 
     environmentId: EnvironmentId.make("env"),
     threadId: ThreadId.make(threadId),
   });
-  const before = await import("../../state/reviewComments.ts");
-  before.addReviewComment(ref("kept"), target("src/kept.ts"), "Written last night");
+  comments.addReviewComment(ref("kept"), target("src/kept.ts"), "Written last night");
   await vi.waitFor(() => expect(disk.files.has("review-comments.json")).toBe(true));
 
-  vi.resetModules();
+  restart();
   disk.locked = true;
-  const comments = await import("../../state/reviewComments.ts");
   await comments.waitForReviewCommentsLoaded();
   disk.locked = false;
   comments.addReviewComment(ref("other"), target("src/other.ts"), "Written now");
@@ -127,7 +141,6 @@ it("retries locked preferences before saving and applies only the edited fields 
   const saved = JSON.stringify({ theme: "dark", resizeImageAttachments: true });
   disk.files.set("preferences.json", saved);
   disk.locked = true;
-  const preferences = await import("../../state/preferences.ts");
   await preferences.loadPreferences();
   await preferences.savePreferences({ resizeImageAttachments: false });
   expect(disk.files.get("preferences.json")).toBe(saved);

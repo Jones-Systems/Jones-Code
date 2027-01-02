@@ -65,3 +65,8 @@ export function discardAttachmentFiles(attachments: ReadonlyArray<PickedAttachme
     }
   }
 }
+
+/** Clears the in-memory copy cache to simulate a fresh app launch in tests. */
+export function resetAttachmentCacheForTest(): void {
+  kept.clear();
+}

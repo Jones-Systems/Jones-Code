@@ -77,3 +77,10 @@ export function dropDraftFiles(isGone: (key: string) => boolean): Files {
   }
   return sending.concat(gone.flatMap(([, { attachments }]) => attachments));
 }
+
+/** Resets module-level draft file state to simulate a fresh app launch in tests. */
+export function resetDraftFilesForTest(): void {
+  sendingFiles.clear();
+  appAtomRegistry.set(uncheckedDraftKeysAtom, new Set());
+  appAtomRegistry.set(draftFilesAtom, {});
+}
