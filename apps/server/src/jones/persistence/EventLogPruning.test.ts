@@ -360,6 +360,13 @@ const readers: ReadonlyArray<Reader> = [
     proof: "persistence/EventLogPruning.test.ts",
   },
   {
+    file: "mcp/organizationMetadata/OrganizationMetadataMcpService.ts",
+    classification: "unaffected",
+    after:
+      "The page watermark is the newest thread event, a stream head the pruner always keeps. Thread rows come from projections.",
+    proof: "persistence/EventLogPruning.test.ts (high-water readers)",
+  },
+  {
     file: "orchestration/shellMaterialization.ts",
     classification: "unaffected",
     after: "latestApplicationSequence is the same retained stream-head maximum.",

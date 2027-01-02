@@ -1,5 +1,5 @@
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   NativeInvocationContext,
   OrganizationThreadMetadata,
@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
+import * as SqlClient from "effect/sql/SqlClient";
 import { APP_IDENTITY } from "../../runtimeIdentity/AppIdentity.ts";
 import { ServerConfig } from "../../../config.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -55,6 +56,7 @@ export class OrganizationMetadataMcpService extends Context.Service<
 
 const iso = (value: DateTime.Utc | null | undefined) =>
   value == null ? null : DateTime.formatIso(value);
+const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const compiledIs1 = Schema.is(ProviderRequestKind);
 
 const organizationThreadMetadata = (
@@ -85,9 +87,83 @@ const organizationThreadMetadata = (
 });
 
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const snapshots = yield* ThreadManagementService;
   const config = yield* ServerConfig;
   const server = yield* HttpServer.HttpServer;
+
+  const readCandidateIds = Effect.fn("OrganizationMetadataMcpService.readCandidateIds")(function* ({
+    threadIds,
+    pinned,
+  }: MetadataPageInput) {
+    if (threadIds?.length === 0 && pinned !== true) return [];
+    const filters = [];
+    if (pinned === true) {
+      // Malformed JSON rows cannot have pin membership established, so surface them to fail closed.
+      filters.push(
+        sql`(NOT json_valid(t.payload_json) OR CASE WHEN json_valid(t.payload_json)
+          THEN json_extract(t.payload_json, '$.pinnedAt') END IS NOT NULL)`,
+      );
+    }
+    if (threadIds !== undefined && threadIds.length > 0) {
+      filters.push(sql`t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`);
+    }
+    const rows = yield* sql<{
+      readonly thread_id: unknown;
+      readonly malformed_pin_json: number;
+    }>`
+      SELECT
+        t.thread_id,
+        ${pinned === true ? sql`CASE WHEN NOT json_valid(t.payload_json) THEN 1 ELSE 0 END` : sql`0`} AS malformed_pin_json
+      FROM orchestration_v2_projection_threads t
+      WHERE t.deleted_at IS NULL
+      ${filters.length === 0 ? sql`` : sql`AND ${sql.or(filters)}`}
+      -- Preserve active-first, updated_at, binary-ID tie order before stable locale sorting.
+      ORDER BY (t.archived_at IS NOT NULL) ASC, t.updated_at ASC, t.thread_id ASC
+    `;
+    const candidateIds: ThreadId[] = [];
+    for (const row of rows) {
+      if (row.malformed_pin_json !== 0 || typeof row.thread_id !== "string") {
+        return yield* new OrganizationMetadataError({ reason: "local-operation-failed" });
+      }
+      candidateIds.push(ThreadId.make(row.thread_id));
+    }
+    // Page boundaries follow JS locale ordering, which differs from SQLite BINARY.
+    return candidateIds.toSorted((a, b) => a.localeCompare(b));
+  });
+
+  const readPage = Effect.fn("OrganizationMetadataMcpService.readPage")(
+    function* (input: MetadataPageInput) {
+      // Fix the WAL snapshot before selecting active and archived IDs and reading their shells.
+      const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
+        SELECT MAX(sequence) AS snapshot_sequence FROM orchestration_events
+        WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+      `;
+      const snapshotSequence = rows[0]?.snapshot_sequence ?? 0;
+      if (
+        input.expectedSnapshotSequence !== undefined &&
+        input.expectedSnapshotSequence !== snapshotSequence
+      ) {
+        return yield* new OrganizationMetadataError({
+          reason: "snapshot-sequence-changed",
+          expectedSnapshotSequence: input.expectedSnapshotSequence,
+          snapshotSequence,
+        });
+      }
+      const ids = yield* readCandidateIds(input);
+      const start = input.offset ?? 0;
+      const end = start + (input.limit ?? 50);
+      const pageIds = ids.slice(start, end);
+      const decode =
+        pageIds.length === 0
+          ? undefined
+          : yield* snapshots.readShellSnapshot({ threadIds: pageIds });
+      return { snapshotSequence, pageIds, nextOffset: end < ids.length ? end : null, decode };
+    },
+    sql.withTransaction,
+    NodeSqliteClient.readOnly,
+  );
+
   return OrganizationMetadataMcpService.of({
     getInvocationContext: Effect.fn("OrganizationMetadataMcpService.getInvocationContext")(
       // oxlint-disable-next-line eslint/require-yield -- legacy Jones generator keeps the Effect.gen shape
@@ -120,46 +196,36 @@ const make = Effect.gen(function* () {
     ),
     listThreadMetadata: Effect.fn("OrganizationMetadataMcpService.listThreadMetadata")(
       function* (environmentId, input) {
-        // One unfiltered read covers active and archived threads in a single
-        // projection transaction, so both halves share one snapshotSequence.
-        const snapshot = yield* snapshots.getShellSnapshot().pipe(
-          NodeSqliteClient.readOnly,
-          Effect.mapError(
-            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
-            () => new OrganizationMetadataError({ reason: "local-operation-failed" }),
-          ),
-        );
-        const requested = input.threadIds === undefined ? undefined : new Set(input.threadIds);
-        const selected =
-          requested === undefined && input.pinned !== true
-            ? () => true
-            : (thread: OrchestrationV2ThreadShell) =>
-                requested?.has(thread.id) === true ||
-                (input.pinned === true && thread.pinnedAt !== null);
-        const threads = [...snapshot.threads, ...snapshot.archivedThreads]
-          .filter((thread) => thread.deletedAt === null && selected(thread))
-          .toSorted((a, b) => a.id.localeCompare(b.id));
-        if (
-          input.expectedSnapshotSequence !== undefined &&
-          input.expectedSnapshotSequence !== snapshot.snapshotSequence
-        ) {
-          return yield* new OrganizationMetadataError({
-            reason: "snapshot-sequence-changed",
-            expectedSnapshotSequence: input.expectedSnapshotSequence,
-            snapshotSequence: snapshot.snapshotSequence,
-          });
+        const { snapshotSequence, pageIds, nextOffset, decode } = yield* readPage(input);
+        const threads: OrganizationThreadMetadata[] = [];
+        if (decode !== undefined) {
+          const snapshot = yield* decode;
+          const byId = new Map(
+            [...snapshot.threads, ...snapshot.archivedThreads]
+              .filter((thread) => thread.deletedAt === null)
+              .map((thread) => [thread.id, thread]),
+          );
+          for (const id of pageIds) {
+            const thread = byId.get(id);
+            if (thread === undefined) {
+              return yield* new OrganizationMetadataError({ reason: "local-operation-failed" });
+            }
+            threads.push(organizationThreadMetadata(thread));
+          }
         }
-        const start = input.offset ?? 0;
-        const end = start + (input.limit ?? 50);
-        const observedAt = DateTime.formatIso(yield* DateTime.now);
         return {
           environmentId,
-          snapshotSequence: snapshot.snapshotSequence,
-          observedAt,
-          threads: threads.slice(start, end).map(organizationThreadMetadata),
-          nextOffset: end < threads.length ? end : null,
+          snapshotSequence,
+          observedAt: DateTime.formatIso(yield* DateTime.now),
+          threads,
+          nextOffset,
         };
       },
+      Effect.mapError((error) =>
+        error._tag === "OrganizationMetadataError"
+          ? error
+          : new OrganizationMetadataError({ reason: "local-operation-failed" }),
+      ),
     ),
   });
 });
