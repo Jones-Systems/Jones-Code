@@ -8,6 +8,7 @@ import {
   type ThreadChecklist,
   type ThreadChecklistEvent,
   ThreadChecklistItem,
+  ThreadChecklistToolResult,
 } from "@t3tools/contracts/jones/threadChecklist";
 import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -51,6 +52,10 @@ import { threadChecklistRpcHandlers } from "./ws.ts";
 
 const { parentId: _parentId, ...legacyItemFields } = ThreadChecklistItem.fields;
 const decodeLegacyItems = Schema.decodeEffect(Schema.Array(Schema.Struct(legacyItemFields)));
+const { detailsOmittedItemIds: _detailsOmittedItemIds, ...olderToolResultFields } =
+  ThreadChecklistToolResult.fields;
+// What a t3 CLI from before slim update replies decodes a checklist tool result with.
+const decodeOlderToolResult = Schema.decodeUnknownSync(Schema.Struct(olderToolResultFields));
 
 const seedThread = (threadId: ThreadId, options?: { readonly deletedAt?: string | null }) =>
   Effect.gen(function* () {
@@ -834,9 +839,15 @@ describe("ThreadChecklistService", () => {
         assert.strictEqual(updated.summary.waiting, 1);
         assert.strictEqual(updated.checklist.items[0].status, "done");
         assert.strictEqual(updated.checklist.items[1].note, "Awaiting screenshot");
-        assert.strictEqual(updated.checklist.items[1].details, "Proof");
         assert.strictEqual(updated.summary.needsYou, 1);
-        assert.strictEqual(updated.checklist.items[2].details, "Approve");
+        // Update replies name the items whose details they leave out; a read returns them.
+        assert.isUndefined(updated.checklist.items[1].details);
+        assert.isUndefined(updated.checklist.items[2].details);
+        assert.deepStrictEqual(updated.detailsOmittedItemIds, ["ui", "merge"]);
+        const detailed = parseToolResult(yield* call("t3_thread_checklist_read", {}));
+        assert.strictEqual(detailed.checklist.items[1].details, "Proof");
+        assert.strictEqual(detailed.checklist.items[2].details, "Approve");
+        assert.isUndefined(detailed.detailsOmittedItemIds);
         const added = parseToolResult(
           yield* call("t3_thread_checklist_update", {
             action: "add_items",
@@ -852,7 +863,45 @@ describe("ThreadChecklistService", () => {
             updates: [{ itemId: "pick", details: null }],
           }),
         );
-        assert.isNull(clearedDetails.checklist.items[3].details);
+        assert.isUndefined(clearedDetails.checklist.items[3].details);
+        assert.deepStrictEqual(clearedDetails.detailsOmittedItemIds, ["ui", "merge"]);
+        assert.isNull(
+          parseToolResult(yield* call("t3_thread_checklist_read", {})).checklist.items[3].details,
+        );
+
+        // A status change on a detail-heavy list replies without echoing every item's details.
+        const heavyItems = Array.from({ length: 24 }, (_, index) => ({
+          id: `step-${index + 1}`,
+          text: `Rollout step ${index + 1}: verify the migrated service and record the result`,
+          section: index < 12 ? "Server" : "Clients",
+          ...(index % 3 === 0 ? { note: "Waiting on CI for the current head" } : {}),
+          ...(index % 4 === 0
+            ? { details: `- ${"Check the logs, the migration ledger and the replay. ".repeat(45)}` }
+            : {}),
+        }));
+        yield* call("t3_thread_checklist_update", { action: "set", items: heavyItems });
+        const heavyReply = yield* call("t3_thread_checklist_update", {
+          action: "update_items",
+          updates: [{ itemId: "step-2", checked: true }],
+        });
+        const heavyRead = yield* call("t3_thread_checklist_read", {});
+        const replyText = heavyReply.content.find((entry) => entry.type === "text")?.text ?? "";
+        const readText = heavyRead.content.find((entry) => entry.type === "text")?.text ?? "";
+        const heavy = JSON.parse(replyText);
+        assert.strictEqual(heavy.checklist.items.length, 24);
+        assert.strictEqual(heavy.summary.done, 1);
+        assert.deepStrictEqual(
+          heavy.detailsOmittedItemIds,
+          heavyItems.filter((item) => item.details !== undefined).map((item) => item.id),
+        );
+        assert.isFalse(replyText.includes("migration ledger"));
+        assert.strictEqual(decodeOlderToolResult(heavy).checklist?.items.length, 24);
+        assert.isTrue(readText.includes("migration ledger"));
+        // 22,031 bytes before; 6,844 after.
+        assert.isBelow(
+          Buffer.byteLength(replyText, "utf8"),
+          Buffer.byteLength(readText, "utf8") * 0.35,
+        );
 
         const cleared = parseToolResult(
           yield* call("t3_thread_checklist_update", {
@@ -1666,7 +1715,8 @@ describe("ThreadChecklist MCP tools with multiple checklists", () => {
         }),
       );
       assert.strictEqual(created.checklist.checklistId, "qa");
-      assert.strictEqual(created.checklist.items[0].details, "Check devices");
+      assert.isUndefined(created.checklist.items[0].details);
+      assert.deepStrictEqual(created.detailsOmittedItemIds, ["tag"]);
       assert.deepStrictEqual(created.threadChecklistCard, { threadId, checklistId: "qa" });
       assert.deepStrictEqual(
         created.checklists.map((entry: { checklistId: string; primary: boolean }) => [
