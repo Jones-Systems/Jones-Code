@@ -37,6 +37,10 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
+import {
+  actsOnPage,
+  actsOnPageExceptUpload,
+} from "../../../jones/conversationWorkspace/PageTools.ts";
 import { refuseSecretRefInput } from "../../../jones/previewPrivacy/secretRefGuard.ts";
 
 /** Whether a preview the agent
@@ -195,20 +199,18 @@ export const claimPreviewRecording = Effect.fn("PreviewToolkit.claimRecording")(
 });
 
 const handlers = {
-  preview_dialog: McpToolAccess.actsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationStatus>("dialog", input),
-  ),
-  preview_private_sign_in: McpToolAccess.actsAsCaller((input) =>
+  preview_dialog: actsOnPage((input) => invokeTargeted<PreviewAutomationStatus>("dialog", input)),
+  preview_private_sign_in: actsOnPage((input) =>
     invokeTargeted<PreviewAutomationStatus>("privateSignIn", input),
   ),
   preview_status: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<PreviewAutomationStatus>("status", input ?? {}),
   ),
-  preview_select_tab: McpToolAccess.actsAsCaller((input) =>
+  preview_select_tab: actsOnPage((input) =>
     invokeTargeted<PreviewAutomationStatus>("selectTab", input),
   ),
   // Models often pass a dev server as both `url` and `target`; the target knows the environment.
-  preview_open: McpToolAccess.actsAsCaller(({ target, url, ...input }) =>
+  preview_open: actsOnPage(({ target, url, ...input }) =>
     Effect.gen(function* () {
       const opened = yield* invokeTargeted<PreviewAutomationStatus>(
         "open",
@@ -226,13 +228,13 @@ const handlers = {
       });
     }),
   ),
-  preview_navigate: McpToolAccess.actsAsCaller((input) =>
+  preview_navigate: actsOnPage((input) =>
     invokeTargeted<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
   ),
-  preview_resize: McpToolAccess.actsAsCaller((input) =>
+  preview_resize: actsOnPage((input) =>
     invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
   ),
-  preview_set_appearance: McpToolAccess.actsAsCaller((input) =>
+  preview_set_appearance: actsOnPage((input) =>
     invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
   ),
   preview_snapshot: McpToolAccess.readsAsCaller((input) => {
@@ -257,7 +259,7 @@ const handlers = {
       ...(save === true && includeImage !== true ? { pageDetailsRequired: false } : {}),
     });
   }),
-  preview_act: McpToolAccess.actsAsCaller(({ action, ...input }) =>
+  preview_act: actsOnPageExceptUpload(({ action, ...input }) =>
     // Jones: refused before decoding, whose errors can quote a field's value.
     refuseSecretRefInput(input).pipe(
       Effect.andThen(
@@ -285,7 +287,7 @@ const handlers = {
       ),
     ),
   ),
-  preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
+  preview_evaluate: actsOnPage(({ tabId, ...input }) =>
     invoke<unknown>("evaluate", input, undefined, tabId).pipe(
       Effect.map(({ result, toolIcon }) => ({
         value: result ?? null,
@@ -296,12 +298,12 @@ const handlers = {
   preview_wait_for: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<object>("waitFor", input, input.timeoutMs),
   ),
-  preview_recording_start: McpToolAccess.actsAsCaller((input) =>
+  preview_recording_start: actsOnPage((input) =>
     invokeTargeted<PreviewAutomationRecordingStatus>("recordingStart", input ?? {}).pipe(
       Effect.map((status) => ({ ...status, maxSizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES })),
     ),
   ),
-  preview_recording_stop: McpToolAccess.actsAsCaller((input) =>
+  preview_recording_stop: actsOnPage((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
       const { tabId, ...operationInput } = input;
@@ -315,7 +317,7 @@ const handlers = {
       return { ...artifact, ...(response.toolIcon ? { toolIcon: response.toolIcon } : {}) };
     }),
   ),
-  preview_save_download: McpToolAccess.actsAsCaller((input) =>
+  preview_save_download: actsOnPage((input) =>
     invokeTargeted<PreviewSavedDownload>("saveDownload", input),
   ),
 } satisfies McpToolAccess.Handlers<typeof PreviewToolkit.tools>;
