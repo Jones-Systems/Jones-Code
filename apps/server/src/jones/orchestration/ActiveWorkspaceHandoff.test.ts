@@ -2,15 +2,17 @@
 import * as FileSystem from "effect/FileSystem";
 import * as NodeOS from "node:os";
 import * as Path from "effect/Path";
-import { assert, it } from "@effect/vitest";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Failure from "@t3tools/provider-core/server/failure";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
 import * as Worker from "../../orchestration-v2/EffectWorker.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ProviderTurnStartServiceTestkit from "./ProviderTurnStart.testkit.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import {
   CommandId,
@@ -41,30 +43,137 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Worktree from "../../mcp/WorktreeMcpService.ts";
+import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
+import * as ProviderTurnStartFixtures from "../../../testkit/ProviderTurnStartFixtures.ts";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as Setup from "../../project/ProjectSetupScriptRunner.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsStatus from "../../vcs/VcsStatusBroadcaster.ts";
 import { restartStopRequested } from "../../orchestration-v2/RestartContinuation.ts";
 import * as Conversation from "../conversationWorkspace/ConversationPolicy.ts";
+import * as DutyIdentity from "../workspaceRetirement/DutyIdentity.ts";
+import * as Filesystem from "../workspaceRetirement/Filesystem.ts";
+import * as Reservation from "../workspaceRetirement/Reservation.ts";
 import * as Delegation from "./WorkspaceHandoffDelegation.testkit.ts";
 import { WORKSPACE_CHANGED_REASON } from "./WorkspaceInterrupt.ts";
 
 vi.mock("@t3tools/provider-core/server/failure", { spy: true });
 vi.mock("effect/Layer", { spy: true });
+
+// None of these active-handoff scenarios assert on Effect logs, tracing spans, or git checkpoints.
+const quiet = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.provideService(Logger.CurrentLoggers, new Set()),
+    Effect.provideService(References.MinimumLogLevel, "None"),
+    Effect.provideService(References.TracerEnabled, false),
+  );
+
+beforeAll(() =>
+  Effect.gen(function* () {
+    const scratchWorkspaces = new Set<string>();
+    const original = ReplayWorkspace.checkpointWorkspace;
+    const makeScratchWorkspace = Effect.fn("ActiveWorkspaceHandoff.scratchWorkspace")(function* (
+      name: string,
+    ) {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+      scratchWorkspaces.add(dir);
+      yield* Effect.addFinalizer(() => Effect.sync(() => scratchWorkspaces.delete(dir)));
+      return dir;
+    }, Effect.provide(NodeServices.layer));
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    const sharedSupportContext = yield* Layer.build(ProviderTurnStartFixtures.layer);
+    const workspaceSpy = vi
+      .spyOn(ProviderTurnStartServiceTestkit, "layerWorkspace", "get")
+      .mockReturnValue(
+        Layer.mergeAll(
+          Layer.succeedContext(sharedSupportContext),
+          BackgroundCompactionService.layer,
+          ThreadViewers.layer,
+        ),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => workspaceSpy.mockRestore()));
+    const hostCwd = process.cwd();
+    const cachedCwdIdentity = yield* Effect.promise(() => DutyIdentity.dutyIdentity(hostCwd));
+    const cachedHolderIdentity = yield* Effect.promise(() => Reservation.holderIdentity());
+    const tmpRoot = NodeOS.tmpdir();
+    const tmpSep = tmpRoot.includes("\\") ? "\\" : "/";
+    const tmpPrefix = tmpRoot.endsWith(tmpSep) ? tmpRoot : `${tmpRoot}${tmpSep}`;
+    const hostGitCache = new Map<string, Promise<Buffer>>();
+    const originalGit = Filesystem.git;
+    const gitSpy = vi.spyOn(Filesystem, "git").mockImplementation((cwd, args, timeout) => {
+      if (cwd === hostCwd) {
+        const key = args.join("\0");
+        let cached = hostGitCache.get(key);
+        if (cached === undefined) {
+          cached = originalGit(cwd, args, timeout);
+          hostGitCache.set(key, cached);
+        }
+        return cached;
+      }
+      return originalGit(cwd, args, timeout);
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => gitSpy.mockRestore()));
+    const holderSpy = vi
+      .spyOn(Reservation, "holderIdentity")
+      .mockImplementation(() => Promise.resolve(cachedHolderIdentity));
+    yield* Effect.addFinalizer(() => Effect.sync(() => holderSpy.mockRestore()));
+    const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
+    const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
+      originalMakeVcsDriver.pipe(
+        Effect.map((driver) => ({
+          ...driver,
+          // These handoff tests mock GitWorkflow/VcsStatus and never assert on git checkpoints;
+          // skipping repository detection avoids host .git lock contention and redundant spawns.
+          detectRepository: () => Effect.succeed(null),
+        })),
+      ),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => vcsSpy.mockRestore()));
+    const originalDutyIdentity = DutyIdentity.dutyIdentity;
+    const dutySpy = vi.spyOn(DutyIdentity, "dutyIdentity").mockImplementation((worktree) => {
+      if (worktree === hostCwd) return Promise.resolve(cachedCwdIdentity);
+      if (
+        scratchWorkspaces.has(worktree) ||
+        worktree === tmpRoot ||
+        worktree.startsWith(tmpPrefix)
+      ) {
+        return Promise.resolve({
+          status: "unbound" as const,
+          reason: "native_worktree_identity_unavailable" as const,
+          nextAction: `Observe the native root and Git directory for ${worktree} through this duty's owner, or record its actual completion/drain; then reevaluate this target.`,
+        });
+      }
+      return originalDutyIdentity(worktree);
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => dutySpy.mockRestore()));
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : original(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  }),
+);
 
 const threadId = ThreadId.make("thread:active-workspace-handoff");
 const projectId = ProjectId.make("project:active-workspace-handoff");
@@ -789,7 +898,7 @@ it.live.each([
       assert.isFalse(
         complete.turnItems.some((item) => item.type === "error" && item.status === "failed"),
       );
-    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)), (test) =>
+    }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)), quiet, (test) =>
       noTerminal ? Effect.provide(test, TestClock.layer()) : test,
     );
   }).pipe(Effect.scoped),
@@ -830,442 +939,451 @@ const expectOneWake = Effect.fn("ActiveWorkspaceHandoff.expectOneWake")(function
   assert.isTrue(settled.runs.every(({ status }) => Delegation.isEnded(status)));
 });
 
-it.live.each(["bound", "setup_issued", "continuation_issued", "done"] as const)(
-  "a lost journal write before %s replays one bind and resume even from a different run",
-  (phase) =>
-    Delegation.scenario((f) =>
-      Effect.gen(function* () {
-        f.failOnceBefore(phase);
-        const failed = yield* f.attach().pipe(Effect.flip);
-        assert.include(failed.message, "Unable to record handoff progress");
-        const retry = yield* f.attach(Effect.void, RunId.make("run:retry"));
-        assert.equal(retry.continuation.status, "scheduled");
-        yield* f.finishFollowUp;
-        assert.deepEqual(yield* f.attach(Effect.void, RunId.make("run:later")), retry);
-        // The caller may finish before the retry. Recovery then records that setup never ran.
-        assert.equal(f.setupCount(), retry.setupScript.status === "failed" ? 0 : 1);
-        const finished = yield* f.waitFor("the settled handoff", () => true);
-        assert.deepEqual(
-          finished.runs.map((run) => run.status),
-          ["completed", "completed"],
-        );
-        assert.equal(
-          finished.messages.find(({ id }) => id === finished.runs[1]!.userMessageId)?.notification
-            ?.sourceRunId,
-          finished.runs[0]!.id,
-        );
-      }),
-    ),
-);
+const scenario: typeof Delegation.scenario = (test, unreadSteer) =>
+  quiet(Delegation.scenario(test, unreadSteer));
 
-it.live.each(["start", "write"] as const)(
-  "a setup %s failure warns the resumed agent once",
-  (where) =>
-    Delegation.scenario((f) =>
-      Effect.gen(function* () {
-        f.failSetup(where);
-        const result = yield* f.attach();
-        assert.equal(result.setupScript.status, "failed");
-        assert.equal(result.continuation.status, "scheduled");
-        assert.include(result.note, where === "start" ? "setup failed" : "setup is unconfirmed");
-        const run = Delegation.followUpRun(yield* f.followUpRunning)!;
-        const prompt = f.provider.prompts.get(run.id)!;
-        assert.include(prompt, where === "start" ? "setup failed" : "setup is unconfirmed");
-        assert.include(prompt, "Check the checkout");
-        yield* f.finishFollowUp;
-        assert.deepEqual(yield* f.attach(), result);
-        assert.equal(f.setupCount(), 1);
-        assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
-      }),
-    ),
-);
+const restartScenario: typeof Delegation.restartScenario = (before, after) =>
+  quiet(Delegation.restartScenario(before, after));
 
-it.live.each(["bound", "setup_issued", "setup_done", "continuation_issued"] as const)(
-  "queue recovery after a crash before %s releases the committed resume once",
-  (phase) =>
-    Delegation.restartScenario(
-      (f) =>
+describe.concurrent("delegated active workspace handoff", () => {
+  it.live.each(["bound", "setup_issued", "continuation_issued", "done"] as const)(
+    "a lost journal write before %s replays one bind and resume even from a different run",
+    (phase) =>
+      scenario((f) =>
         Effect.gen(function* () {
           f.failOnceBefore(phase);
           const failed = yield* f.attach().pipe(Effect.flip);
           assert.include(failed.message, "Unable to record handoff progress");
-          const cut = yield* f.waitFor(
-            "caller completion",
-            (p) => p.runs[0]?.status === "completed",
+          const retry = yield* f.attach(Effect.void, RunId.make("run:retry"));
+          assert.equal(retry.continuation.status, "scheduled");
+          yield* f.finishFollowUp;
+          assert.deepEqual(yield* f.attach(Effect.void, RunId.make("run:later")), retry);
+          // The caller may finish before the retry. Recovery then records that setup never ran.
+          assert.equal(f.setupCount(), retry.setupScript.status === "failed" ? 0 : 1);
+          const finished = yield* f.waitFor("the settled handoff", () => true);
+          assert.deepEqual(
+            finished.runs.map((run) => run.status),
+            ["completed", "completed"],
           );
-          assert.equal(Delegation.followUpRun(cut)?.status, "queued");
-          assert.equal(f.setupCount(), phase === "bound" || phase === "setup_issued" ? 0 : 1);
+          assert.equal(
+            finished.messages.find(({ id }) => id === finished.runs[1]!.userMessageId)?.notification
+              ?.sourceRunId,
+            finished.runs[0]!.id,
+          );
+        }),
+      ),
+  );
+
+  it.live.each(["start", "write"] as const)(
+    "a setup %s failure warns the resumed agent once",
+    (where) =>
+      scenario((f) =>
+        Effect.gen(function* () {
+          f.failSetup(where);
+          const result = yield* f.attach();
+          assert.equal(result.setupScript.status, "failed");
+          assert.equal(result.continuation.status, "scheduled");
+          assert.include(result.note, where === "start" ? "setup failed" : "setup is unconfirmed");
+          const run = Delegation.followUpRun(yield* f.followUpRunning)!;
+          const prompt = f.provider.prompts.get(run.id)!;
+          assert.include(prompt, where === "start" ? "setup failed" : "setup is unconfirmed");
+          assert.include(prompt, "Check the checkout");
+          yield* f.finishFollowUp;
+          assert.deepEqual(yield* f.attach(), result);
+          assert.equal(f.setupCount(), 1);
+          assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
+        }),
+      ),
+  );
+
+  it.live.each(["bound", "setup_issued", "setup_done", "continuation_issued"] as const)(
+    "queue recovery after a crash before %s releases the committed resume once",
+    (phase) =>
+      restartScenario(
+        (f) =>
+          Effect.gen(function* () {
+            f.failOnceBefore(phase);
+            const failed = yield* f.attach().pipe(Effect.flip);
+            assert.include(failed.message, "Unable to record handoff progress");
+            const cut = yield* f.waitFor(
+              "caller completion",
+              (p) => p.runs[0]?.status === "completed",
+            );
+            assert.equal(Delegation.followUpRun(cut)?.status, "queued");
+            assert.equal(f.setupCount(), phase === "bound" || phase === "setup_issued" ? 0 : 1);
+          }),
+        (f) =>
+          Effect.gen(function* () {
+            const run = Delegation.followUpRun(yield* f.followUpRunning)!;
+            const prompt = f.provider.prompts.get(run.id)!;
+            if (phase === "continuation_issued") assert.notInclude(prompt, "Check the checkout");
+            else {
+              assert.include(
+                prompt,
+                phase === "setup_done" ? "setup is unconfirmed" : "setup did not run",
+              );
+              assert.include(prompt, "Check the checkout");
+            }
+            yield* f.finishFollowUp;
+            yield* f.advanceQueue;
+            const receipt = yield* f.attach(Effect.void, RunId.make("run:retry"));
+            assert.equal(receipt.continuation.status, "scheduled");
+            assert.equal(
+              receipt.setupScript.status,
+              phase === "continuation_issued" ? "no-script" : "failed",
+            );
+            assert.equal(f.setupCount(), 0);
+            assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
+          }),
+      ),
+  );
+
+  it.live("startup leaves a stopped handoff cancelled even with an unfinished setup journal", () =>
+    restartScenario(
+      (f) =>
+        Effect.gen(function* () {
+          f.failOnceBefore("setup_done");
+          yield* f.attach().pipe(Effect.flip);
+          yield* f.stop;
+          yield* f.waitFor("stopped caller", (p) => Delegation.isEnded(p.runs[0]!.status));
         }),
       (f) =>
         Effect.gen(function* () {
-          const run = Delegation.followUpRun(yield* f.followUpRunning)!;
-          const prompt = f.provider.prompts.get(run.id)!;
-          if (phase === "continuation_issued") assert.notInclude(prompt, "Check the checkout");
-          else {
-            assert.include(
-              prompt,
-              phase === "setup_done" ? "setup is unconfirmed" : "setup did not run",
-            );
-            assert.include(prompt, "Check the checkout");
-          }
-          yield* f.finishFollowUp;
           yield* f.advanceQueue;
-          const receipt = yield* f.attach(Effect.void, RunId.make("run:retry"));
-          assert.equal(receipt.continuation.status, "scheduled");
-          assert.equal(
-            receipt.setupScript.status,
-            phase === "continuation_issued" ? "no-script" : "failed",
-          );
+          const snapshot = yield* f.waitFor("after restart", () => true);
+          assert.equal(Delegation.followUpRun(snapshot)?.status, "cancelled");
+          assert.equal(f.provider.prompts.size, 0);
           assert.equal(f.setupCount(), 0);
-          assert.lengthOf((yield* f.waitFor("finished", () => true)).runs, 2);
         }),
     ),
-);
+  );
 
-it.live("startup leaves a stopped handoff cancelled even with an unfinished setup journal", () =>
-  Delegation.restartScenario(
-    (f) =>
+  it.live("a failed setup releases the resume, later message and delegated result in turn", () =>
+    scenario((f) =>
       Effect.gen(function* () {
-        f.failOnceBefore("setup_done");
-        yield* f.attach().pipe(Effect.flip);
-        yield* f.stop;
-        yield* f.waitFor("stopped caller", (p) => Delegation.isEnded(p.runs[0]!.status));
+        const child = yield* f.delegate("waiting");
+        f.failSetup("write");
+        yield* f.attach(
+          Effect.gen(function* () {
+            yield* f.queueLater;
+            yield* f.waitFor("caller completion", (p) => p.runs[0]?.status === "completed");
+            yield* f.advanceQueue;
+            const queued = yield* f.waitFor("both queued", () => true);
+            assert.deepEqual(
+              queued.runs.map((run) => run.status),
+              ["completed", "queued", "queued"],
+            );
+          }).pipe(Effect.orDie),
+        );
+        yield* f.finishFollowUp;
+        yield* f.waitFor("later message", (p) =>
+          p.runs.some((run) => run.userMessageId === "later" && f.runWithTurn(run.id)(p)),
+        );
+        yield* f.provider.complete(Delegation.parentId);
+        yield* child.finish;
+        yield* expectOneWake(f, child.taskId);
       }),
-    (f) =>
+    ),
+  );
+
+  it.live("Stop during an unconfirmed setup cancels the automatic resume", () =>
+    scenario((f) =>
       Effect.gen(function* () {
+        f.failSetup("write");
+        const receipt = yield* f.attach(f.stop);
+        assert.equal(receipt.setupScript.status, "failed");
         yield* f.advanceQueue;
-        const snapshot = yield* f.waitFor("after restart", () => true);
-        assert.equal(Delegation.followUpRun(snapshot)?.status, "cancelled");
-        assert.equal(f.provider.prompts.size, 0);
-        assert.equal(f.setupCount(), 0);
+        const run = Delegation.followUpRun(
+          yield* f.waitFor("cancelled", (p) => Delegation.followUpRun(p)?.status === "cancelled"),
+        )!;
+        assert.isNull(run.startedAt);
       }),
-  ),
-);
+    ),
+  );
 
-it.live("a failed setup releases the resume, later message and delegated result in turn", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("waiting");
-      f.failSetup("write");
-      yield* f.attach(
-        Effect.gen(function* () {
-          yield* f.queueLater;
+  it.live("a queued handoff waits for setup even when the caller has already completed", () =>
+    scenario((f) =>
+      Effect.gen(function* () {
+        const duringSetup = Effect.gen(function* () {
           yield* f.waitFor("caller completion", (p) => p.runs[0]?.status === "completed");
           yield* f.advanceQueue;
-          const queued = yield* f.waitFor("both queued", () => true);
-          assert.deepEqual(
-            queued.runs.map((run) => run.status),
-            ["completed", "queued", "queued"],
-          );
-        }).pipe(Effect.orDie),
-      );
-      yield* f.finishFollowUp;
-      yield* f.waitFor("later message", (p) =>
-        p.runs.some((run) => run.userMessageId === "later" && f.runWithTurn(run.id)(p)),
-      );
-      yield* f.provider.complete(Delegation.parentId);
-      yield* child.finish;
-      yield* expectOneWake(f, child.taskId);
-    }),
-  ),
-);
+          const queued = yield* f.waitFor("the queued resume", () => true);
+          assert.equal(Delegation.followUpRun(queued)?.status, "queued");
+        }).pipe(Effect.orDie);
+        const result = yield* f.attach(duringSetup);
+        assert.deepEqual(result.continuation, { status: "scheduled", delivery: "queued" });
+        yield* f.finishFollowUp;
+      }),
+    ),
+  );
 
-it.live("Stop during an unconfirmed setup cancels the automatic resume", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      f.failSetup("write");
-      const receipt = yield* f.attach(f.stop);
-      assert.equal(receipt.setupScript.status, "failed");
-      yield* f.advanceQueue;
-      const run = Delegation.followUpRun(
-        yield* f.waitFor("cancelled", (p) => Delegation.followUpRun(p)?.status === "cancelled"),
-      )!;
-      assert.isNull(run.startedAt);
-    }),
-  ),
-);
+  it.live.each(["always", "settled_only"] as const)(
+    "a local child that finishes after the attach wakes its parent once: %s",
+    (completionWake) =>
+      scenario((f) =>
+        Effect.gen(function* () {
+          const child = yield* f.delegate("late", completionWake);
+          yield* f.attach();
+          yield* f.finishFollowUp;
+          yield* child.finish;
+          yield* expectOneWake(f, child.taskId);
+        }),
+      ),
+  );
 
-it.live("a queued handoff waits for setup even when the caller has already completed", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const duringSetup = Effect.gen(function* () {
-        yield* f.waitFor("caller completion", (p) => p.runs[0]?.status === "completed");
-        yield* f.advanceQueue;
-        const queued = yield* f.waitFor("the queued resume", () => true);
-        assert.equal(Delegation.followUpRun(queued)?.status, "queued");
-      }).pipe(Effect.orDie);
-      const result = yield* f.attach(duringSetup);
-      assert.deepEqual(result.continuation, { status: "scheduled", delivery: "queued" });
-      yield* f.finishFollowUp;
-    }),
-  ),
-);
-
-it.live.each(["always", "settled_only"] as const)(
-  "a local child that finishes after the attach wakes its parent once: %s",
-  (completionWake) =>
-    Delegation.scenario((f) =>
+  it.live("a remote child that finishes after the attach wakes its parent once", () =>
+    scenario((f) =>
       Effect.gen(function* () {
-        const child = yield* f.delegate("late", completionWake);
+        const child = yield* f.delegateRemotely();
         yield* f.attach();
         yield* f.finishFollowUp;
         yield* child.finish;
         yield* expectOneWake(f, child.taskId);
       }),
     ),
-);
-
-it.live("a remote child that finishes after the attach wakes its parent once", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegateRemotely();
-      yield* f.attach();
-      yield* f.finishFollowUp;
-      yield* child.finish;
-      yield* expectOneWake(f, child.taskId);
-    }),
-  ),
-);
-
-it.live("a result the caller had not read before the attach still wakes the parent once", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("early");
-      yield* child.finish;
-      yield* f.waitFor("the result to be queued on the caller", (p) =>
-        p.turnItems.some(({ type, status }) => type === "notification" && status === "pending"),
-      );
-      yield* f.attach();
-      yield* f.finishFollowUp;
-      yield* expectOneWake(f, child.taskId);
-    }),
-  ),
-);
-
-it.live("a wake that attaches a worktree keeps the results its siblings still owe", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const first = yield* f.delegate("first");
-      const second = yield* f.delegate("second");
-      yield* f.provider.complete(Delegation.parentId);
-      yield* f.waitFor("the caller to end", (p) => Delegation.isEnded(p.runs[0]!.status));
-      yield* first.finish;
-      const woken = yield* f.waitFor("the first wake's turn", (p) => {
-        const run = Delegation.wakeRuns(p)[0];
-        return run !== undefined && f.runWithTurn(run.id)(p);
-      });
-      yield* f.attach(Effect.void, Delegation.wakeRuns(woken)[0]!.id);
-      yield* f.finishFollowUp;
-      yield* second.finish;
-      yield* expectOneWake(f, second.taskId, [Delegation.wakeRuns(woken)[0]!.id]);
-    }),
-  ),
-);
-
-it.live.each(["declined", "never picked up"] as const)(
-  "a result being steered into the caller survives the attach, and the queue goes on: %s",
-  (unreadSteer) =>
-    Delegation.scenario(
-      (f) =>
-        Effect.gen(function* () {
-          const child = yield* f.delegate("mid-steer");
-          yield* child.finish;
-          yield* f.provider.steerOffered;
-          yield* f.attach(f.provider.declineSteer);
-          // The result and the follow-up each get one turn.
-          const ended = new Set<RunId>();
-          for (const label of ["the first turn after the attach", "the second turn"]) {
-            const next = (p: OrchestrationV2ThreadProjection) =>
-              p.runs.slice(1).find(({ id }) => !ended.has(id) && f.runWithTurn(id)(p));
-            const run = next(yield* f.waitFor(label, (p) => next(p) !== undefined))!;
-            ended.add(run.id);
-            yield* f.provider.complete(Delegation.parentId);
-            yield* f.waitFor(
-              `${label} to end`,
-              (p) => p.runs.find(({ id }) => id === run.id)?.status === "completed",
-            );
-          }
-          const settled = yield* f.waitFor(
-            "the result to be delivered",
-            (p) => Delegation.delivery(p, child.taskId) === "delivered",
-          );
-          assert.lengthOf(Delegation.wakeRuns(settled), 1);
-          assert.equal(Delegation.followUpRun(settled)?.status, "completed");
-          assert.isTrue(settled.runs.every(({ status }) => Delegation.isEnded(status)));
-        }),
-      unreadSteer,
-    ),
-);
-
-it.live.each([
-  { unreadSteer: "declined", moment: "before the attach" },
-  { unreadSteer: "declined", moment: "after the attach" },
-  { unreadSteer: "never picked up", moment: "before the attach" },
-  { unreadSteer: "never picked up", moment: "after the attach" },
-] as const)(
-  "an owner's Stop discards a result being steered into the caller: $unreadSteer, $moment",
-  ({ unreadSteer, moment }) =>
-    Delegation.scenario(
-      (f) =>
-        Effect.gen(function* () {
-          const child = yield* f.delegate("stopped-mid-steer");
-          yield* child.finish;
-          yield* f.provider.steerOffered;
-          const stop = f.stop.pipe(Effect.andThen(f.provider.declineSteer));
-          if (moment === "after the attach") yield* f.attach(stop);
-          else yield* stop;
-          const stopped = yield* f.waitFor(
-            "the result to be discarded",
-            (p) =>
-              p.runs.every(({ status }) => Delegation.isEnded(status)) &&
-              Delegation.delivery(p, child.taskId) === "disposed",
-          );
-          assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
-          assert.lengthOf(stopped.runs, moment === "before the attach" ? 1 : 2);
-          if (moment === "after the attach")
-            assert.equal(Delegation.followUpRun(stopped)?.status, "cancelled");
-        }),
-      unreadSteer,
-    ),
-);
-
-/** The stopped thread stays quiet when a child that outran its own Stop reports. */
-const expectDiscarded = Effect.fn("ActiveWorkspaceHandoff.expectDiscarded")(function* (
-  fixture: Delegation.Fixture,
-  child: Effect.Success<ReturnType<Delegation.Fixture["delegate"]>>,
-  runCount: number,
-) {
-  yield* fixture.waitFor("every run to end", (p) =>
-    p.runs.every(({ status }) => Delegation.isEnded(status)),
   );
-  yield* child.finish;
-  const stopped = yield* fixture.waitFor("the child's result", (p) =>
-    Delegation.isEnded(p.subagents[0]!.status),
-  );
-  assert.equal(Delegation.delivery(stopped, child.taskId), "disposed");
-  assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
-  assert.lengthOf(stopped.runs, runCount);
-  return stopped;
-});
 
-it.live("an owner's Stop still discards the results", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("stopped");
-      yield* f.stop;
-      yield* expectDiscarded(f, child, 1);
-    }),
-  ),
-);
-
-it.live("an owner's Stop after the attach discards the results", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("stopped-later");
-      yield* f.attach();
-      yield* f.followUpRunning;
-      yield* f.stop;
-      yield* expectDiscarded(f, child, 2);
-    }),
-  ),
-);
-
-it.live.each(["caller still ending", "caller ended"] as const)(
-  "an owner's Stop between the attach and its follow-up cancels the follow-up: %s",
-  (moment) =>
-    Delegation.scenario((f) =>
+  it.live("a result the caller had not read before the attach still wakes the parent once", () =>
+    scenario((f) =>
       Effect.gen(function* () {
-        const child = yield* f.delegate("abandoned");
-        const callerEnded = f.waitFor("the caller to end", (p) =>
-          Delegation.isEnded(p.runs[0]!.status),
+        const child = yield* f.delegate("early");
+        yield* child.finish;
+        yield* f.waitFor("the result to be queued on the caller", (p) =>
+          p.turnItems.some(({ type, status }) => type === "notification" && status === "pending"),
         );
-        const result = yield* f.attach(
-          moment === "caller ended"
-            ? callerEnded.pipe(Effect.orDie, Effect.andThen(f.stop))
-            : f.stop,
-        );
-        assert.deepEqual(result.continuation, { status: "scheduled", delivery: "queued" });
-        const cancelled = Delegation.followUpRun(yield* expectDiscarded(f, child, 2));
-        assert.equal(cancelled?.status, "cancelled");
-        assert.isNull(cancelled?.startedAt);
+        yield* f.attach();
+        yield* f.finishFollowUp;
+        yield* expectOneWake(f, child.taskId);
       }),
     ),
-);
-
-it.live("an interrupt of the caller during setup cancels only its automatic resume", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      yield* f.attach(f.interrupt);
-      const projection = yield* f.waitFor(
-        "cancelled resume",
-        (p) => Delegation.followUpRun(p)?.status === "cancelled",
-      );
-      assert.isNull(Delegation.followUpRun(projection)?.startedAt);
-    }),
-  ),
-);
-
-it.live("an owner's Stop just before the attach cancels the follow-up and the results", () =>
-  Delegation.scenario((f) =>
-    Effect.gen(function* () {
-      const child = yield* f.delegate("stopped-first");
-      yield* f.stop;
-      const result = yield* f.attach();
-      assert.equal(result.continuation.status, "skipped");
-      const stopped = yield* expectDiscarded(f, child, 1);
-      assert.isUndefined(Delegation.followUpRun(stopped));
-      assert.isFalse(
-        stopped.turnItems.some(
-          (item) => item.type === "run_interrupt_request" && item.message === "Workspace changed.",
-        ),
-      );
-    }),
-  ),
-);
-
-/** A server restart cut a child's run short; its parent's run holds the given interrupt. */
-const parentStopped = (request: Partial<OrchestrationV2TurnItem>) => {
-  const parentId = ThreadId.make("thread:parent");
-  const taskId = NodeId.make("task:child");
-  const parentRunId = RunId.make("run:parent");
-  return restartStopRequested(
-    <K extends Projection.ProjectionRecordField>(threadId: ThreadId) =>
-      Effect.succeed({
-        turnItems:
-          threadId === parentId
-            ? [
-                {
-                  type: "run_interrupt_request",
-                  status: "completed",
-                  runId: parentRunId,
-                  ...request,
-                },
-              ]
-            : [],
-        subagents: [{ id: taskId, runId: parentRunId, result: null, status: "running" }],
-      } as unknown as Projection.ProjectionRecords<K>),
-    {
-      id: ThreadId.make("thread:child"),
-      lineage: {
-        rootThreadId: parentId,
-        parentThreadId: parentId,
-        relationshipToParent: "subagent",
-      },
-      forkedFrom: { type: "node", nodeId: taskId },
-    },
-    { id: RunId.make("run:child") },
   );
-};
 
-it.effect("a child still resumes after a restart when its parent only attached a worktree", () =>
-  Effect.gen(function* () {
-    assert.isFalse(yield* parentStopped({ message: WORKSPACE_CHANGED_REASON }));
-    assert.isTrue(yield* parentStopped({ message: "Stopped by user." }));
-    assert.isTrue(
-      yield* parentStopped({
-        message: WORKSPACE_CHANGED_REASON,
-        stoppedBy: { threadId: ThreadId.make("thread:other"), title: "Other" },
-      } as Partial<OrchestrationV2TurnItem>),
+  it.live("a wake that attaches a worktree keeps the results its siblings still owe", () =>
+    scenario((f) =>
+      Effect.gen(function* () {
+        const first = yield* f.delegate("first");
+        const second = yield* f.delegate("second");
+        yield* f.provider.complete(Delegation.parentId);
+        yield* f.waitFor("the caller to end", (p) => Delegation.isEnded(p.runs[0]!.status));
+        yield* first.finish;
+        const woken = yield* f.waitFor("the first wake's turn", (p) => {
+          const run = Delegation.wakeRuns(p)[0];
+          return run !== undefined && f.runWithTurn(run.id)(p);
+        });
+        yield* f.attach(Effect.void, Delegation.wakeRuns(woken)[0]!.id);
+        yield* f.finishFollowUp;
+        yield* second.finish;
+        yield* expectOneWake(f, second.taskId, [Delegation.wakeRuns(woken)[0]!.id]);
+      }),
+    ),
+  );
+
+  it.live.each(["declined", "never picked up"] as const)(
+    "a result being steered into the caller survives the attach, and the queue goes on: %s",
+    (unreadSteer) =>
+      scenario(
+        (f) =>
+          Effect.gen(function* () {
+            const child = yield* f.delegate("mid-steer");
+            yield* child.finish;
+            yield* f.provider.steerOffered;
+            yield* f.attach(f.provider.declineSteer);
+            // The result and the follow-up each get one turn.
+            const ended = new Set<RunId>();
+            for (const label of ["the first turn after the attach", "the second turn"]) {
+              const next = (p: OrchestrationV2ThreadProjection) =>
+                p.runs.slice(1).find(({ id }) => !ended.has(id) && f.runWithTurn(id)(p));
+              const run = next(yield* f.waitFor(label, (p) => next(p) !== undefined))!;
+              ended.add(run.id);
+              yield* f.provider.complete(Delegation.parentId);
+              yield* f.waitFor(
+                `${label} to end`,
+                (p) => p.runs.find(({ id }) => id === run.id)?.status === "completed",
+              );
+            }
+            const settled = yield* f.waitFor(
+              "the result to be delivered",
+              (p) => Delegation.delivery(p, child.taskId) === "delivered",
+            );
+            assert.lengthOf(Delegation.wakeRuns(settled), 1);
+            assert.equal(Delegation.followUpRun(settled)?.status, "completed");
+            assert.isTrue(settled.runs.every(({ status }) => Delegation.isEnded(status)));
+          }),
+        unreadSteer,
+      ),
+  );
+
+  it.live.each([
+    { unreadSteer: "declined", moment: "before the attach" },
+    { unreadSteer: "declined", moment: "after the attach" },
+    { unreadSteer: "never picked up", moment: "before the attach" },
+    { unreadSteer: "never picked up", moment: "after the attach" },
+  ] as const)(
+    "an owner's Stop discards a result being steered into the caller: $unreadSteer, $moment",
+    ({ unreadSteer, moment }) =>
+      scenario(
+        (f) =>
+          Effect.gen(function* () {
+            const child = yield* f.delegate("stopped-mid-steer");
+            yield* child.finish;
+            yield* f.provider.steerOffered;
+            const stop = f.stop.pipe(Effect.andThen(f.provider.declineSteer));
+            if (moment === "after the attach") yield* f.attach(stop);
+            else yield* stop;
+            const stopped = yield* f.waitFor(
+              "the result to be discarded",
+              (p) =>
+                p.runs.every(({ status }) => Delegation.isEnded(status)) &&
+                Delegation.delivery(p, child.taskId) === "disposed",
+            );
+            assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
+            assert.lengthOf(stopped.runs, moment === "before the attach" ? 1 : 2);
+            if (moment === "after the attach")
+              assert.equal(Delegation.followUpRun(stopped)?.status, "cancelled");
+          }),
+        unreadSteer,
+      ),
+  );
+
+  /** The stopped thread stays quiet when a child that outran its own Stop reports. */
+  const expectDiscarded = Effect.fn("ActiveWorkspaceHandoff.expectDiscarded")(function* (
+    fixture: Delegation.Fixture,
+    child: Effect.Success<ReturnType<Delegation.Fixture["delegate"]>>,
+    runCount: number,
+  ) {
+    yield* fixture.waitFor("every run to end", (p) =>
+      p.runs.every(({ status }) => Delegation.isEnded(status)),
     );
-  }),
-);
+    yield* child.finish;
+    const stopped = yield* fixture.waitFor("the child's result", (p) =>
+      Delegation.isEnded(p.subagents[0]!.status),
+    );
+    assert.equal(Delegation.delivery(stopped, child.taskId), "disposed");
+    assert.equal(stopped.runs[0]!.delegatedCompletion?.disposition, "stopped");
+    assert.lengthOf(stopped.runs, runCount);
+    return stopped;
+  });
+
+  it.live("an owner's Stop still discards the results", () =>
+    scenario((f) =>
+      Effect.gen(function* () {
+        const child = yield* f.delegate("stopped");
+        yield* f.stop;
+        yield* expectDiscarded(f, child, 1);
+      }),
+    ),
+  );
+
+  it.live("an owner's Stop after the attach discards the results", () =>
+    scenario((f) =>
+      Effect.gen(function* () {
+        const child = yield* f.delegate("stopped-later");
+        yield* f.attach();
+        yield* f.followUpRunning;
+        yield* f.stop;
+        yield* expectDiscarded(f, child, 2);
+      }),
+    ),
+  );
+
+  it.live.each(["caller still ending", "caller ended"] as const)(
+    "an owner's Stop between the attach and its follow-up cancels the follow-up: %s",
+    (moment) =>
+      scenario((f) =>
+        Effect.gen(function* () {
+          const child = yield* f.delegate("abandoned");
+          const callerEnded = f.waitFor("the caller to end", (p) =>
+            Delegation.isEnded(p.runs[0]!.status),
+          );
+          const result = yield* f.attach(
+            moment === "caller ended"
+              ? callerEnded.pipe(Effect.orDie, Effect.andThen(f.stop))
+              : f.stop,
+          );
+          assert.deepEqual(result.continuation, { status: "scheduled", delivery: "queued" });
+          const cancelled = Delegation.followUpRun(yield* expectDiscarded(f, child, 2));
+          assert.equal(cancelled?.status, "cancelled");
+          assert.isNull(cancelled?.startedAt);
+        }),
+      ),
+  );
+
+  it.live("an interrupt of the caller during setup cancels only its automatic resume", () =>
+    scenario((f) =>
+      Effect.gen(function* () {
+        yield* f.attach(f.interrupt);
+        const projection = yield* f.waitFor(
+          "cancelled resume",
+          (p) => Delegation.followUpRun(p)?.status === "cancelled",
+        );
+        assert.isNull(Delegation.followUpRun(projection)?.startedAt);
+      }),
+    ),
+  );
+
+  it.live("an owner's Stop just before the attach cancels the follow-up and the results", () =>
+    scenario((f) =>
+      Effect.gen(function* () {
+        const child = yield* f.delegate("stopped-first");
+        yield* f.stop;
+        const result = yield* f.attach();
+        assert.equal(result.continuation.status, "skipped");
+        const stopped = yield* expectDiscarded(f, child, 1);
+        assert.isUndefined(Delegation.followUpRun(stopped));
+        assert.isFalse(
+          stopped.turnItems.some(
+            (item) =>
+              item.type === "run_interrupt_request" && item.message === "Workspace changed.",
+          ),
+        );
+      }),
+    ),
+  );
+
+  /** A server restart cut a child's run short; its parent's run holds the given interrupt. */
+  const parentStopped = (request: Partial<OrchestrationV2TurnItem>) => {
+    const parentId = ThreadId.make("thread:parent");
+    const taskId = NodeId.make("task:child");
+    const parentRunId = RunId.make("run:parent");
+    return restartStopRequested(
+      <K extends Projection.ProjectionRecordField>(threadId: ThreadId) =>
+        Effect.succeed({
+          turnItems:
+            threadId === parentId
+              ? [
+                  {
+                    type: "run_interrupt_request",
+                    status: "completed",
+                    runId: parentRunId,
+                    ...request,
+                  },
+                ]
+              : [],
+          subagents: [{ id: taskId, runId: parentRunId, result: null, status: "running" }],
+        } as unknown as Projection.ProjectionRecords<K>),
+      {
+        id: ThreadId.make("thread:child"),
+        lineage: {
+          rootThreadId: parentId,
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+        },
+        forkedFrom: { type: "node", nodeId: taskId },
+      },
+      { id: RunId.make("run:child") },
+    );
+  };
+
+  it.effect("a child still resumes after a restart when its parent only attached a worktree", () =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* parentStopped({ message: WORKSPACE_CHANGED_REASON }));
+      assert.isTrue(yield* parentStopped({ message: "Stopped by user." }));
+      assert.isTrue(
+        yield* parentStopped({
+          message: WORKSPACE_CHANGED_REASON,
+          stoppedBy: { threadId: ThreadId.make("thread:other"), title: "Other" },
+        } as Partial<OrchestrationV2TurnItem>),
+      );
+    }),
+  );
+});

@@ -1,9 +1,9 @@
-import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
 import { beforeAll, describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -27,6 +27,30 @@ import * as Boundary from "./NativeBoundary.ts";
 import { threadId, selection } from "./ManagedConsumer.testkit.ts";
 import { fixture } from "./CheckoutObservationBatch.testkit.ts";
 
+const spawnerProxy = vi.hoisted(() => ({
+  spawner: undefined as ChildProcessSpawner.ChildProcessSpawner["Service"] | undefined,
+  rawNodeServicesLayer: undefined as typeof NodeServices.layer | undefined,
+}));
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Route real NodeServices.layer child spawns through Linux proxy processes without editing ManagedConsumer.testkit.ts.
+vi.mock("@effect/platform-node/NodeServices", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@effect/platform-node/NodeServices")>();
+  const LayerMod = await import("effect/Layer");
+  const SpawnerMod = await import("effect/process/ChildProcessSpawner");
+  spawnerProxy.rawNodeServicesLayer = actual.layer;
+  return {
+    ...actual,
+    layer: LayerMod.suspend(() =>
+      spawnerProxy.spawner === undefined
+        ? actual.layer
+        : LayerMod.merge(
+            actual.layer,
+            LayerMod.succeed(SpawnerMod.ChildProcessSpawner, spawnerProxy.spawner),
+          ),
+    ),
+  };
+});
+
 const decodeOriginalInput = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -35,47 +59,149 @@ const decodeOriginalInput = Schema.decodeEffect(
   ),
 );
 
-const baseSuiteLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
-
-const makeSuiteServices = Effect.gen(function* () {
-  const base = yield* Layer.build(baseSuiteLayer);
-  if ((yield* HostProcess.Platform) !== "linux") return base;
-  const proxy = yield* Layer.build(
-    NodeChildProcessSpawner.layerProxyProcess({
-      executable: yield* HostProcess.ExecutablePath,
-      env: {
-        ...(yield* HostProcess.Environment),
-        ELECTRON_RUN_AS_NODE: "1",
-        NODE_OPTIONS: undefined,
-        WATCH_REPORT_DEPENDENCIES: undefined,
-      },
-    }).pipe(Layer.provide(Layer.succeedContext(base))),
-  ).pipe(Effect.option);
-  if (Option.isNone(proxy)) return base;
-  return Context.add(
-    base,
-    ChildProcessSpawner.ChildProcessSpawner,
-    Context.get(proxy.value, ChildProcessSpawner.ChildProcessSpawner),
-  );
-});
-
-let suiteLayer: typeof baseSuiteLayer = baseSuiteLayer;
+const testPlatformLayer = () => Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
 beforeAll(() =>
   Effect.gen(function* () {
-    const services = yield* makeSuiteServices;
-    suiteLayer = Layer.succeedContext(services);
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        suiteLayer = baseSuiteLayer;
-      }),
-    );
-    // Warm the in-memory SQLite migration template once before concurrent cases start.
-    yield* Effect.scoped(Layer.build(Sqlite.layerMemory));
+    const rawLayer = spawnerProxy.rawNodeServicesLayer ?? NodeServices.layer;
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Linux-only fork page-table offload for test subprocesses.
+    if (process.platform === "linux") {
+      const spawners: Array<ChildProcessSpawner.ChildProcessSpawner["Service"]> = [];
+      for (let i = 0; i < 4; i++) {
+        const ctx = yield* Layer.build(
+          Layer.fresh(
+            NodeChildProcessSpawner.layerProxyProcess({
+              executable: process.execPath,
+              env: {
+                ...process.env,
+                ELECTRON_RUN_AS_NODE: "1",
+                NODE_OPTIONS: undefined,
+                WATCH_REPORT_DEPENDENCIES: undefined,
+              },
+            }),
+          ).pipe(Layer.provide(rawLayer)),
+        );
+        spawners.push(Context.get(ctx, ChildProcessSpawner.ChildProcessSpawner));
+      }
+      let cursor = 0;
+      spawnerProxy.spawner = ChildProcessSpawner.make((command) =>
+        spawners[cursor++ % spawners.length]!.spawn(command),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          spawnerProxy.spawner = undefined;
+        }),
+      );
+    }
+    yield* Effect.void.pipe(Effect.provide(Sqlite.layerMemory));
   }),
 );
 
-describe.concurrent("managed consumers", () => {
+describe.concurrent("ManagedConsumers", () => {
+  it.effect(
+    "real recreation invalidates the absent prior lineage then records a new physical incarnation before provider use",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const f = yield* fixture;
+          yield* Effect.gen(function* () {
+            yield* f.seed;
+            yield* f.dispatch({
+              type: "thread.settle",
+              commandId: CommandId.make("initial-settle"),
+              threadId,
+            });
+            yield* f.dispatch({
+              type: "thread.unsettle",
+              commandId: CommandId.make("lineage"),
+              threadId,
+              reason: "user",
+            });
+            const prior = f.state.view().binding!;
+            yield* f.dispatch({
+              type: "thread.settle",
+              commandId: CommandId.make("settle-before-removal"),
+              threadId,
+            });
+            const sql = yield* SqlClient.SqlClient;
+            const adminResult = yield* f.runGit(["rev-parse", "--absolute-git-dir"], f.linked);
+            const admin = adminResult.stdout.trim();
+            const reflog = yield* f.fs.readFileString(`${admin}/logs/HEAD`);
+            // Manual deletion retains the exact registration and HEAD reflog that C8 can reconcile.
+            yield* f.fs.remove(f.linked, { recursive: true });
+            expect(yield* f.fs.readFileString(`${admin}/logs/HEAD`)).toBe(reflog);
+            expect((yield* f.runGit(["worktree", "list", "--porcelain"])).stdout).toContain(
+              `worktree ${f.linked}\nHEAD ${prior.head}\nbranch refs/heads/work\n`,
+            );
+            expect(yield* f.fs.exists(f.linked)).toBe(false);
+            yield* f.dispatch({
+              type: "thread.unsettle",
+              commandId: CommandId.make("plain-unsettle-before-turn"),
+              threadId,
+              reason: "user",
+            });
+            expect(yield* f.fs.exists(f.linked)).toBe(false);
+            expect(f.calls).not.toContain("git-create");
+            expect(f.calls.some((call) => call.startsWith("provider-"))).toBe(false);
+            let sourceInvalidated = false;
+            f.state.beforeRegistryRead = Effect.gen(function* () {
+              if (!f.calls.includes("git-created") || sourceInvalidated) return;
+              expect(
+                yield* sql`SELECT transition_id FROM jones_workspace_lifecycle_bindings WHERE worktree=${f.linked}`,
+              ).toEqual([]);
+              sourceInvalidated = true;
+              f.calls.push("source-invalidated");
+            }).pipe(Effect.orDie);
+            f.state.beforeProviderUse = Effect.sync(() => {
+              expect(sourceInvalidated).toBe(true);
+              expect(f.state.view().binding!.incarnation_id).not.toBe(prior.incarnation_id);
+              expect(f.state.view().binding!.source_generation).not.toBe(prior.source_generation);
+            });
+            yield* f.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("recreate-work"),
+              threadId,
+              createdBy: "user",
+              creationSource: "web",
+              messageId: MessageId.make("recreate-work"),
+              text: "Synthetic recreation",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+            });
+            expect(f.state.view().binding!.incarnation_id).toBe(prior.incarnation_id);
+            yield* (yield* Worker.OrchestrationEffectWorkerV2).drain(20);
+            const effects = yield* (yield* Outbox.EffectOutboxV2).listByCommandId(
+              CommandId.make("recreate-work"),
+            );
+            expect(
+              effects
+                .filter((effect) => effect.request.type === "provider-turn.start")
+                .map((effect) => ({ status: effect.status, lastError: effect.lastError })),
+            ).toEqual([{ status: "succeeded", lastError: null }]);
+            expect(f.calls).toContain("provider-send");
+            expect(f.calls.indexOf("git-create")).toBeLessThan(f.calls.indexOf("provider-open"));
+            expect(f.calls[f.calls.indexOf("git-create") - 1]).toBe("show");
+            expect(f.calls.indexOf("git-created")).toBeLessThan(
+              f.calls.indexOf("source-invalidated"),
+            );
+            expect(f.calls.indexOf("source-invalidated")).toBeLessThan(
+              f.calls.indexOf("provider-open"),
+            );
+            expect(f.state.view().binding!.incarnation_id).not.toBe(prior.incarnation_id);
+            expect(f.state.view().binding!.head).toBe(prior.head);
+            expect(yield* f.fs.exists(f.linked)).toBe(true);
+            expect((yield* f.runGit(["rev-parse", "HEAD"], f.linked)).stdout.trim()).toBe(
+              prior.head,
+            );
+            yield* (yield* Worker.OrchestrationEffectWorkerV2).drain(20);
+            expect(f.calls.filter((call) => call === "git-create")).toHaveLength(1);
+            expect(f.calls.filter((call) => call === "git-created")).toHaveLength(1);
+            expect(f.calls.filter((call) => call === "provider-send")).toHaveLength(1);
+          }).pipe(Effect.provide(f.layer));
+        }),
+      ).pipe(Effect.provide(testPlatformLayer())),
+  );
+
   it.effect.each(["ensure", "baseline"] as const)(
     "real managed %s survives multiple claim intervals without replaying its registry transition",
     (waitAt) =>
@@ -166,7 +292,7 @@ describe.concurrent("managed consumers", () => {
             ).toBe(1);
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect.each(["worker", "attempt", "command", "request", "generation"] as const)(
@@ -230,7 +356,7 @@ describe.concurrent("managed consumers", () => {
             expect(projection.runs.find((run) => run.id === runId)!.status).toBe("failed");
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect(
@@ -294,7 +420,7 @@ describe.concurrent("managed consumers", () => {
             ]);
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect(
@@ -401,7 +527,7 @@ describe.concurrent("managed consumers", () => {
             expect(f.calls[f.calls.indexOf("provider-open") - 1]).toBe("show");
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect.each(["present", "removed"] as const)(
@@ -446,7 +572,7 @@ describe.concurrent("managed consumers", () => {
             expect(f.calls.some((call) => call.startsWith("provider-"))).toBe(false);
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect.each(["attempt", "assignment", "birth", "head", "directory", "cancellation"] as const)(
@@ -494,7 +620,7 @@ describe.concurrent("managed consumers", () => {
             expect(f.state.resumes).toBe(1);
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect.each(["assignment", "birth", "head", "directory"] as const)(
@@ -549,7 +675,7 @@ describe.concurrent("managed consumers", () => {
             expect(f.state.resumes).toBe(2);
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect(
@@ -604,111 +730,7 @@ describe.concurrent("managed consumers", () => {
             expect(f.calls.some((call) => call.startsWith("provider-"))).toBe(false);
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
-  );
-
-  it.effect(
-    "real recreation invalidates the absent prior lineage then records a new physical incarnation before provider use",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const f = yield* fixture;
-          yield* Effect.gen(function* () {
-            yield* f.seed;
-            yield* f.dispatch({
-              type: "thread.settle",
-              commandId: CommandId.make("initial-settle"),
-              threadId,
-            });
-            yield* f.dispatch({
-              type: "thread.unsettle",
-              commandId: CommandId.make("lineage"),
-              threadId,
-              reason: "user",
-            });
-            const prior = f.state.view().binding!;
-            yield* f.dispatch({
-              type: "thread.settle",
-              commandId: CommandId.make("settle-before-removal"),
-              threadId,
-            });
-            const sql = yield* SqlClient.SqlClient;
-            const adminResult = yield* f.runGit(["rev-parse", "--absolute-git-dir"], f.linked);
-            const admin = adminResult.stdout.trim();
-            const reflog = yield* f.fs.readFileString(`${admin}/logs/HEAD`);
-            // Manual deletion retains the exact registration and HEAD reflog that C8 can reconcile.
-            yield* f.fs.remove(f.linked, { recursive: true });
-            expect(yield* f.fs.readFileString(`${admin}/logs/HEAD`)).toBe(reflog);
-            expect((yield* f.runGit(["worktree", "list", "--porcelain"])).stdout).toContain(
-              `worktree ${f.linked}\nHEAD ${prior.head}\nbranch refs/heads/work\n`,
-            );
-            expect(yield* f.fs.exists(f.linked)).toBe(false);
-            yield* f.dispatch({
-              type: "thread.unsettle",
-              commandId: CommandId.make("plain-unsettle-before-turn"),
-              threadId,
-              reason: "user",
-            });
-            expect(yield* f.fs.exists(f.linked)).toBe(false);
-            expect(f.calls).not.toContain("git-create");
-            expect(f.calls.some((call) => call.startsWith("provider-"))).toBe(false);
-            let sourceInvalidated = false;
-            f.state.beforeRegistryRead = Effect.gen(function* () {
-              if (!f.calls.includes("git-created") || sourceInvalidated) return;
-              expect(
-                yield* sql`SELECT transition_id FROM jones_workspace_lifecycle_bindings WHERE worktree=${f.linked}`,
-              ).toEqual([]);
-              sourceInvalidated = true;
-              f.calls.push("source-invalidated");
-            }).pipe(Effect.orDie);
-            f.state.beforeProviderUse = Effect.sync(() => {
-              expect(sourceInvalidated).toBe(true);
-              expect(f.state.view().binding!.incarnation_id).not.toBe(prior.incarnation_id);
-              expect(f.state.view().binding!.source_generation).not.toBe(prior.source_generation);
-            });
-            yield* f.dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make("recreate-work"),
-              threadId,
-              createdBy: "user",
-              creationSource: "web",
-              messageId: MessageId.make("recreate-work"),
-              text: "Synthetic recreation",
-              attachments: [],
-              dispatchMode: { type: "start_immediately" },
-            });
-            expect(f.state.view().binding!.incarnation_id).toBe(prior.incarnation_id);
-            yield* (yield* Worker.OrchestrationEffectWorkerV2).drain(20);
-            const effects = yield* (yield* Outbox.EffectOutboxV2).listByCommandId(
-              CommandId.make("recreate-work"),
-            );
-            expect(
-              effects
-                .filter((effect) => effect.request.type === "provider-turn.start")
-                .map((effect) => ({ status: effect.status, lastError: effect.lastError })),
-            ).toEqual([{ status: "succeeded", lastError: null }]);
-            expect(f.calls).toContain("provider-send");
-            expect(f.calls.indexOf("git-create")).toBeLessThan(f.calls.indexOf("provider-open"));
-            expect(f.calls[f.calls.indexOf("git-create") - 1]).toBe("show");
-            expect(f.calls.indexOf("git-created")).toBeLessThan(
-              f.calls.indexOf("source-invalidated"),
-            );
-            expect(f.calls.indexOf("source-invalidated")).toBeLessThan(
-              f.calls.indexOf("provider-open"),
-            );
-            expect(f.state.view().binding!.incarnation_id).not.toBe(prior.incarnation_id);
-            expect(f.state.view().binding!.head).toBe(prior.head);
-            expect(yield* f.fs.exists(f.linked)).toBe(true);
-            expect((yield* f.runGit(["rev-parse", "HEAD"], f.linked)).stdout.trim()).toBe(
-              prior.head,
-            );
-            yield* (yield* Worker.OrchestrationEffectWorkerV2).drain(20);
-            expect(f.calls.filter((call) => call === "git-create")).toHaveLength(1);
-            expect(f.calls.filter((call) => call === "git-created")).toHaveLength(1);
-            expect(f.calls.filter((call) => call === "provider-send")).toHaveLength(1);
-          }).pipe(Effect.provide(f.layer));
-        }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 
   it.effect.each(["lineage", "branch", "head"] as const)(
@@ -756,6 +778,6 @@ describe.concurrent("managed consumers", () => {
             expect(f.calls.some((call) => call.startsWith("provider-"))).toBe(false);
           }).pipe(Effect.provide(f.layer));
         }),
-      ).pipe(Effect.provide(suiteLayer)),
+      ).pipe(Effect.provide(testPlatformLayer())),
   );
 });
