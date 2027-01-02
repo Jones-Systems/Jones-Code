@@ -39,11 +39,12 @@ function sizeLabel(bytes: number | null): string | null {
 }
 
 /** The item's whole expected size; the footer totals what is still selected. */
-function ItemSize({ item }: { item: DestructiveBatchItem }) {
-  const label = sizeLabel(item.sizeBytes) ?? item.sizeSummary ?? null;
-  if (label === null) return null;
+function ItemSize({ label }: { label: string }) {
   return (
-    <span data-slot="destructive-item-size" className="text-xs text-muted-foreground tabular-nums">
+    <span
+      data-slot="destructive-item-size"
+      className="text-xs text-muted-foreground tabular-nums wrap-anywhere"
+    >
       {label}
     </span>
   );
@@ -72,6 +73,7 @@ function DestructiveItemRow({
   const labelId = useId();
   const state = itemCheckState(item, selection);
   const hasDetails = itemHasDetails(item);
+  const measuredSize = sizeLabel(item.sizeBytes);
   const selectedMembers = selection.get(item.id);
   const liveBytes = itemSelectedBytes(item, selection);
   return (
@@ -113,9 +115,11 @@ function DestructiveItemRow({
               {item.description}
             </span>
           ) : null}
+          {/* A written summary can be a sentence, so it wraps here: the side column never shrinks. */}
+          {measuredSize === null && item.sizeSummary ? <ItemSize label={item.sizeSummary} /> : null}
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5">
-          <ItemSize item={item} />
+          {measuredSize === null ? null : <ItemSize label={measuredSize} />}
           {hasDetails ? (
             <button
               type="button"
