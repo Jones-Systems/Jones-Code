@@ -17,6 +17,12 @@ windows = { version = "0.62.2", features = [
   "Win32_System_Threading",
 ] }
 
+# Omit DWARF debuginfo in dev/test builds to cut uncached `cargo test` compile time
+# while keeping panic `file:line:col` and backtrace symbol names
+# (override locally with CARGO_PROFILE_DEV_DEBUG=2).
+[profile.dev]
+debug = 0
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
