@@ -47,7 +47,19 @@ const sourceFiles = NodeFS.readdirSync(NodePath.join(mobileRoot, "src"), { recur
   .map((file) => `src/${file.split(NodePath.sep).join("/")}`)
   .sort();
 
-const directoryEntries: ReadonlyArray<readonly [string, number, readonly string[]]> = (() => {
+const fileByteSizes = new Map<string, number>(
+  sourceFiles.map((file) => {
+    try {
+      return [file, NodeFS.statSync(NodePath.join(mobileRoot, file)).size] as const;
+    } catch {
+      return [file, 0] as const;
+    }
+  }),
+);
+
+// Order directories largest-first (and files largest-first within each directory) so each batched
+// test only waits for its own directory's files while small directories pack the tail cleanly.
+const directoryEntries: ReadonlyArray<readonly [string, readonly string[]]> = (() => {
   const byDir = new Map<string, string[]>();
   for (const file of sourceFiles) {
     const dir = NodePath.posix.dirname(file);
@@ -55,12 +67,20 @@ const directoryEntries: ReadonlyArray<readonly [string, number, readonly string[
     if (list) list.push(file);
     else byDir.set(dir, [file]);
   }
-  return [...byDir.entries()].map(([dir, files]) => [dir, files.length, files] as const);
+  return [...byDir.entries()]
+    .map(([dir, files]) => {
+      const ordered = [...files].sort(
+        (a, b) => (fileByteSizes.get(b) ?? 0) - (fileByteSizes.get(a) ?? 0),
+      );
+      const totalBytes = ordered.reduce((sum, file) => sum + (fileByteSizes.get(file) ?? 0), 0);
+      const label = `compiles ${dir} (${ordered.length} ${ordered.length === 1 ? "file" : "files"})`;
+      return { dir, label, ordered, totalBytes };
+    })
+    .sort((a, b) => b.totalBytes - a.totalBytes || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0))
+    .map(({ label, ordered }) => [label, ordered] as const);
 })();
 
-const directoryFilesByTestName = new Map<string, readonly string[]>(
-  directoryEntries.map(([dir, count, files]) => [`compiles ${dir} (${count} files)`, files]),
-);
+const directoryFilesByTestName = new Map<string, readonly string[]>(directoryEntries);
 
 // `vp run check:changed` filters individual files with `-t "compiles <file>$|^(?!.*compiles )"`.
 // Keep per-file test registration whenever a test-name filter is active (or worker config is
@@ -76,18 +96,6 @@ const MAX_WORKERS = 8;
 // Each worker loads its own copy of Babel. Amortize that cost across a batch.
 const FILES_PER_WORKER = 8;
 
-function orderLargestFirst(files: readonly string[]): string[] {
-  const sizes = new Map<string, number>();
-  for (const file of files) {
-    try {
-      sizes.set(file, NodeFS.statSync(NodePath.join(mobileRoot, file)).size);
-    } catch {
-      sizes.set(file, 0);
-    }
-  }
-  return [...files].sort((a, b) => (sizes.get(b) ?? 0) - (sizes.get(a) ?? 0));
-}
-
 function startCompilerPool(
   files: readonly string[],
   cachedCallChecks: Readonly<Record<string, readonly string[]>>,
@@ -100,7 +108,9 @@ function startCompilerPool(
   );
   if (running < 2) return;
 
-  const orderedFiles = orderLargestFirst(files);
+  // Preserve caller dispatch order (directory-aligned in batched mode, registration order when
+  // filtered) so early tests never head-of-line block behind unrelated files.
+  const orderedFiles = [...files];
   const results = new Map(
     orderedFiles.map((file) => [file, Promise.withResolvers<CompilerFileCheckResult>()] as const),
   );
@@ -228,7 +238,7 @@ describe("React Compiler coverage", () => {
 
   describe("source files", () => {
     if (batchByDirectory) {
-      it.each(directoryEntries)("compiles %s (%d files)", async (_dir, _count, files) => {
+      it.each(directoryEntries)("%s", async (_label, files) => {
         const results = await Promise.all(
           files.map(async (file) => [file, await checkFile(file)] as const),
         );
