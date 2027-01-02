@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import {
   CommandId,
   ContextHandoffId,
@@ -18,6 +18,8 @@ import {
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -25,13 +27,15 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import { vi } from "vite-plus/test";
 
 import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -45,14 +49,23 @@ import {
   withReplayRequestId,
 } from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import { withInlineContext } from "../../../orchestration-v2/ContextHandoffDelivery.ts";
+import * as BackgroundCompactionService from "../../../orchestration-v2/BackgroundCompactionService.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreReadError } from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadViewers from "../../../orchestration-v2/ThreadViewers.ts";
 import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
+import * as ProviderTurnStartFixtures from "../../../../testkit/ProviderTurnStartFixtures.ts";
+import { runMigrations } from "../../../persistence/Migrations.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import * as ProviderTurnStartServiceTestkit from "../../orchestration/ProviderTurnStart.testkit.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../../persistence/EventLogPruneBoundary.ts";
+import { withTestMigrationTemplate } from "../../persistence/migrationTemplate.ts";
+import * as DutyIdentity from "../../workspaceRetirement/DutyIdentity.ts";
+import * as Reservation from "../../workspaceRetirement/Reservation.ts";
 import { CODEX_START_ACK_TIMEOUT_MS } from "./CodexLateStartRecovery.ts";
 
 const CODEX_TEST_MODEL_SELECTION = {
@@ -84,13 +97,106 @@ const send = (
     dispatchMode: { type: "start_immediately" },
   });
 
-describe("Codex inline handoff rejection recovery", () => {
+const nonGitWorkspaces = new Set<string>();
+let sharedDatabaseSeq = 0;
+
+/**
+ * Reopenable shared-cache in-memory SQLite database. The outer test scope holds a keeper
+ * connection so closing and reopening the harness connection preserves committed rows and
+ * rolls back uncommitted transactions without disk WAL/fsync overhead.
+ */
+const makeReopenableMemoryDatabase = Effect.gen(function* () {
+  const filename = `file:codex-inline-handoff-${++sharedDatabaseSeq}?mode=memory&cache=shared`;
+  const clientLayer = NodeSqliteClient.layer({ filename });
+  const keeper = yield* Layer.build(clientLayer);
+  yield* withTestMigrationTemplate(runMigrations()).pipe(Effect.provide(keeper), Effect.orDie);
+  return Layer.effectDiscard(
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql`PRAGMA foreign_keys = ON;`),
+  ).pipe(Layer.provideMerge(clientLayer));
+});
+
+// These replay tests never inspect git checkpoints or workspace files; every case overrides
+// runtimePolicy.cwd with a non-git scratch directory. Short-circuiting workspace git setup,
+// VCS detection, and duty-identity git probes for those known scratch dirs keeps every
+// orchestrator/persistence/replay path real while eliminating hundreds of git spawns.
+beforeAll(() =>
+  Effect.gen(function* () {
+    const previousStackTraceLimit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 0;
+    const original = ReplayWorkspace.checkpointWorkspace;
+    const makeScratchWorkspace = Effect.fn("CodexInlineHandoffRejection.scratchWorkspace")(
+      function* (name: string) {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+        nonGitWorkspaces.add(dir);
+        yield* Effect.addFinalizer(() => Effect.sync(() => nonGitWorkspaces.delete(dir)));
+        return dir;
+      },
+      Effect.provide(NodeServices.layer),
+    );
+    yield* Effect.void.pipe(Effect.provide(Sqlite.layerMemory));
+    yield* Effect.void.pipe(Effect.provide(Sqlite.layerMemory));
+    const sharedSupportContext = yield* Layer.build(ProviderTurnStartFixtures.layer);
+    const workspaceSpy = vi
+      .spyOn(ProviderTurnStartServiceTestkit, "layerWorkspace", "get")
+      .mockReturnValue(
+        Layer.mergeAll(
+          Layer.succeedContext(sharedSupportContext),
+          BackgroundCompactionService.layer,
+          ThreadViewers.layer,
+        ),
+      );
+    const cachedHolderIdentity = yield* Effect.promise(() => Reservation.holderIdentity());
+    const holderSpy = vi
+      .spyOn(Reservation, "holderIdentity")
+      .mockImplementation(() => Promise.resolve(cachedHolderIdentity));
+    const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
+    const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
+      originalMakeVcsDriver.pipe(
+        Effect.map((driver) => ({
+          ...driver,
+          detectRepository: (cwd) =>
+            nonGitWorkspaces.has(cwd) ? Effect.succeed(null) : driver.detectRepository(cwd),
+        })),
+      ),
+    );
+    const originalDutyIdentity = DutyIdentity.dutyIdentity;
+    const dutySpy = vi.spyOn(DutyIdentity, "dutyIdentity").mockImplementation((worktree) =>
+      nonGitWorkspaces.has(worktree)
+        ? Promise.resolve({
+            status: "unbound" as const,
+            reason: "native_worktree_identity_unavailable" as const,
+            nextAction: `Observe the native root and Git directory for ${worktree} through this duty's owner, or record its actual completion/drain; then reevaluate this target.`,
+          })
+        : originalDutyIdentity(worktree),
+    );
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : original(name, files),
+      );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        Error.stackTraceLimit = previousStackTraceLimit;
+        spy.mockRestore();
+        vcsSpy.mockRestore();
+        dutySpy.mockRestore();
+        holderSpy.mockRestore();
+        workspaceSpy.mockRestore();
+      }),
+    );
+  }),
+);
+
+describe.concurrent("Codex inline handoff rejection recovery", () => {
   it.effect("rejoins a stopped conversation without reconstructing its unconfirmed prompt", () =>
     Effect.gen(function* () {
       const scenario = "rejoin-after-stopped-start";
       const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
         prefix: "jones-codex-stopped-start-",
       });
+      nonGitWorkspaces.add(cwd);
+      yield* Effect.addFinalizer(() => Effect.sync(() => nonGitWorkspaces.delete(cwd)));
       const threadId = ThreadId.make(scenario);
       const nativeThreadId = "stopped-start-conversation";
       const first = codexReplayPreamble({
@@ -251,7 +357,12 @@ describe("Codex inline handoff rejection recovery", () => {
           ),
         ),
       );
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(Logger.CurrentLoggers, new Set()),
+      Effect.provideService(References.MinimumLogLevel, "None"),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
   );
 
   it.effect.each([
@@ -383,12 +494,9 @@ describe("Codex inline handoff rejection recovery", () => {
       const contradicts = recovery.startsWith("contradiction") || positiveCommitRace;
       const fileSystem = yield* FileSystem.FileSystem;
       const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "jones-codex-history-" });
-      const path = yield* Path.Path;
-      const database = reopenDatabase
-        ? Sqlite.layerFromPath(path.join(cwd, "replay.sqlite")).pipe(
-            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          )
-        : Sqlite.layerMemory;
+      nonGitWorkspaces.add(cwd);
+      yield* Effect.addFinalizer(() => Effect.sync(() => nonGitWorkspaces.delete(cwd)));
+      const database = reopenDatabase ? yield* makeReopenableMemoryDatabase : Sqlite.layerMemory;
       const nativeThreadId = "inline-handoff-conversation";
       const threadId = ThreadId.make(scenario);
       const handoffId = ContextHandoffId.make("late-inline-handoff");
@@ -1716,6 +1824,11 @@ describe("Codex inline handoff rejection recovery", () => {
         ),
         Effect.scoped,
       );
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(Logger.CurrentLoggers, new Set()),
+      Effect.provideService(References.MinimumLogLevel, "None"),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
   );
 });

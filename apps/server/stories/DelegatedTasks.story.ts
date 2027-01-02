@@ -8,16 +8,114 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
+import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as References from "effect/References";
 import { vi } from "vite-plus/test";
 import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "../src/orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { limitRecoveryCommand } from "../src/orchestration-v2/usageLimitRecovery.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
-import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
+import * as ProviderTurnStartFixtures from "../testkit/ProviderTurnStartFixtures.ts";
+import { Provider, Story, Thread, type Steps, type StoryRunner } from "../testkit/story/Story.ts";
 import { projectionOf } from "../testkit/story/ThreadCommands.ts";
+
+const sharedFixtureState = vi.hoisted(() => ({
+  scratchWorkspaces: new Set<string>(),
+  supportContext: undefined as
+    | Context.Context<Layer.Success<typeof ProviderTurnStartFixtures.layer>>
+    | undefined,
+  psLstart: undefined as string | undefined,
+}));
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Share the read-only isolated support services (empty TaskFolders/GitWorkflow/ProjectService store) across stories while keeping BackgroundCompactionService fresh per story.
+vi.mock("../testkit/ProviderTurnStartFixtures.ts", async (importOriginal) => {
+  const [actual, EffectMod, LayerMod, BackgroundCompactionMod] = await Promise.all([
+    importOriginal<typeof import("../testkit/ProviderTurnStartFixtures.ts")>(),
+    import("effect/Effect"),
+    import("effect/Layer"),
+    import("../src/orchestration-v2/BackgroundCompactionService.ts"),
+  ]);
+  const layer = LayerMod.unwrap(
+    EffectMod.sync(() =>
+      sharedFixtureState.supportContext === undefined
+        ? actual.layer
+        : LayerMod.mergeAll(
+            LayerMod.succeedContext(sharedFixtureState.supportContext as never),
+            BackgroundCompactionMod.layer,
+          ),
+    ),
+  );
+  return { ...actual, layer };
+});
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Cache this process's constant `/bin/ps` lstart and short-circuit `git` probes against this file's known non-git scratch dirs without importing Jones-owned modules.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFile = ((
+    file: string,
+    argsOrOptions?: unknown,
+    optionsOrCallback?: unknown,
+    maybeCallback?: unknown,
+  ) => {
+    const args = Array.isArray(argsOrOptions) ? (argsOrOptions as readonly string[]) : undefined;
+    const callback =
+      typeof maybeCallback === "function"
+        ? maybeCallback
+        : typeof optionsOrCallback === "function"
+          ? optionsOrCallback
+          : typeof argsOrOptions === "function"
+            ? argsOrOptions
+            : undefined;
+    if (
+      callback !== undefined &&
+      file === "/bin/ps" &&
+      args?.length === 4 &&
+      args[0] === "-p" &&
+      args[1] === String(process.pid) &&
+      args[2] === "-o" &&
+      args[3] === "lstart="
+    ) {
+      if (sharedFixtureState.psLstart !== undefined) {
+        queueMicrotask(() => callback(null, sharedFixtureState.psLstart, ""));
+        return undefined as never;
+      }
+      const wrapped = (error: unknown, stdout: unknown, stderr: unknown) => {
+        if (!error && typeof stdout === "string" && stdout.trim()) {
+          sharedFixtureState.psLstart = stdout;
+        }
+        callback(error, stdout, stderr);
+      };
+      if (typeof maybeCallback === "function") {
+        return actual.execFile(file, args, optionsOrCallback as never, wrapped as never);
+      }
+      return actual.execFile(file, args, wrapped as never);
+    }
+    if (callback !== undefined && file === "git" && args !== undefined) {
+      const cIndex = args.indexOf("-C");
+      const cwd = cIndex >= 0 ? args[cIndex + 1] : undefined;
+      if (cwd !== undefined && sharedFixtureState.scratchWorkspaces.has(cwd)) {
+        const error = Object.assign(new Error("fatal: not a git repository"), { code: 128 });
+        queueMicrotask(() =>
+          callback(error, Buffer.alloc(0), Buffer.from("fatal: not a git repository\n")),
+        );
+        return undefined as never;
+      }
+    }
+    return actual.execFile(
+      file as never,
+      argsOrOptions as never,
+      optionsOrCallback as never,
+      maybeCallback as never,
+    );
+  }) as typeof actual.execFile;
+  return { ...actual, execFile };
+});
 
 // These delegation stories never inspect git checkpoints or workspace files.
 // Giving each story an isolated non-git scratch directory keeps every
@@ -25,22 +123,61 @@ import { projectionOf } from "../testkit/story/ThreadCommands.ts";
 // per story on an unchanged dummy README.
 beforeAll(() =>
   Effect.gen(function* () {
+    const previousStackTraceLimit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 0;
+    const { scratchWorkspaces } = sharedFixtureState;
     const original = ReplayWorkspace.checkpointWorkspace;
     const makeScratchWorkspace = Effect.fn("DelegatedTasks.scratchWorkspace")(function* (
       name: string,
     ) {
       const fs = yield* FileSystem.FileSystem;
-      return yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+      scratchWorkspaces.add(dir);
+      yield* Effect.addFinalizer(() => Effect.sync(() => scratchWorkspaces.delete(dir)));
+      return dir;
     }, Effect.provide(NodeServices.layer));
+    // Warm up and verify the process migration template before concurrent stories start.
     yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    sharedFixtureState.supportContext = yield* Layer.build(ProviderTurnStartFixtures.layer);
+    const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
+    const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
+      originalMakeVcsDriver.pipe(
+        Effect.map((driver) => ({
+          ...driver,
+          detectRepository: (cwd) =>
+            scratchWorkspaces.has(cwd) ? Effect.succeed(null) : driver.detectRepository(cwd),
+        })),
+      ),
+    );
     const spy = vi
       .spyOn(ReplayWorkspace, "checkpointWorkspace")
       .mockImplementation((name, files) =>
         files === undefined ? makeScratchWorkspace(name) : original(name, files),
       );
-    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        Error.stackTraceLimit = previousStackTraceLimit;
+        sharedFixtureState.supportContext = undefined;
+        sharedFixtureState.psLstart = undefined;
+        spy.mockRestore();
+        vcsSpy.mockRestore();
+      }),
+    );
   }),
 );
+
+// None of these delegation stories assert on Effect logs or tracing spans.
+const quietStory = <K extends string>(runner: StoryRunner<K>): StoryRunner<K> =>
+  Object.assign(
+    (...steps: ReadonlyArray<Steps>) =>
+      runner(...steps).pipe(
+        Effect.provideService(Logger.CurrentLoggers, new Set()),
+        Effect.provideService(References.MinimumLogLevel, "None"),
+        Effect.provideService(References.TracerEnabled, false),
+      ),
+    { providers: runner.providers },
+  );
 
 const remoteChild = {
   environmentId: EnvironmentId.make("box"),
@@ -91,21 +228,27 @@ const loseBackgroundTasks = (
   });
 };
 
-describe("Spec: Delegated Completion Delivery", () => {
-  const story = Story.make({
-    name: "delegated-completion",
-    useProductionThreadManagement: true,
-  });
+describe.concurrent("Spec: Delegated Completion Delivery", () => {
+  const story = quietStory(
+    Story.make({
+      name: "delegated-completion",
+      useProductionThreadManagement: true,
+    }),
+  );
 
-  const referenceStory = Story.make({
-    name: "delegated-references",
-    providers: { codex: { prefersMessageReferences: true } },
-  });
+  const referenceStory = quietStory(
+    Story.make({
+      name: "delegated-references",
+      providers: { codex: { prefersMessageReferences: true } },
+    }),
+  );
 
-  const failingSteers = Story.make({
-    name: "delegated-failing-steers",
-    expectedFailedEffects: ["provider-turn.steer"],
-  });
+  const failingSteers = quietStory(
+    Story.make({
+      name: "delegated-failing-steers",
+      expectedFailedEffects: ["provider-turn.steer"],
+    }),
+  );
 
   const taskReference = /^.*task_status .*"taskId":"node:delegated-task:[^"]+"}$/;
 
@@ -589,23 +732,29 @@ describe("Spec: Delegated Completion Delivery", () => {
 /**
  * High-consequence regression guards migrated from DelegatedCompletionDelivery & RestartContinuation.
  */
-describe("Regressions: Delegated Completion & Restart Recovery", () => {
-  const autoContinueStory = Story.make({
-    name: "delegated-restart-regressions-on",
-    continueThreadsAfterServerUpdate: true,
-  });
+describe.concurrent("Regressions: Delegated Completion & Restart Recovery", () => {
+  const autoContinueStory = quietStory(
+    Story.make({
+      name: "delegated-restart-regressions-on",
+      continueThreadsAfterServerUpdate: true,
+    }),
+  );
 
-  const noContinueStory = Story.make({
-    name: "delegated-restart-regressions-off",
-    continueThreadsAfterServerUpdate: false,
-  });
+  const noContinueStory = quietStory(
+    Story.make({
+      name: "delegated-restart-regressions-off",
+      continueThreadsAfterServerUpdate: false,
+    }),
+  );
 
-  const receiptStory = Story.make({
-    name: "delegated-restart-receipts",
-    useProductionThreadManagement: true,
-    continueThreadsAfterServerUpdate: false,
-    providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
-  });
+  const receiptStory = quietStory(
+    Story.make({
+      name: "delegated-restart-receipts",
+      useProductionThreadManagement: true,
+      continueThreadsAfterServerUpdate: false,
+      providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
+    }),
+  );
 
   it.effect.each([
     { before: "nothing else" },
@@ -1301,20 +1450,24 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     const child = Thread.ref("terminal-retry-child");
     const childError = "Failed to initialize session: No space left on device";
     let failNextRead = false;
-    const retryStory = Story.make({
-      name: "delegated-terminal-retry",
-      providers: { codex: { driver: "codex", scriptEnsureThread: true } },
-      wrapProjectionStore: (store) => ({
-        ...store,
-        getThreadRecords: Effect.fn("test.getThreadRecords")(function* (threadId, fields, filter) {
-          if (failNextRead && filter?.subagentChildThreadIds !== undefined) {
-            failNextRead = false;
-            return yield* new ProjectionStore.ProjectionStoreReadError({ threadId });
-          }
-          return yield* store.getThreadRecords(threadId, fields, filter);
+    const retryStory = quietStory(
+      Story.make({
+        name: "delegated-terminal-retry",
+        providers: { codex: { driver: "codex", scriptEnsureThread: true } },
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: Effect.fn("test.getThreadRecords")(
+            function* (threadId, fields, filter) {
+              if (failNextRead && filter?.subagentChildThreadIds !== undefined) {
+                failNextRead = false;
+                return yield* new ProjectionStore.ProjectionStoreReadError({ threadId });
+              }
+              return yield* store.getThreadRecords(threadId, fields, filter);
+            },
+          ),
         }),
       }),
-    });
+    );
     return retryStory(
       Story.when(Thread.create(parent), Thread.send(parent, "Delegate a review")),
       Story.call(Provider.ensureThread, { threadId: parent }),
@@ -1366,7 +1519,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     () => {
       const parent = Thread.ref("wake-retry-parent");
       const child = Thread.ref("wake-retry-child");
-      const startStory = Story.make({ name: "delegated-wake-start-retry" });
+      const startStory = quietStory(Story.make({ name: "delegated-wake-start-retry" }));
       return startStory(
         Story.runningTurn(parent, "Delegate work"),
         Story.when(Thread.delegate(parent, "Run checks", { as: child, completionWake: "always" })),
@@ -1411,7 +1564,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     () => {
       const parent = Thread.ref("wake-retry-cap-parent");
       const child = Thread.ref("wake-retry-cap-child");
-      const capStory = Story.make({ name: "delegated-wake-start-retry-cap" });
+      const capStory = quietStory(Story.make({ name: "delegated-wake-start-retry-cap" }));
       return capStory(
         Story.runningTurn(parent, "Delegate work"),
         Story.when(Thread.delegate(parent, "Run checks", { as: child, completionWake: "always" })),
@@ -1465,7 +1618,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     () => {
       const parent = Thread.ref("wake-refused-parent");
       const child = Thread.ref("wake-refused-child");
-      const refusedStory = Story.make({ name: "delegated-wake-background-refusal" });
+      const refusedStory = quietStory(Story.make({ name: "delegated-wake-background-refusal" }));
       const refuseWake = [
         Story.call(Provider.startTurn, { threadId: parent, text: /CHECKS_PASSED/ }),
         Story.fail(
@@ -1506,16 +1659,18 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       const child = Thread.ref(`wake-held-${release}-child`);
       const sibling = Thread.ref(`wake-held-${release}-sibling`);
       let working = true;
-      const heldStory = Story.make({
-        name: `delegated-wake-held-${release}`,
-        providers: {
-          codex: {
-            driver: "codex",
-            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-            hasPendingBackgroundWork: Effect.sync(() => working),
+      const heldStory = quietStory(
+        Story.make({
+          name: `delegated-wake-held-${release}`,
+          providers: {
+            codex: {
+              driver: "codex",
+              capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+              hasPendingBackgroundWork: Effect.sync(() => working),
+            },
           },
-        },
-      });
+        }),
+      );
       const refuseWake = [
         Story.call(Provider.startTurn, { threadId: parent, text: /CHECKS_PASSED/ }),
         Story.fail(
@@ -1610,7 +1765,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     () => {
       const parent = Thread.ref("wake-delivered-fail-parent");
       const child = Thread.ref("wake-delivered-fail-child");
-      const deliveredFailStory = Story.make({ name: "delegated-wake-delivered-fail" });
+      const deliveredFailStory = quietStory(Story.make({ name: "delegated-wake-delivered-fail" }));
       return deliveredFailStory(
         Story.runningTurn(parent, "Delegate work"),
         Story.when(Thread.delegate(parent, "Run checks", { as: child, completionWake: "always" })),
@@ -1636,18 +1791,20 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
   it.effect("keeps a finished delegate's session until its detached command ends", () => {
     let commandRunning = true;
-    const detachedCommandStory = Story.make({
-      name: "delegate-detached-command",
-      providers: {
-        codex: {
-          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-          backgroundTasksEndWithProcess: true,
-          idleTimeoutMs: 30 * 60_000,
-          hasPendingBackgroundWork: Effect.succeed(false),
-          hasRunningDetachedCommand: Effect.sync(() => commandRunning),
+    const detachedCommandStory = quietStory(
+      Story.make({
+        name: "delegate-detached-command",
+        providers: {
+          codex: {
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+            backgroundTasksEndWithProcess: true,
+            idleTimeoutMs: 30 * 60_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+            hasRunningDetachedCommand: Effect.sync(() => commandRunning),
+          },
         },
-      },
-    });
+      }),
+    );
     const parent = Thread.ref("detached-command-parent");
     const child = Thread.ref("detached-command-child");
     return detachedCommandStory(
@@ -1744,11 +1901,13 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     },
   );
 
-  const stoppedParentStory = Story.make({
-    name: "delegated-stopped-parent",
-    useProductionThreadManagement: true,
-    continueThreadsAfterServerUpdate: false,
-  });
+  const stoppedParentStory = quietStory(
+    Story.make({
+      name: "delegated-stopped-parent",
+      useProductionThreadManagement: true,
+      continueThreadsAfterServerUpdate: false,
+    }),
+  );
 
   it.effect.each([{ joined: false }, { joined: true }])(
     "[#65934] a peer follow-up on a stopped parent wakes it only when the user joins: $joined",
