@@ -2,6 +2,7 @@ import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3to
 import {
   ERROR_DESK_ROUTE,
   ErrorDeskCode,
+  ErrorDeskCommit,
   ErrorDeskFailure,
   type ErrorDeskIncident,
   ErrorDeskIncidentId,
@@ -118,6 +119,27 @@ const incidentLine = (incident: ErrorDeskIncident) =>
     ...(incident.prUrl === null ? [] : [incident.prUrl]),
   ].join("  ");
 
+const fixLine = ({ state, fix }: ErrorDeskIncident): ReadonlyArray<string> => {
+  if (fix === undefined) return [];
+  const commit = `Fix ${fix.mergedSha.slice(0, 12)}`;
+  const uses = `${fix.successes} successful ${fix.successes === 1 ? "use" : "uses"}`;
+  const watched = `installed since ${fix.watchingSince}, ${uses}`;
+  switch (state) {
+    case "merged_waiting_install":
+      return [`${commit}: merged, but the running version is not known to contain it`];
+    case "installed_watching":
+      return [`${commit}: ${watched}, not verified yet`];
+    case "verified_installed":
+      return [`${commit}: verified, ${watched}`];
+    case "unproven":
+      return [`${commit}: too little use to prove it, ${watched}`];
+    case "regressed":
+      return [`${commit}: the error returned on a version that contains it`];
+    default:
+      return [commit];
+  }
+};
+
 const describe = (response: ErrorDeskResponse): string => {
   const { incidents, incident, occurrences, status } = response;
   if (incidents !== undefined)
@@ -137,6 +159,7 @@ const describe = (response: ErrorDeskResponse): string => {
   return [
     incidentLine(incident),
     ...(incident.priorIncidentId === null ? [] : [`Seen before as ${incident.priorIncidentId}`]),
+    ...fixLine(incident),
     ...(occurrences ?? []).map((occurrence) =>
       [
         `  ${occurrence.occurredAt}`,
@@ -165,14 +188,14 @@ export const makeErrorsCommand = (ask: typeof askServer) => {
     request: ErrorDeskRequest,
   ) =>
     ask(flags, request).pipe(
-      Effect.flatMap((response) =>
+      Effect.tap((response) =>
         Console.log(flags.json ? JSON.stringify(response, null, 2) : describe(response)),
       ),
     );
   const list = Command.make("list", {
     ...common,
     all: Flag.Boolean("all").pipe(
-      Flag.withDescription("Include dismissed incidents."),
+      Flag.withDescription("Include incidents that were dismissed or that a newer one replaced."),
       Flag.withDefault(false),
     ),
     limit: Flag.Int("limit").pipe(
@@ -225,10 +248,28 @@ export const makeErrorsCommand = (ask: typeof askServer) => {
     ...common,
     incidentId,
     prUrl: Argument.String("pull-request-url"),
+    merged: Flag.String("merged").pipe(
+      Flag.withDescription("The full commit ID on main that holds the fix, once it has merged."),
+      Flag.withSchema(ErrorDeskCommit),
+      Flag.optional,
+    ),
   }).pipe(
     Command.withDescription("Note the pull request that fixes an incident."),
-    Command.withHandler((flags) =>
-      run(flags, { action: "link-pr", incidentId: flags.incidentId, prUrl: flags.prUrl }),
+    Command.withHandler(
+      Effect.fnUntraced(function* (flags) {
+        const response = yield* run(flags, {
+          action: "link-pr",
+          incidentId: flags.incidentId,
+          prUrl: flags.prUrl,
+          ...(Option.isSome(flags.merged) ? { mergedSha: flags.merged.value } : {}),
+        });
+        // An older server drops what it does not know and links the pull request alone.
+        if (Option.isSome(flags.merged) && response.incident?.fix === undefined)
+          return yield* new ErrorDeskCliError({
+            detail:
+              "The running Jones Code server cannot follow a merged fix yet. Update it, then retry.",
+          });
+      }),
     ),
   );
   const dismiss = Command.make("dismiss", { ...common, incidentId }).pipe(
