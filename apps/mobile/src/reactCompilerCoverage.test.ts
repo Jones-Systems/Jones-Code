@@ -5,8 +5,8 @@ import * as NodeWorkerThreads from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import {
-  compileLikeMetro,
-  compilerBailouts,
+  compilerFileCheck,
+  type CompilerFileCheckResult,
   type CompilerWorkerData,
   type CompilerWorkerMessage,
   mobileRoot,
@@ -23,17 +23,75 @@ const KNOWN_BAILOUTS: Record<string, string> = {
   "src/native/T3ComposerEditor.native.tsx": "ref read during render",
 };
 
+// Checked in the same Babel pass as bailout coverage so these files are not re-compiled serially.
+const CACHED_CALL_CHECKS: Readonly<Record<string, readonly string[]>> = {
+  "src/features/threads/ThreadFeed.tsx": ["deriveThreadFeedPresentation"],
+  "src/features/threads/new-task-flow-provider.tsx": [
+    "buildModelOptions",
+    "repositoryGroupingKeyOf",
+  ],
+  "src/features/layout/AdaptiveWorkspaceLayout.tsx": ["registerWorkspaceInspector"],
+};
+
+const CACHED_CALL_TEST_FILES: Readonly<Record<string, string>> = {
+  "caches the thread feed derivation": "src/features/threads/ThreadFeed.tsx",
+  "caches the new-task model options and host environments":
+    "src/features/threads/new-task-flow-provider.tsx",
+  "registers the workspace inspector only when its renderer changes":
+    "src/features/layout/AdaptiveWorkspaceLayout.tsx",
+};
+
 const sourceFiles = NodeFS.readdirSync(NodePath.join(mobileRoot, "src"), { recursive: true })
   .map(String)
   .filter((file) => /\.tsx?$/.test(file) && !/\.(test\.tsx?|d\.ts)$/.test(file))
   .map((file) => `src/${file.split(NodePath.sep).join("/")}`)
   .sort();
 
+const directoryEntries: ReadonlyArray<readonly [string, number, readonly string[]]> = (() => {
+  const byDir = new Map<string, string[]>();
+  for (const file of sourceFiles) {
+    const dir = NodePath.posix.dirname(file);
+    const list = byDir.get(dir);
+    if (list) list.push(file);
+    else byDir.set(dir, [file]);
+  }
+  return [...byDir.entries()].map(([dir, files]) => [dir, files.length, files] as const);
+})();
+
+const directoryFilesByTestName = new Map<string, readonly string[]>(
+  directoryEntries.map(([dir, count, files]) => [`compiles ${dir} (${count} files)`, files]),
+);
+
+// `vp run check:changed` filters individual files with `-t "compiles <file>$|^(?!.*compiles )"`.
+// Keep per-file test registration whenever a test-name filter is active (or worker config is
+// unavailable); on unfiltered full runs, batch by directory to cut Vitest per-test overhead.
+const workerConfig = (
+  globalThis as {
+    readonly __vitest_worker__?: { readonly config?: { readonly testNamePattern?: RegExp } };
+  }
+).__vitest_worker__?.config;
+const batchByDirectory = workerConfig !== undefined && workerConfig.testNamePattern === undefined;
+
 const MAX_WORKERS = 8;
 // Each worker loads its own copy of Babel. Amortize that cost across a batch.
 const FILES_PER_WORKER = 8;
 
-function startCompilerPool(files: readonly string[]) {
+function orderLargestFirst(files: readonly string[]): string[] {
+  const sizes = new Map<string, number>();
+  for (const file of files) {
+    try {
+      sizes.set(file, NodeFS.statSync(NodePath.join(mobileRoot, file)).size);
+    } catch {
+      sizes.set(file, 0);
+    }
+  }
+  return [...files].sort((a, b) => (sizes.get(b) ?? 0) - (sizes.get(a) ?? 0));
+}
+
+function startCompilerPool(
+  files: readonly string[],
+  cachedCallChecks: Readonly<Record<string, readonly string[]>>,
+) {
   if (files.length < FILES_PER_WORKER) return;
   let running = Math.min(
     MAX_WORKERS,
@@ -42,8 +100,9 @@ function startCompilerPool(files: readonly string[]) {
   );
   if (running < 2) return;
 
+  const orderedFiles = orderLargestFirst(files);
   const results = new Map(
-    files.map((file) => [file, Promise.withResolvers<readonly string[]>()] as const),
+    orderedFiles.map((file) => [file, Promise.withResolvers<CompilerFileCheckResult>()] as const),
   );
   // Each test awaits its own file later; until then a rejection is not unhandled.
   for (const { promise } of results.values()) promise.catch(() => {});
@@ -53,7 +112,8 @@ function startCompilerPool(files: readonly string[]) {
 
   const workerData: CompilerWorkerData = {
     kind: "react-compiler-coverage",
-    files,
+    files: orderedFiles,
+    cachedCallChecks,
     nextIndex: new Int32Array(new SharedArrayBuffer(4)),
   };
   const workers = Array.from({ length: running }, () => {
@@ -64,7 +124,11 @@ function startCompilerPool(files: readonly string[]) {
     worker.on("message", (message: CompilerWorkerMessage) => {
       const result = results.get(message.file);
       if ("error" in message) result?.reject(message.error);
-      else result?.resolve(message.bailouts);
+      else
+        result?.resolve({
+          bailouts: message.bailouts,
+          ...(message.cachedCalls ? { cachedCalls: message.cachedCalls } : {}),
+        });
     });
     worker.once("error", rejectPending);
     worker.once("exit", (code) => {
@@ -77,53 +141,61 @@ function startCompilerPool(files: readonly string[]) {
   });
 
   return {
-    bailouts: (file: string) => results.get(file)?.promise,
+    check: (file: string) => results.get(file)?.promise,
     terminate: () => Promise.all(workers.map((worker) => worker.terminate())),
   };
 }
 
-interface AstNode {
-  readonly type: string;
-  readonly [key: string]: unknown;
-}
-
-const isAstNode = (value: unknown): value is AstNode =>
-  typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
-
-function walkAst(
-  value: unknown,
-  visit: (node: AstNode, ancestors: readonly AstNode[]) => void,
-  ancestors: readonly AstNode[] = [],
-) {
-  if (typeof value !== "object" || value === null) return;
-  const node = isAstNode(value) ? value : null;
-  if (node) visit(node, ancestors);
-  const childAncestors = node ? [...ancestors, node] : ancestors;
-  for (const child of Object.values(value)) walkAst(child, visit, childAncestors);
-}
-
-// For each call to `callee`, whether it runs only on the cache-miss branch of
-// an `if ($[n] !== dep)` block rather than on every render.
-function compilerCachedCalls(file: string, callee: string): boolean[] {
-  const result = compileLikeMetro(file, { ast: true });
-  const cached: boolean[] = [];
-  if (typeof result !== "object" || result === null || !("ast" in result)) return cached;
-  walkAst(result.ast, (node, ancestors) => {
-    if (node.type !== "CallExpression" || !isAstNode(node.callee)) return;
-    if (node.callee.type !== "Identifier" || node.callee.name !== callee) return;
-    cached.push(
-      ancestors.some(
-        (ancestor, index) =>
-          ancestor.type === "IfStatement" &&
-          ancestors[index + 1] === ancestor.consequent &&
-          JSON.stringify(ancestor.test).includes('"name":"$"'),
-      ),
-    );
-  });
-  return cached;
-}
-
 describe("React Compiler coverage", () => {
+  let pool: ReturnType<typeof startCompilerPool>;
+  const directChecks = new Map<string, CompilerFileCheckResult>();
+
+  const checkFile = async (file: string): Promise<CompilerFileCheckResult> => {
+    const pooled = pool?.check(file);
+    if (pooled) return pooled;
+    const cached = directChecks.get(file);
+    if (cached) return cached;
+    const computed = compilerFileCheck(file, CACHED_CALL_CHECKS[file]);
+    directChecks.set(file, computed);
+    return computed;
+  };
+
+  const compilerCachedCalls = async (file: string, callee: string): Promise<readonly boolean[]> => {
+    const result = await checkFile(file);
+    if (result.cachedCalls && callee in result.cachedCalls) {
+      return result.cachedCalls[callee]!;
+    }
+    return compilerFileCheck(file, [callee]).cachedCalls?.[callee] ?? [];
+  };
+
+  // Start the pool before the Metro check so workers boot and load Babel in parallel.
+  // `vp run check:changed` filters to the changed files, so pool only the selected ones.
+  // oxlint-disable-next-line no-empty-pattern -- Vitest requires destructuring the first argument.
+  beforeAll(({}, suite) => {
+    const selectedFiles = new Set<string>();
+    for (const task of suite.tasks) {
+      if (task.type === "suite" && task.name === "source files") {
+        for (const sourceTask of task.tasks) {
+          if (sourceTask.mode !== "run") continue;
+          if (batchByDirectory) {
+            for (const file of directoryFilesByTestName.get(sourceTask.name) ?? []) {
+              selectedFiles.add(file);
+            }
+          } else if (sourceTask.name.startsWith("compiles ")) {
+            selectedFiles.add(sourceTask.name.slice("compiles ".length));
+          }
+        }
+      } else if (task.mode === "run" && task.name in CACHED_CALL_TEST_FILES) {
+        selectedFiles.add(CACHED_CALL_TEST_FILES[task.name]!);
+      }
+    }
+    pool = startCompilerPool([...selectedFiles], CACHED_CALL_CHECKS);
+  });
+
+  afterAll(async () => {
+    await pool?.terminate();
+  });
+
   it("Metro's transformer applies the compiler", () => {
     const { transformer }: { transformer: { babelTransformerPath: string } } =
       requireFromMobile("./metro.base.js");
@@ -155,51 +227,58 @@ describe("React Compiler coverage", () => {
   });
 
   describe("source files", () => {
-    let pool: ReturnType<typeof startCompilerPool>;
-
-    // `vp run check:changed` filters to the changed files, so pool only the selected ones.
-    // oxlint-disable-next-line no-empty-pattern -- Vitest requires destructuring the first argument.
-    beforeAll(({}, suite) => {
-      const files = suite.tasks
-        .filter((task) => task.mode === "run")
-        .map((task) => task.name.slice("compiles ".length));
-      pool = startCompilerPool(files);
-    });
-
-    afterAll(async () => {
-      await pool?.terminate();
-    });
-
-    it.each(sourceFiles)("compiles %s", async (file) => {
-      const bailouts = await (pool ? pool.bailouts(file) : compilerBailouts(file));
-      if (file in KNOWN_BAILOUTS) {
-        expect(bailouts, `${file} compiles now; remove it from KNOWN_BAILOUTS`).not.toEqual([]);
-      } else {
-        expect(bailouts).toEqual([]);
-      }
-    });
+    if (batchByDirectory) {
+      it.each(directoryEntries)("compiles %s (%d files)", async (_dir, _count, files) => {
+        const results = await Promise.all(
+          files.map(async (file) => [file, await checkFile(file)] as const),
+        );
+        const failures: string[] = [];
+        for (const [file, { bailouts }] of results) {
+          if (file in KNOWN_BAILOUTS) {
+            if (bailouts.length === 0) {
+              failures.push(`${file} compiles now; remove it from KNOWN_BAILOUTS`);
+            }
+          } else if (bailouts.length > 0) {
+            failures.push(`${file}:\n  ${bailouts.join("\n  ")}`);
+          }
+        }
+        expect(failures, failures.join("\n")).toEqual([]);
+      });
+    } else {
+      it.each(sourceFiles)("compiles %s", async (file) => {
+        const { bailouts } = await checkFile(file);
+        if (file in KNOWN_BAILOUTS) {
+          expect(bailouts, `${file} compiles now; remove it from KNOWN_BAILOUTS`).not.toEqual([]);
+        } else {
+          expect(bailouts).toEqual([]);
+        }
+      });
+    }
   });
 
   // The compiler once silently dropped this cache, so every
   // ThreadFeed render rebuilt the feed and handed LegendList a new data array.
-  it("caches the thread feed derivation", () => {
+  it("caches the thread feed derivation", async () => {
     expect(
-      compilerCachedCalls("src/features/threads/ThreadFeed.tsx", "deriveThreadFeedPresentation"),
+      await compilerCachedCalls(
+        "src/features/threads/ThreadFeed.tsx",
+        "deriveThreadFeedPresentation",
+      ),
     ).toEqual([true]);
   });
 
   // The compiler once silently dropped these caches, so the new-task context
   // value changed on every provider render and re-rendered every consumer.
-  it("caches the new-task model options and host environments", () => {
+  it("caches the new-task model options and host environments", async () => {
     const file = "src/features/threads/new-task-flow-provider.tsx";
-    expect(compilerCachedCalls(file, "buildModelOptions")).toEqual([true]);
-    expect(compilerCachedCalls(file, "repositoryGroupingKeyOf")).toEqual([true, true]);
+    expect(await compilerCachedCalls(file, "buildModelOptions")).toEqual([true]);
+    expect(await compilerCachedCalls(file, "repositoryGroupingKeyOf")).toEqual([true, true]);
   });
 
   // An uncached registration would re-register the workspace inspector on every render.
-  it("registers the workspace inspector only when its renderer changes", () => {
+  it("registers the workspace inspector only when its renderer changes", async () => {
     expect(
-      compilerCachedCalls(
+      await compilerCachedCalls(
         "src/features/layout/AdaptiveWorkspaceLayout.tsx",
         "registerWorkspaceInspector",
       ),
