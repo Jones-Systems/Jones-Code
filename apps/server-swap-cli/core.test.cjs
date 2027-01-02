@@ -23,6 +23,7 @@ const WORKER_COUNT = Math.max(1, Math.min(4, os.availableParallelism()));
 const SUITE_CONCURRENCY = WORKER_COUNT * 2;
 const CASES = new Map();
 const TASKS = new Map();
+const TEST_NAMES = new Set();
 const REGISTRATIONS = [];
 
 function parseTestArgs(optionsOrFn, maybeFn) {
@@ -32,12 +33,15 @@ function parseTestArgs(optionsOrFn, maybeFn) {
 }
 function test(name, optionsOrFn, maybeFn) {
   const { options, fn } = parseTestArgs(optionsOrFn, maybeFn);
-  assert.equal(CASES.has(name), false, `Duplicate core test name: ${name}`);
+  assert.equal(TEST_NAMES.has(name), false, `Duplicate core test name: ${name}`);
+  TEST_NAMES.add(name);
   CASES.set(name, fn);
   if (!IS_WORKER) REGISTRATIONS.push({ type: "case", name, options });
 }
 function coordinatedTest(name, optionsOrFn, maybeFn) {
   const { options, fn } = parseTestArgs(optionsOrFn, maybeFn);
+  assert.equal(TEST_NAMES.has(name), false, `Duplicate core test name: ${name}`);
+  TEST_NAMES.add(name);
   if (!IS_WORKER) REGISTRATIONS.push({ type: "coordinated", name, options, fn });
 }
 function registerTask(kind, fn) {
@@ -51,8 +55,12 @@ function cloneSafe(value) {
     return util.inspect(value);
   }
 }
-function serializeError(error) {
+function serializeError(error, seen = new WeakSet()) {
   if (!(error instanceof Error)) return { nonError: true, value: cloneSafe(error) };
+  if (seen.has(error)) {
+    return { name: error.name, message: `[Circular cause: ${error.message}]` };
+  }
+  seen.add(error);
   return {
     name: error.name,
     message: error.message,
@@ -64,28 +72,33 @@ function serializeError(error) {
     expected: "expected" in error ? cloneSafe(error.expected) : undefined,
     hasActual: "actual" in error,
     hasExpected: "expected" in error,
-    cause: error.cause ? serializeError(error.cause) : undefined,
+    cause: error.cause !== undefined ? serializeError(error.cause, seen) : undefined,
   };
 }
 function deserializeError(data) {
   if (data?.nonError) return data.value;
-  const cause = data?.cause ? deserializeError(data.cause) : undefined;
+  const cause = data?.cause !== undefined ? deserializeError(data.cause) : undefined;
   const error =
     data?.code === "ERR_ASSERTION"
       ? new assert.AssertionError({
-          message: data.message,
+          message: data.generatedMessage ? undefined : data.message,
           actual: data.actual,
           expected: data.expected,
           operator: data.operator,
         })
-      : new Error(data?.message ?? "Core test worker failed", cause ? { cause } : undefined);
+      : new Error(
+          data?.message ?? "Core test worker failed",
+          cause !== undefined ? { cause } : undefined,
+        );
   if (data?.name) error.name = data.name;
+  if (data?.message !== undefined) error.message = data.message;
+  if (data?.generatedMessage !== undefined) error.generatedMessage = Boolean(data.generatedMessage);
   if (data?.code) error.code = data.code;
   if (data?.stack) error.stack = data.stack;
   if (data?.hasActual) error.actual = data.actual;
   if (data?.hasExpected) error.expected = data.expected;
   if (data?.operator) error.operator = data.operator;
-  if (cause && !error.cause) error.cause = cause;
+  if (cause !== undefined && error.cause === undefined) error.cause = cause;
   return error;
 }
 async function runWithCleanup(fn) {
@@ -95,78 +108,142 @@ async function runWithCleanup(fn) {
       cleanups.push(hook);
     },
   };
+  let result;
+  let hasError = false;
   let primaryError;
   try {
-    return await fn(ctx);
+    result = await fn(ctx);
   } catch (error) {
+    hasError = true;
     primaryError = error;
   } finally {
     for (let i = cleanups.length - 1; i >= 0; i--) {
       try {
         await cleanups[i]();
       } catch (cleanupError) {
-        if (!primaryError) primaryError = cleanupError;
+        if (!hasError) {
+          hasError = true;
+          primaryError = cleanupError;
+        }
       }
     }
   }
-  if (primaryError) throw primaryError;
+  if (hasError) throw primaryError;
+  return result;
 }
 function createWorkerPool(maxWorkers) {
   const idle = [];
   const queue = [];
-  const workers = new Set();
+  const entries = new Map();
   let closed = false;
   let nextId = 0;
 
+  function isWorkerAlive(worker) {
+    return worker.connected && worker.exitCode === null && worker.signalCode === null;
+  }
+  function removeWorker(worker) {
+    entries.delete(worker);
+    for (let i = idle.length - 1; i >= 0; i--) {
+      if (idle[i].worker === worker) idle.splice(i, 1);
+    }
+  }
+  function stopWorker(worker) {
+    if (worker.exitCode !== null || worker.signalCode !== null) return;
+    if (worker.connected) {
+      try {
+        worker.disconnect();
+        return;
+      } catch {
+        // Fall through to SIGKILL if the IPC channel is already closing.
+      }
+    }
+    try {
+      worker.kill("SIGKILL");
+    } catch {
+      // Worker already exited.
+    }
+  }
   function spawnWorker() {
     const worker = fork(__filename, [WORKER_ARG], {
       execArgv: [],
       serialization: "advanced",
       stdio: ["ignore", "inherit", "inherit", "ipc"],
     });
-    workers.add(worker);
     let active = null;
-    worker.on("message", (message) => {
+    const rejectActive = (error) => {
       const task = active;
       active = null;
+      if (task) task.reject(error);
+    };
+    const failWorker = (error) => {
+      removeWorker(worker);
+      rejectActive(error);
+      stopWorker(worker);
+      if (!closed) pump();
+    };
+    function assign(task) {
+      active = task;
+      try {
+        worker.send({ id: task.id, kind: task.kind, payload: task.payload }, (sendError) => {
+          if (sendError) failWorker(sendError);
+        });
+      } catch (sendError) {
+        failWorker(sendError);
+      }
+    }
+    const slot = { worker, assign, rejectActive };
+    entries.set(worker, slot);
+    worker.on("message", (message) => {
+      const task = active;
       if (!task) return;
+      if (message?.id !== task.id) {
+        failWorker(
+          new Error(
+            `Core test worker protocol mismatch: expected id ${task.id}, got ${message?.id}`,
+          ),
+        );
+        return;
+      }
+      active = null;
       if (closed) {
-        if (worker.connected) worker.disconnect();
+        stopWorker(worker);
+      } else if (isWorkerAlive(worker)) {
+        idle.push(slot);
+        pump();
       } else {
-        idle.push({ worker, assign });
+        removeWorker(worker);
         pump();
       }
       if (message.ok) task.resolve(message.result);
       else task.reject(deserializeError(message.error));
     });
-    const failActive = (error) => {
-      workers.delete(worker);
-      const task = active;
-      active = null;
-      if (task) task.reject(error);
-      if (!closed) pump();
-    };
-    worker.on("error", failActive);
+    worker.on("error", failWorker);
     worker.on("exit", (code, signal) => {
+      removeWorker(worker);
       if (!closed && (active || code !== 0 || signal !== null)) {
-        failActive(
+        rejectActive(
           new Error(
             `Core test worker exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`})`,
           ),
         );
       }
+      if (!closed && queue.length > 0) pump();
     });
-    function assign(task) {
-      active = task;
-      worker.send({ id: task.id, kind: task.kind, payload: task.payload });
-    }
-    return { worker, assign };
+    return slot;
   }
   function pump() {
     while (!closed && queue.length > 0) {
-      let slot = idle.pop();
+      let slot;
+      while (idle.length > 0) {
+        const candidate = idle.pop();
+        if (isWorkerAlive(candidate.worker)) {
+          slot = candidate;
+          break;
+        }
+        removeWorker(candidate.worker);
+      }
       if (!slot) {
-        if (workers.size >= maxWorkers) return;
+        if (entries.size >= maxWorkers) return;
         slot = spawnWorker();
       }
       slot.assign(queue.shift());
@@ -182,22 +259,35 @@ function createWorkerPool(maxWorkers) {
     },
     async close() {
       closed = true;
+      const closeError = new Error("Core test worker pool closed");
       const pending = queue.splice(0);
-      for (const task of pending) task.reject(new Error("Core test worker pool closed"));
-      const list = [...workers];
-      workers.clear();
+      for (const task of pending) task.reject(closeError);
+      const list = [...entries.values()];
+      entries.clear();
       idle.length = 0;
+      for (const slot of list) slot.rejectActive(closeError);
       await Promise.all(
         list.map(
-          (worker) =>
+          ({ worker }) =>
             new Promise((resolve) => {
               if (worker.exitCode !== null || worker.signalCode !== null) {
                 resolve();
                 return;
               }
-              worker.once("exit", () => resolve());
-              if (worker.connected) worker.disconnect();
-              else worker.kill("SIGKILL");
+              // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- Bounded SIGKILL escalation guard if a disconnected test worker fails to exit.
+              const killTimer = setTimeout(() => {
+                try {
+                  worker.kill("SIGKILL");
+                } catch {
+                  // Worker already exited.
+                }
+              }, 5_000);
+              killTimer.unref();
+              worker.once("exit", () => {
+                clearTimeout(killTimer);
+                resolve();
+              });
+              stopWorker(worker);
             }),
         ),
       );
@@ -3670,6 +3760,14 @@ test("a claim interrupted between its ownership files can be finished", async (t
 });
 
 if (IS_WORKER) {
+  const sendWorkerReply = (message) => {
+    if (!process.connected) return;
+    try {
+      process.send(message, () => {});
+    } catch {
+      // Parent disconnected during teardown.
+    }
+  };
   process.on("message", async ({ id, kind, payload }) => {
     try {
       const handler = kind === "case" ? CASES.get(payload) : TASKS.get(kind);
@@ -3677,9 +3775,9 @@ if (IS_WORKER) {
       const result = await runWithCleanup((ctx) =>
         kind === "case" ? handler(ctx) : handler(ctx, payload),
       );
-      process.send({ id, ok: true, result });
+      sendWorkerReply({ id, ok: true, result });
     } catch (error) {
-      process.send({ id, ok: false, error: serializeError(error) });
+      sendWorkerReply({ id, ok: false, error: serializeError(error) });
     }
   });
 } else {
