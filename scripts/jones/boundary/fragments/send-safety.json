@@ -1,8 +1,0 @@
-{
-  "schema": "jones.boundary-fragment/v1",
-  "feature": "send-safety",
-  "jonesOwnedPaths": ["apps/server/src/jones/sendSafety/"],
-  "hookPaths": [],
-  "tombstones": [],
-  "allowedImports": []
-}
