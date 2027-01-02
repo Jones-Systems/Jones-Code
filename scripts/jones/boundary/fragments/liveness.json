@@ -20,6 +20,10 @@
     {
       "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
       "to": "apps/server/src/jones/liveness/keepRunning.ts"
+    },
+    {
+      "from": "apps/server/src/resourceTelemetry/ResourceTelemetry.ts",
+      "to": "apps/server/src/jones/liveness/keepRunning.ts"
     }
   ]
 }

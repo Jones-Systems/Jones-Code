@@ -7,6 +7,7 @@ import type {
   ResourceTelemetryRetryResult,
   ResourceTelemetrySnapshot,
 } from "@t3tools/contracts/resourceTelemetry";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -29,6 +30,7 @@ import {
   type TelemetryCounters,
 } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
+import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import * as ProcessAttribution from "../jones/resourceTelemetry/ProcessAttribution.ts";
 import * as ResourceAttribution from "./ResourceAttribution.ts";
 import {
@@ -139,6 +141,27 @@ function buildHealth(input: {
   };
 }
 
+function sameResourceTelemetryHealth(
+  left: ResourceTelemetryHealth,
+  right: ResourceTelemetryHealth,
+): boolean {
+  return (
+    left.native.status === right.native.status &&
+    Option.getOrUndefined(Option.map(left.native.lastSampleAt, DateTime.toEpochMillis)) ===
+      Option.getOrUndefined(Option.map(right.native.lastSampleAt, DateTime.toEpochMillis)) &&
+    Option.getOrUndefined(left.native.lastError) ===
+      Option.getOrUndefined(right.native.lastError) &&
+    left.desktop.status === right.desktop.status &&
+    Option.getOrUndefined(Option.map(left.desktop.lastSampleAt, DateTime.toEpochMillis)) ===
+      Option.getOrUndefined(Option.map(right.desktop.lastSampleAt, DateTime.toEpochMillis)) &&
+    Option.getOrUndefined(left.desktop.lastError) ===
+      Option.getOrUndefined(right.desktop.lastError) &&
+    Option.getOrUndefined(left.sidecarVersion) === Option.getOrUndefined(right.sidecarVersion) &&
+    Option.getOrUndefined(left.sidecarPid) === Option.getOrUndefined(right.sidecarPid) &&
+    left.restartCount === right.restartCount
+  );
+}
+
 /** @public */
 export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(function* () {
   const nativeClient = yield* NativeTelemetryClient.NativeTelemetryClient;
@@ -148,9 +171,19 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
   const mutex = yield* Semaphore.make(1);
   const changes = yield* PubSub.sliding<ResourceTelemetrySnapshot>(8);
   const initialReadAt = yield* DateTime.now;
-  const nativeHealthSubscription = yield* nativeClient.subscribeHealth;
-  const desktopHealthSubscription = yield* desktopReceiver.subscribeHealth;
-  const desktopSubscription = yield* desktopReceiver.subscribe;
+  const serviceScope = yield* Effect.scope;
+  const initialNativeHealthScope = yield* Scope.fork(serviceScope);
+  const initialDesktopHealthScope = yield* Scope.fork(serviceScope);
+  const initialDesktopScope = yield* Scope.fork(serviceScope);
+  const nativeHealthSubscription = yield* nativeClient.subscribeHealth.pipe(
+    Scope.provide(initialNativeHealthScope),
+  );
+  const desktopHealthSubscription = yield* desktopReceiver.subscribeHealth.pipe(
+    Scope.provide(initialDesktopHealthScope),
+  );
+  const desktopSubscription = yield* desktopReceiver.subscribe.pipe(
+    Scope.provide(initialDesktopScope),
+  );
   const initialDesktop = desktopSubscription.latest;
   if (Option.isSome(initialDesktop)) {
     const electronRoot = initialDesktop.value.electronProcesses.find(
@@ -210,30 +243,43 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
     scope: Option.none(),
   });
   const liveMutex = yield* Semaphore.make(1);
-  const refreshHealth = mutex.withPermits(1)(
-    Effect.gen(function* () {
-      const current = yield* Ref.get(state);
-      const [nativeHealth, desktopHealth] = yield* Effect.all([
-        nativeClient.health,
-        desktopReceiver.health,
-      ]);
-      const snapshot: ResourceTelemetrySnapshot = {
-        ...current.latest,
-        health: buildHealth({
+  const refreshHealth = (onlyIfChanged = false) =>
+    mutex.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* Ref.get(state);
+        const [nativeHealth, desktopHealth] = yield* Effect.all([
+          nativeClient.health,
+          desktopReceiver.health,
+        ]);
+        const nextHealth = buildHealth({
           native: nativeHealth,
           desktop: desktopHealth,
           nativeSnapshot: current.nativeSnapshot,
+        });
+        if (onlyIfChanged && sameResourceTelemetryHealth(current.latest.health, nextHealth)) {
+          return;
+        }
+        const snapshot: ResourceTelemetrySnapshot = {
+          ...current.latest,
+          health: nextHealth,
+        };
+        yield* Ref.set(state, {
+          ...current,
+          latest: snapshot,
+        });
+        if ((yield* Ref.get(liveState)).retainCount > 0) {
+          yield* PubSub.publish(changes, snapshot);
+        }
+      }),
+    );
+  const refreshHealthGuarded = (onlyIfChanged = false) =>
+    refreshHealth(onlyIfChanged).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to refresh resource telemetry health", {
+          cause: Cause.pretty(cause),
         }),
-      };
-      yield* Ref.set(state, {
-        ...current,
-        latest: snapshot,
-      });
-      if ((yield* Ref.get(liveState)).retainCount > 0) {
-        yield* PubSub.publish(changes, snapshot);
-      }
-    }),
-  );
+      ),
+    );
 
   const rebuild = (input: {
     readonly nativeSnapshot?: NativeTelemetryClient.NativeTelemetrySnapshot;
@@ -355,9 +401,44 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
       });
     });
 
-  yield* desktopSubscription.changes.pipe(
-    Stream.runForEach((snapshot) => ingestDesktop(snapshot)),
-    Effect.forkScoped,
+  const ingestDesktopGuarded = (snapshot: DesktopHostTelemetrySnapshot) =>
+    ingestDesktop(snapshot).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to ingest desktop resource telemetry snapshot", {
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    );
+
+  let initialDesktopChanges: Stream.Stream<DesktopHostTelemetrySnapshot> | undefined =
+    desktopSubscription.changes;
+  yield* keepRunning(
+    "resource-telemetry.desktop",
+    Effect.scoped(
+      Effect.gen(function* () {
+        let desktopChanges = initialDesktopChanges;
+        initialDesktopChanges = undefined;
+        if (desktopChanges !== undefined) {
+          yield* Effect.addFinalizer(() => Scope.close(initialDesktopScope, Exit.void));
+        } else {
+          const resubscribed = yield* desktopReceiver.subscribe;
+          desktopChanges = resubscribed.changes;
+          if (Option.isSome(resubscribed.latest)) {
+            const current = yield* Ref.get(state);
+            if (
+              Option.isNone(current.desktopSnapshot) ||
+              current.desktopSnapshot.value.sampledAtUnixMs !==
+                resubscribed.latest.value.sampledAtUnixMs ||
+              current.desktopSnapshot.value.sequence !== resubscribed.latest.value.sequence ||
+              current.desktopSnapshot.value.power.stale !== resubscribed.latest.value.power.stale
+            ) {
+              yield* ingestDesktopGuarded(resubscribed.latest.value);
+            }
+          }
+        }
+        yield* desktopChanges.pipe(Stream.runForEach(ingestDesktopGuarded));
+      }),
+    ),
   );
 
   const acquireLive = liveMutex.withPermits(1)(
@@ -371,15 +452,25 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
 
         const scope = yield* Scope.make();
         yield* desktopReceiver.setDiagnosticsDemand(true).pipe(Effect.ignore);
-        yield* nativeClient.snapshots.pipe(
-          Stream.runForEach(ingestNative),
-          Effect.catch((error) =>
-            Effect.logWarning("Native resource telemetry stream stopped", {
-              cause: error.message,
-            }),
+        yield* keepRunning(
+          "resource-telemetry.native-snapshots",
+          nativeClient.snapshots.pipe(
+            Stream.runForEach((snapshot) =>
+              ingestNative(snapshot).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to ingest native resource telemetry snapshot", {
+                    cause: Cause.pretty(cause),
+                  }),
+                ),
+              ),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning("Native resource telemetry stream stopped", {
+                cause: error.message,
+              }),
+            ),
           ),
-          Effect.forkIn(scope),
-        );
+        ).pipe(Scope.provide(scope));
         yield* nativeClient.sampleNow.pipe(
           Effect.flatMap(ingestNative),
           Effect.ignore,
@@ -446,13 +537,44 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
       }),
     });
   });
-  yield* nativeHealthSubscription.changes.pipe(
-    Stream.runForEach(() => refreshHealth),
-    Effect.forkScoped,
+  let initialNativeHealthChanges:
+    | Stream.Stream<NativeTelemetryClient.NativeTelemetryClientHealth>
+    | undefined = nativeHealthSubscription.changes;
+  yield* keepRunning(
+    "resource-telemetry.native-health",
+    Effect.scoped(
+      Effect.gen(function* () {
+        let healthChanges = initialNativeHealthChanges;
+        initialNativeHealthChanges = undefined;
+        if (healthChanges !== undefined) {
+          yield* Effect.addFinalizer(() => Scope.close(initialNativeHealthScope, Exit.void));
+        } else {
+          healthChanges = (yield* nativeClient.subscribeHealth).changes;
+          yield* refreshHealthGuarded(true);
+        }
+        yield* healthChanges.pipe(Stream.runForEach(() => refreshHealthGuarded()));
+      }),
+    ),
   );
-  yield* desktopHealthSubscription.changes.pipe(
-    Stream.runForEach(() => refreshHealth),
-    Effect.forkScoped,
+
+  let initialDesktopHealthChanges:
+    | Stream.Stream<DesktopTelemetryReceiver.DesktopTelemetryReceiverHealth>
+    | undefined = desktopHealthSubscription.changes;
+  yield* keepRunning(
+    "resource-telemetry.desktop-health",
+    Effect.scoped(
+      Effect.gen(function* () {
+        let healthChanges = initialDesktopHealthChanges;
+        initialDesktopHealthChanges = undefined;
+        if (healthChanges !== undefined) {
+          yield* Effect.addFinalizer(() => Scope.close(initialDesktopHealthScope, Exit.void));
+        } else {
+          healthChanges = (yield* desktopReceiver.subscribeHealth).changes;
+          yield* refreshHealthGuarded(true);
+        }
+        yield* healthChanges.pipe(Stream.runForEach(() => refreshHealthGuarded()));
+      }),
+    ),
   );
 
   const refresh: ResourceTelemetry["Service"]["refresh"] = nativeClient.sampleNow.pipe(
