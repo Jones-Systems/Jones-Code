@@ -75,6 +75,7 @@ import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { isModelPickerOpen } from "~/modelPickerVisibility";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentShell } from "~/state/shell";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   composerFileNeedsReattach,
@@ -2877,22 +2878,33 @@ it("a tool call's start and finish reach the timeline without rendering the chat
       } as never,
     } as never);
 
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   const delivered = () =>
     appAtomRegistry
-      .get(
-        environmentThreadDetails.quietVisibleTurnItemsAtom(
-          scopeThreadRef(ENVIRONMENT_ID, thread.id),
-        ),
-      )
+      .get(environmentThreadDetails.quietVisibleTurnItemsAtom(threadRef))
       .map((row) => [row.item.id, row.item.status]);
+  // Wait for shell and thread streams to reach live so ChatView leaves its loading/syncing
+  // phase before we warm up and count renders.
+  await vi.waitFor(() => {
+    expect(appAtomRegistry.get(environmentShell.statusAtom(ENVIRONMENT_ID))).toBe("live");
+    expect(appAtomRegistry.get(environmentThreadDetails.statusAtom(threadRef))).toBe("live");
+  });
   // The first tool row releases what the open thread still holds; the count starts after it.
   command("warm-up", 2, "running");
   command("warm-up", 2, "completed");
   await vi.waitFor(() => expect(delivered()).toContainEqual(["warm-up", "completed"]));
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await expect.element(page.getByText("Ran pwd")).toBeVisible();
+  // Commit the live transition in ChatView before checking the sync status: while useDelayedStatus
+  // is still pending (<400ms), [data-composer-sync-status] is absent even though its timer is armed.
+  // Once ChatView commits with threadSyncPhase === null, the status is either idle (timer cleared)
+  // or shown (rendered in the DOM until its 400ms minimum hold expires).
+  await act(async () => {});
   // A slow open shows a sync status for a minimum time, and hiding it renders the chat screen.
   await vi.waitFor(() =>
     expect(document.querySelector("[data-composer-sync-status]")).not.toBeInTheDocument(),
   );
+  await act(async () => {});
   const renders = vi.mocked(deriveTimelineWorking);
   renders.mockClear();
 
