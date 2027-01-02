@@ -695,9 +695,10 @@ describe("ResourceTelemetry", () => {
             recoverable: false,
           });
           yield* healthSub.changes.pipe(
-            Stream.filter((health) => health.status === "degraded"),
+            Stream.filter((health) => health.status === "degraded" && health.restartCount === 2),
             Stream.runHead,
           );
+          yield* Effect.yieldNow;
         }),
       );
 
@@ -708,16 +709,23 @@ describe("ResourceTelemetry", () => {
   );
 
   it.effect(
-    "restarts desktop telemetry ingestion after an inherited interrupt, until shutdown",
+    "restarts desktop telemetry ingestion after an inherited interrupt, releases the initial subscription, catches power.stale transitions, and stops on shutdown",
     () =>
       Effect.gen(function* () {
         const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+        const snap0 = desktopSnapshot(startedAt);
+        const staleSnap0: DesktopHostTelemetrySnapshot = {
+          ...snap0,
+          power: { ...snap0.power, stale: true },
+        };
         const snap1 = desktopSnapshot(startedAt + 1_000);
         const snap2 = desktopSnapshot(startedAt + 2_000);
         const snap3 = desktopSnapshot(startedAt + 3_000);
         const desktopChanges = yield* PubSub.unbounded<DesktopHostTelemetrySnapshot>();
         let subscribeAttempts = 0;
+        let releasedSubscriptions = 0;
         let attributionCalls = 0;
+        const observedPowerStale: Array<boolean> = [];
 
         const layerAttribution = Layer.succeed(
           ResourceAttribution.ResourceAttribution,
@@ -725,8 +733,8 @@ describe("ResourceTelemetry", () => {
             record: () => Effect.void,
             snapshot: Effect.suspend(() => {
               attributionCalls += 1;
-              // Call 1 is initialSnapshot; call 2 is snap1 (succeeds); call 3 is snap2 (inherits interrupt); call 4 is snap3 (succeeds).
-              if (attributionCalls === 3) {
+              // Call 1 is initialSnapshot; call 2 is staleSnap0 catch-up; call 3 is snap1; call 4 is snap2 (inherits interrupt); call 5 is snap3.
+              if (attributionCalls === 4) {
                 return Effect.interrupt;
               }
               return Effect.succeed({
@@ -736,26 +744,33 @@ describe("ResourceTelemetry", () => {
             }),
           }),
         );
+        const layerNative = NativeTelemetryClient.layerTest({
+          setHostPowerState: (power) =>
+            Effect.sync(() => {
+              observedPowerStale.push(power.stale);
+            }),
+        });
         const layerDesktop = DesktopTelemetryReceiver.layerTest({
-          subscribe: Effect.sync(() => {
-            subscribeAttempts += 1;
-            return {
-              latest: Option.none<DesktopHostTelemetrySnapshot>(),
-              changes:
-                subscribeAttempts === 1
-                  ? Stream.fromEffect(Effect.interrupt)
-                  : Stream.fromPubSub(desktopChanges),
-            };
-          }),
+          subscribe: Effect.acquireRelease(
+            Effect.sync(() => {
+              subscribeAttempts += 1;
+              return {
+                latest: Option.some(subscribeAttempts === 1 ? snap0 : staleSnap0),
+                changes:
+                  subscribeAttempts === 1
+                    ? Stream.fromEffect(Effect.interrupt)
+                    : Stream.fromPubSub(desktopChanges),
+              };
+            }),
+            () =>
+              Effect.sync(() => {
+                releasedSubscriptions += 1;
+              }),
+          ),
         });
         const layerTelemetry = ResourceTelemetry.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(
-              NativeTelemetryClient.layerTest(),
-              layerDesktop,
-              ProcessAttribution.layer,
-              layerAttribution,
-            ),
+            Layer.mergeAll(layerNative, layerDesktop, ProcessAttribution.layer, layerAttribution),
           ),
         );
 
@@ -763,9 +778,12 @@ describe("ResourceTelemetry", () => {
         const context = yield* Layer.buildWithScope(layerTelemetry, scope);
         const telemetry = Context.get(context, ResourceTelemetry.ResourceTelemetry);
 
-        // First run hits Effect.interrupt; advancing TestClock restarts and re-subscribes.
+        // First run hits Effect.interrupt; initial subscription must release before attempt 2 starts,
+        // and attempt 2's catch-up must ingest staleSnap0 even though sampledAtUnixMs & sequence match snap0.
         yield* TestClock.adjust("1 second");
         expect(subscribeAttempts).toBe(2);
+        expect(releasedSubscriptions).toBe(1);
+        expect(observedPowerStale).toEqual([false, true]);
 
         yield* PubSub.publish(desktopChanges, snap1);
         yield* Effect.yieldNow;
@@ -782,10 +800,9 @@ describe("ResourceTelemetry", () => {
           snap3.sampledAtUnixMs,
         );
 
-        // End the stream so the supervisor would restart if scope remained open, then close scope.
-        yield* PubSub.shutdown(desktopChanges);
-        yield* Effect.yieldNow;
+        // Close scope while desktopChanges is still actively open (verifying non-hanging active-stream cancellation).
         yield* Scope.close(scope, Exit.void);
+        expect(releasedSubscriptions).toBe(2);
         yield* TestClock.adjust("1 minute");
         expect(subscribeAttempts).toBe(2);
       }),
@@ -815,6 +832,7 @@ describe("ResourceTelemetry", () => {
       const nativeHealthChanges =
         yield* PubSub.unbounded<NativeTelemetryClient.NativeTelemetryClientHealth>();
       let subscribeAttempts = 0;
+      let releasedSubscriptions = 0;
       let interruptNextHealthRead = false;
 
       const layerNative = NativeTelemetryClient.layerTest({
@@ -825,17 +843,23 @@ describe("ResourceTelemetry", () => {
           }
           return Ref.get(healthRef);
         }),
-        subscribeHealth: Ref.get(healthRef).pipe(
-          Effect.map((latest) => {
-            subscribeAttempts += 1;
-            return {
-              latest,
-              changes:
-                subscribeAttempts === 1
-                  ? Stream.fromEffect(Effect.interrupt)
-                  : Stream.fromPubSub(nativeHealthChanges),
-            };
-          }),
+        subscribeHealth: Effect.acquireRelease(
+          Ref.get(healthRef).pipe(
+            Effect.map((latest) => {
+              subscribeAttempts += 1;
+              return {
+                latest,
+                changes:
+                  subscribeAttempts === 1
+                    ? Stream.fromEffect(Effect.interrupt)
+                    : Stream.fromPubSub(nativeHealthChanges),
+              };
+            }),
+          ),
+          () =>
+            Effect.sync(() => {
+              releasedSubscriptions += 1;
+            }),
         ),
       });
       const layerTelemetry = ResourceTelemetry.layer.pipe(
@@ -855,6 +879,7 @@ describe("ResourceTelemetry", () => {
 
       yield* TestClock.adjust("1 second");
       expect(subscribeAttempts).toBe(2);
+      expect(releasedSubscriptions).toBe(1);
 
       yield* Ref.set(healthRef, healthyHealth);
       yield* PubSub.publish(nativeHealthChanges, healthyHealth);
@@ -900,6 +925,7 @@ describe("ResourceTelemetry", () => {
       const desktopHealthChanges =
         yield* PubSub.unbounded<DesktopTelemetryReceiver.DesktopTelemetryReceiverHealth>();
       let subscribeAttempts = 0;
+      let releasedSubscriptions = 0;
       let interruptNextHealthRead = false;
 
       const layerDesktop = DesktopTelemetryReceiver.layerTest({
@@ -910,17 +936,23 @@ describe("ResourceTelemetry", () => {
           }
           return Ref.get(healthRef);
         }),
-        subscribeHealth: Ref.get(healthRef).pipe(
-          Effect.map((latest) => {
-            subscribeAttempts += 1;
-            return {
-              latest,
-              changes:
-                subscribeAttempts === 1
-                  ? Stream.fromEffect(Effect.interrupt)
-                  : Stream.fromPubSub(desktopHealthChanges),
-            };
-          }),
+        subscribeHealth: Effect.acquireRelease(
+          Ref.get(healthRef).pipe(
+            Effect.map((latest) => {
+              subscribeAttempts += 1;
+              return {
+                latest,
+                changes:
+                  subscribeAttempts === 1
+                    ? Stream.fromEffect(Effect.interrupt)
+                    : Stream.fromPubSub(desktopHealthChanges),
+              };
+            }),
+          ),
+          () =>
+            Effect.sync(() => {
+              releasedSubscriptions += 1;
+            }),
         ),
       });
       const layerTelemetry = ResourceTelemetry.layer.pipe(
@@ -940,6 +972,7 @@ describe("ResourceTelemetry", () => {
 
       yield* TestClock.adjust("1 second");
       expect(subscribeAttempts).toBe(2);
+      expect(releasedSubscriptions).toBe(1);
 
       yield* Ref.set(healthRef, healthyHealth);
       yield* PubSub.publish(desktopHealthChanges, healthyHealth);
@@ -1064,9 +1097,7 @@ describe("ResourceTelemetry", () => {
           snap3.sampledAtUnixMs,
         );
 
-        // End the stream so the supervisor would restart if liveScope stayed open, then releaseLive.
-        yield* PubSub.shutdown(nativeSnapshots);
-        yield* Effect.yieldNow;
+        // Close liveScope while nativeSnapshots is still open (active-stream cancellation).
         yield* Scope.close(liveScope, Exit.void);
         yield* TestClock.adjust("1 minute");
         expect(snapshotSubscriptions).toBe(2);
@@ -1186,10 +1217,12 @@ describe("ResourceTelemetry", () => {
 
         const leader = yield* client.readHistory(60_000).pipe(Effect.result, Effect.forkChild);
         yield* Deferred.await(writeStarted);
+        // Fork follower 5s later so leader's timeout wakes follower via releaseReseed ahead of follower's own timer.
+        yield* TestClock.adjust("5 seconds");
         const follower = yield* client.readHistory(60_000).pipe(Effect.result, Effect.forkChild);
         yield* Effect.yieldNow;
 
-        yield* TestClock.adjust("15 seconds");
+        yield* TestClock.adjust("10 seconds");
         yield* Effect.yieldNow;
 
         const exitLeader = leader.pollUnsafe();

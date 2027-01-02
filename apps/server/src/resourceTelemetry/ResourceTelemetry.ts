@@ -171,9 +171,19 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
   const mutex = yield* Semaphore.make(1);
   const changes = yield* PubSub.sliding<ResourceTelemetrySnapshot>(8);
   const initialReadAt = yield* DateTime.now;
-  const nativeHealthSubscription = yield* nativeClient.subscribeHealth;
-  const desktopHealthSubscription = yield* desktopReceiver.subscribeHealth;
-  const desktopSubscription = yield* desktopReceiver.subscribe;
+  const serviceScope = yield* Effect.scope;
+  const initialNativeHealthScope = yield* Scope.fork(serviceScope);
+  const initialDesktopHealthScope = yield* Scope.fork(serviceScope);
+  const initialDesktopScope = yield* Scope.fork(serviceScope);
+  const nativeHealthSubscription = yield* nativeClient.subscribeHealth.pipe(
+    Scope.provide(initialNativeHealthScope),
+  );
+  const desktopHealthSubscription = yield* desktopReceiver.subscribeHealth.pipe(
+    Scope.provide(initialDesktopHealthScope),
+  );
+  const desktopSubscription = yield* desktopReceiver.subscribe.pipe(
+    Scope.provide(initialDesktopScope),
+  );
   const initialDesktop = desktopSubscription.latest;
   if (Option.isSome(initialDesktop)) {
     const electronRoot = initialDesktop.value.electronProcesses.find(
@@ -408,7 +418,9 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
       Effect.gen(function* () {
         let desktopChanges = initialDesktopChanges;
         initialDesktopChanges = undefined;
-        if (desktopChanges === undefined) {
+        if (desktopChanges !== undefined) {
+          yield* Effect.addFinalizer(() => Scope.close(initialDesktopScope, Exit.void));
+        } else {
           const resubscribed = yield* desktopReceiver.subscribe;
           desktopChanges = resubscribed.changes;
           if (Option.isSome(resubscribed.latest)) {
@@ -417,7 +429,8 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
               Option.isNone(current.desktopSnapshot) ||
               current.desktopSnapshot.value.sampledAtUnixMs !==
                 resubscribed.latest.value.sampledAtUnixMs ||
-              current.desktopSnapshot.value.sequence !== resubscribed.latest.value.sequence
+              current.desktopSnapshot.value.sequence !== resubscribed.latest.value.sequence ||
+              current.desktopSnapshot.value.power.stale !== resubscribed.latest.value.power.stale
             ) {
               yield* ingestDesktopGuarded(resubscribed.latest.value);
             }
@@ -533,7 +546,9 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
       Effect.gen(function* () {
         let healthChanges = initialNativeHealthChanges;
         initialNativeHealthChanges = undefined;
-        if (healthChanges === undefined) {
+        if (healthChanges !== undefined) {
+          yield* Effect.addFinalizer(() => Scope.close(initialNativeHealthScope, Exit.void));
+        } else {
           healthChanges = (yield* nativeClient.subscribeHealth).changes;
           yield* refreshHealthGuarded(true);
         }
@@ -551,7 +566,9 @@ export const make = Effect.fn("resourceTelemetry.resourceTelemetry.make")(functi
       Effect.gen(function* () {
         let healthChanges = initialDesktopHealthChanges;
         initialDesktopHealthChanges = undefined;
-        if (healthChanges === undefined) {
+        if (healthChanges !== undefined) {
+          yield* Effect.addFinalizer(() => Scope.close(initialDesktopHealthScope, Exit.void));
+        } else {
           healthChanges = (yield* desktopReceiver.subscribeHealth).changes;
           yield* refreshHealthGuarded(true);
         }
