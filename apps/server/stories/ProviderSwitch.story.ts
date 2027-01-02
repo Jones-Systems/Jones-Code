@@ -1,11 +1,183 @@
-import { assert, describe, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
-import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
-import { asOwner, Provider, Story, Thread } from "../testkit/story/Story.ts";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
+import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as References from "effect/References";
+import { vi } from "vite-plus/test";
+import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
+import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
+import * as ProviderTurnStartFixtures from "../testkit/ProviderTurnStartFixtures.ts";
+import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
+import {
+  asOwner,
+  Provider,
+  Story,
+  Thread,
+  type Steps,
+  type StoryRunner,
+} from "../testkit/story/Story.ts";
+
+const sharedFixtureState = vi.hoisted(() => ({
+  scratchWorkspaces: new Set<string>(),
+  supportContext: undefined as
+    | Context.Context<Layer.Success<typeof ProviderTurnStartFixtures.layer>>
+    | undefined,
+  psLstart: undefined as string | undefined,
+}));
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Share the read-only isolated support services (empty TaskFolders/GitWorkflow/ProjectService store) across stories while keeping BackgroundCompactionService fresh per story.
+vi.mock("../testkit/ProviderTurnStartFixtures.ts", async (importOriginal) => {
+  const [actual, EffectMod, LayerMod, BackgroundCompactionMod] = await Promise.all([
+    importOriginal<typeof import("../testkit/ProviderTurnStartFixtures.ts")>(),
+    import("effect/Effect"),
+    import("effect/Layer"),
+    import("../src/orchestration-v2/BackgroundCompactionService.ts"),
+  ]);
+  const layer = LayerMod.unwrap(
+    EffectMod.sync(() =>
+      sharedFixtureState.supportContext === undefined
+        ? actual.layer
+        : LayerMod.mergeAll(
+            LayerMod.succeedContext(sharedFixtureState.supportContext as never),
+            BackgroundCompactionMod.layer,
+          ),
+    ),
+  );
+  return { ...actual, layer };
+});
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Cache this process's constant `/bin/ps` lstart and short-circuit `git` probes against this file's known non-git scratch dirs without importing Jones-owned modules.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFile = ((
+    file: string,
+    argsOrOptions?: unknown,
+    optionsOrCallback?: unknown,
+    maybeCallback?: unknown,
+  ) => {
+    const args = Array.isArray(argsOrOptions) ? (argsOrOptions as readonly string[]) : undefined;
+    const callback =
+      typeof maybeCallback === "function"
+        ? maybeCallback
+        : typeof optionsOrCallback === "function"
+          ? optionsOrCallback
+          : typeof argsOrOptions === "function"
+            ? argsOrOptions
+            : undefined;
+    if (
+      callback !== undefined &&
+      file === "/bin/ps" &&
+      args?.length === 4 &&
+      args[0] === "-p" &&
+      args[1] === String(process.pid) &&
+      args[2] === "-o" &&
+      args[3] === "lstart="
+    ) {
+      if (sharedFixtureState.psLstart !== undefined) {
+        queueMicrotask(() => callback(null, sharedFixtureState.psLstart, ""));
+        return undefined as never;
+      }
+      const wrapped = (error: unknown, stdout: unknown, stderr: unknown) => {
+        if (!error && typeof stdout === "string" && stdout.trim()) {
+          sharedFixtureState.psLstart = stdout;
+        }
+        callback(error, stdout, stderr);
+      };
+      if (typeof maybeCallback === "function") {
+        return actual.execFile(file, args, optionsOrCallback as never, wrapped as never);
+      }
+      return actual.execFile(file, args, wrapped as never);
+    }
+    if (callback !== undefined && file === "git" && args !== undefined) {
+      const cIndex = args.indexOf("-C");
+      const cwd = cIndex >= 0 ? args[cIndex + 1] : undefined;
+      if (cwd !== undefined && sharedFixtureState.scratchWorkspaces.has(cwd)) {
+        const error = Object.assign(new Error("fatal: not a git repository"), { code: 128 });
+        queueMicrotask(() =>
+          callback(error, Buffer.alloc(0), Buffer.from("fatal: not a git repository\n")),
+        );
+        return undefined as never;
+      }
+    }
+    return actual.execFile(
+      file as never,
+      argsOrOptions as never,
+      optionsOrCallback as never,
+      maybeCallback as never,
+    );
+  }) as typeof actual.execFile;
+  return { ...actual, execFile };
+});
+
+// These provider-switch stories never inspect git checkpoints or workspace files.
+// Giving each story an isolated non-git scratch directory keeps every
+// orchestrator/outbox/checkpoint-scope path real while avoiding dummy git spawns.
+beforeAll(() =>
+  Effect.gen(function* () {
+    const { scratchWorkspaces } = sharedFixtureState;
+    const original = ReplayWorkspace.checkpointWorkspace;
+    const makeScratchWorkspace = Effect.fn("ProviderSwitch.scratchWorkspace")(function* (
+      name: string,
+    ) {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+      scratchWorkspaces.add(dir);
+      yield* Effect.addFinalizer(() => Effect.sync(() => scratchWorkspaces.delete(dir)));
+      return dir;
+    }, Effect.provide(NodeServices.layer));
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedFixtureState.psLstart = undefined;
+      }),
+    );
+    // Warm up and verify the process migration template before concurrent stories start.
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    sharedFixtureState.supportContext = yield* Layer.build(ProviderTurnStartFixtures.layer);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        sharedFixtureState.supportContext = undefined;
+      }),
+    );
+    const originalMakeVcsDriver = GitVcsDriver.makeVcsDriver;
+    const vcsSpy = vi.spyOn(GitVcsDriver, "makeVcsDriver", "get").mockReturnValue(
+      originalMakeVcsDriver.pipe(
+        Effect.map((driver) => ({
+          ...driver,
+          detectRepository: (cwd) =>
+            scratchWorkspaces.has(cwd) ? Effect.succeed(null) : driver.detectRepository(cwd),
+        })),
+      ),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => vcsSpy.mockRestore()));
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : original(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  }),
+);
+
+// None of these provider-switch stories assert on Effect logs or tracing spans.
+const quietStory = <K extends string>(runner: StoryRunner<K>): StoryRunner<K> =>
+  Object.assign(
+    (...steps: ReadonlyArray<Steps>) =>
+      runner(...steps).pipe(
+        Effect.provideService(Logger.CurrentLoggers, new Set()),
+        Effect.provideService(References.MinimumLogLevel, "None"),
+        Effect.provideService(References.TracerEnabled, false),
+      ),
+    { providers: runner.providers },
+  );
 
 const recording = ChatFileAttachment.make({
   type: "file",
@@ -15,7 +187,7 @@ const recording = ChatFileAttachment.make({
   sizeBytes: 1,
 });
 
-describe("Spec: Provider Switch & Context Handoff", () => {
+describe.concurrent("Spec: Provider Switch & Context Handoff", () => {
   const codexModel = {
     instanceId: ProviderInstanceId.make("codex"),
     model: "gpt-5.4",
@@ -25,14 +197,16 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     model: "claude-sonnet-4-6",
   };
 
-  const story = Story.make({
-    name: "provider-switch",
-    defaultModel: codexModel,
-    providers: {
-      codex: { driver: "codex" },
-      claude: { driver: "claudeAgent" },
-    },
-  });
+  const story = quietStory(
+    Story.make({
+      name: "provider-switch",
+      defaultModel: codexModel,
+      providers: {
+        codex: { driver: "codex" },
+        claude: { driver: "claudeAgent" },
+      },
+    }),
+  );
   const { codex, claude } = story.providers;
 
   const daily = { freshContext: true, scheduledTaskId: ScheduledTaskId.make("task:daily") };
@@ -306,23 +480,25 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     "[#65727] Stop reaches roster-only work on the previous provider after a handoff",
     () => {
       let claudeBusy = true;
-      const handoff = Story.make({
-        name: "stop-roster-during-handoff",
-        defaultModel: claudeModel,
-        providers: {
-          claude: {
-            driver: "claudeAgent",
-            capabilities: {
-              sessions: {
-                supportsRuntimeModeSwitchInSession: false,
-                supportsMultipleProviderThreadsPerSession: false,
+      const handoff = quietStory(
+        Story.make({
+          name: "stop-roster-during-handoff",
+          defaultModel: claudeModel,
+          providers: {
+            claude: {
+              driver: "claudeAgent",
+              capabilities: {
+                sessions: {
+                  supportsRuntimeModeSwitchInSession: false,
+                  supportsMultipleProviderThreadsPerSession: false,
+                },
               },
+              hasPendingBackgroundWork: Effect.sync(() => claudeBusy),
             },
-            hasPendingBackgroundWork: Effect.sync(() => claudeBusy),
+            codex: { driver: "codex" },
           },
-          codex: { driver: "codex" },
-        },
-      });
+        }),
+      );
       const thread = Thread.ref("stop-roster-during-handoff");
       return handoff(
         Story.runningTurn(thread, "start background work"),
@@ -625,23 +801,25 @@ describe("Spec: Provider Switch & Context Handoff", () => {
     "changes the runtime mode during a run when only another provider's idle session detaches",
     () => {
       let claudeBusy = true;
-      const fixedModeClaude = Story.make({
-        name: "provider-switch-fixed-mode-claude",
-        defaultModel: claudeModel,
-        providers: {
-          claude: {
-            driver: "claudeAgent",
-            capabilities: {
-              sessions: {
-                supportsRuntimeModeSwitchInSession: false,
-                supportsMultipleProviderThreadsPerSession: false,
+      const fixedModeClaude = quietStory(
+        Story.make({
+          name: "provider-switch-fixed-mode-claude",
+          defaultModel: claudeModel,
+          providers: {
+            claude: {
+              driver: "claudeAgent",
+              capabilities: {
+                sessions: {
+                  supportsRuntimeModeSwitchInSession: false,
+                  supportsMultipleProviderThreadsPerSession: false,
+                },
               },
+              hasPendingBackgroundWork: Effect.sync(() => claudeBusy),
             },
-            hasPendingBackgroundWork: Effect.sync(() => claudeBusy),
+            codex: { driver: "codex" },
           },
-          codex: { driver: "codex" },
-        },
-      });
+        }),
+      );
       const t1 = Thread.ref("runtime-mode-other-session");
       return fixedModeClaude(
         Story.runningTurn(t1, "claude turn 1"),
@@ -817,14 +995,16 @@ describe("Spec: Provider Switch & Context Handoff", () => {
   );
 });
 
-describe("Spec: Turn Lifecycle, Runtime Requests & Provider Switch", () => {
-  const story = Story.make({
-    name: "turn-lifecycle",
-    providers: {
-      codex: { driver: "codex" },
-      claude: { driver: "claudeAgent" },
-    },
-  });
+describe.concurrent("Spec: Turn Lifecycle, Runtime Requests & Provider Switch", () => {
+  const story = quietStory(
+    Story.make({
+      name: "turn-lifecycle",
+      providers: {
+        codex: { driver: "codex" },
+        claude: { driver: "claudeAgent" },
+      },
+    }),
+  );
   const { codex, claude } = story.providers;
 
   it.effect("routes the next turn to the new provider after provider.switch", () => {
@@ -856,7 +1036,7 @@ describe("Spec: Turn Lifecycle, Runtime Requests & Provider Switch", () => {
 /**
  * High-consequence regression guards migrated from legacy ProviderSwitch & ThreadFork suites.
  */
-describe("Regressions: Provider Switch & Fork Recovery", () => {
+describe.concurrent("Regressions: Provider Switch & Fork Recovery", () => {
   const codexModel = {
     instanceId: ProviderInstanceId.make("codex"),
     model: "gpt-5.4",
@@ -866,14 +1046,16 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
     model: "claude-sonnet-4-6",
   };
 
-  const story = Story.make({
-    name: "provider-switch-fork-regressions",
-    defaultModel: codexModel,
-    providers: {
-      codex: { driver: "codex" },
-      claude: { driver: "claudeAgent" },
-    },
-  });
+  const story = quietStory(
+    Story.make({
+      name: "provider-switch-fork-regressions",
+      defaultModel: codexModel,
+      providers: {
+        codex: { driver: "codex" },
+        claude: { driver: "claudeAgent" },
+      },
+    }),
+  );
   const { codex, claude } = story.providers;
 
   it.effect(
@@ -1286,14 +1468,16 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
       const steered = Thread.ref("grouped-command-with-startup-steer");
       const dropped = Thread.ref("dropped-file-before-command");
       const switched = Thread.ref("dropped-file-before-switch");
-      const withCommands = Story.make({
-        name: "provider-switch-grouped-commands",
-        defaultModel: codexModel,
-        providers: {
-          codex: { driver: "opencode", commands: ["git/hello"] },
-          claude: { driver: "claudeAgent", commands: ["git/hello"], scriptEnsureThread: true },
-        },
-      });
+      const withCommands = quietStory(
+        Story.make({
+          name: "provider-switch-grouped-commands",
+          defaultModel: codexModel,
+          providers: {
+            codex: { driver: "opencode", commands: ["git/hello"] },
+            claude: { driver: "claudeAgent", commands: ["git/hello"], scriptEnsureThread: true },
+          },
+        }),
+      );
       // `git/removed` is still in T3 Code's cached list, but the provider no longer has it.
       const cachedCommands = Effect.provideServiceEffect(
         ProviderRegistry.ProviderRegistry,
