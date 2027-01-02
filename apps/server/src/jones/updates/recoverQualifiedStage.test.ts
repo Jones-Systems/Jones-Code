@@ -70,7 +70,14 @@ function zip(entries: ReadonlyArray<{ name: string; bytes: Buffer }>): Buffer {
   return Buffer.concat([...local, directory, end]);
 }
 
-async function fixture(event: "push" | "schedule" | "workflow_dispatch" = "push") {
+const SIGNED_WORKFLOW = ".github/workflows/jones-desktop-signing.yml";
+async function fixture(
+  event: "push" | "schedule" | "workflow_dispatch" = "push",
+  builds: {
+    readonly target?: QualifiedRuntimeReceipt["workflow"];
+    readonly current?: QualifiedRuntimeReceipt["workflow"];
+  } = {},
+) {
   const allocated = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-recover-stage-"));
   roots.push(allocated);
   const base = await NodeFSP.realpath(allocated);
@@ -79,7 +86,8 @@ async function fixture(event: "push" | "schedule" | "workflow_dispatch" = "push"
   const source = "a".repeat(40),
     currentSource = "c".repeat(40),
     tree = "b".repeat(40);
-  const workflow = ".github/workflows/artifact-desktop-mac.yml";
+  const workflow = builds.target ?? ".github/workflows/artifact-desktop-mac.yml";
+  const signed = workflow === SIGNED_WORKFLOW;
   const dmg = Buffer.from("synthetic verified DMG bytes"),
     artifactName = `T3-Code-${targetVersion}-arm64.dmg`;
   const manifest = {
@@ -97,6 +105,14 @@ async function fixture(event: "push" | "schedule" | "workflow_dispatch" = "push"
     architecture: "arm64",
     artifact: artifactName,
     sha256: sha(dmg),
+    ...(signed
+      ? {
+          signed: true,
+          notarized: true,
+          bundleIdentifier: "com.jonessystems.jonescode",
+          teamId: "2CUPSQS986",
+        }
+      : {}),
   };
   const archive = zip([
     { name: "ARTIFACT.json", bytes: Buffer.from(JSON.stringify(manifest)) },
@@ -116,7 +132,7 @@ async function fixture(event: "push" | "schedule" | "workflow_dispatch" = "push"
     runAttempt: 1,
     ciRunId: 102,
     artifactId: 103,
-    artifactName: `desktop-mac-arm64-101-1--${targetVersion}`,
+    artifactName: `desktop-mac-${signed ? "production-" : ""}arm64-101-1--${targetVersion}`,
     artifactDigest: sha(archive),
     artifactBytes: archive.length,
     expiresAt: "2026-12-01T00:00:00Z",
@@ -160,7 +176,7 @@ async function fixture(event: "push" | "schedule" | "workflow_dispatch" = "push"
       runId: 101,
       runAttempt: 1,
       artifactId: 103,
-      workflow,
+      workflow: version === currentVersion ? (builds.current ?? workflow) : workflow,
       artifactDigest: `sha256:${sha(archive)}`,
       archiveSha256: sha(dmg),
       platform: "darwin",
@@ -286,6 +302,27 @@ it("recovers an already enrolled original attempt with unavailable metadata and 
   );
   expect(f.requests).toContain("actions/runs/101/attempts/1");
   expect(f.requests).not.toContain("actions/runs/101");
+});
+
+it("recovers an enrolled signed build on a Mac that already runs the signed build", async () => {
+  const f = await fixture("push", { target: SIGNED_WORKFLOW });
+  const plan = await inspectQualifiedStageRecovery(f.input, f.api);
+  expect((await applyQualifiedStageRecovery(plan, f.api)).receipt.workflow).toBe(SIGNED_WORKFLOW);
+});
+
+it.each([
+  ["an unapproved signed build on an ad-hoc Mac", { target: SIGNED_WORKFLOW }, "not approved"],
+  ["an ad-hoc build on a signed Mac", { current: SIGNED_WORKFLOW }, "does not go back"],
+] as const)("does not recover %s", async (_label, builds, message) => {
+  const f = await fixture("push", {
+    current: ".github/workflows/artifact-desktop-mac.yml",
+    ...builds,
+  });
+  const plan = await inspectQualifiedStageRecovery(f.input, f.api);
+  await expect(applyQualifiedStageRecovery(plan, f.api)).rejects.toThrow(message);
+  expect(
+    await restoreStagedSelection(f.base, f.input.currentVersion, f.api.nativeHost),
+  ).toBeUndefined();
 });
 
 it.each([

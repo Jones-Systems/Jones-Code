@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import {
   publishLauncherCapabilityReceipt,
   readLauncherCapabilityReceipt,
+  readRunningLauncherCapability,
   retractLauncherCapabilityReceipt,
   type LauncherCapabilityReceipt,
 } from "./launcherCapability.ts";
@@ -60,7 +61,7 @@ it("publishes owner-only evidence and checks both exact live process identities"
   });
 });
 
-it.each(["privateStageProtocol", "updateSettlementProtocol"] as const)(
+it.each(["privateStageProtocol", "updateSettlementProtocol", "signedMacBuildProtocol"] as const)(
   "accepts older receipts and advertises %s only when explicitly supported",
   async (protocol) => {
     await fixture(async (base, receipt) => {
@@ -79,6 +80,16 @@ it.each(["privateStageProtocol", "updateSettlementProtocol"] as const)(
     });
   },
 );
+
+it("finds the running launcher without knowing either PID, and only while both live", async () => {
+  await fixture(async (base, receipt) => {
+    const guard = (live: boolean) => ({ uid: owner, isOwnedLive: async () => live });
+    assert.isUndefined(await readRunningLauncherCapability(base, guard(true)));
+    await publishLauncherCapabilityReceipt(receipt);
+    assert.deepEqual(await readRunningLauncherCapability(base, guard(true)), receipt);
+    assert.isUndefined(await readRunningLauncherCapability(base, guard(false)));
+  });
+});
 
 it("refuses stale launcher or child identity and nonlive native ownership evidence", async () => {
   await fixture(async (base, receipt) => {

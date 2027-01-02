@@ -16,6 +16,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -32,6 +33,7 @@ import { isProcessAlive, PersistedServerRuntimeState } from "../../serverRuntime
 import * as HostServiceConfig from "./HostServiceConfig.ts";
 import { readRuntimeProcessIdentity } from "./runtimeProcessIdentity.ts";
 import * as HostAdoption from "./adoption.ts";
+import * as SignedBuild from "./signedBuild.ts";
 import * as SystemAdoption from "./systemAdoption.ts";
 import { JONES_BOOT_SERVICE_IDENTITY } from "./identity.ts";
 import {
@@ -138,6 +140,28 @@ export class HostService extends Context.Service<
     readonly adoptSystem: (
       input: SystemAdoption.SystemAdoptInput,
     ) => Effect.Effect<SystemAdoption.SystemAdoptionResult, HostServiceError>;
+    /** Read-only: which build the server and its launcher run, and the next step of the move. */
+    readonly signedBuildStatus: (input: {
+      readonly baseDir: string;
+    }) => Effect.Effect<SignedBuild.SignedBuildReport, HostServiceError>;
+    readonly approveSignedBuild: (
+      input: SignedBuild.ApproveSignedBuildInput,
+    ) => Effect.Effect<
+      Awaited<ReturnType<typeof SignedBuild.approveSignedBuild>>,
+      HostServiceError
+    >;
+    /** Restarts the service that owns this home, so its launcher runs the active build. */
+    readonly restartLauncher: (input: {
+      readonly baseDir: string;
+      readonly dryRun?: boolean;
+    }) => Effect.Effect<
+      {
+        readonly state: "dry-run" | "current" | "queued" | "restarted";
+        readonly label?: string;
+        readonly report: SignedBuild.SignedBuildReport;
+      },
+      HostServiceError
+    >;
     readonly stageRuntime: (
       input: StageInput,
     ) => Effect.Effect<PinnedRuntime.PinnedRuntimePaths, HostServiceError>;
@@ -389,6 +413,90 @@ const make = Effect.gen(function* () {
               cause,
             }),
         });
+      }),
+    );
+
+  const signedBuild = Effect.fn("HostService.signedBuild")(function* <A>(
+    operation: string,
+    use: (host: SignedBuild.SignedBuildHost) => Promise<A>,
+  ) {
+    const host = yield* adoptionHost();
+    return yield* Effect.tryPromise({
+      try: () =>
+        use({
+          platform: host.platform,
+          architecture: host.architecture,
+          home: host.home,
+          cliVersion: packageJson.version,
+          run: (command, args) => host.run({ command, args }),
+        }),
+      catch: (cause) =>
+        new HostServiceError({
+          operation,
+          reason: cause instanceof Error ? cause.message : "This Mac could not be inspected.",
+          cause,
+        }),
+    });
+  });
+  const signedBuildStatus: HostService["Service"]["signedBuildStatus"] = (input) =>
+    wrap(
+      "signed-build-status",
+      signedBuild("signed-build-status", (host) =>
+        SignedBuild.inspectSignedBuild(input.baseDir, host),
+      ),
+    );
+  const approveSignedBuild: HostService["Service"]["approveSignedBuild"] = (input) =>
+    wrap(
+      "signed-build-approve",
+      signedBuild("signed-build-approve", (host) => SignedBuild.approveSignedBuild(input, host)),
+    );
+  const restartLauncher: HostService["Service"]["restartLauncher"] = (input) =>
+    wrap(
+      "restart-launcher",
+      Effect.gen(function* () {
+        const { report, identity } = yield* signedBuild("restart-launcher", (host) =>
+          SignedBuild.planLauncherRestart(input.baseDir, host),
+        );
+        if (identity === undefined) return { state: "current" as const, report };
+        const label = identity.launchdLabel;
+        if (input.dryRun === true) return { state: "dry-run" as const, label, report };
+        // The label this home already uses, which need not be the Jones one `t3 service` manages.
+        const outcome = yield* Effect.flatMap(
+          BootService.BootService,
+          (service) => service.restart,
+        ).pipe(
+          Effect.provide(
+            BootService.layer({
+              baseDir: input.baseDir,
+              logsDir: path.join(input.baseDir, "userdata", "logs"),
+              cliVersion: packageJson.version,
+              identity,
+            }),
+          ),
+          Effect.provide(context),
+        );
+        if (outcome === "skipped")
+          return yield* new HostServiceError({
+            operation: "restart-launcher",
+            reason: `${label} no longer serves this home. Nothing was restarted.`,
+          });
+        if (outcome === "queued") return { state: "queued" as const, label, report };
+        // launchd returns before the launcher has started its server and reported itself.
+        const restarted = yield* signedBuild("restart-launcher", (host) =>
+          SignedBuild.inspectSignedBuild(input.baseDir, host),
+        ).pipe(
+          Effect.filterOrFail(
+            (after) =>
+              after.launcher !== "unavailable" && after.launcher.version === after.activeVersion,
+            () =>
+              new HostServiceError({
+                operation: "restart-launcher",
+                reason: `${label} was restarted, but its launcher has not reported the active build. Run \`t3 jones host signed-build status\` before anything else.`,
+              }),
+          ),
+          Effect.retry({ times: 30, schedule: Schedule.spaced("2 seconds") }),
+        );
+        return { state: "restarted" as const, label, report: restarted };
       }),
     );
 
@@ -891,6 +999,9 @@ const make = Effect.gen(function* () {
     adopt,
     planSystemAdoption,
     adoptSystem,
+    signedBuildStatus,
+    approveSignedBuild,
+    restartLauncher,
     stageRuntime,
     plan,
     setup,

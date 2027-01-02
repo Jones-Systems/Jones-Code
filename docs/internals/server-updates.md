@@ -324,6 +324,72 @@ non-resumable approval holds activation until its provider adapter can establish
 that it rebinds to the resumed session. These automatic rules do not authorize a
 plan-target Install, which is separately reviewed.
 
+## Mac hosts and the signed build
+
+Main publishes two Mac builds of each commit. `artifact-desktop-mac.yml` is signed ad hoc;
+`jones-desktop-signing.yml` is the [production build](../operations/macos-signing.md), signed
+with Developer ID and notarized. macOS ties its permissions to the signing identity. An ad-hoc
+build has a new identity each time, so its permissions do not carry over; the signed build keeps
+one identity. The installed build's receipt names its workflow, and
+[that decides](../../apps/server/src/jones/cloud/qualifiedRuntime.ts) what the host takes next:
+
+- An ad-hoc host looks for ad-hoc builds. It takes a signed one only with a one-time approval.
+- A signed host looks for signed builds and never takes an ad-hoc one again. Staging, recovery,
+  adoption of a launcher and the launcher itself each refuse it. No setting turns this off.
+
+Staging checks the copied app, not only the artifact's claims: bundle identifier, Developer ID
+requirement, Team, stapled ticket and Gatekeeper's verdict. The
+[check](../../apps/server/src/jones/cloud/macBuild.ts) avoids `xcrun stapler`, because a headless
+Mac without developer tools answers it with an install dialog. After staging, the payload hash
+protects the verified copy.
+
+A follower compares commits and trees, never workflow runs. The laptop and the host can
+therefore run builds of one commit that came from different workflows.
+
+The [approval](../../apps/server/src/jones/cloud/signedMacMove.ts) names one commit, lasts two
+hours and belongs to the installed build it was given on. The first install that the launcher
+accepts spends it, whatever the outcome, so a failed move cannot repeat itself overnight.
+
+### Rolling back across the move
+
+The first signed install is an ordinary paired update. If its trial fails, the launcher restores
+the retained ad-hoc build with its database, the approval is spent, and the host follows ad-hoc
+builds as before. Once it commits, later rollbacks return to the previous signed build. Going back
+to ad-hoc after that is exceptional recovery by the owner, not an update.
+
+### Moving the launcher
+
+An update replaces the server and repoints the launch agent, but the launcher process keeps
+running the code and the app it started with. This matters twice. A launcher from before this
+support cannot read a signed build's receipt and refuses it, so the launcher has to restart onto a
+newer ad-hoc build **before** the move. After the move it is still the ad-hoc app until it
+restarts again. The launcher states what it accepts as `signedMacBuildProtocol` in its capability
+receipt, and the approval command refuses without it.
+
+`t3 service restart` manages only the Jones label. `signed-build restart-launcher` restarts
+whichever label serves the home, and keeps it. It refuses when the next start would not open the
+active build, or when that build fails its signature.
+
+### Supervised move of a service host
+
+Run these on the Mac with its installed `t3`, such as
+`"$BASE/runtime/service-launcher/t3" jones host signed-build status --base-dir "$BASE"`.
+`status` changes nothing and names the next step. `approve` and `restart-launcher` accept
+`--dry-run`. Each restart ends running work on that Mac.
+
+1. Install an ad-hoc build that has these commands, as an ordinary update.
+2. Run `restart-launcher`. `status` then shows that the launcher accepts the signed build.
+3. Choose a newer main commit whose signed artifact exists. Run
+   `approve --source-commit <full SHA>` before the laptop installs that commit. Otherwise a
+   follower can download the ad-hoc build of it first, and the move has to wait for a later commit.
+4. Install that commit on the laptop if the host follows it. Then check, download and install on
+   the host.
+5. Confirm with `status` that the server runs the signed build and its signature is valid.
+6. Run `restart-launcher` again. `status` then reports the signed build for the launcher too.
+7. Grant macOS permissions once more. The new identity does not inherit the old ones.
+
+Stop if `status` reports an invalid signature, a pending update or two launch agents.
+
 ## Install plans and durable operations
 
 The [native coordinator](../../apps/desktop/src/jones/installPlan/coordinator.ts)

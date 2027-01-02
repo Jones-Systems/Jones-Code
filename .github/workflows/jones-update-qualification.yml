@@ -29,6 +29,8 @@ on:
       - apps/server/src/jones/fleetUpdates/**
       - apps/server/integration/jones-e2e/installRehearsal/**
       - apps/server/src/jones/cloud/qualified*.ts
+      - apps/server/src/jones/cloud/macBuild*
+      - apps/server/src/jones/cloud/signedMacMove*
       - apps/server/src/jones/cloud/stoppedServerOwnership*
       - apps/server/src/jones/cloud/capturedProcess*
       - apps/server/src/jones/cloud/ownedScratch*
@@ -272,6 +274,8 @@ jobs:
             'apps/server/src/jones/fleetUpdates/**'
             'apps/server/integration/jones-e2e/installRehearsal/**'
             'apps/server/src/jones/cloud/qualified*.ts'
+            'apps/server/src/jones/cloud/macBuild*'
+            'apps/server/src/jones/cloud/signedMacMove*'
             'apps/server/src/jones/cloud/stoppedServerOwnership*'
             'apps/server/src/jones/cloud/capturedProcess*'
             'apps/server/src/jones/cloud/ownedScratch*'
