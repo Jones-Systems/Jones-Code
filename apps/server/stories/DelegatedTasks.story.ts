@@ -1,4 +1,5 @@
-import { assert, describe, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, beforeAll, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   RunId,
@@ -6,13 +7,40 @@ import {
   ScheduledTaskId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import { vi } from "vite-plus/test";
 import { ClaudeBackgroundWorkBlocksQueryReplacementError } from "../src/orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { limitRecoveryCommand } from "../src/orchestration-v2/usageLimitRecovery.ts";
+import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import { projectionOf } from "../testkit/story/ThreadCommands.ts";
+
+// These delegation stories never inspect git checkpoints or workspace files.
+// Giving each story an isolated non-git scratch directory keeps every
+// orchestrator/outbox/checkpoint-scope path real while avoiding ~100 git spawns
+// per story on an unchanged dummy README.
+beforeAll(() =>
+  Effect.gen(function* () {
+    const original = ReplayWorkspace.checkpointWorkspace;
+    const makeScratchWorkspace = Effect.fn("DelegatedTasks.scratchWorkspace")(function* (
+      name: string,
+    ) {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+    }, Effect.provide(NodeServices.layer));
+    yield* Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory));
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined ? makeScratchWorkspace(name) : original(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  }),
+);
 
 const remoteChild = {
   environmentId: EnvironmentId.make("box"),

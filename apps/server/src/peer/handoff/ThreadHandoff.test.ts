@@ -24,7 +24,8 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
-import { expect, it } from "@effect/vitest";
+import * as ReplayWorkspace from "@t3tools/provider-testing/replayWorkspace";
+import { beforeAll, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -39,6 +40,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { vi } from "vite-plus/test";
 
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../../assets/AttachmentUpload.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
@@ -106,31 +108,112 @@ const git = (cwd: string, args: ReadonlyArray<string>) =>
     Effect.orDie,
   );
 
+const forgeUrl = "https://github.com/acme/handoff-app.git";
+
+let repoTemplate: { readonly root: string; readonly origin: string };
+let libTemplate: { readonly root: string; readonly origin: string };
+
+beforeAll(() =>
+  Effect.gen(function* () {
+    const originalCheckpointWorkspace = ReplayWorkspace.checkpointWorkspace;
+    const buildRepoTemplate = Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-thread-handoff-template-",
+      });
+      const origin = path.join(root, "origin.git");
+      const seed = path.join(root, "seed");
+      yield* fileSystem.makeDirectory(seed);
+      yield* git(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+      yield* git(seed, ["init", "--quiet", "--initial-branch=main"]);
+      yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const version = 1;\n");
+      yield* git(seed, ["add", "."]);
+      yield* git(seed, ["commit", "--quiet", "-m", "start"]);
+      yield* git(seed, ["remote", "add", "origin", origin]);
+      yield* git(seed, ["push", "--quiet", "origin", "main"]);
+      const laptopRepo = path.join(root, "laptop");
+      const boxRepo = path.join(root, "box");
+      yield* git(root, ["clone", "--quiet", origin, laptopRepo]);
+      yield* git(root, ["clone", "--quiet", origin, boxRepo]);
+      for (const repo of [laptopRepo, boxRepo]) {
+        yield* git(repo, ["remote", "set-url", "origin", forgeUrl]);
+        yield* git(repo, ["config", `url.${origin}.insteadOf`, forgeUrl]);
+      }
+      yield* fileSystem.remove(seed, { recursive: true });
+      return { root, origin };
+    });
+
+    const buildLibTemplate = Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-thread-handoff-lib-template-",
+      });
+      const origin = path.join(root, "lib-origin.git");
+      const seed = path.join(root, "lib-seed");
+      const laptopLib = path.join(root, "laptop-lib");
+      const boxLib = path.join(root, "box-lib");
+      yield* fileSystem.makeDirectory(seed);
+      yield* git(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+      yield* git(seed, ["init", "--quiet", "--initial-branch=main"]);
+      yield* fileSystem.writeFileString(path.join(seed, "lib.ts"), "export const lib = 1;\n");
+      yield* git(seed, ["add", "."]);
+      yield* git(seed, ["commit", "--quiet", "-m", "start"]);
+      yield* git(seed, ["push", "--quiet", origin, "main"]);
+      yield* git(root, ["clone", "--quiet", origin, laptopLib]);
+      yield* git(root, ["clone", "--quiet", origin, boxLib]);
+      yield* fileSystem.remove(seed, { recursive: true });
+      return { root, origin };
+    });
+
+    const [repos, lib] = yield* Effect.all(
+      [
+        buildRepoTemplate,
+        buildLibTemplate,
+        Effect.void.pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      ],
+      { concurrency: 3 },
+    );
+    repoTemplate = repos;
+    libTemplate = lib;
+
+    // Every orchestrator in this suite sets runtimePolicyOverride.cwd explicitly,
+    // so ProviderReplayHarness's fallback checkpointWorkspace is never used.
+    const makeUnusedFallbackDir = Effect.fn("ThreadHandoff.unusedFallbackWorkspace")(function* (
+      name: string,
+    ) {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* fs.makeTempDirectoryScoped({ prefix: `t3-orchestrator-v2-${name}-` });
+    }, Effect.provide(NodeServices.layer));
+
+    const spy = vi
+      .spyOn(ReplayWorkspace, "checkpointWorkspace")
+      .mockImplementation((name, files) =>
+        files === undefined
+          ? makeUnusedFallbackDir(name)
+          : originalCheckpointWorkspace(name, files),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  }).pipe(Effect.provide(VcsProcess.layer.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
 /** An origin and the laptop's and the box's clones of it. */
 const makeRepos = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-handoff-" });
+  yield* fileSystem.copy(repoTemplate.root, root, { overwrite: true }).pipe(Effect.uninterruptible);
   const origin = path.join(root, "origin.git");
-  const seed = path.join(root, "seed");
-  yield* fileSystem.makeDirectory(seed);
-  yield* git(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
-  yield* git(seed, ["init", "--quiet", "--initial-branch=main"]);
-  yield* fileSystem.writeFileString(path.join(seed, "app.ts"), "export const version = 1;\n");
-  yield* git(seed, ["add", "."]);
-  yield* git(seed, ["commit", "--quiet", "-m", "start"]);
-  yield* git(seed, ["remote", "add", "origin", origin]);
-  yield* git(seed, ["push", "--quiet", "origin", "main"]);
   const laptopRepo = path.join(root, "laptop");
   const boxRepo = path.join(root, "box");
-  yield* git(root, ["clone", "--quiet", origin, laptopRepo]);
-  yield* git(root, ["clone", "--quiet", origin, boxRepo]);
-  // A local remote names no repository to match on, so each clone knows the origin by a
-  // forge address that git rewrites to the local one.
-  const forgeUrl = "https://github.com/acme/handoff-app.git";
   for (const repo of [laptopRepo, boxRepo]) {
-    yield* git(repo, ["remote", "set-url", "origin", forgeUrl]);
-    yield* git(repo, ["config", `url.${origin}.insteadOf`, forgeUrl]);
+    const configPath = path.join(repo, ".git", "config");
+    const config = yield* fileSystem.readFileString(configPath);
+    if (!config.includes(repoTemplate.origin)) {
+      return yield* Effect.die(`Expected template origin path in ${configPath}`);
+    }
+    yield* fileSystem.writeFileString(configPath, config.replaceAll(repoTemplate.origin, origin));
   }
   return { root, laptopRepo, boxRepo, origin, forgeUrl };
 });
@@ -1397,18 +1480,27 @@ const makeLib = (root: string) =>
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const libOrigin = path.join(root, "lib-origin.git");
-    const libSeed = path.join(root, "lib-seed");
     const laptopLib = path.join(root, "laptop-lib");
     const boxLib = path.join(root, "box-lib");
-    yield* fileSystem.makeDirectory(libSeed);
-    yield* git(root, ["init", "--quiet", "--bare", "--initial-branch=main", libOrigin]);
-    yield* git(libSeed, ["init", "--quiet", "--initial-branch=main"]);
-    yield* fileSystem.writeFileString(path.join(libSeed, "lib.ts"), "export const lib = 1;\n");
-    yield* git(libSeed, ["add", "."]);
-    yield* git(libSeed, ["commit", "--quiet", "-m", "start"]);
-    yield* git(libSeed, ["push", "--quiet", libOrigin, "main"]);
-    yield* git(root, ["clone", "--quiet", libOrigin, laptopLib]);
-    yield* git(root, ["clone", "--quiet", libOrigin, boxLib]);
+    yield* Effect.all(
+      [
+        fileSystem.copy(path.join(libTemplate.root, "lib-origin.git"), libOrigin),
+        fileSystem.copy(path.join(libTemplate.root, "laptop-lib"), laptopLib),
+        fileSystem.copy(path.join(libTemplate.root, "box-lib"), boxLib),
+      ],
+      { concurrency: 3 },
+    ).pipe(Effect.uninterruptible);
+    for (const repo of [laptopLib, boxLib]) {
+      const configPath = path.join(repo, ".git", "config");
+      const config = yield* fileSystem.readFileString(configPath);
+      if (!config.includes(libTemplate.origin)) {
+        return yield* Effect.die(`Expected template lib origin path in ${configPath}`);
+      }
+      yield* fileSystem.writeFileString(
+        configPath,
+        config.replaceAll(libTemplate.origin, libOrigin),
+      );
+    }
     return { laptopLib, boxLib };
   });
 
