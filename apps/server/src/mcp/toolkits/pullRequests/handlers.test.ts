@@ -2840,6 +2840,190 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         }),
     );
 
+    it.effect(
+      "preserves omitted file stats when saving a forwarded large diff and falling back inline",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const peerStateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mcp-pr-peer-omitted-",
+          });
+          const callerStateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mcp-pr-caller-omitted-",
+          });
+          const fallbackStateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mcp-pr-fallback-omitted-",
+          });
+          const callerAttachmentsDir = `${callerStateDir}/userdata/attachments`;
+          const fallbackAttachmentsDir = `${fallbackStateDir}/userdata/attachments`;
+          // Block patch file creation on the fallback caller so saveLargeDiff takes its inline fallback.
+          yield* fs.makeDirectory(fallbackAttachmentsDir, { recursive: true });
+          yield* fs.writeFileString(`${fallbackAttachmentsDir}/pull-request-diffs`, "not-a-dir");
+
+          const small =
+            "diff --git a/small.ts b/small.ts\n--- a/small.ts\n+++ b/small.ts\n@@ -1 +1 @@\n-a\n+b\n";
+          const large = `${small}diff --git a/gen.ts b/gen.ts\n--- a/gen.ts\n+++ b/gen.ts\n@@ -0,0 +1,900 @@\n${"+export const generated = 1;\n".repeat(900)}`;
+          const firstPatch =
+            large +
+            "diff --git a/old.csv b/new.csv\nrename from old.csv\nrename to new.csv\n--- a/old.csv\n+++ b/new.csv\n";
+          const expectedFirstFiles = [
+            "1\t1\tsmall.ts",
+            "900\t0\tgen.ts",
+            "12\t3\told.csv => new.csv (not in the patch)",
+            "7\t5\thuge.json (not in the patch)",
+          ].join("\n");
+          const project = makeProject();
+          const peerEnvId = EnvironmentId.make("peer-env-omitted");
+          const peerScope: McpInvocationContext.McpInvocationScope = {
+            ...invocation(["pull-requests"], false),
+            environmentId: peerEnvId,
+            requestNamespace: "client:linked-peer",
+            client: {
+              sessionId: "linked-peer",
+              label: "Caller Machine",
+              access: "read-only",
+              linked: true,
+            },
+          };
+          const pages: Record<string, PullRequestDiffResult> = {
+            first: {
+              patch: firstPatch,
+              truncated: true,
+              nextCursor: "2",
+              omittedFileStats: [
+                { path: "new.csv", additions: 12, deletions: 3 },
+                { path: "huge.json", additions: 7, deletions: 5 },
+              ],
+            },
+            "2": {
+              patch: "diff --git a/unknown b/unknown\n",
+              truncated: true,
+              nextCursor: "3",
+              omittedFileStats: [{ path: "unknown", additions: 0, deletions: 0 }],
+            },
+            "3": {
+              patch: large,
+              truncated: false,
+              nextCursor: null,
+            },
+          };
+          const peer = yield* makeHarness({
+            scope: peerScope,
+            stateDir: peerStateDir,
+            thread: branchThread,
+            pullRequests: {
+              addressedRepository: () => Effect.succeed({ project, host: "github.com" }),
+              detail: () => Effect.succeed(detail),
+              activity: () => Effect.succeed(activity),
+              diff: (input) => Effect.succeed(pages[input.cursor ?? "first"]!),
+            },
+          });
+
+          const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
+            call: (_scope, tool, target, params) => {
+              expect(target).toBe(peerEnvId);
+              expect(tool.name).toBe("pull_request_read");
+              return peer
+                .call(
+                  "pull_request_read",
+                  params as Parameters<typeof peer.call<"pull_request_read">>[1],
+                )
+                .pipe(Effect.orDie) as never;
+            },
+            lookupSendReceipt: () => Effect.die("unused"),
+            readThread: () => Effect.die("unused"),
+            interruptThread: () => Effect.die("unused"),
+            waitForThread: () => Effect.die("unused"),
+            links: () => Effect.die("unused"),
+          };
+
+          const callerAgent = yield* makeHarness({
+            stateDir: callerStateDir,
+            thread: branchThread,
+            peerForwarding,
+          });
+          // Page 1: large forwarded diff with omittedFileStats (both in-header and out-of-patch).
+          const first = yield* callerAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            include: ["diff"],
+          });
+          expect(first.diff?.patch).toBeUndefined();
+          expect(
+            first.diff?.patchFile?.startsWith(`${callerAttachmentsDir}/pull-request-diffs/`),
+          ).toBe(true);
+          expect(first.diff?.files).toBe(expectedFirstFiles);
+          expect(first.diff?.truncated).toBe(true);
+
+          // Page 2: small forwarded diff with omittedFileStats stays inline and keeps files.
+          const second = yield* callerAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            cursor: first.diff!.nextCursor!,
+          });
+          expect(second.diff).toMatchObject({
+            patch: "diff --git a/unknown b/unknown\n",
+            files: "?\t?\tunknown (not in the patch)",
+            truncated: true,
+          });
+          expect(second.diff?.patchFile).toBeUndefined();
+
+          // Page 3: large forwarded diff without omittedFileStats (peer omits files) still computes files from patch.
+          const third = yield* callerAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            cursor: second.diff!.nextCursor!,
+          });
+          expect(third.diff?.patch).toBeUndefined();
+          expect(third.diff?.patchFile).toMatch(/t3tools-t3code-42-abc123-from-3\.patch$/);
+          expect(third.diff?.files).toBe("1\t1\tsmall.ts\n900\t0\tgen.ts");
+
+          // Fallback path: when saving the patch file fails, inline fallback still keeps peer omittedFileStats.
+          const fallbackAgent = yield* makeHarness({
+            stateDir: fallbackStateDir,
+            thread: branchThread,
+            peerForwarding,
+          });
+          const fallback = yield* fallbackAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            include: ["diff"],
+          });
+          expect(fallback.diff?.patchFile).toBeUndefined();
+          expect(fallback.diff?.patch).toBe(firstPatch);
+          expect(fallback.diff?.files).toBe(expectedFirstFiles);
+          expect(fallback.diff?.truncated).toBe(true);
+
+          // An outside caller forwarding through this server receives the inline patch and omittedFileStats summary.
+          const callerOutside = yield* makeHarness({
+            scope: {
+              ...invocation(["pull-requests"], false),
+              requestNamespace: "client:outside-omitted",
+              client: { sessionId: "outside-omitted", label: "CLI", access: "read-only" },
+            },
+            stateDir: callerStateDir,
+            thread: branchThread,
+            peerForwarding,
+          });
+          const outsideForwarded = yield* callerOutside.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            include: ["diff"],
+          });
+          expect(outsideForwarded.diff).toEqual({
+            patch: firstPatch,
+            files: expectedFirstFiles,
+            truncated: true,
+            nextCursor: expect.any(String),
+          });
+        }),
+    );
+
     it.effect("places review comments by the diff page that shows their line", () =>
       Effect.gen(function* () {
         const reviews: Array<PullRequestSubmitReviewInput> = [];
