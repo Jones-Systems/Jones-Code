@@ -82,6 +82,7 @@ import {
 import {
   collectBoundDispatcherThreadKeys,
   filterOutBoundDispatcherThreads,
+  selectBoundDispatcherThreads,
 } from "../jones/dispatcher/model";
 import { useDispatcherHosts } from "../jones/dispatcher/useDispatcherHosts";
 import {
@@ -723,8 +724,17 @@ function useSidebarThreads(input: {
   );
   const nowMinute = useNowMinute();
   const environmentThreads = filterSidebarEnvironmentThreads(threads, input.excludedEnvironmentIds);
+  const v2VisibleThreads = filterSidebarV2VisibleThreads(
+    environmentThreads,
+    scopedProjectKeys,
+    delegatedUnderParent,
+  );
   const scopedThreads = filterOutBoundDispatcherThreads(
-    filterSidebarV2VisibleThreads(environmentThreads, scopedProjectKeys, delegatedUnderParent),
+    v2VisibleThreads,
+    input.boundDispatcherThreadKeys,
+  );
+  const hiddenDispatcherThreads = selectBoundDispatcherThreads(
+    v2VisibleThreads,
     input.boundDispatcherThreadKeys,
   );
 
@@ -1025,6 +1035,7 @@ function useSidebarThreads(input: {
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
+      ...hiddenDispatcherThreads,
     ],
     settledVisibleCount,
     olderSettledFailed,

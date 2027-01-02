@@ -1,6 +1,8 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
+import { DispatcherHistoryTimeline } from "../../jones/dispatcher/DispatcherHistoryTimeline";
+import { useDispatcherHistoryTimeline } from "../../jones/dispatcher/useDispatcherHistoryTimeline";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import { useThreadNodes, useTimelineVisibleTurnItems } from "../../state/entities";
 import {
@@ -40,6 +42,9 @@ export function ThreadTimeline({
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
+  const dispatcherHistory = useDispatcherHistoryTimeline(
+    draftEntries === null ? threadDetailRef : null,
+  );
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
@@ -66,7 +71,20 @@ export function ThreadTimeline({
   }, [activeThreadKey, detailLoading, entries]);
   return (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
-      <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+      <MessagesTimeline
+        {...timelineProps}
+        syncing={syncing}
+        timelineEntries={displayedEntries}
+        leadingTimelineContent={
+          dispatcherHistory.hasHistory ? (
+            <DispatcherHistoryTimeline
+              key={dispatcherHistory.activeThreadKey ?? "dispatcher-history"}
+              state={dispatcherHistory}
+              liveFollowEnabled={timelineProps.liveFollowEnabled}
+            />
+          ) : null
+        }
+      />
     </FileLinkOpenerContext>
   );
 }

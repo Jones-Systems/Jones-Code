@@ -2,9 +2,13 @@ import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/ba
 import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  collectBoundDispatcherThreadKeys,
   dispatcherPresentation,
+  filterOutBoundDispatcherThreads,
   orderDispatcherHosts,
+  resolveDispatcherHistoryChain,
   resolveDispatcherSelection,
+  selectBoundDispatcherThreads,
   selectDispatcherHost,
   type DispatcherHost,
 } from "./model";
@@ -158,3 +162,116 @@ it.each(["needs_checkout", "needs_reset", "unavailable"] as const)(
     expect(observeDispatcherAlert(recovered.cursor, issue).notify).toBe(true);
   },
 );
+
+describe("Dispatcher retired thread sidebar hiding and history chain", () => {
+  const currentThread = ThreadId.make("dispatcher-current");
+  const prevThread = ThreadId.make("dispatcher-prev");
+  const olderThread = ThreadId.make("dispatcher-older");
+  const standbyThread = ThreadId.make("dispatcher-standby");
+  const legacyPrevThread = ThreadId.make("dispatcher-legacy-prev");
+  const normalThread = ThreadId.make("normal-thread");
+
+  const primaryHost = host(mini, {
+    slot: {
+      ...slot,
+      status: "ready",
+      revision: 3,
+      binding: {
+        threadId: currentThread,
+        projectId: ProjectId.make("project"),
+        threadCreatedAt: "2027-01-01T00:00:00Z",
+        updatedAt: "2027-01-01T00:00:00Z",
+        threadTitle: "Dispatcher-01/01",
+      },
+      previousThreadId: prevThread,
+      history: [
+        {
+          threadId: prevThread,
+          threadCreatedAt: "2026-12-31T00:00:00Z",
+          title: "Dispatcher-12/31",
+          retiredAt: "2027-01-01T00:00:00Z",
+        },
+        {
+          threadId: olderThread,
+          threadCreatedAt: "2026-12-30T00:00:00Z",
+          title: "Dispatcher-12/30",
+          retiredAt: "2026-12-31T00:00:00Z",
+        },
+      ],
+    },
+  });
+
+  const legacyHost = host(vps, {
+    slot: {
+      ...slot,
+      status: "ready",
+      revision: 2,
+      binding: {
+        threadId: standbyThread,
+        projectId: ProjectId.make("project"),
+        threadCreatedAt: "2027-01-01T00:00:00Z",
+        updatedAt: "2027-01-01T00:00:00Z",
+      },
+      previousThreadId: legacyPrevThread,
+    },
+  });
+
+  it("collects bound, history, and previousThreadId keys across hosts while preserving search selection", () => {
+    const keys = collectBoundDispatcherThreadKeys([primaryHost, legacyHost]);
+    const threads = [
+      { environmentId: mini, id: currentThread },
+      { environmentId: mini, id: prevThread },
+      { environmentId: mini, id: olderThread },
+      { environmentId: mini, id: normalThread },
+      { environmentId: vps, id: standbyThread },
+      { environmentId: vps, id: legacyPrevThread },
+      // Same thread ID on another environment must not be hidden.
+      { environmentId: laptop, id: prevThread },
+    ];
+
+    expect(filterOutBoundDispatcherThreads(threads, keys)).toEqual([
+      { environmentId: mini, id: normalThread },
+      { environmentId: laptop, id: prevThread },
+    ]);
+    expect(selectBoundDispatcherThreads(threads, keys)).toEqual([
+      { environmentId: mini, id: currentThread },
+      { environmentId: mini, id: prevThread },
+      { environmentId: mini, id: olderThread },
+      { environmentId: vps, id: standbyThread },
+      { environmentId: vps, id: legacyPrevThread },
+    ]);
+  });
+
+  it("resolves history chain only for the currently bound Dispatcher thread", () => {
+    expect(resolveDispatcherHistoryChain(primaryHost, currentThread)).toEqual([
+      {
+        environmentId: mini,
+        threadId: prevThread,
+        title: "Dispatcher-12/31",
+        threadCreatedAt: "2026-12-31T00:00:00Z",
+        retiredAt: "2027-01-01T00:00:00Z",
+      },
+      {
+        environmentId: mini,
+        threadId: olderThread,
+        title: "Dispatcher-12/30",
+        threadCreatedAt: "2026-12-30T00:00:00Z",
+        retiredAt: "2026-12-31T00:00:00Z",
+      },
+    ]);
+    // Older servers without `history` fall back to `previousThreadId`.
+    expect(resolveDispatcherHistoryChain(legacyHost, standbyThread)).toEqual([
+      {
+        environmentId: vps,
+        threadId: legacyPrevThread,
+        title: null,
+        threadCreatedAt: null,
+        retiredAt: "2027-01-01T00:00:00Z",
+      },
+    ]);
+    // Retired threads and non-Dispatcher threads receive no history chain.
+    expect(resolveDispatcherHistoryChain(primaryHost, prevThread)).toEqual([]);
+    expect(resolveDispatcherHistoryChain(primaryHost, normalThread)).toEqual([]);
+    expect(resolveDispatcherHistoryChain(undefined, currentThread)).toEqual([]);
+  });
+});
