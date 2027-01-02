@@ -29,6 +29,7 @@ import {
 } from "../../../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import { PeerForwarding } from "../../../peer/PeerForwarding.ts";
 import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { UsageLimitSources } from "../../../usage/UsageLimitSources.ts";
@@ -117,9 +118,13 @@ const fixture = (
   outcome: ProviderConsumeResetCreditOutcome = "reset",
   hubReadback = true,
   providers?: ReadonlyArray<ServerProvider>,
+  options?: {
+    readonly sources?: ReadonlyArray<UsageLimitSourceSnapshot>;
+    readonly forwarding?: Layer.Layer<PeerForwarding>;
+  },
 ) => {
   let localLimits = before;
-  let hubSources: ReadonlyArray<UsageLimitSourceSnapshot> = [source];
+  let hubSources: ReadonlyArray<UsageLimitSourceSnapshot> = options?.sources ?? [source];
   const providerRefreshes: Array<ProviderInstanceId | undefined> = [];
   const sourceRefreshes: Array<true> = [];
   const localRedemptions: Array<string | undefined> = [];
@@ -164,6 +169,7 @@ const fixture = (
     Layer.provideMerge(layerInProcessMcpServer),
     Layer.provide(
       Layer.mergeAll(
+        options?.forwarding ?? Layer.empty,
         Layer.mock(ProviderRegistry)({
           getProviders: Effect.sync(
             () =>
@@ -307,7 +313,12 @@ it.effect("filters providers and refreshes only the requested instance", () => {
       })).structuredContent,
     ).toMatchObject({
       refreshed: true,
-      providers: [{ instanceId: codex, usageLimits: after }],
+      providers: [
+        {
+          instanceId: codex,
+          usageLimits: { checkedAt: after.checkedAt, windows: after.windows },
+        },
+      ],
       externalSources: [source],
     });
     expect((yield* call(read, { providerInstanceId: "missing" })).structuredContent).toEqual({
@@ -457,3 +468,564 @@ it.effect("discovers both deferred tools through tool_search with object input s
     }
   }).pipe(Effect.provide(test.layer));
 });
+
+const hexBinding = (char: string) => char.repeat(64);
+
+it.effect(
+  "omits disabled providers for thread callers unless providerInstanceId is explicit",
+  () => {
+    const disabledWithMetadata: ServerProvider = {
+      ...disabledProvider,
+      usageLimits: {
+        checkedAt: before.checkedAt,
+        windows: before.windows,
+        credentialFingerprint: "fp-disabled",
+        resetCredits: { availableCount: 0, binding: hexBinding("d") },
+      },
+    };
+    const mixed = fixture("reset", true, [provider, disabledWithMetadata, unsupportedProvider]);
+    const allEnabled = fixture("reset", true, [provider, unsupportedProvider]);
+    return Effect.gen(function* () {
+      const unfiltered = (yield* call(read, {})).structuredContent as Record<string, unknown>;
+      expect(unfiltered).toMatchObject({
+        refreshed: false,
+        disabledOmitted: 1,
+        providers: [{ instanceId: codex }, { instanceId: unsupported }],
+      });
+
+      const explicitDisabled = (yield* call(read, { providerInstanceId: disabled }))
+        .structuredContent as {
+        readonly disabledOmitted?: number;
+        readonly providers: ReadonlyArray<{
+          readonly instanceId: string;
+          readonly enabled: boolean;
+          readonly usageLimits?: Record<string, unknown>;
+        }>;
+      };
+      expect("disabledOmitted" in explicitDisabled).toBe(false);
+      expect(explicitDisabled.providers).toHaveLength(1);
+      expect(explicitDisabled.providers[0]).toMatchObject({
+        instanceId: disabled,
+        enabled: false,
+        usageLimits: { checkedAt: before.checkedAt, windows: before.windows },
+      });
+      expect("credentialFingerprint" in (explicitDisabled.providers[0]?.usageLimits ?? {})).toBe(
+        false,
+      );
+      expect("resetCredits" in (explicitDisabled.providers[0]?.usageLimits ?? {})).toBe(false);
+    }).pipe(
+      Effect.provide(mixed.layer),
+      Effect.andThen(
+        Effect.gen(function* () {
+          const noDisabled = (yield* call(read, {})).structuredContent as Record<string, unknown>;
+          expect("disabledOmitted" in noDisabled).toBe(false);
+          expect(noDisabled).toMatchObject({
+            providers: [{ instanceId: codex }, { instanceId: unsupported }],
+          });
+        }).pipe(Effect.provide(allEnabled.layer)),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "strips fingerprints, empty zero-credit metadata, and empty hub models for thread callers while keeping full output for outside and linked callers",
+  () => {
+    const emptyBinding = hexBinding("a");
+    const emptyOptionsBinding = hexBinding("b");
+    const redeemableBinding = hexBinding("c");
+    const unconfirmedBinding = hexBinding("d");
+    const optionsBinding = hexBinding("e");
+    const nextIdBinding = hexBinding("f");
+    const nextExpiresBinding = hexBinding("1");
+
+    const providers: ReadonlyArray<ServerProvider> = [
+      {
+        ...provider,
+        instanceId: ProviderInstanceId.make("p-empty-credits"),
+        usageLimits: {
+          checkedAt: before.checkedAt,
+          windows: before.windows,
+          credentialFingerprint: "fp-local-empty",
+          resetCredits: { availableCount: 0, binding: emptyBinding },
+        },
+      },
+      {
+        ...provider,
+        instanceId: ProviderInstanceId.make("p-empty-options"),
+        usageLimits: {
+          checkedAt: before.checkedAt,
+          windows: before.windows,
+          resetCredits: { availableCount: 0, options: [], binding: emptyOptionsBinding },
+        },
+      },
+      {
+        ...provider,
+        instanceId: ProviderInstanceId.make("p-redeemable"),
+        usageLimits: {
+          checkedAt: before.checkedAt,
+          windows: before.windows,
+          credentialFingerprint: "fp-local-redeemable",
+          resetCredits: {
+            availableCount: 1,
+            nextCreditId: "banked-1",
+            binding: redeemableBinding,
+          },
+        },
+      },
+      {
+        ...provider,
+        instanceId: ProviderInstanceId.make("p-unconfirmed"),
+        usageLimits: {
+          checkedAt: before.checkedAt,
+          windows: before.windows,
+          resetCredits: {
+            availableCount: 0,
+            unconfirmed: { email: "ops@example.com" },
+            binding: unconfirmedBinding,
+          },
+        },
+      },
+      {
+        ...provider,
+        instanceId: ProviderInstanceId.make("p-options"),
+        usageLimits: {
+          checkedAt: before.checkedAt,
+          windows: before.windows,
+          resetCredits: {
+            availableCount: 0,
+            options: [
+              {
+                creditId: "weekly",
+                label: "Weekly",
+                description: "Reset weekly pool",
+                availableCount: 1,
+              },
+            ],
+            binding: optionsBinding,
+          },
+        },
+      },
+      {
+        ...provider,
+        instanceId: ProviderInstanceId.make("p-next-id"),
+        usageLimits: {
+          checkedAt: before.checkedAt,
+          windows: before.windows,
+          resetCredits: {
+            availableCount: 0,
+            nextCreditId: "queued-credit",
+            binding: nextIdBinding,
+          },
+        },
+      },
+      {
+        ...provider,
+        instanceId: ProviderInstanceId.make("p-next-expires"),
+        usageLimits: {
+          checkedAt: before.checkedAt,
+          windows: before.windows,
+          resetCredits: {
+            availableCount: 0,
+            nextExpiresAt: "2026-12-31T00:00:00.000Z",
+            binding: nextExpiresBinding,
+          },
+        },
+      },
+      disabledProvider,
+    ];
+    const hubSource: UsageLimitSourceSnapshot = {
+      id: hub.sourceId,
+      kind: "cliproxy",
+      label: "Usage hub",
+      checkedAt: before.checkedAt,
+      accounts: [
+        {
+          id: "hub-empty",
+          driver: provider.driver,
+          models: [],
+          usageLimits: {
+            checkedAt: before.checkedAt,
+            windows: before.windows,
+            credentialFingerprint: "fp-hub-empty",
+            resetCredits: { availableCount: 0, binding: emptyBinding },
+          },
+        },
+        {
+          id: "hub-rich",
+          driver: provider.driver,
+          models: ["gpt-5.4", "claude-opus-4-6"],
+          usageLimits: {
+            checkedAt: before.checkedAt,
+            windows: before.windows,
+            credentialFingerprint: "fp-hub-rich",
+            resetCredits: {
+              availableCount: 2,
+              nextCreditId: "hub-credit",
+              binding: redeemableBinding,
+            },
+          },
+        },
+      ],
+    };
+    const linkedCaller: McpInvocationScope = {
+      ...readOnly,
+      client: { sessionId: "peer-1", label: "Linked peer", access: "full-access", linked: true },
+    };
+    const test = fixture("reset", true, providers, { sources: [hubSource] });
+    return Effect.gen(function* () {
+      const slim = (yield* call(read, {}, fullAccess)).structuredContent as {
+        readonly disabledOmitted?: number;
+        readonly providers: ReadonlyArray<{
+          readonly instanceId: string;
+          readonly usageLimits?: Record<string, unknown>;
+        }>;
+        readonly externalSources: ReadonlyArray<{
+          readonly accounts: ReadonlyArray<Record<string, unknown>>;
+        }>;
+      };
+      expect(slim.disabledOmitted).toBe(1);
+      expect(slim.providers.map((entry) => entry.instanceId)).toEqual([
+        "p-empty-credits",
+        "p-empty-options",
+        "p-redeemable",
+        "p-unconfirmed",
+        "p-options",
+        "p-next-id",
+        "p-next-expires",
+      ]);
+
+      const byId = new Map(slim.providers.map((entry) => [entry.instanceId, entry.usageLimits!]));
+      expect("credentialFingerprint" in byId.get("p-empty-credits")!).toBe(false);
+      expect("resetCredits" in byId.get("p-empty-credits")!).toBe(false);
+      expect("resetCredits" in byId.get("p-empty-options")!).toBe(false);
+
+      expect("credentialFingerprint" in byId.get("p-redeemable")!).toBe(false);
+      expect(byId.get("p-redeemable")!.resetCredits).toEqual({
+        availableCount: 1,
+        nextCreditId: "banked-1",
+        binding: redeemableBinding,
+      });
+      expect(byId.get("p-unconfirmed")!.resetCredits).toEqual({
+        availableCount: 0,
+        unconfirmed: { email: "ops@example.com" },
+        binding: unconfirmedBinding,
+      });
+      expect(byId.get("p-options")!.resetCredits).toEqual({
+        availableCount: 0,
+        options: [
+          {
+            creditId: "weekly",
+            label: "Weekly",
+            description: "Reset weekly pool",
+            availableCount: 1,
+          },
+        ],
+        binding: optionsBinding,
+      });
+      expect(byId.get("p-next-id")!.resetCredits).toEqual({
+        availableCount: 0,
+        nextCreditId: "queued-credit",
+        binding: nextIdBinding,
+      });
+      expect(byId.get("p-next-expires")!.resetCredits).toEqual({
+        availableCount: 0,
+        nextExpiresAt: "2026-12-31T00:00:00.000Z",
+        binding: nextExpiresBinding,
+      });
+
+      const [hubEmpty, hubRich] = slim.externalSources[0]!.accounts;
+      expect("models" in hubEmpty!).toBe(false);
+      expect("credentialFingerprint" in (hubEmpty!.usageLimits as Record<string, unknown>)).toBe(
+        false,
+      );
+      expect("resetCredits" in (hubEmpty!.usageLimits as Record<string, unknown>)).toBe(false);
+
+      expect(hubRich!.models).toEqual(["gpt-5.4", "claude-opus-4-6"]);
+      expect("credentialFingerprint" in (hubRich!.usageLimits as Record<string, unknown>)).toBe(
+        false,
+      );
+      expect((hubRich!.usageLimits as Record<string, unknown>).resetCredits).toEqual({
+        availableCount: 2,
+        nextCreditId: "hub-credit",
+        binding: redeemableBinding,
+      });
+
+      for (const outside of [readOnly, linkedCaller]) {
+        const full = (yield* call(read, {}, outside)).structuredContent as {
+          readonly disabledOmitted?: number;
+          readonly providers: ReadonlyArray<{
+            readonly instanceId: string;
+            readonly usageLimits?: Record<string, unknown>;
+          }>;
+          readonly externalSources: ReadonlyArray<{
+            readonly accounts: ReadonlyArray<Record<string, unknown>>;
+          }>;
+        };
+        expect("disabledOmitted" in full).toBe(false);
+        expect(full.providers).toHaveLength(providers.length);
+        const fullById = new Map(
+          full.providers.map((entry) => [entry.instanceId, entry.usageLimits]),
+        );
+        expect(fullById.get("p-empty-credits")).toMatchObject({
+          credentialFingerprint: "fp-local-empty",
+          resetCredits: { availableCount: 0, binding: emptyBinding },
+        });
+        expect(full.externalSources[0]!.accounts[0]).toMatchObject({
+          models: [],
+          usageLimits: {
+            credentialFingerprint: "fp-hub-empty",
+            resetCredits: { availableCount: 0, binding: emptyBinding },
+          },
+        });
+      }
+    }).pipe(Effect.provide(test.layer));
+  },
+);
+
+it.effect(
+  "slims peer-forwarded replies for thread callers and leaves outside callers unslimmed",
+  () => {
+    const remoteEnv = EnvironmentId.make("remote-peer");
+    const emptyBinding = hexBinding("a");
+    const redeemableBinding = hexBinding("c");
+    const peerReply = {
+      refreshed: false,
+      providers: [
+        {
+          instanceId: codex,
+          driver: provider.driver,
+          displayName: "Remote Codex",
+          enabled: true,
+          status: "ready" as const,
+          canConsumeResetCredit: true,
+          usageLimits: {
+            checkedAt: before.checkedAt,
+            windows: before.windows,
+            credentialFingerprint: "fp-remote-local",
+            resetCredits: { availableCount: 0, binding: emptyBinding },
+          },
+        },
+        {
+          instanceId: disabled,
+          driver: provider.driver,
+          displayName: "Remote Disabled",
+          enabled: false,
+          status: "disabled" as const,
+          canConsumeResetCredit: false,
+          usageLimits: {
+            checkedAt: before.checkedAt,
+            windows: before.windows,
+            credentialFingerprint: "fp-remote-disabled",
+            resetCredits: { availableCount: 0, binding: emptyBinding },
+          },
+        },
+      ],
+      externalSources: [
+        {
+          id: hub.sourceId,
+          kind: "cliproxy" as const,
+          label: "Remote Hub",
+          checkedAt: before.checkedAt,
+          accounts: [
+            {
+              id: "remote-hub-empty",
+              driver: provider.driver,
+              models: [],
+              usageLimits: {
+                checkedAt: before.checkedAt,
+                windows: before.windows,
+                credentialFingerprint: "fp-remote-hub",
+                resetCredits: { availableCount: 0, binding: emptyBinding },
+              },
+            },
+            {
+              id: "remote-hub-redeemable",
+              driver: provider.driver,
+              models: ["gpt-5.4"],
+              usageLimits: {
+                checkedAt: before.checkedAt,
+                windows: before.windows,
+                credentialFingerprint: "fp-remote-hub-2",
+                resetCredits: {
+                  availableCount: 1,
+                  nextCreditId: "banked",
+                  binding: redeemableBinding,
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const forwarding = Layer.mock(PeerForwarding)({
+      call: (_scope, _tool, _envId, params) => {
+        const providerInstanceId = (params as { readonly providerInstanceId?: ProviderInstanceId })
+          .providerInstanceId;
+        return Effect.succeed({
+          ...peerReply,
+          providers:
+            providerInstanceId === undefined
+              ? peerReply.providers
+              : peerReply.providers.filter((entry) => entry.instanceId === providerInstanceId),
+        }) as never;
+      },
+    });
+    const test = fixture("reset", true, undefined, { forwarding });
+    return Effect.gen(function* () {
+      const threadReply = (yield* call(read, { environmentId: remoteEnv }, fullAccess))
+        .structuredContent as {
+        readonly disabledOmitted?: number;
+        readonly providers: ReadonlyArray<{
+          readonly instanceId: string;
+          readonly usageLimits?: Record<string, unknown>;
+        }>;
+        readonly externalSources: ReadonlyArray<{
+          readonly accounts: ReadonlyArray<Record<string, unknown>>;
+        }>;
+      };
+      expect(threadReply.disabledOmitted).toBe(1);
+      expect(threadReply.providers).toHaveLength(1);
+      expect(threadReply.providers[0]!.instanceId).toBe(codex);
+      expect("credentialFingerprint" in threadReply.providers[0]!.usageLimits!).toBe(false);
+      expect("resetCredits" in threadReply.providers[0]!.usageLimits!).toBe(false);
+      expect("models" in threadReply.externalSources[0]!.accounts[0]!).toBe(false);
+      expect(
+        "credentialFingerprint" in
+          (threadReply.externalSources[0]!.accounts[0]!.usageLimits as Record<string, unknown>),
+      ).toBe(false);
+      expect(
+        "resetCredits" in
+          (threadReply.externalSources[0]!.accounts[0]!.usageLimits as Record<string, unknown>),
+      ).toBe(false);
+      expect(threadReply.externalSources[0]!.accounts[1]!.models).toEqual(["gpt-5.4"]);
+      expect(
+        (threadReply.externalSources[0]!.accounts[1]!.usageLimits as Record<string, unknown>)
+          .resetCredits,
+      ).toEqual({
+        availableCount: 1,
+        nextCreditId: "banked",
+        binding: redeemableBinding,
+      });
+
+      const threadExplicitDisabled = (yield* call(
+        read,
+        { environmentId: remoteEnv, providerInstanceId: disabled },
+        fullAccess,
+      )).structuredContent as {
+        readonly disabledOmitted?: number;
+        readonly providers: ReadonlyArray<{
+          readonly instanceId: string;
+          readonly enabled: boolean;
+          readonly usageLimits?: Record<string, unknown>;
+        }>;
+      };
+      expect("disabledOmitted" in threadExplicitDisabled).toBe(false);
+      expect(threadExplicitDisabled.providers).toHaveLength(1);
+      expect(threadExplicitDisabled.providers[0]).toMatchObject({
+        instanceId: disabled,
+        enabled: false,
+      });
+      expect("credentialFingerprint" in threadExplicitDisabled.providers[0]!.usageLimits!).toBe(
+        false,
+      );
+      expect("resetCredits" in threadExplicitDisabled.providers[0]!.usageLimits!).toBe(false);
+
+      const outsideReply = (yield* call(read, { environmentId: remoteEnv }, readOnly))
+        .structuredContent;
+      expect(outsideReply).toEqual(peerReply);
+    }).pipe(Effect.provide(test.layer));
+  },
+);
+
+it.effect(
+  "measures exact UTF-8 byte reduction on a realistic multi-provider and hub fixture",
+  () => {
+    const enabledProviders: ReadonlyArray<ServerProvider> = Array.from({ length: 8 }, (_, i) => ({
+      ...provider,
+      instanceId: ProviderInstanceId.make(`provider-enabled-${i + 1}`),
+      displayName: `Enabled Provider ${i + 1}`,
+      enabled: true,
+      usageLimits: {
+        checkedAt: before.checkedAt,
+        windows: [
+          {
+            id: "session",
+            kind: "session",
+            label: "5 hour",
+            usedPercent: 10 + i * 5,
+            resetsAt: "2026-12-01T05:00:00.000Z",
+            windowDurationMins: 300,
+          },
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 20 + i * 4,
+            resetsAt: "2026-12-08T00:00:00.000Z",
+          },
+        ],
+        ...(i === 0 ? { credentialFingerprint: "sha256:9f86d081884c7d659a2feaa0c55ad015" } : {}),
+        ...(i < 4
+          ? { resetCredits: { availableCount: 0, binding: hexBinding(String(i + 1)) } }
+          : {}),
+      },
+    }));
+    const disabledProviders: ReadonlyArray<ServerProvider> = Array.from({ length: 9 }, (_, i) => ({
+      ...provider,
+      instanceId: ProviderInstanceId.make(`provider-disabled-${i + 1}`),
+      displayName: `Disabled Provider ${i + 1}`,
+      enabled: false,
+      status: "disabled" as const,
+      usageLimits: undefined,
+    }));
+    const hubSource: UsageLimitSourceSnapshot = {
+      id: hub.sourceId,
+      kind: "cliproxy",
+      label: "Primary Usage Hub",
+      checkedAt: before.checkedAt,
+      accounts: [
+        {
+          id: "hub-account-1",
+          driver: provider.driver,
+          email: "acct1@example.com",
+          plan: "pro",
+          models: [],
+          usageLimits: {
+            checkedAt: before.checkedAt,
+            windows: before.windows,
+            credentialFingerprint: "sha256:4b227777d4dd1fc61c6f884f48641d02",
+            resetCredits: { availableCount: 0, binding: hexBinding("9") },
+          },
+        },
+        {
+          id: "hub-account-2",
+          driver: provider.driver,
+          email: "acct2@example.com",
+          plan: "max",
+          models: ["gpt-5.4"],
+          usageLimits: {
+            checkedAt: before.checkedAt,
+            windows: before.windows,
+            resetCredits: {
+              availableCount: 1,
+              nextCreditId: "hub-banked-1",
+              binding: hexBinding("a"),
+            },
+          },
+        },
+      ],
+    };
+    const test = fixture("reset", true, [...enabledProviders, ...disabledProviders], {
+      sources: [hubSource],
+    });
+    return Effect.gen(function* () {
+      const fullPayload = (yield* call(read, {}, readOnly)).structuredContent;
+      const slimPayload = (yield* call(read, {}, fullAccess)).structuredContent;
+      const beforeBytes = Buffer.byteLength(JSON.stringify(fullPayload), "utf8");
+      const afterBytes = Buffer.byteLength(JSON.stringify(slimPayload), "utf8");
+      expect({ beforeBytes, afterBytes }).toEqual({ beforeBytes: 6654, afterBytes: 4390 });
+      expect(afterBytes).toBeLessThan(beforeBytes);
+    }).pipe(Effect.provide(test.layer));
+  },
+);

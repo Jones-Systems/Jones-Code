@@ -1,3 +1,4 @@
+import { NonNegativeInt } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -27,7 +28,7 @@ const { instanceId, driver, displayName, enabled, status, usageLimits } = Server
 export const ProviderUsageLimitsToolkit = Toolkit.make(
   Tool.make("t3_provider_usage_limits", {
     description:
-      "Read provider usage windows and banked reset credits from this or a linked environment. Set refresh: true to probe usage before reading. Omit providerInstanceId to list all providers. External sources are included by default only when unfiltered.",
+      "Read usage windows and reset credits (local/linked; refresh probes; external sources if unfiltered). Thread callers omit disabled providers unless providerInstanceId is set (disabledOmitted), internal fingerprints, and empty zero-credit metadata.",
     parameters: Schema.Struct({
       environmentId: OrchestratorMcpEnvironmentTarget,
       providerInstanceId: Schema.optional(ProviderInstanceId),
@@ -47,6 +48,7 @@ export const ProviderUsageLimitsToolkit = Toolkit.make(
           canConsumeResetCredit: Schema.Boolean,
         }),
       ),
+      disabledOmitted: Schema.optional(NonNegativeInt),
       externalSources: UsageLimitSourceSnapshots,
     }),
     failure: OrchestratorMcpFailure,
