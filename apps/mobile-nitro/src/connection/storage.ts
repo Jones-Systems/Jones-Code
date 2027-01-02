@@ -61,6 +61,11 @@ const decodeSavedCatalog = Schema.decodeUnknownOption(CatalogJson);
 /** The catalog as last read from or written to the Keychain, where one was. */
 let savedCatalog: NitroCatalog | undefined;
 
+/** Clears the cached saved catalog to simulate a fresh app launch in tests. */
+export function resetSavedCatalogForTest(): void {
+  savedCatalog = undefined;
+}
+
 /**
  * The computers the saved catalog lists, also before the connection runtime starts. A removal is
  * saved there before anything the computer owned is cleared. Null when no catalog can be read,

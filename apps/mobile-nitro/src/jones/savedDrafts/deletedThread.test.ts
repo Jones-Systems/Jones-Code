@@ -19,6 +19,8 @@ const computer = {
 
 vi.mock("app-t3uikit", () => ({ T3UIKit: vi.fn() }));
 vi.mock("nitro-ui-core", () => ({ Platform: { OS: "ios" } }));
+// The simulated phone has no native list to draw a first frame on each relaunch.
+vi.mock("../../platform/startupTrace.ts", () => ({ whenLaunchSettled: async () => {} }));
 vi.mock("../../ui/uikit.ts", () => ({ showAlert: async () => {} }));
 vi.mock("../../i18n/messages.ts", () => ({ m: String }));
 vi.mock("../../connection/runtime.ts", () => ({ connectionAtomRuntime: {} }));
@@ -111,17 +113,22 @@ const photo = {
   thumbnailPath: "composer-attachments/photo-small.png",
 };
 
-// The first import compiles everything, which would count against the first test's time limit.
-await import("./deletedThreadDrafts.ts");
+const attachmentCache = await import("../../state/attachmentCache.ts");
+const drafts = await import("../../state/composerDrafts.ts");
+const attachments = await import("../../state/composerAttachments.ts");
+const draftFiles = await import("./draftFiles.ts");
+const { dropDeletedThreadDrafts, resetDeletedThreadDraftsForTest } =
+  await import("./deletedThreadDrafts.ts");
 
 /** The app as a fresh launch sees it, before its computer answers. */
 async function launch() {
-  vi.resetModules();
+  resetDeletedThreadDraftsForTest();
+  attachments.resetComposerAttachmentsForTest();
+  drafts.resetComposerDraftsForTest();
+  draftFiles.resetDraftFilesForTest();
+  attachmentCache.resetAttachmentCacheForTest();
   registry.dispose();
   registry = AtomRegistry.make();
-  const drafts = await import("../../state/composerDrafts.ts");
-  const attachments = await import("../../state/composerAttachments.ts");
-  const { dropDeletedThreadDrafts } = await import("./deletedThreadDrafts.ts");
   await drafts.waitForComposerDraftsLoaded();
   await dropDeletedThreadDrafts();
   return {

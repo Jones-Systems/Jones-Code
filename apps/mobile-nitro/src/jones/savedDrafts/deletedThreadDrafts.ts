@@ -55,12 +55,13 @@ const draftThreadsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("nitro:draft-threads"));
 
 let watching = false;
+let stopWatching: (() => void) | null = null;
 
 /** Drops the draft of a deleted thread and its files, which no composer could show again. */
 export async function dropDeletedThreadDrafts(): Promise<void> {
   if (watching || !(await startThreadOutbox()) || watching) return;
   watching = true;
-  appAtomRegistry.subscribe(
+  stopWatching = appAtomRegistry.subscribe(
     draftThreadsAtom,
     (threads) =>
       // One change, so this does not run again for a draft that is only half gone.
@@ -75,4 +76,11 @@ export async function dropDeletedThreadDrafts(): Promise<void> {
       }),
     { immediate: true },
   );
+}
+
+/** Resets the deleted-thread draft watcher to simulate a fresh app launch in tests. */
+export function resetDeletedThreadDraftsForTest(): void {
+  stopWatching?.();
+  stopWatching = null;
+  watching = false;
 }

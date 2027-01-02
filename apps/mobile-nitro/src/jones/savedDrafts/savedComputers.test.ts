@@ -3,6 +3,7 @@ import { EMPTY_CONNECTION_CATALOG_DOCUMENT, Persistence } from "@t3tools/client-
 import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const keychain = vi.hoisted(() => ({
@@ -12,6 +13,17 @@ const keychain = vi.hoisted(() => ({
   removed: [] as string[],
 }));
 
+// The simulated phone has no native list to draw a first frame on each relaunch.
+vi.mock("../../platform/startupTrace.ts", () => ({
+  markStartupPhase: () => {},
+  whenLaunchSettled: async () => {},
+}));
+let registry = AtomRegistry.make();
+vi.mock("../../state/registry.ts", () => ({
+  get appAtomRegistry() {
+    return registry;
+  },
+}));
 vi.mock("../../platform/native.ts", () => ({
   randomUUID: () => "00000000-0000-4000-8000-000000000007",
   t3Platform: () => ({
@@ -34,6 +46,22 @@ vi.mock("../../platform/native.ts", () => ({
   }),
 }));
 
+const storage = await import("../../connection/storage.ts");
+const attachmentCache = await import("../../state/attachmentCache.ts");
+const drafts = await import("../../state/composerDrafts.ts");
+const draftFiles = await import("./draftFiles.ts");
+const reviews = await import("../../state/reviewComments.ts");
+
+function restart() {
+  storage.resetSavedCatalogForTest();
+  drafts.resetComposerDraftsForTest();
+  draftFiles.resetDraftFilesForTest();
+  reviews.resetReviewCommentsForTest();
+  attachmentCache.resetAttachmentCacheForTest();
+  registry.dispose();
+  registry = AtomRegistry.make();
+}
+
 const env = EnvironmentId.make("env");
 const target = new BearerConnectionTarget({
   environmentId: env,
@@ -42,7 +70,7 @@ const target = new BearerConnectionTarget({
 });
 
 beforeEach(() => {
-  vi.resetModules();
+  restart();
   keychain.locked = false;
   keychain.files.clear();
   keychain.removed.length = 0;
@@ -50,7 +78,6 @@ beforeEach(() => {
 });
 
 it("lists a computer until its removal is saved, also after a restart", async () => {
-  const storage = await import("../../connection/storage.ts");
   expect(storage.readSavedComputers()).toEqual(new Set([env]));
 
   await Persistence.ConnectionRegistrationStore.pipe(
@@ -60,13 +87,11 @@ it("lists a computer until its removal is saved, also after a restart", async ()
   );
   expect(storage.readSavedComputers()).toEqual(new Set());
 
-  vi.resetModules();
-  const restarted = await import("../../connection/storage.ts");
-  expect(restarted.readSavedComputers()).toEqual(new Set());
+  restart();
+  expect(storage.readSavedComputers()).toEqual(new Set());
 });
 
 it("does not count an unreadable or missing list as a removal", async () => {
-  const storage = await import("../../connection/storage.ts");
   keychain.locked = true;
   expect(storage.readSavedComputers()).toBeNull();
   keychain.locked = false;
@@ -83,19 +108,17 @@ it("retains an unlisted computer through restart until Connect sign-out forgets 
     targets: [],
     unlistedEnvironmentIds: [env],
   });
-  const storage = await import("../../connection/storage.ts");
   expect(storage.readSavedComputers()).toEqual(new Set([env]));
-  vi.resetModules();
-  const reopened = await import("../../connection/storage.ts");
-  expect(reopened.readSavedComputers()).toEqual(new Set([env]));
+  restart();
+  expect(storage.readSavedComputers()).toEqual(new Set([env]));
   await Persistence.ConnectionRegistrationStore.pipe(
     Effect.flatMap((registrations) => registrations.forgetRemoved),
-    Effect.provide(reopened.layer),
+    Effect.provide(storage.layer),
     Effect.runPromise,
   );
-  expect(reopened.readSavedComputers()).toEqual(new Set());
-  vi.resetModules();
-  expect((await import("../../connection/storage.ts")).readSavedComputers()).toEqual(new Set());
+  expect(storage.readSavedComputers()).toEqual(new Set());
+  restart();
+  expect(storage.readSavedComputers()).toEqual(new Set());
 });
 
 it("keeps A's draft, attachment and review when B saves while A is unlisted, then clears only A on sign-out", async () => {
@@ -117,9 +140,7 @@ it("keeps A's draft, attachment and review when B saves while A is unlisted, the
     thumbnailPath: "",
   };
   const launch = async () => {
-    vi.resetModules();
-    const drafts = await import("../../state/composerDrafts.ts");
-    const reviews = await import("../../state/reviewComments.ts");
+    restart();
     expect(await drafts.waitForComposerDraftsLoaded()).toBe(true);
     expect(await reviews.waitForReviewCommentsLoaded()).toBe(true);
     return { ...drafts, ...reviews };
@@ -176,7 +197,6 @@ it("keeps A's draft, attachment and review when B saves while A is unlisted, the
     unlistedEnvironmentIds: [env],
   });
   await launch();
-  const storage = await import("../../connection/storage.ts");
   await Persistence.ConnectionRegistrationStore.pipe(
     Effect.flatMap((registrations) => registrations.forgetRemoved),
     Effect.provide(storage.layer),

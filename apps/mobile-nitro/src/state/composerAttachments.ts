@@ -445,6 +445,7 @@ const uploadRequestsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("nitro:composer-attachment-upload-requests"));
 
 let registry: ReturnType<typeof createRegistry> | null = null;
+let stopUploadSync: (() => void) | null = null;
 function createRegistry() {
   const uploads = createAttachmentUploadRegistry<UploadRequest>({
     key: (request) => uploadKey(request.environmentId, request.attachment.id),
@@ -459,7 +460,7 @@ function createRegistry() {
     upload: uploadAttachment,
     onChange: (statuses) => appAtomRegistry.set(uploadStatusesAtom, statuses),
   });
-  appAtomRegistry.subscribe(
+  stopUploadSync = appAtomRegistry.subscribe(
     uploadRequestsAtom,
     ({ requests, disconnected }) => uploads.sync(requests, disconnected),
     { immediate: true },
@@ -469,6 +470,18 @@ function createRegistry() {
 function uploads() {
   registry ??= createRegistry();
   return registry;
+}
+
+/** Resets module-level attachment upload state to simulate a fresh app launch in tests. */
+export function resetComposerAttachmentsForTest(): void {
+  stopUploadSync?.();
+  stopUploadSync = null;
+  registry?.dispose();
+  registry = null;
+  picker = undefined;
+  appAtomRegistry.set(unsentAttachmentsAtom, []);
+  appAtomRegistry.set(pendingImportsAtom, []);
+  appAtomRegistry.set(uploadStatusesAtom, {});
 }
 
 /** Lets the files of a draft read back from disk upload, now that its thread is known to exist. */

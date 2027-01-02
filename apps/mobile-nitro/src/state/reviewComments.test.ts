@@ -49,19 +49,19 @@ vi.mock("./registry.ts", () => ({
   },
 }));
 
-// The first import compiles everything, which would count against the first test's time limit.
-await import("./reviewComments.ts");
+const reviewComments = await import("./reviewComments.ts");
 
-/** Imports the module as a fresh app launch would, over `raw` as the saved file. */
+/** Resets the module as a fresh app launch would, over `raw` as the saved file. */
 async function launch(raw?: string, gate?: Promise<string | undefined>) {
-  vi.resetModules();
+  const previous = storage.registry.current as AtomRegistry.AtomRegistry | undefined;
   storage.registry.current = AtomRegistry.make();
+  reviewComments.resetReviewCommentsForTest();
+  previous?.dispose();
   storage.reset(raw, gate);
-  const [mod, { appAtomRegistry }] = await Promise.all([
-    import("./reviewComments.ts"),
-    import("./registry.ts"),
-  ]);
-  return { ...mod, appAtomRegistry };
+  return {
+    ...reviewComments,
+    appAtomRegistry: storage.registry.current as AtomRegistry.AtomRegistry,
+  };
 }
 
 const target: ReviewCommentTarget = {

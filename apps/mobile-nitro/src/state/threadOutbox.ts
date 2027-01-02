@@ -527,6 +527,31 @@ function drain(sending: ReadonlyArray<QueuedNewChat>) {
 }
 
 let started: Promise<boolean> | undefined;
+let stopSendableSubscription: (() => void) | null = null;
+let stopDispatchableSubscription: (() => void) | null = null;
+let generation = 0;
+
+/** Resets module-level outbox state to simulate a fresh app launch in tests. */
+export function resetThreadOutboxForTest(): void {
+  generation += 1;
+  stopSendableSubscription?.();
+  stopSendableSubscription = null;
+  stopDispatchableSubscription?.();
+  stopDispatchableSubscription = null;
+  stopPruningDelivered?.();
+  stopPruningDelivered = null;
+  for (const controller of removalControllers.values()) controller.abort();
+  removalControllers.clear();
+  attempts.clear();
+  inFlight.clear();
+  mutations = Promise.resolve();
+  pendingDiskCleanup = undefined;
+  started = undefined;
+  appAtomRegistry.set(threadOutboxAtom, []);
+  appAtomRegistry.set(retryingAtom, {});
+  appAtomRegistry.set(heldAtom, {});
+  appAtomRegistry.set(deliveredChatsAtom, []);
+}
 
 function readPairings() {
   return OutboxPairings.pipe(
@@ -541,8 +566,10 @@ function readPairings() {
  * resolves false and is retried by the next send, so the saved file is never overwritten unread.
  */
 export function startThreadOutbox(): Promise<boolean> {
+  const launch = generation;
   started ??= readDocumentFileMovedFromCache(t3Platform(), OUTBOX_FILE).then(
     async (raw) => {
+      if (launch !== generation) return false;
       const saved = raw === undefined ? Option.none() : decodeFile(raw);
       if (raw !== undefined && Option.isNone(saved)) {
         started = undefined;
@@ -552,6 +579,7 @@ export function startThreadOutbox(): Promise<boolean> {
       const chats = Option.isSome(saved) ? saved.value.chats.filter(isQueuedNewChat) : [];
       if (chats.length > 0) {
         const pairings = await readPairings();
+        if (launch !== generation) return false;
         if (pairings === null) {
           started = undefined;
           return false;
@@ -570,17 +598,19 @@ export function startThreadOutbox(): Promise<boolean> {
           await keepAttachmentFiles(restored.flatMap((chat) => chat.attachments));
         } catch {
           // Keep the original queue intact. Retry the copies before dispatch or a later save.
-          started = undefined;
+          if (launch === generation) started = undefined;
           return false;
         }
+        if (launch !== generation) return false;
         for (const chat of restored) {
           if (!ids.has(chat.messageId))
             void dropCarriedReviewComments(chat, chat.context?.records ?? []);
         }
         if (pendingDiskCleanup) await writeOutbox(restored).catch(() => undefined);
+        if (launch !== generation) return false;
         if (restored.length > outbox.length) publishOutbox(restored);
       }
-      appAtomRegistry.subscribe(
+      stopSendableSubscription = appAtomRegistry.subscribe(
         sendableChatsAtom,
         (chats) => {
           appAtomRegistry.set(unsentAttachmentsAtom, chats);
@@ -591,11 +621,13 @@ export function startThreadOutbox(): Promise<boolean> {
         },
         { immediate: true },
       );
-      appAtomRegistry.subscribe(dispatchableChatsAtom, drain, { immediate: true });
+      stopDispatchableSubscription = appAtomRegistry.subscribe(dispatchableChatsAtom, drain, {
+        immediate: true,
+      });
       return true;
     },
     () => {
-      started = undefined;
+      if (launch === generation) started = undefined;
       return false;
     },
   );

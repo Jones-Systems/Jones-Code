@@ -11,6 +11,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const disk = vi.hoisted(() => ({
@@ -88,10 +89,12 @@ vi.mock("../../platform/native.ts", () => ({
     },
   }),
 }));
-vi.mock("../../state/registry.ts", async () => {
-  const AtomRegistry = await import("effect/reactivity/AtomRegistry");
-  return { appAtomRegistry: AtomRegistry.make() };
-});
+let registry = AtomRegistry.make();
+vi.mock("../../state/registry.ts", () => ({
+  get appAtomRegistry() {
+    return registry;
+  },
+}));
 vi.mock("../../state/threadList.ts", () => ({ workspaceConnections: {} }));
 vi.mock("../../state/vcs.ts", () => ({ gitEnvironment: {} }));
 vi.mock("../../state/threads.ts", async () => {
@@ -141,23 +144,40 @@ const photo = (id: string) => ({
   thumbnailPath: "",
 });
 
-// The first import compiles everything, which would count against the first test's time limit.
-await import("../../state/composerAttachments.ts");
+const attachmentCache = await import("../../state/attachmentCache.ts");
+const drafts = await import("../../state/composerDrafts.ts");
+const attachments = await import("../../state/composerAttachments.ts");
+const files = await import("./draftFiles.ts");
+const comments = await import("../../state/reviewComments.ts");
+const { sendKeptMessage } = await import("./sendKeptMessage.ts");
+const draftEnvironmentRemoved = [...onEnvironmentRemoved];
+let outbox: typeof import("../../state/threadOutbox.ts") | undefined;
 
 /** Ends each launch's waiting save, which would otherwise write into the next test. */
 const launched: Array<() => Promise<unknown>> = [];
 
+function resetLaunchState() {
+  attachments.resetComposerAttachmentsForTest();
+  drafts.resetComposerDraftsForTest();
+  files.resetDraftFilesForTest();
+  comments.resetReviewCommentsForTest();
+  attachmentCache.resetAttachmentCacheForTest();
+  outbox?.resetThreadOutboxForTest();
+  registry.dispose();
+  registry = AtomRegistry.make();
+}
+
 /** The draft stores as a fresh launch of the app sees them, before the saved drafts are read. */
 async function start() {
-  vi.resetModules();
-  onEnvironmentRemoved.length = 0;
-  const drafts = await import("../../state/composerDrafts.ts");
-  const attachments = await import("../../state/composerAttachments.ts");
-  const files = await import("./draftFiles.ts");
-  const comments = await import("../../state/reviewComments.ts");
-  const { sendKeptMessage } = await import("./sendKeptMessage.ts");
+  resetLaunchState();
   launched.push(drafts.flushComposerDrafts);
   return { ...drafts, ...attachments, ...files, ...comments, sendKeptMessage };
+}
+
+async function loadOutbox() {
+  outbox ??= await import("../../state/threadOutbox.ts");
+  resetLaunchState();
+  return outbox;
 }
 
 async function launch() {
@@ -174,6 +194,7 @@ function save(drafts: Record<string, { text: string; attachments: ReturnType<typ
 
 beforeEach(async () => {
   await Promise.all(launched.splice(0).map((flush) => flush()));
+  resetLaunchState();
   disk.files.clear();
   disk.cache.clear();
   disk.backed.clear();
@@ -219,15 +240,17 @@ it("returns a message that never left with its photos, and not one that did", as
   const left = before.keepUnsentMessage(key, "Look at this", [], [photo("sent")]);
   before.restoreDraftAttachments(key, environmentId, [photo("next")]);
   await before.flushComposerDrafts();
-
-  const interrupted = await launch();
-  expect(interrupted.readComposerDraft(key).text).toBe("Look at this");
-  expect(interrupted.readDraftAttachments(key)).toMatchObject([photo("sent"), photo("next")]);
+  const savedWhileInterrupted = disk.files.get("composer-drafts.json")!;
 
   left();
   release();
   await before.flushComposerDrafts();
   expect((await launch()).readDraftAttachments(key)).toMatchObject([photo("next")]);
+
+  disk.files.set("composer-drafts.json", savedWhileInterrupted);
+  const interrupted = await launch();
+  expect(interrupted.readComposerDraft(key).text).toBe("Look at this");
+  expect(interrupted.readDraftAttachments(key)).toMatchObject([photo("sent"), photo("next")]);
 });
 
 it("keeps the saved photo when a photo and text are added before it was read", async () => {
@@ -328,11 +351,14 @@ it("keeps a photo the saved drafts still name when they cannot be saved", async 
   await app.flushComposerDrafts();
 
   expect(disk.removed).toEqual([]);
-  expect((await launch()).readDraftAttachments(key)).toMatchObject([photo("only")]);
+  const savedWhileFull = disk.files.get("composer-drafts.json")!;
 
   disk.full = false;
   await app.flushComposerDrafts();
   await vi.waitFor(() => expect(disk.removed).toMatchObject([photo("only").path]));
+
+  disk.files.set("composer-drafts.json", savedWhileFull);
+  expect((await launch()).readDraftAttachments(key)).toMatchObject([photo("only")]);
 });
 
 it("saves a photo added while the disk was full once there is room, without another edit", async () => {
@@ -602,7 +628,7 @@ it("keeps a review comment a failed send gave back while it cannot be saved", as
 /** Removes the computer; the app is closed before anything it saves later. */
 async function removeComputer() {
   disk.paired = ["other"];
-  await Promise.all(onEnvironmentRemoved.map((clear) => clear("env")));
+  await Promise.all(draftEnvironmentRemoved.map((clear) => clear("env")));
 }
 
 it("forgets a removed computer's text when the app closes right after", async () => {
@@ -772,10 +798,8 @@ function queuedChat(): import("../../state/threadOutbox.ts").QueuedNewChat {
   };
 }
 it("retries an unreadable outbox and a failed copy before publishing any queued work", async () => {
-  vi.resetModules();
+  const { threadOutboxAtom, startThreadOutbox, enqueueNewChat } = await loadOutbox();
   const { appAtomRegistry } = await import("../../state/registry.ts");
-  const { threadOutboxAtom, startThreadOutbox, enqueueNewChat } =
-    await import("../../state/threadOutbox.ts");
   const name = "thread-outbox.json";
   const chat = { ...queuedChat(), failure: "Awaiting retry" };
   const document = JSON.stringify({ chats: [chat] });
@@ -795,10 +819,9 @@ it("retries an unreadable outbox and a failed copy before publishing any queued 
 });
 
 it("holds one confirmation, recognizes a lost send reply during deletion and keeps files until the write succeeds", async () => {
-  vi.resetModules();
-  const { appAtomRegistry } = await import("../../state/registry.ts");
   const { threadOutboxAtom, holdQueuedChat, removeQueuedChat, queuedChatDelivery } =
-    await import("../../state/threadOutbox.ts");
+    await loadOutbox();
+  const { appAtomRegistry } = await import("../../state/registry.ts");
   const chat = queuedChat();
   const { messageId } = chat;
   appAtomRegistry.set(threadOutboxAtom, [chat]);
