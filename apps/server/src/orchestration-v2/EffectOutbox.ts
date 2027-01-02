@@ -17,6 +17,7 @@ import {
   endedTurnCancellation,
   restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
+  unresolvedSteerBatch,
 } from "../jones/orchestration/SteerRecovery.ts";
 import {
   admitsPendingContinuationStart,
@@ -1799,6 +1800,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             FROM orchestration_v2_effect_outbox AS settled
             WHERE status IN ('succeeded', 'cancelled')
               AND completed_at < ${cutoff}
+              AND NOT (${unresolvedSteerBatch(sql, cutoff)})
               AND NOT (
                 effect_type = 'provider-runtime.continue'
                 AND EXISTS (

@@ -80,6 +80,44 @@ export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
     AND status IN ('pending', 'running') AND completed_at IS NULL`;
 }
 
+// Claude can cancel the first item without saving an uncertainty marker. The
+// other items start completed and stay that way until recovery cancels them
+// together with their warnings. A return to the queue changes their turn.
+function unresolvedBatch(sql: SqlClient.SqlClient, scope: "startup" | { cutoff: string }) {
+  const cancelled = sql`head.status = 'cancelled' AND EXISTS (
+    SELECT 1 FROM json_each(settled.payload_json, '$.messageIds') AS member
+    CROSS JOIN orchestration_v2_projection_turn_items AS tail
+      INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+    WHERE member.key > 0 AND tail.thread_id = head.thread_id
+      AND tail.type IN ('user_message', 'assistant_message') AND json_valid(tail.payload_json)
+      AND tail.type = 'user_message' AND json_extract(tail.payload_json, '$.messageId') = member.value
+      AND tail.run_id = head.run_id AND tail.provider_turn_id = head.provider_turn_id
+      AND tail.status IN ('pending', 'completed')
+  )`;
+  return sql`settled.effect_type = 'provider-turn.steer-batch'
+    AND CASE WHEN json_valid(settled.payload_json) THEN EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_turn_items AS head
+      INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+    JOIN orchestration_v2_projection_runs AS run ON run.run_id = head.run_id
+    WHERE head.thread_id = settled.thread_id
+      AND head.type IN ('user_message', 'assistant_message') AND json_valid(head.payload_json)
+      AND head.type = 'user_message'
+      AND json_extract(head.payload_json, '$.messageId') = json_extract(settled.payload_json, '$.messageId')
+      AND head.provider_turn_id = json_extract(settled.payload_json, '$.providerTurnId')
+      AND ${
+        scope === "startup"
+          ? sql`run.status IN ('completed', 'interrupted', 'failed', 'cancelled') AND ${cancelled}`
+          : sql`(run.status IN ('preparing', 'starting', 'running', 'waiting')
+          OR run.completed_at >= ${scope.cutoff}) AND (head.status = 'pending' OR (${cancelled}))`
+      }
+  ) ELSE 0 END`;
+}
+
+// Use the normal retention window from the terminal for abandoned recovery.
+export function unresolvedSteerBatch(sql: SqlClient.SqlClient, cutoff: string) {
+  return unresolvedBatch(sql, { cutoff });
+}
+
 export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
   return (
     effect.request.type === "provider-turn.steer-batch" &&
@@ -268,6 +306,15 @@ export function makeDiscardedSteerBatchStore(
             WHERE ${lostUnreported}`
         : sql``,
     ),
+    // The ordinary startup query already covers pending heads. A cancelled
+    // head can have no pending item and no corresponding Jones discard row.
+    Effect.map(
+      (discards) => sql`${discards}
+      UNION
+      SELECT settled.thread_id FROM orchestration_v2_effect_outbox AS settled
+        INDEXED BY orchestration_v2_effect_outbox_thread_status_idx
+      WHERE settled.status IN ('succeeded', 'cancelled') AND ${unresolvedBatch(sql, "startup")}`,
+    ),
   );
 
   const prune = Effect.gen(function* () {
@@ -361,6 +408,86 @@ type SteeringRequest = Extract<
   { readonly type: "provider-turn.steer" | "provider-turn.steer-batch" }
 >;
 type SteeringEffect = OrchestrationEffectV2 & { readonly request: SteeringRequest };
+
+// A later sweep can revisit cancelled messages after the outbox was pruned.
+// Recover the original order from accepted promotions only in that case, once
+// per sweep. Restoring a steer clears its provider turn. Only a promotion can
+// put it back, and a later single promotion makes the message its own head.
+function prunedSteerBatchHeads(sql: SqlClient.SqlClient, threadId: SteeringEffect["threadId"]) {
+  return sql<{ messageId: MessageId; head: MessageId; turnId: string }>`
+    SELECT json_extract(e.payload_json, '$.messageId') AS messageId,
+      json_extract(e.payload_json, '$.providerTurnId') AS turnId,
+      first_value(json_extract(e.payload_json, '$.messageId'))
+        OVER (PARTITION BY e.command_id ORDER BY e.sequence) AS head
+    FROM orchestration_command_receipts AS receipt
+    CROSS JOIN orchestration_events AS e INDEXED BY idx_orch_events_command_id
+      ON e.command_id = receipt.command_id
+    WHERE receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = ${threadId}
+      AND receipt.status = 'accepted'
+      AND receipt.command_type IN ('queued-message.promote-batch-to-steer', 'queued-message.promote-to-steer')
+      AND e.aggregate_kind = 'thread' AND e.stream_id = ${threadId}
+      AND e.application_event_version = 2 AND e.event_type = 'turn-item.updated'
+      AND json_extract(e.payload_json, '$.type') = 'user_message'
+    ORDER BY e.sequence`.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => new Map(rows.map((row) => [row.messageId, row]))),
+    Effect.cached,
+  );
+}
+
+// Claude's fallback notice names the whole offer under its first message's
+// signal. A notice written by recovery itself covers only one message.
+export const makeClaudeBatchNoticeReader = Effect.fnUntraced(function* <E>(
+  sql: SqlClient.SqlClient,
+  threadId: SteeringEffect["threadId"],
+  getNotice: (
+    signal: ReturnType<typeof unreadSteerSignal>,
+  ) => Effect.Effect<OrchestrationV2TurnItem | null, E>,
+) {
+  const prunedHeads = yield* prunedSteerBatchHeads(sql, threadId);
+  const notices = new Map<MessageId, OrchestrationV2TurnItem | null>();
+  return Effect.fnUntraced(function* (
+    item: SteerRecoveryCandidate["item"],
+    latest: SteeringEffect | undefined,
+  ) {
+    if (
+      item.type !== "user_message" ||
+      item.inputIntent !== "promoted_queued_to_steer" ||
+      item.runId === null
+    )
+      return false;
+    const request = latest?.request;
+    let head: MessageId;
+    if (request === undefined && item.status === "cancelled") {
+      const prior = (yield* prunedHeads).get(item.messageId);
+      if (!prior || prior.turnId !== item.providerTurnId) return false;
+      head = prior.head;
+    } else {
+      if (
+        request?.type !== "provider-turn.steer-batch" ||
+        request.providerTurnId !== item.providerTurnId ||
+        request.messageIds[0] !== request.messageId ||
+        !request.messageIds.includes(item.messageId)
+      )
+        return false;
+      head = request.messageId;
+    }
+    if (head === item.messageId) return false;
+    let notice = notices.get(head);
+    if (notice === undefined) {
+      notice = yield* getNotice(unreadSteerSignal(item.runId, head));
+      notices.set(head, notice);
+    }
+    return (
+      notice?.type === "system_notice" &&
+      notice.status === "completed" &&
+      notice.runId === item.runId &&
+      notice.providerTurnId === item.providerTurnId &&
+      notice.nativeItemRef?.driver === "claudeAgent" &&
+      notice.nativeItemRef.nativeId?.startsWith("unread-steer:") === true
+    );
+  });
+});
 
 export type SteerRecoveryCandidate = {
   /** A user steer, or an unread launch result's notification item. */

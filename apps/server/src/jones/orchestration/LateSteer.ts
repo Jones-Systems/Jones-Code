@@ -83,10 +83,31 @@ export function makeInterruptedSteerReads() {
       )
         return;
       const update = offer.updates.get(clientId);
-      if (!update) return;
-      offer.updates.delete(clientId);
+      if (!update || update.status === "completed") return;
+      const completed = { ...update, status: "completed" as const };
+      offer.updates.set(clientId, completed);
+      return { origin: offer.origin, update: completed };
+    },
+    // The original subscriber can close before Restart subscribes. Repeat only
+    // confirmed, idempotent read updates for the same run on its replacement.
+    replacementReads(generation: string, threadId: string, next: SteerOrigin) {
+      const offer = prior.get(threadId);
+      if (
+        !offer ||
+        offer.generation !== generation ||
+        offer.origin.providerThread.id !== next.providerThread.id ||
+        offer.origin.input.runId !== next.input.runId ||
+        offer.origin.input.attemptId === next.input.attemptId
+      )
+        return [];
+      const reads = [];
+      for (const [id, update] of offer.updates) {
+        if (update.status !== "completed") continue;
+        offer.updates.delete(id);
+        reads.push({ origin: offer.origin, update: { ...update } });
+      }
       if (!offer.updates.size) prior.delete(threadId);
-      return { origin: offer.origin, update: { ...update, status: "completed" as const } };
+      return reads;
     },
   };
 }

@@ -36,20 +36,26 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
-import { ClaudeAgentSdkQueryRunnerError } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import {
+  CLAUDE_PROVIDER,
+  ClaudeAgentSdkQueryRunnerError,
+} from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -1175,6 +1181,41 @@ it.effect.each(cancelCommands)(
   laterWakeAfterCancellation,
 );
 
+// Decline the combined offer before dispatch. Claude handles both later
+// singles, but the second notice is lost between emission and persistence.
+function declineBatchAndLoseSecondNotice(
+  adapter: ProviderAdapter.ProviderAdapterShape,
+): ProviderAdapter.ProviderAdapterShape {
+  return {
+    ...adapter,
+    openSession: (input) =>
+      adapter.openSession(input).pipe(
+        Effect.map((session): ProviderAdapter.ProviderAdapterSessionRuntime => ({
+          ...session,
+          events: session.events.pipe(
+            Stream.filter(
+              (event) =>
+                event.type !== "turn_item.updated" ||
+                event.turnItem.type !== "system_notice" ||
+                !event.turnItem.message.includes("Message steer-tail"),
+            ),
+          ),
+          steerTurn: (turn) =>
+            turn.message.text.includes("Message steer\n") &&
+            turn.message.text.includes("Message steer-tail")
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver: CLAUDE_PROVIDER,
+                    providerThreadId: turn.providerThread.id,
+                    providerTurnId: turn.providerTurnId,
+                  }),
+                )
+              : session.steerTurn(turn),
+        })),
+      ),
+  };
+}
+
 // A steer Claude never read runs as the next turn, between the messages sent before and after
 // it, even when they share a millisecond and the later one picks another model.
 it.effect.each([
@@ -1194,6 +1235,8 @@ it.effect.each([
   "Claude discards mixed promotions and the older batch write fails",
   "a late draft cancellation arrives while the older batch restore is blocked",
   "Claude exits with an unconfirmed batch offer",
+  "Claude warns about the batch before the server restarts",
+  "Claude warns separately after a declined batch is promoted as singles",
   "the server restarts after a promoted single loses its queue predecessor",
   "the server restarts twice before either promotion is claimed",
   "Claude cancels it and the user stops",
@@ -1217,6 +1260,9 @@ it.effect.each([
       outcome === "Claude discards a batch and a later promoted single" || blockedLiveBatch;
     const discardedBatch = outcome === "Claude discards a batch offer" || discardedMixed;
     const unknownBatch = outcome === "Claude exits with an unconfirmed batch offer";
+    const warnedBatch = outcome === "Claude warns about the batch before the server restarts";
+    const splitBatch =
+      outcome === "Claude warns separately after a declined batch is promoted as singles";
     const reorderSingle =
       outcome === "the server restarts before a reordered single promotion is claimed" ||
       lostPredecessor;
@@ -1231,7 +1277,11 @@ it.effect.each([
     const unclaimedBatch =
       outcome === "the server restarts before a batch claim" || mixedPromotions || blockedBatchTail;
     const restartSnapshot =
-      outcome === "the server restarts" || unclaimedSingle || unclaimedBatch
+      outcome === "the server restarts" ||
+      unclaimedSingle ||
+      unclaimedBatch ||
+      warnedBatch ||
+      splitBatch
         ? (yield* Path.Path).join(
             yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
               prefix: "claude-unread-steer-restart-",
@@ -1397,7 +1447,7 @@ it.effect.each([
       yield* worker.drain();
       yield* Fiber.join(running);
       const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      const batch = unclaimedBatch || discardedBatch || unknownBatch;
+      const batch = unclaimedBatch || discardedBatch || unknownBatch || warnedBatch || splitBatch;
       if (!batch && !loneSteer && !reorderedSingle)
         yield* send("before", { type: "queue_after_active" });
       if (batch) {
@@ -1434,6 +1484,71 @@ it.effect.each([
           })),
         });
         yield* Fiber.join(unread);
+        if (warnedBatch || splitBatch) {
+          yield* worker.drain();
+          if (splitBatch) {
+            const restored = queued(yield* orchestrator.getThreadProjection(threadId));
+            assert.deepEqual(
+              restored.map((run) => String(run.userMessageId)),
+              ["steer", "steer-tail"],
+            );
+            for (const run of restored) {
+              yield* orchestrator.dispatch({
+                type: "queued-message.promote-to-steer",
+                commandId: CommandId.make(`promote-${run.userMessageId}`),
+                threadId,
+                targetRunId: parent.id,
+                queuedRunId: run.id,
+              });
+              yield* worker.drain();
+            }
+          }
+          assert.lengthOf(offers, splitBatch ? 3 : 2);
+          const sql = yield* SqlClient.SqlClient;
+          // Fail the uncertainty save so Claude emits its own warning. Keep
+          // live recovery from repairing the missing update before the snapshot.
+          yield* sql`CREATE TEMP TRIGGER reject_uncertainty BEFORE INSERT ON jones_discarded_steer_batches
+            BEGIN SELECT RAISE(ABORT, 'failed uncertainty save'); END`;
+          if (splitBatch) {
+            yield* sql`CREATE TEMP TRIGGER reject_tail BEFORE INSERT ON orchestration_v2_projection_turn_items
+              WHEN NEW.type = 'system_notice' AND instr(json_extract(NEW.payload_json, '$.message'), 'Message steer-tail') > 0
+              BEGIN SELECT RAISE(ABORT, 'interrupted notice'); END`;
+          } else
+            yield* sql`CREATE TEMP TRIGGER reject_tail BEFORE INSERT ON orchestration_v2_projection_turn_items
+            WHEN NEW.status = 'cancelled' AND json_extract(NEW.payload_json, '$.messageId') = 'steer-tail'
+            BEGIN SELECT RAISE(ABORT, 'interrupted recovery'); END`;
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-batch"),
+            threadId,
+            runId: parent.id,
+            holdQueue: true,
+          });
+          const stopping = yield* worker.drain().pipe(Effect.forkScoped);
+          // The dropped adapter notice also leaves Stop waiting for its receipt.
+          yield* TestClock.adjust(splitBatch ? "30 seconds" : "3 seconds");
+          yield* Fiber.join(stopping);
+          const stopped = yield* orchestrator.getThreadProjection(threadId);
+          const warning = stopped.turnItems.find(
+            (item) =>
+              item.type === "system_notice" &&
+              item.nativeItemRef?.driver === CLAUDE_PROVIDER &&
+              item.title === "Steer delivery not confirmed",
+          );
+          assert.isTrue(
+            warning?.type === "system_notice" &&
+              warning.message.includes(splitBatch ? "Message steer" : "Message steer\n") &&
+              warning.message.includes("Message steer-tail") === !splitBatch,
+          );
+          assert.equal(
+            stopped.turnItems.find(
+              (item) => item.type === "user_message" && item.messageId === "steer-tail",
+            )?.status,
+            splitBatch ? "cancelled" : "completed",
+          );
+          yield* sql`VACUUM INTO ${restartSnapshot!}`;
+          return;
+        }
         if (discardedBatch || unknownBatch) {
           const thirdId = MessageId.make("third");
           const thirdUnread = discardedMixed ? yield* pending(thirdId) : undefined;
@@ -1856,7 +1971,9 @@ it.effect.each([
       Effect.provide(
         ProviderReplayHarness.layerWithRegistryAndServices(
           { name: "claude-unread-steer" },
-          ProviderAdapterRegistry.layerSingle(adapter),
+          ProviderAdapterRegistry.layerSingle(
+            splitBatch ? declineBatchAndLoseSecondNotice(adapter) : adapter,
+          ),
           { runEffectWorker: false },
         ),
       ),
@@ -1895,6 +2012,67 @@ it.effect.each([
           return;
         }
         const recovered = yield* orchestrator.getThreadProjection(threadId);
+        if (warnedBatch || splitBatch) {
+          assert.deepEqual(
+            recovered.turnItems.flatMap((item) =>
+              item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+                ? [item.nativeItemRef?.driver]
+                : [],
+            ),
+            [CLAUDE_PROVIDER],
+          );
+          for (const id of [steerId, "steer-tail"])
+            assert.equal(
+              recovered.turnItems.find(
+                (item) => item.type === "user_message" && item.messageId === id,
+              )?.status,
+              "cancelled",
+            );
+          assert.isEmpty(queued(recovered));
+          // A later sweep (for example a PR watch update) can revisit the same
+          // cancelled items after the settled offer has been pruned.
+          yield* TestClock.adjust("8 days");
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          yield* outbox.pruneSettled;
+          const sql = yield* SqlClient.SqlClient;
+          assert.isEmpty(
+            yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox
+            WHERE effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')`,
+          );
+          const queries: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+          yield* orchestrator.reconcileUnconfirmedSteer(threadId, steerId).pipe(
+            Effect.provideService(Statement.CurrentTransformer, (statement) => {
+              const compiled = statement.compile();
+              if (compiled[0].includes("first_value(")) queries.push(compiled);
+              return Effect.succeed(statement);
+            }),
+          );
+          const reconciled = yield* orchestrator.getThreadProjection(threadId);
+          if (splitBatch) {
+            assert.deepEqual(
+              reconciled.turnItems.flatMap((item) =>
+                item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+                  ? [[item.nativeItemRef?.driver, item.message.includes("Message steer-tail")]]
+                  : [],
+              ),
+              [
+                [CLAUDE_PROVIDER, false],
+                [undefined, true],
+              ],
+            );
+          } else assert.deepEqual(reconciled.turnItems, recovered.turnItems);
+          assert.isEmpty(queued(reconciled));
+          assert.lengthOf(offers, splitBatch ? 3 : 2);
+          assert.lengthOf(queries, 1);
+          const [query, params] = queries[0]!;
+          const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
+          assert.isTrue(
+            plan.some(({ detail }) =>
+              detail.includes("SEARCH e USING INDEX idx_orch_events_command_id"),
+            ),
+          );
+          return;
+        }
         assert.equal(
           recovered.runs.find((run) => run.userMessageId === "first")?.status,
           "cancelled",

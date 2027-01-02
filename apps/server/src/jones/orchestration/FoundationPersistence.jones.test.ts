@@ -171,6 +171,40 @@ function threadCreatedEvent(input: {
   };
 }
 
+it.effect.each(["pending", "cancelled"] as const)(
+  "an abandoned %s steer cannot pin its batch forever after the run ends",
+  (status) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const start = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES ('run', 'thread', 1, 'codex', 'running', ${start}, '{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id, thread_id, run_id, provider_turn_id, ordinal, type, status, updated_at, payload_json)
+      VALUES ('item', 'thread', 'run', 'turn', 1, 'user_message', ${status}, ${start},
+        '{"messageId":"one","inputIntent":"promoted_queued_to_steer"}'),
+        ('tail', 'thread', 'run', 'turn', 2, 'user_message', 'completed', ${start},
+        '{"messageId":"two","inputIntent":"promoted_queued_to_steer"}')`;
+      yield* sql`INSERT INTO orchestration_v2_effect_outbox
+      (effect_id, command_id, thread_id, effect_type, payload_json, status,
+       available_at, created_at, updated_at, completed_at)
+      VALUES ('offer', 'promote', 'thread', 'provider-turn.steer-batch',
+        '{"providerTurnId":"turn","messageId":"one","messageIds":["one","two"]}',
+        'succeeded', ${start}, ${start}, ${start}, ${start})`;
+      yield* TestClock.adjust("8 days");
+      assert.equal(yield* outbox.pruneSettled, 0);
+      // The terminal can commit before recovery writes its per-message warnings.
+      yield* sql`UPDATE orchestration_v2_projection_runs
+      SET status = 'interrupted', completed_at = ${DateTime.formatIso(yield* DateTime.now)}
+      WHERE run_id = 'run'`;
+      assert.equal(yield* outbox.pruneSettled, 0);
+      yield* TestClock.adjust("8 days");
+      assert.equal(yield* outbox.pruneSettled, 1);
+    }).pipe(Effect.provide(Layer.fresh(TestLayer))),
+);
+
 it.layer(TestLayer)("orchestration V2 foundation persistence", (it) => {
   it.effect("claims automatic boundary steers in receipt order instead of lexical run IDs", () =>
     Effect.gen(function* () {
