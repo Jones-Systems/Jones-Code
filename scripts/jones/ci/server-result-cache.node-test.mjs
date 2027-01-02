@@ -523,7 +523,7 @@ NodeTest.test("unverified files and dependencies stay out of the pure and isolat
   });
   NodeAssert.deepEqual(stateful, {
     name: "stateful",
-    workers: 2,
+    workers: 3,
     files: [...Object.keys(statefulInputs), "src/missing.test.ts"],
   });
   NodeAssert.throws(() => serverLanes([...files, files[0]], root, hosted), /duplicate/);
@@ -639,7 +639,7 @@ NodeTest.test(
         [
           { name: "pure", workers: 4 },
           { name: "isolated", workers: 3 },
-          { name: "stateful", workers: 2 },
+          { name: "stateful", workers: 3 },
         ],
       );
       NodeAssert.ok(
