@@ -163,6 +163,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   queuedSteerBatch: Schema.optionalKey(QueuedSteerBatchCapability),
   workQueueMetadata: Schema.optionalKey(Schema.Boolean),
   settlementOrigins: Schema.optionalKey(SettlementOriginsCapability),
+  /** The Error Desk takes captures that a desktop lost for this server's threads. */
+  superwhisperLosses: Schema.optionalKey(Schema.Boolean),
   settlementRestore: Schema.optionalKey(SettlementRestoreCapability),
   threadMonitorGuardedSettle: Schema.optionalKey(ThreadMonitorGuardedSettleCapability),
   queueDispatch: Schema.optionalKey(QueueDispatchCapability),

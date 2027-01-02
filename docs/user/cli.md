@@ -74,6 +74,12 @@ that could not start. It only records them; nothing starts an agent. Stopped
 runs, usage limits, and starts that work again within 10 minutes are left out,
 so an error shows about 10 minutes after it happened.
 
+On a Mac it also records Superwhisper recordings whose words never reached a
+thread, and a recordings folder that is missing or that macOS keeps closed. It
+keeps the reason and the thread, never the words, title or folder. A lost
+recording shows about 3 hours later, because attaching it again can still bring
+its words. Recordings you cancel are left out.
+
 ```sh
 t3 errors list
 t3 errors show <incident-id>

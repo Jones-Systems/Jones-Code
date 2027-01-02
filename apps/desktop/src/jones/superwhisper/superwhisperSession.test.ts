@@ -110,6 +110,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
 
   const sent: Array<readonly [string, string]> = [];
   const failed: string[] = [];
+  const failureCodes: Array<string | undefined> = [];
   /** Threads that were told that only the first transcript was sent. */
   const warned: string[] = [];
   /** What a thread that still waits was told. */
@@ -135,6 +136,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
               if (event.type === "delivery-ready") sent.push([to, event.delivery.text]);
               else if (event.type === "arm-ended" && event.arm.state !== "delivered") {
                 (event.arm.deliveryId === null ? failed : warned).push(to);
+                failureCodes.push(event.arm.failureCode);
               } else if (event.type === "arm-updated" && event.arm.reason !== null) {
                 told.push([to, /failed|only paused the last/.exec(event.arm.reason)![0]]);
               }
@@ -208,6 +210,7 @@ const makeSession = Effect.fnUntraced(function* (jarvisStartsMs = 0) {
   return {
     sent,
     failed,
+    failureCodes,
     warned,
     told,
     at,
@@ -496,6 +499,7 @@ describe("a simulated Superwhisper session", () => {
       yield* session.runUntil(700_000);
       assert.deepEqual(session.sent, known ? [["b", "mine"]] : []);
       assert.deepEqual(session.failed, known ? [] : ["b"]);
+      assert.deepEqual(session.failureCodes, known ? [] : ["recording_unclear_after_sleep"]);
     }).pipe(simulated),
   );
 

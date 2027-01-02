@@ -60,6 +60,7 @@ describe("Jones environment HTTP registration", () => {
       "jonesImportedHistory",
       "webhooks",
       "peerLink",
+      "errorDesk",
     ]);
   });
 
@@ -75,6 +76,7 @@ describe("Jones environment HTTP registration", () => {
       ...Object.values(groups.workstreamsPersonal.endpoints),
       ...Object.values(groups.jonesUpdates.endpoints),
       ...Object.values(groups.requestManagement.endpoints),
+      ...Object.values(groups.errorDesk.endpoints),
     ];
     expect(routes.map(({ identifier, method, path }) => [identifier, method, path])).toEqual([
       ["recent", "GET", "/api/voice-review/recent"],
@@ -145,6 +147,7 @@ describe("Jones environment HTTP registration", () => {
       ["recoveryPreflight", "POST", "/api/jones-updates/recovery-preflight"],
       ["query", "POST", "/api/jones/requests/query"],
       ["edit", "POST", "/api/jones/requests/edit"],
+      ["reportSuperwhisper", "POST", "/api/jones/error-desk/superwhisper"],
     ]);
     const bearerHeaders = Schema.Struct({
       authorization: Schema.optionalKey(Schema.String),
