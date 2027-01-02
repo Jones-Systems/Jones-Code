@@ -126,6 +126,8 @@ export class PreparationWorkerError extends Error {
 }
 
 export interface PreparationLimits {
+  /** Budget for the worker to emit `ready`; defaults to `heartbeatTimeoutMs`. */
+  readonly startupTimeoutMs?: number;
   readonly heartbeatTimeoutMs: number;
   readonly graceMs: number;
   readonly reapMs: number;
@@ -319,14 +321,14 @@ function superviseWorker(input: {
       later(input.limits.graceMs + input.limits.reapMs, () => settle(false));
     }
     let stall: NodeJS.Timeout | undefined;
-    const armStall = () => {
+    const armStall = (timeoutMs = input.limits.heartbeatTimeoutMs) => {
       if (stall !== undefined) {
         clearTimeout(stall);
         timers.delete(stall);
       }
-      stall = later(input.limits.heartbeatTimeoutMs, () => stop("stalled"));
+      stall = later(timeoutMs, () => stop("stalled"));
     };
-    armStall();
+    armStall(input.limits.startupTimeoutMs ?? input.limits.heartbeatTimeoutMs);
     later(input.limits.deadlineMs[input.kind], () => stop("deadline"));
     input.signal?.addEventListener("abort", onAbort, { once: true });
     if (input.signal?.aborted) stop("cancelled");

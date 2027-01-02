@@ -663,18 +663,21 @@ setInterval(() => {}, 1000);
 
   describe.concurrent("misbehaving preparation workers", () => {
     function limitsFor(mode: string) {
-      // Workers run at PRIORITY_LOW (nice +19), so give non-timeout modes generous startup budgets
-      // to stay flake-free under 4-vCPU CI contention while keeping stall/deadline modes fast.
+      // Workers run at PRIORITY_LOW (nice +19), so give startup a generous budget before `ready`
+      // arrives (ensuring the stall fixture arms its SIGTERM trap and grandchild before the
+      // heartbeat timer starts) while keeping post-ready stall and deadline checks fast.
       if (mode === "stall") {
         return {
-          heartbeatTimeoutMs: 600,
+          startupTimeoutMs: 10_000,
+          heartbeatTimeoutMs: 400,
           graceMs: 300,
           reapMs: 2_000,
-          deadlineMs: { sweep: 15_000 },
+          deadlineMs: { sweep: 20_000 },
         };
       }
       if (mode === "heartbeat") {
         return {
+          startupTimeoutMs: 10_000,
           heartbeatTimeoutMs: 5_000,
           graceMs: 300,
           reapMs: 2_000,
@@ -682,10 +685,11 @@ setInterval(() => {}, 1000);
         };
       }
       return {
+        startupTimeoutMs: 10_000,
         heartbeatTimeoutMs: 5_000,
         graceMs: 300,
         reapMs: 2_000,
-        deadlineMs: { sweep: 15_000 },
+        deadlineMs: { sweep: 20_000 },
       };
     }
     async function fake(mode: string) {
@@ -739,6 +743,28 @@ setInterval(() => {}, 1000);
       });
       const pid = await grandchild();
       await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 5_000 });
+      expect(await jobsLeft(fixture)).toEqual([]);
+    });
+
+    it("stops a worker that never becomes ready within its startup timeout", async () => {
+      const fixture = await home();
+      const exits: PreparationWorkerExit[] = [];
+      const supervisor = makePreparationSupervisor({
+        baseDir: fixture.base,
+        cacheRoot: fixture.cacheRoot,
+        command: { file: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] },
+        limits: {
+          startupTimeoutMs: 150,
+          heartbeatTimeoutMs: 60_000,
+          graceMs: 150,
+          reapMs: 2_000,
+          deadlineMs: { sweep: 5_000 },
+        },
+        observe: (exit) => exits.push(exit),
+      });
+      await expect(supervisor.sweep()).rejects.toSatisfy(stoppedFor("stalled"));
+      expect(exits).toHaveLength(1);
+      expect(exits[0]).toMatchObject({ stopped: "stalled", reaped: true });
       expect(await jobsLeft(fixture)).toEqual([]);
     });
 
