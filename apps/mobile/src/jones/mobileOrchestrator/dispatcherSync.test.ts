@@ -18,7 +18,15 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
+  collectDispatcherSlotThreadIds,
+  dispatcherHistorySessionDateIso,
+  formatDispatcherHistoryDate,
+  isActiveBoundDispatcherThread,
+  resolveDispatcherHistorySessions,
+} from "./dispatcherHistory";
+import {
   boundDispatcherThreadIdAtom,
+  dispatcherHiddenThreadIdsSignatureAtom,
   observedDispatcherSlotAtom,
   readObservedDispatcherSlot,
   retryDispatcherSlot,
@@ -90,7 +98,13 @@ vi.mock("../../state/preferences", async () => {
   };
 });
 vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: {} }));
-vi.mock("../../state/session", () => ({ useEnvironmentsWithScope: () => new Set() }));
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => true,
+  useEnvironmentsWithScope: () => new Set(),
+}));
+vi.mock("../../state/threads", () => ({
+  environmentThreadShells: { threadShellAtom: () => ({}) },
+}));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 
 const slot = {
@@ -182,6 +196,67 @@ describe("observedDispatcherSlotAtom", () => {
     unsubscribe();
     unmountSlot();
   });
+
+  it("collects bound, history, and previousThreadId keys in dispatcherHiddenThreadIdsSignatureAtom while staying quiet on status flips", async () => {
+    const environmentId = EnvironmentId.make("history-hiding");
+    const atom = dispatcherHiddenThreadIdsSignatureAtom(environmentId);
+    const notified = vi.fn<(signature: string) => void>();
+    const unsubscribe = appAtomRegistry.subscribe(atom, notified);
+    const unmountSlot = appAtomRegistry.mount(observedDispatcherSlotAtom(environmentId));
+    await expect
+      .poll(() => appAtomRegistry.get(atom))
+      .toBe(JSON.stringify([slot.binding!.threadId]));
+    const notificationsAfterInitial = notified.mock.calls.length;
+
+    const push = streams.pushers.get(environmentId)!;
+    // Status flips keep the exact same signature without notifying subscribers.
+    push({ ...slot, revision: 10, status: "routing" });
+    await expect.poll(() => readObservedDispatcherSlot(environmentId)?.status).toBe("routing");
+    push({ ...slot, revision: 11, status: "ready" });
+    await expect.poll(() => readObservedDispatcherSlot(environmentId)?.revision).toBe(11);
+    expect(notified).toHaveBeenCalledTimes(notificationsAfterInitial);
+
+    // Rotation on an older server that only sends previousThreadId hides both active and previous.
+    const rotated = ThreadId.make("dispatcher-2");
+    push({
+      ...slot,
+      revision: 12,
+      binding: { ...slot.binding!, threadId: rotated },
+      previousThreadId: slot.binding!.threadId,
+    });
+    await expect
+      .poll(() => JSON.parse(appAtomRegistry.get(atom) || "[]"))
+      .toEqual([slot.binding!.threadId, rotated].sort());
+
+    // Newer server sending full history hides active + all history entries + previousThreadId.
+    const older = ThreadId.make("dispatcher-0");
+    push({
+      ...slot,
+      revision: 13,
+      binding: { ...slot.binding!, threadId: rotated },
+      previousThreadId: slot.binding!.threadId,
+      history: [
+        {
+          threadId: slot.binding!.threadId,
+          threadCreatedAt: "2026-12-06T00:00:00Z",
+          title: "First Dispatcher",
+          retiredAt: "2026-12-07T00:00:00Z",
+        },
+        {
+          threadId: older,
+          threadCreatedAt: "2026-12-05T00:00:00Z",
+          title: "Older Dispatcher",
+          retiredAt: "2026-12-06T00:00:00Z",
+        },
+      ],
+    });
+    await expect
+      .poll(() => JSON.parse(appAtomRegistry.get(atom) || "[]"))
+      .toEqual([older, slot.binding!.threadId, rotated].sort());
+
+    unsubscribe();
+    unmountSlot();
+  });
 });
 
 describe("Dispatcher failover-order reconciliation", () => {
@@ -234,5 +309,126 @@ describe("Dispatcher failover-order reconciliation", () => {
     await expect.poll(() => cache).toEqual(remote);
     stop();
     expect(listeners.size).toBe(0);
+  });
+});
+
+describe("dispatcherHistory helpers", () => {
+  const laptop = EnvironmentId.make("laptop");
+  const mini = EnvironmentId.make("mini");
+
+  it("collects bound, history, and previousThreadId keys without duplicates", () => {
+    const activeId = ThreadId.make("dispatcher-current");
+    const prevId = ThreadId.make("dispatcher-prev");
+    const olderId = ThreadId.make("dispatcher-older");
+    const legacyPrevId = ThreadId.make("dispatcher-legacy-prev");
+
+    const withHistory: DispatcherSlotState = {
+      ...slot,
+      binding: { ...slot.binding!, threadId: activeId },
+      previousThreadId: prevId,
+      history: [
+        {
+          threadId: prevId,
+          threadCreatedAt: "2026-12-24T10:00:00Z",
+          title: "Yesterday Dispatcher",
+          retiredAt: "2026-12-25T10:00:00Z",
+        },
+        {
+          threadId: olderId,
+          threadCreatedAt: "2026-12-23T10:00:00Z",
+          title: "Earlier Dispatcher",
+        },
+      ],
+    };
+    expect(collectDispatcherSlotThreadIds(withHistory)).toEqual([activeId, prevId, olderId]);
+
+    const legacySlot: DispatcherSlotState = {
+      ...slot,
+      binding: { ...slot.binding!, threadId: activeId },
+      previousThreadId: legacyPrevId,
+    };
+    expect(collectDispatcherSlotThreadIds(legacySlot)).toEqual([activeId, legacyPrevId]);
+    expect(collectDispatcherSlotThreadIds(undefined)).toEqual([]);
+  });
+
+  it("resolves retired sessions newest-first, excludes active binding, falls back to previousThreadId, and scopes by host", () => {
+    const activeId = slot.binding!.threadId;
+    const prevId = ThreadId.make("prev-1");
+    const olderId = ThreadId.make("prev-2");
+
+    const sessions = resolveDispatcherHistorySessions(
+      laptop,
+      {
+        ...slot,
+        previousThreadId: prevId,
+        history: [
+          { threadId: activeId, threadCreatedAt: "2026-12-25T10:00:00Z", title: "Active" },
+          {
+            threadId: prevId,
+            threadCreatedAt: "2026-12-24T10:00:00Z",
+            title: "  Morning triage  ",
+            retiredAt: "2026-12-25T09:00:00Z",
+          },
+          {
+            threadId: olderId,
+            threadCreatedAt: "2026-12-23T08:00:00Z",
+          },
+        ],
+      },
+      (ref) =>
+        ref.environmentId === laptop && ref.threadId === olderId
+          ? "Resolved shell title"
+          : undefined,
+    );
+
+    expect(sessions).toEqual([
+      {
+        environmentId: laptop,
+        threadId: prevId,
+        title: "Morning triage",
+        threadCreatedAt: "2026-12-24T10:00:00Z",
+        retiredAt: "2026-12-25T09:00:00Z",
+      },
+      {
+        environmentId: laptop,
+        threadId: olderId,
+        title: "Resolved shell title",
+        threadCreatedAt: "2026-12-23T08:00:00Z",
+        retiredAt: null,
+      },
+    ]);
+
+    const legacySessions = resolveDispatcherHistorySessions(
+      mini,
+      { ...slot, previousThreadId: prevId },
+      (ref) =>
+        ref.environmentId === mini && ref.threadId === prevId ? "Mini previous" : "Wrong host",
+    );
+    expect(legacySessions).toEqual([
+      {
+        environmentId: mini,
+        threadId: prevId,
+        title: "Mini previous",
+        threadCreatedAt: null,
+        retiredAt: null,
+      },
+    ]);
+
+    expect(resolveDispatcherHistorySessions(mini, slot)).toEqual([]);
+    expect(resolveDispatcherHistorySessions(mini, undefined)).toEqual([]);
+    expect(isActiveBoundDispatcherThread(slot, activeId)).toBe(true);
+    expect(isActiveBoundDispatcherThread(slot, prevId)).toBe(false);
+    expect(
+      dispatcherHistorySessionDateIso({
+        environmentId: laptop,
+        threadId: prevId,
+        title: null,
+        threadCreatedAt: "2026-12-20T09:00:00Z",
+        retiredAt: "2026-12-21T12:00:00Z",
+      }),
+    ).toBe("2026-12-21T12:00:00Z");
+    expect(formatDispatcherHistoryDate("2026-12-21T12:00:00Z", "en-US")).not.toBeNull();
+    expect(formatDispatcherHistoryDate("invalid", "en-US")).toBeNull();
+    expect(formatDispatcherHistoryDate(null, "en-US")).toBeNull();
   });
 });
