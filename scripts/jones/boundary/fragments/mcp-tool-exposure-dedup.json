@@ -1,0 +1,11 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "mcp-tool-exposure-dedup",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "apps/server/src/mcp/McpToolExposure.ts",
+    "apps/server/src/mcp/toolkits/toolSearch/handlers.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": []
+}

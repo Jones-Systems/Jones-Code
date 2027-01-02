@@ -45,6 +45,8 @@ export interface SearchableTool {
   readonly isEnabled?: () => boolean;
 }
 
+export type ToolSearchExposureMode = McpToolExposureMode | "full";
+
 export class McpToolExposure extends Context.Service<
   McpToolExposure,
   {
@@ -52,7 +54,7 @@ export class McpToolExposure extends Context.Service<
     readonly search: (
       providerSessionId: string,
       query: string,
-      options?: { readonly mode?: McpToolExposureMode | undefined },
+      options?: { readonly mode?: ToolSearchExposureMode | undefined },
     ) => Effect.Effect<ToolSearchResult>;
     readonly isListed: (
       providerSessionId: string,
@@ -102,24 +104,40 @@ export const make = (
   announceListChanged: () => Effect.Effect<void>,
 ) => {
   const loaded = new Map<string, Set<string>>();
-  const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
-    const listed = loaded.get(providerSessionId) ?? new Set<string>();
-    loaded.delete(providerSessionId);
-    loaded.set(providerSessionId, listed);
-    for (const name of names) listed.add(name);
+  /** Adds newly visible deferred tools for `providerSessionId`, returning whether `tools/list` changed. */
+  const load = (providerSessionId: string, names: ReadonlyArray<string>): boolean => {
+    const existing = loaded.get(providerSessionId);
+    if (existing !== undefined) {
+      // Refresh LRU recency even on cache-hit searches so active sessions are not evicted early.
+      loaded.delete(providerSessionId);
+      loaded.set(providerSessionId, existing);
+    }
+    const newlyListed: Array<string> = [];
+    for (const name of names) {
+      if (DIRECT_TOOLS.has(name) || existing?.has(name) === true) continue;
+      newlyListed.push(name);
+    }
+    if (newlyListed.length === 0) return false;
+    const listed = existing ?? new Set<string>();
+    if (existing === undefined) {
+      loaded.set(providerSessionId, listed);
+    }
+    for (const name of newlyListed) listed.add(name);
     for (const oldest of loaded.keys()) {
       if (loaded.size <= MAX_SESSIONS) break;
       loaded.delete(oldest);
     }
+    return true;
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
+      const mode = options?.mode ?? "deferred";
       const terms = query
         .toLowerCase()
         .split(/[^a-z0-9_]+/u)
         .filter(Boolean);
       if (
-        options?.mode === "deferred-proxy" &&
+        mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
       ) {
         terms.push("schedule_task");
@@ -139,7 +157,7 @@ export const make = (
         .filter((match) => match.score > 0)
         .sort((a, b) => b.score - a.score || Number(b.prefixed) - Number(a.prefixed));
       const found = matches.slice(0, MAX_RESULTS).map((match) => match.tool);
-      if (options?.mode === "deferred-proxy") {
+      if (mode === "deferred-proxy") {
         const results: Array<ListedTool> = [];
         for (const tool of found) {
           const withSchema: ListedTool = {
@@ -166,11 +184,16 @@ export const make = (
         }
         return searchResult(results, matches.length);
       }
-      if (found.length > 0) {
+      // Only announce list_changed when a deferred session's visible tool list actually grew;
+      // server-wide notifications force connected MCP clients to reload tools and bust prompt caches.
+      if (
+        mode === "deferred" &&
+        found.length > 0 &&
         load(
           providerSessionId,
           found.map((tool) => tool.name),
-        );
+        )
+      ) {
         yield* announceListChanged();
       }
       return searchResult(
