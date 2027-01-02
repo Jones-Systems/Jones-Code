@@ -167,6 +167,7 @@ function replaceComposerContent(
         ...current,
         prompt: content.prompt,
         images: content.images,
+        lastPictureNumber: content.lastPictureNumber,
         files: content.files,
         nonPersistedImageIds: content.nonPersistedImageIds,
         persistedAttachments: content.persistedAttachments,

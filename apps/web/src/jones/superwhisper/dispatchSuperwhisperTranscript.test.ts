@@ -370,7 +370,10 @@ it.each(["importing", "compressing", "uploading"] as const)(
       }
       await Promise.race([uploadRequested.promise, sending]);
       expect(prepareTurnAttachments).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ draftTarget: ref, attachments: [image] }),
+        expect.objectContaining({
+          draftTarget: ref,
+          attachments: [expect.objectContaining(image)],
+        }),
       );
       expect(options.sendTurn).not.toHaveBeenCalled();
       uploadFinished.resolve();
@@ -499,7 +502,7 @@ it.each([localId, remoteId])(
     expect(prepareTurnAttachments).toHaveBeenCalledWith(
       expect.objectContaining({
         environmentId,
-        attachments: [image],
+        attachments: [expect.objectContaining(image)],
       }),
     );
     expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
@@ -1186,7 +1189,13 @@ it.each(["disconnected", "rejected"] as const)(
       sizeBytes: file.size,
       previewUrl: "data:image/png;base64,ZGF0YQ==",
     } as const;
-    store.addImage(draftId, image);
+    store.addImages(draftId, [image, { ...image, id: "removed", name: "removed.png" }]);
+    store.removeImage(draftId, "removed");
+    store.setModelSelection(
+      draftId,
+      { instanceId: providerId, model: "gpt-5.4" },
+      { explicit: true },
+    );
     store.setNewThreadWorkstream(draftId, "keep-workstream");
     store.setPrompt(draftId, "Keep this setup");
     if (failure === "disconnected") {
@@ -1223,6 +1232,12 @@ it.each(["disconnected", "rejected"] as const)(
     expect(toast?.actionProps).toBeUndefined();
     expect(options.navigate).not.toHaveBeenCalled();
     expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    // The words may name picture 2, which was removed, so the next picture is 3.
+    store.addImage(draftId, { ...image, id: "next", name: "next.png" });
+    expect(store.getComposerDraft(draftId)?.images).toMatchObject([
+      { id: "saved", pictureNumber: 1 },
+      { id: "next", pictureNumber: 3 },
+    ]);
   },
 );
 

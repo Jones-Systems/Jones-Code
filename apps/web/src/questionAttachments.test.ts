@@ -83,7 +83,7 @@ it("keeps question files separate from the normal draft and other questions", ()
   expect(store.getComposerDraft(second)?.files).toHaveLength(1);
   expect(store.getComposerDraft({ environmentId, threadId })?.prompt).toBe("Unsent prompt");
   expect(useQuestionAttachmentPreparation.getState().counts[first]).toBeUndefined();
-  expect(release).toHaveBeenCalledWith([image]);
+  expect(release).toHaveBeenCalledWith([expect.objectContaining(image)]);
   expect(revoke).toHaveBeenCalledWith(image.previewUrl);
   revoke.mockRestore();
 });
