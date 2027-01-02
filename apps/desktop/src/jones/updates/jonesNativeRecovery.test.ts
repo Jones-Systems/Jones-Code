@@ -75,6 +75,7 @@ def kill_child_group(pid):
         except OSError: pass
 
 def handle_sigterm(_signum, _frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     pid = active_child_pid
     if pid is not None:
         kill_child_group(pid)
@@ -99,14 +100,12 @@ def run_helper_cli(args):
     pid = os.fork()
     if pid == 0:
         try:
-            try: os.setpgrp()
-            except OSError: pass
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.dup2(out[1], 1)
             os.dup2(err[1], 2)
             devnull = os.open(os.devnull, os.O_RDONLY)
             os.dup2(devnull, 0)
             close_extra_fds()
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, 5)
             sys.platform = 'darwin'
             sys.argv = ['-', *args]
@@ -154,6 +153,8 @@ def run(request):
     pid = os.fork()
     if pid == 0:
         try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            active_child_pid = None
             try: os.setpgrp()
             except OSError: pass
             os.dup2(out[1], 1)
@@ -161,7 +162,6 @@ def run(request):
             devnull = os.open(os.devnull, os.O_RDONLY)
             os.dup2(devnull, 0)
             close_extra_fds()
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
             sys.argv = ['-', *request['args']]
             scope = base_scope
@@ -231,15 +231,19 @@ function startWorker() {
   };
   process.once("exit", onProcessExit);
   const closed = new Promise<number | null>((resolve) => {
-    child.once("close", (code) => {
+    let settled = false;
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
       alive = false;
       process.off("exit", onProcessExit);
       resolve(code);
+    };
+    child.once("close", finish);
+    child.once("error", (error) => {
+      failure = error;
+      finish(null);
     });
-  });
-  child.once("error", (error) => {
-    alive = false;
-    failure = error;
   });
   child.stdin.on("error", () => {
     alive = false;

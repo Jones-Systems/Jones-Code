@@ -82,14 +82,12 @@ def run_helper_cli_result(argv, timeout=20):
     pid = os.fork()
     if pid == 0:
         try:
-            try: os.setpgrp()
-            except OSError: pass
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.dup2(out[1], 1)
             os.dup2(err[1], 2)
             devnull = os.open(os.devnull, os.O_RDONLY)
             os.dup2(devnull, 0)
             close_extra_fds()
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, timeout)
             sys.argv = list(argv)
             base_scope.clear()
@@ -130,6 +128,7 @@ active = {}
 selector = selectors.DefaultSelector()
 
 def handle_sigterm(_signum, _frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     for pid in list(active):
         kill_child_group(pid)
         try: os.waitpid(pid, 0)
@@ -145,6 +144,8 @@ def start_job(request):
     pid = os.fork()
     if pid == 0:
         try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            active.clear()
             try: os.setpgrp()
             except OSError: pass
             os.dup2(out[1], 1)
@@ -152,7 +153,6 @@ def start_job(request):
             devnull = os.open(os.devnull, os.O_RDONLY)
             os.dup2(devnull, 0)
             close_extra_fds()
-            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             signal.setitimer(signal.ITIMER_REAL, request['timeout'] / 1000)
             if request.get('cli'):
                 sys.argv = request['args']
@@ -193,9 +193,9 @@ def start_job(request):
 
 def finish_job(job, override=None):
     pid = job['pid']
-    if pid not in active:
+    if job.get('finished') or pid not in active:
         return
-    del active[pid]
+    job['finished'] = True
     for key in ('out_fd', 'err_fd'):
         fd = job[key]
         if fd is not None:
@@ -203,13 +203,16 @@ def finish_job(job, override=None):
             except KeyError: pass
             os.close(fd)
             job[key] = None
-    if override is not None:
-        kill_child_group(pid)
-        os.waitpid(pid, 0)
-        payload = [job['id'], *override]
-    else:
-        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-        payload = [job['id'], status, job['out'].decode('utf8', 'replace'), job['err'].decode('utf8', 'replace')]
+    try:
+        if override is not None:
+            kill_child_group(pid)
+            os.waitpid(pid, 0)
+            payload = [job['id'], *override]
+        else:
+            status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+            payload = [job['id'], status, job['out'].decode('utf8', 'replace'), job['err'].decode('utf8', 'replace')]
+    finally:
+        active.pop(pid, None)
     print(json.dumps(payload), flush=True)
 
 stdin_open = True
@@ -237,6 +240,8 @@ while True:
                 stdin_buf.extend(chunk)
             continue
         job, stream = key.data
+        if job[stream + '_fd'] != fd:
+            continue
         block = os.read(fd, 65536)
         if not block:
             try: selector.unregister(fd)
