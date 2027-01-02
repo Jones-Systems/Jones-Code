@@ -603,8 +603,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         return [undefined, { ...current, assignments }] as const;
       }
       // First open may install Chromium for ten minutes; keep it alive without replaying effects.
-      const timeoutMs =
-        input.timeoutMs ?? (input.operation === "open" && connection.preferred ? 660_000 : 15_000);
+      // Jones: private sign-in opens a tab too when a desktop app draws the one it names.
+      const opensTab = input.operation === "open" || input.operation === "privateSignIn";
+      const timeoutMs = input.timeoutMs ?? (opensTab && connection.preferred ? 660_000 : 15_000);
       const canReuseAssignedTab =
         assigned !== undefined &&
         assigned.connectionId === connection.connectionId &&
