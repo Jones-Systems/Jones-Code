@@ -87,6 +87,29 @@ export class WorkspaceRecoveryProviderBusyError extends Schema.TaggedError<Works
   }
 }
 
+/**
+ * Whether the run takes back a conversation whose last turn completed, after a selection in between
+ * never started. A writer that a crash cut off is not finished, and its absence from this process
+ * says nothing about the one it left behind, so its continuation stays refused.
+ */
+function returnsToFinishedWriter(
+  run: OrchestrationV2Run,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): boolean {
+  if (run.restartContinuationOfRunId !== undefined) return false;
+  const earlier = runs
+    .filter((candidate) => candidate.ordinal < run.ordinal && candidate.status !== "rolled_back")
+    .toSorted((a, b) => b.ordinal - a.ordinal);
+  const last = earlier.findIndex((candidate) => candidate.startedAt !== null);
+  return (
+    earlier[last]?.status === "completed" &&
+    earlier[last].providerThreadId === run.providerThreadId &&
+    earlier
+      .slice(0, last)
+      .some((candidate) => candidate.providerInstanceId !== run.providerInstanceId)
+  );
+}
+
 const sameNativeRef = Schema.toEquivalence(OrchestrationV2ProviderRef);
 const isExecutionSessionRevalidationUnavailable = Schema.is(
   ExecutionSessionRevalidationUnavailableError,
@@ -339,7 +362,8 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
         candidate.appThreadId === run.threadId &&
         candidate.ownerNodeId === null &&
         candidate.driver === provider.driver &&
-        candidate.providerInstanceId !== provider.providerInstanceId &&
+        (candidate.providerInstanceId !== provider.providerInstanceId ||
+          (candidate.id === provider.id && returnsToFinishedWriter(run, projection.runs))) &&
         candidate.nativeThreadRef !== null &&
         // A provider selected in between can fail before it starts. The destination then opens
         // a new conversation from the transcript, which shares no native reference to match.

@@ -60,8 +60,16 @@ export const makeQueueHoldStore = (sql: SqlClient.SqlClient, presence: JonesTabl
           thread_id = excluded.thread_id,
           reason = excluded.reason,
           held_at = excluded.held_at
-        -- A restart re-emits every hold; work waiting for its checkout still waits for it.
-        WHERE NOT (jones_queue_holds.reason = 'checkout' AND excluded.reason = 'restart')`;
+        -- A restart re-emits every hold; work waiting for its checkout still waits for it, and a
+        -- refused start waits for the user.
+        WHERE NOT ((jones_queue_holds.reason = 'checkout' OR jones_queue_holds.reason GLOB 'start_*')
+          AND excluded.reason = 'restart')`;
+  });
+  /** A new server process starts no refused start by itself: each one now needs Resume. */
+  const endStartWaits = Effect.fn("QueueHoldStore.endStartWaits")(function* () {
+    if (!(yield* available)) return;
+    yield* sql`UPDATE jones_queue_holds SET reason = 'start_held:' || substr(reason, 12)
+      WHERE reason GLOB 'start_wait:*'`;
   });
   const get = Effect.fn("QueueHoldStore.get")(function* (runIds: ReadonlyArray<RunId>) {
     const holds = new Map<RunId, QueueHold>();
@@ -86,7 +94,7 @@ export const makeQueueHoldStore = (sql: SqlClient.SqlClient, presence: JonesTabl
     if (threadIds.length === 0 || !(yield* available)) return;
     yield* sql`DELETE FROM jones_queue_holds WHERE thread_id IN ${sql.in(threadIds)}`;
   });
-  return { available, record, get, forget, forgetThreads };
+  return { available, record, get, forget, forgetThreads, endStartWaits };
 };
 export type QueueHoldStore = ReturnType<typeof makeQueueHoldStore>;
 

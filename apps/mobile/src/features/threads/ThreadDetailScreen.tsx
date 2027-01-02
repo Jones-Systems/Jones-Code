@@ -324,6 +324,8 @@ export interface ThreadDetailScreenProps {
   readonly selectedThreadFeed?: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingCreationMessage?: QueuedThreadMessage | null;
   readonly activityRun: ThreadFeedLatestRun | null;
+  /** Who waits to start, when that is not the activity run. */
+  readonly waitingRun?: Parameters<typeof useRunStartHoldLabel>[0]["run"];
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
   readonly providerSubagentStatus?: ProviderSubagentStatus | null;
@@ -828,7 +830,7 @@ function ThreadDetailBody(
   };
   const runStartHoldLabel = useRunStartHoldLabel({
     environmentId: props.environmentId,
-    run: props.activityRun,
+    run: props.waitingRun ?? props.activityRun,
     capabilities: props.serverConfig?.environment.capabilities,
   });
   const statusRequest = props.statusRequests[selectedThreadKey] ?? null;

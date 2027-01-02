@@ -6337,6 +6337,22 @@
       ]
     },
     {
+      "id": "jones-parked-starts",
+      "tests": [
+        "apps/server/src/jones/workspaceRecreation/WaitingWake.test.ts",
+        "apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts",
+        "apps/server/src/jones/threadConfiguration/prepareExecutionSession.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
+        "apps/server/src/jones/orchestration/HeldQueueExpiry.test.ts",
+        "apps/server/src/jones/orchestration/ParkedStartSteers.integration.test.ts",
+        "packages/client-runtime/src/jones/threadActivityLabel.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/workspaceRecreation/WaitingWake.test.ts apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts apps/server/src/jones/threadConfiguration/prepareExecutionSession.test.ts apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts apps/server/src/jones/orchestration/HeldQueueExpiry.test.ts apps/server/src/jones/orchestration/ParkedStartSteers.integration.test.ts packages/client-runtime/src/jones/threadActivityLabel.test.ts"
+      ]
+    },
+    {
       "id": "jones-provider-writer-retirement",
       "tests": [
         "apps/server/src/jones/providerRetirement/admissionWait.test.ts",

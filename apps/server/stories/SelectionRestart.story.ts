@@ -242,7 +242,10 @@ describe("Spec: Selection Restart & Account Switches", () => {
         Story.runs(t1, ["failed"]),
 
         Story.when(Thread.send(t1, "third", { modelSelection: shadowSelection })),
-        Story.runs(t1, ["failed", "failed"]),
+        // Nothing of "third" was sent, so it waits for that proof. Time alone never starts it.
+        Story.runs(t1, ["failed", "queued:held"]),
+        Story.advance("3 minutes"),
+        Story.runs(t1, ["failed", "queued:held"]),
         Story.projection(t1, (p) => {
           assert.equal(unloadCalls, 1);
           assert.deepEqual(
@@ -250,12 +253,11 @@ describe("Spec: Selection Restart & Account Switches", () => {
             ["first", "second", "third"],
           );
           const errors = p.turnItems.filter((item) => item.type === "error");
-          assert.lengthOf(errors, 2);
+          assert.lengthOf(errors, 1);
           assert.include(errors[0]?.failure.message, "during detach");
-          assert.equal(errors[1]?.title, "Provider restart is held");
           assert.deepEqual(
             p.attempts.map((attempt) => attempt.status),
-            ["superseded", "failed", "failed"],
+            ["superseded", "failed", "pending"],
           );
           const primaryThread = p.providerThreads.find((pt) => pt.providerInstanceId === primaryId);
           const shadowThread = p.providerThreads.find((pt) => pt.providerInstanceId === shadowId);
@@ -468,22 +470,21 @@ describe("Regressions: Selection Restart & Workspace Handoff", () => {
         Story.runs(thread, ["interrupted"]),
         Story.when(Thread.send(thread, "third")),
         // Jones waits for evidence from the unresolved restart interrupt before accepting new work.
-        Story.runs(thread, ["interrupted", "failed"]),
+        // Nothing of the message was sent, so it waits and then starts without being sent again.
+        Story.runs(thread, ["interrupted", "queued:held"]),
         Story.projection(thread, ({ turnItems }) => {
           assert.deepEqual(calls, ["first", "interrupt", "interrupt"]);
-          assert.isTrue(
-            turnItems.some(
-              (item) => item.type === "error" && item.title === "Provider restart is held",
-            ),
-          );
+          assert.isFalse(turnItems.some((item) => item.type === "error"));
         }),
         Story.emit(Provider.turnInterrupted(thread, { promptDropped: true })),
         reported,
-        Story.when(Thread.send(thread, "third")),
+        // The hold ends with that report, and the next look at it starts the waiting message.
+        Story.advance("5 seconds"),
         Story.turnStarts(thread, /third/),
         reported,
         Story.emit(Provider.turnCompleted(thread)),
-        Story.runs(thread, ["interrupted", "failed", "completed"]),
+        Story.advance("3 minutes"),
+        Story.runs(thread, ["interrupted", "completed"]),
         Story.projection(thread, () => {
           assert.lengthOf(calls, 4);
           assert.match(calls[3]!, /third$/);

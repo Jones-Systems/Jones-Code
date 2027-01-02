@@ -170,6 +170,7 @@ import { readRemoteTaskOwnerIds } from "./jones/remoteDelegation/ShellRetention.
 import * as DependencyChanges from "./jones/threadResultDependencies/DependencyChanges.ts";
 import { makeDependencyStore } from "./jones/threadResultDependencies/DependencyStore.ts";
 import { makeJonesTablePresence } from "./jones/persistence/JonesTablePresence.ts";
+import { readStartHold } from "./jones/orchestration/QueuedRunHoldReport.ts";
 import { refreshItems as dependencyRefreshItems } from "./jones/orchestration/shellThreadRefresh.ts";
 import { createShellDeliveryGuard } from "./jones/orchestration/shellDelivery.ts";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
@@ -4173,7 +4174,9 @@ export const layerWsRpc = (
           [WS_METHODS.pullRequestsCiStatus]: (input) => pullRequests.ciStatus(input),
           [WS_METHODS.serverReadTokenAccounting]: (_input) => tokenAccounting.read,
           [WS_METHODS.serverGetHostStartAdmission]: (input) =>
-            HostStartAdmissionBroker.readHostStartAdmission(hostStartAdmission, input),
+            HostStartAdmissionBroker.readHostStartAdmission(hostStartAdmission, input, (runId) =>
+              readStartHold(sql, runId),
+            ),
           [WS_METHODS.serverSetHostStartAdmissionMode]: (input) =>
             hostStartAdmission.setMode(input),
           [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) =>

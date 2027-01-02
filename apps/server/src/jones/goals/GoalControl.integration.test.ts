@@ -54,6 +54,7 @@ import { ProviderAdapterSteerRunError } from "@t3tools/provider-core/server/Prov
 import * as Controls from "../../orchestration-v2/ProviderTurnControlService.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
+import { makeRestartHold } from "../orchestration/RestartHold.testkit.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
 import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
 import {
@@ -2182,6 +2183,41 @@ describe("a Codex goal whose account hits its usage limit", () => {
       const after = yield* server.run(Failover.awaitThread(Failover.isIdle));
       expect(goalOf(after)).toBe("usage_limited");
       expect(saysStopped(after)).toBe(1);
+      expect(yield* goalTurns(server)).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
+  it.live("is neither restarted nor continued later when its continuation is refused", () =>
+    Effect.gen(function* () {
+      const hold = yield* makeRestartHold();
+      const server = yield* Failover.makeServer(
+        "goal-refused-continuation",
+        movesToB,
+        undefined,
+        undefined,
+        hold.layer,
+      );
+      const after = yield* server.run(
+        Effect.gen(function* () {
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          const { nativeTurnId } = yield* Failover.awaitHeldOn("A");
+          hold.state.closed = true;
+          yield* server.release(nativeTurnId);
+          yield* Failover.awaitThread(
+            (projection) =>
+              projection.runs.length === 2 &&
+              (Failover.isIdle(projection) || projection.runs[1]?.queueHeld === true),
+          );
+          hold.release(Failover.threadId);
+          return yield* Failover.awaitThread(Failover.isIdle);
+        }),
+      );
+      expect(Failover.describeRuns(after)).toEqual(["ORIGINAL@A failed", "CONTINUE@B failed"]);
+      // B's session never opened, so only the conversation on A has the goal.
+      expect(after.providerThreads.flatMap(({ goal }) => (goal ? [goal.status] : []))).toEqual([
+        "usage_limited",
+      ]);
+      expect(yield* server.startedOn("SYNTHETIC_CONTINUATION")).toEqual([]);
       expect(yield* goalTurns(server)).toEqual([]);
     }).pipe(Failover.provideFailoverTest),
   );

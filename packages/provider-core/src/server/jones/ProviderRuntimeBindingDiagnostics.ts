@@ -99,7 +99,7 @@ export function classifyProviderRuntimeBindingFailure(input: unknown) {
 export function nativeStartFailureMessage(input: unknown): string | undefined {
   switch (classifyProviderRuntimeBindingFailure(input)) {
     case "native_start_unconfirmed":
-      return "Codex did not confirm this start, so it may have gone through. Check this thread for new activity before you send the message again. If there is none, continue in a new thread.";
+      return "Codex did not confirm this start, so the message may have reached it. Look for new activity in this thread before you do anything else, because sending the message twice could repeat the work.";
     case "earlier_native_start_unconfirmed":
       return "Codex did not start this turn because an earlier start in the same Codex session is still unconfirmed. Nothing from this turn was sent. Send the message again. If it is refused again, use a new thread.";
     default:

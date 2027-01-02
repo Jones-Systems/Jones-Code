@@ -5,7 +5,11 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { ProviderSessionOpenError } from "../../orchestration-v2/ProviderSessionManager.ts";
 import { RuntimeUseError } from "../cleanup/RuntimeUseProtocol.ts";
-import { startFailureCauseMessage } from "./startFailureMessage.ts";
+import {
+  startFailureCauseMessage,
+  UNCONFIRMED_START_MESSAGE,
+  unstartedFailure,
+} from "./startFailureMessage.ts";
 
 const openError = (cause?: unknown) =>
   new ProviderSessionOpenError({
@@ -54,4 +58,13 @@ it("falls back to the start error for blank, missing or non-error causes", () =>
   for (const cause of [undefined, "", "   ", new Error("  "), { reason: "opaque" }]) {
     assert.equal(startFailureCauseMessage(openError(), cause), OPEN_MESSAGE);
   }
+});
+
+it("gives up with the known reason, or says the start was not confirmed", () => {
+  assert.equal(unstartedFailure(undefined, undefined).message, UNCONFIRMED_START_MESSAGE);
+  assert.equal(
+    unstartedFailure("The sign-in expired.", new Error("PRIVATE")).message,
+    "The sign-in expired.",
+  );
+  assert.notInclude(UNCONFIRMED_START_MESSAGE, "try again");
 });

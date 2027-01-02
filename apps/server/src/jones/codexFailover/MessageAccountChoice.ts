@@ -16,6 +16,9 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type { RecordedLifecycleEvent } from "../../orchestration-v2/RecordedTypes.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 
+/** Starts the id of the message failover continues a conversation with. */
+export const CONTINUE_MESSAGE_PREFIX = "codex-failover:";
+
 type AccountChoice = "picked" | "inherited";
 type Command<Type> = Extract<OrchestrationV2ServerCommand, { readonly type: Type }>;
 
@@ -28,11 +31,14 @@ export const sentAccountChoice = (
   return message.modelSelectionExplicit === true ? "picked" : undefined;
 };
 
-/** Whether this command left its message waiting: in the queue, or as a steer nobody read yet. */
-export const leavesMessageWaiting = (events: ReadonlyArray<RecordedLifecycleEvent>) =>
+/**
+ * Whether this command's message waits, or can still go back to waiting: a run whose start may be
+ * refused and parked, or a steer nobody read yet.
+ */
+export const mayLeaveMessageWaiting = (events: ReadonlyArray<RecordedLifecycleEvent>) =>
   events.some(
     (event) =>
-      (event.type === "run.created" && event.payload.status === "queued") ||
+      event.type === "run.created" ||
       (event.type === "turn-item.updated" &&
         event.payload.type === "user_message" &&
         event.payload.status === "pending"),

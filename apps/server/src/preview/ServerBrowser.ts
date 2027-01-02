@@ -127,6 +127,7 @@ import {
   type PrivateRelease,
   PrivatePageChanged,
 } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import * as PrivateSignInWake from "../jones/previewPrivacy/PrivateSignInWake.ts";
 import {
   saveDownloadToThread,
   UnfinishedDownloads,
@@ -750,6 +751,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+  const signInWake = yield* PrivateSignInWake.PrivateSignInWake;
   const agentTurns = yield* (yield* PreviewAgentActivity.PreviewAgentActivity).changes;
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -970,6 +972,8 @@ const make = Effect.gen(function* () {
       }
       broadcastControl(tab);
     },
+    askedSignInOver: (key, how) =>
+      void runFork(signInWake.send(ThreadId.make(key.split("\u0000")[0]!), how)),
   });
   const pendingTabs = new Map<
     string,
@@ -5828,6 +5832,7 @@ const make = Effect.gen(function* () {
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
+      privacy.stop();
       await contexts.close();
     }),
   );

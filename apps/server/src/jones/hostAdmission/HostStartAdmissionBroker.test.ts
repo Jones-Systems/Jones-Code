@@ -1679,13 +1679,19 @@ describe("HostStartAdmissionBroker holds across a clock change", () => {
         yield* setMemoryLevel(2);
         assert.isFalse((yield* broker.tryAdmit(held)).admitted);
 
-        const answerFor = (runId: RunId) => readHostStartAdmission(broker, { runId });
+        const parked = RunId.make("run:parked");
+        const startHold = { blocker: "subagents", waits: true };
+        const readStartHold = (runId: RunId) =>
+          Effect.succeed(runId === parked ? startHold : undefined);
+        const answerFor = (runId: RunId) =>
+          readHostStartAdmission(broker, { runId }, readStartHold);
+        assert.deepEqual((yield* answerFor(parked))?.runHold?.startHold, startHold);
         assert.isTrue((yield* answerFor(held.runId))?.runHold?.hostLoad?.memoryHeld);
         // The host is held for this run too, but the run itself is not waiting.
         const other = yield* answerFor(RunId.make("run:r-2"));
         assert.equal(other?.state, "held");
         assert.isNull(other?.runHold);
-        assert.notProperty(yield* readHostStartAdmission(broker, {}), "runHold");
+        assert.notProperty(yield* readHostStartAdmission(broker, {}, readStartHold), "runHold");
       }),
     ),
   );

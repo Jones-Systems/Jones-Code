@@ -148,6 +148,21 @@ a failed abort proves nothing. The manager refuses to transfer a thread away fro
 such a source before interrupting or detaching it. The source keeps the thread, no
 other session opens for it, and a queued switch stays held until that session closes.
 
+A start refused before any provider session opened for it returns to the queue and starts by
+itself. This covers a source that cannot be left yet, a writer still releasing the thread, a
+restart or control hold, an unreadable continuity check and a busy shared folder. The server
+looks again when the source reports that work or its session ended, and at least once a minute.
+Time alone never starts a message whose blocker the server can read. After 30 minutes, a
+server restart, an edit, an archive or a switch to another provider, the message stays held
+until the user resumes it. A held goal always needs the user. Once any pass of a start has
+opened a session, the message may have reached the agent, so no later refusal parks it or sends
+it again. That covers the second pass that picks up a native fork, and every retry or re-claim
+of the start's outbox row. Subagents and scheduled runs fail at once, because their parent or
+schedule has to hear of it. So do delegated results and notices, which their sender offers again.
+So does the message failover continues a run with. When failover moves a waiting message to
+another account, its wait goes on. A steer that returns unread during a wait follows the waiting
+message, unless its run failed: then the failure holds it.
+
 A detach acts only on the agent its command was accepted for. If a newer agent has
 since loaded on the same session, that agent is neither interrupted nor detached.
 

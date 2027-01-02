@@ -1,4 +1,5 @@
 import { uploadedComposerContext } from "../lib/composerContext";
+import { waitingStart } from "@t3tools/client-runtime/jones/run-start-hold";
 import { MOBILE_UI_INGRESS_PROVENANCE } from "@t3tools/client-runtime/jones/message-origins";
 import { queueThreadDraft } from "../jones/outboxDurability/draftHandoff";
 import { captureFollowUpModelSelection } from "../jones/threadConfiguration/modelSelection";
@@ -1294,6 +1295,10 @@ export function useThreadComposerState(input: {
     feedbackSubmissions,
     dismissFeedback,
     selectedThreadActivityRun,
+    selectedThreadWaitingRun: waitingStart(
+      selectedThreadActivityRun,
+      selectedThreadProjection?.projection.runs ?? [],
+    ),
     selectedThreadAnnouncedRun,
     selectedThreadDetailBehindShell,
     selectedThreadQueueCount,
