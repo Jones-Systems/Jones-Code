@@ -135,10 +135,11 @@ def bootstrap_finish(transaction, expected, proofs):
     try: fields = {'recordPath': str(bootstrap_set_aside(transaction))}
     except Exception as failure: fields = {'recordPath': str(transaction), 'recordReason': str(failure)[:512]}
     # A refusal before shutdown leaves the old app running; only a stopped one is reopened.
-    running = [alive(proof) for proof in proofs]
+    try: running = [alive(proof) for proof in proofs]
+    except Exception: running = [True, False]
     if not any(running): fields.update(bootstrap_relaunch(expected))
     elif all(running): fields['relaunch'] = 'not-needed'
-    else: fields.update(relaunch='skipped', relaunchReason='Jones Code stopped only partly. Quit it, then open it again.')
+    else: fields.update(relaunch='skipped', relaunchReason='Jones Code may have stopped only partly. Quit it, then open it again.')
     return bootstrap_result(transaction.name, 'rolled-back', journal, **fields)
 
 def identity_bootstrap(plan, plan_path, plan_sha256, expected, clone_required, control=None):
@@ -157,6 +158,7 @@ def identity_bootstrap(plan, plan_path, plan_sha256, expected, clone_required, c
     transaction.mkdir(mode=0o700)
     sync_parent(transaction)
     durable(transaction / 'intent.json', intent, True)
+    control['transactionId'] = transaction_id
     activate(transaction / 'intent.json', migration_seconds=EXTENDED_TRIAL_READINESS_SECONDS, bootstrap=control)
     return bootstrap_finish(transaction, expected, plan['processes'])
 
@@ -178,6 +180,8 @@ def detached_identity_bootstrap(*arguments):
             try: result = identity_bootstrap(*arguments, control=control)
             except Exception as failure:
                 result = {'protocol': 1, 'operation': 'identity-bootstrap', 'status': 'refused', 'message': str(failure) or type(failure).__name__}
+                # Once its transaction exists, a failure no longer proves that nothing changed.
+                if 'transactionId' in control: result.update(status='held', transactionId=control['transactionId'])
             status = 0 if result['status'] == 'launched' else 1
             try: os.write(writer, json.dumps(result).encode())
             except OSError: pass

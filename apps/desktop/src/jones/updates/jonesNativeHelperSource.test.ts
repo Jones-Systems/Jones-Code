@@ -1081,6 +1081,11 @@ if bootstrap_case == 'refused':
     drifted_path, drifted_hash = written_plan(dict(plan, installed=dict(expected, sourceSha='9' * 40)), 'drifted-plan.json')
     refuses('', lambda: manual_install(drifted_path, drifted_hash, bootstrap=True))
     assert list(warm_root.iterdir()) == [] and read(manifest_path) == expected
+    # A failure after the transaction exists is never reported as a refusal.
+    def activate(*args, **kwargs): raise RuntimeError('Synthetic lost outcome')
+    lost = apply()
+    record, = warm_root.iterdir()
+    assert lost['status'] == 'held' and lost['transactionId'] == record.name, lost
 elif bootstrap_case == 'unsigned':
     refuses('', lambda: manual_install(plan_path, plan_hash, bootstrap=True))
     refuses('', apply)
