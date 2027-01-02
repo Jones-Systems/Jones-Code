@@ -6,15 +6,20 @@ import type {
 } from "@t3tools/contracts/resourceTelemetry";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -27,7 +32,6 @@ import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import * as ResourceAttribution from "./ResourceAttribution.ts";
 import * as ResourceMonitorBinary from "./ResourceMonitorBinary.ts";
 import * as ResourceTelemetry from "./ResourceTelemetry.ts";
-import * as Ref from "effect/Ref";
 
 // ResourceTelemetry classifies process.pid as the server, so fixture PIDs are
 // offsets from it. Fixed PIDs collide whenever the test worker is assigned one.
@@ -668,19 +672,615 @@ describe("ResourceTelemetry", () => {
           ++attempts === 1 ? Effect.interrupt : Effect.succeed("/fake/t3-resource-monitor"),
         ),
       );
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(layerClient, scope);
+      const client = Context.get(context, NativeTelemetryClient.NativeTelemetryClient);
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const healthSub = yield* client.subscribeHealth;
+          yield* TestClock.adjust("1 second");
+          expect(attempts).toBe(2);
+          yield* emit(TEST_HELLO_EVENT);
+          yield* healthSub.changes.pipe(
+            Stream.filter((health) => health.status === "healthy"),
+            Stream.runHead,
+          );
+          // End attempt 2 so the supervisor enters restart backoff (would run attempt 3 if still alive).
+          yield* emit({
+            version: 3,
+            type: "error",
+            code: "test_exit",
+            message: "forced failure",
+            recoverable: false,
+          });
+          yield* healthSub.changes.pipe(
+            Stream.filter((health) => health.status === "degraded"),
+            Stream.runHead,
+          );
+        }),
+      );
+
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust("1 minute");
+      expect(attempts).toBe(2);
+    }),
+  );
+
+  it.effect(
+    "restarts desktop telemetry ingestion after an inherited interrupt, until shutdown",
+    () =>
+      Effect.gen(function* () {
+        const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+        const snap1 = desktopSnapshot(startedAt + 1_000);
+        const snap2 = desktopSnapshot(startedAt + 2_000);
+        const snap3 = desktopSnapshot(startedAt + 3_000);
+        const desktopChanges = yield* PubSub.unbounded<DesktopHostTelemetrySnapshot>();
+        let subscribeAttempts = 0;
+        let attributionCalls = 0;
+
+        const layerAttribution = Layer.succeed(
+          ResourceAttribution.ResourceAttribution,
+          ResourceAttribution.ResourceAttribution.of({
+            record: () => Effect.void,
+            snapshot: Effect.suspend(() => {
+              attributionCalls += 1;
+              // Call 1 is initialSnapshot; call 2 is snap1 (succeeds); call 3 is snap2 (inherits interrupt); call 4 is snap3 (succeeds).
+              if (attributionCalls === 3) {
+                return Effect.interrupt;
+              }
+              return Effect.succeed({
+                readAt: DateTime.makeUnsafe(startedAt),
+                entries: [],
+              });
+            }),
+          }),
+        );
+        const layerDesktop = DesktopTelemetryReceiver.layerTest({
+          subscribe: Effect.sync(() => {
+            subscribeAttempts += 1;
+            return {
+              latest: Option.none<DesktopHostTelemetrySnapshot>(),
+              changes:
+                subscribeAttempts === 1
+                  ? Stream.fromEffect(Effect.interrupt)
+                  : Stream.fromPubSub(desktopChanges),
+            };
+          }),
+        });
+        const layerTelemetry = ResourceTelemetry.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NativeTelemetryClient.layerTest(),
+              layerDesktop,
+              ProcessAttribution.layer,
+              layerAttribution,
+            ),
+          ),
+        );
+
+        const scope = yield* Scope.make();
+        const context = yield* Layer.buildWithScope(layerTelemetry, scope);
+        const telemetry = Context.get(context, ResourceTelemetry.ResourceTelemetry);
+
+        // First run hits Effect.interrupt; advancing TestClock restarts and re-subscribes.
+        yield* TestClock.adjust("1 second");
+        expect(subscribeAttempts).toBe(2);
+
+        yield* PubSub.publish(desktopChanges, snap1);
+        yield* Effect.yieldNow;
+        expect(DateTime.toEpochMillis((yield* telemetry.latest).readAt)).toBe(
+          snap1.sampledAtUnixMs,
+        );
+
+        // Per-item ingestDesktop inheriting an interrupt must not kill the consumer.
+        yield* PubSub.publish(desktopChanges, snap2);
+        yield* Effect.yieldNow;
+        yield* PubSub.publish(desktopChanges, snap3);
+        yield* Effect.yieldNow;
+        expect(DateTime.toEpochMillis((yield* telemetry.latest).readAt)).toBe(
+          snap3.sampledAtUnixMs,
+        );
+
+        // End the stream so the supervisor would restart if scope remained open, then close scope.
+        yield* PubSub.shutdown(desktopChanges);
+        yield* Effect.yieldNow;
+        yield* Scope.close(scope, Exit.void);
+        yield* TestClock.adjust("1 minute");
+        expect(subscribeAttempts).toBe(2);
+      }),
+  );
+
+  it.effect("restarts native health updates after an inherited interrupt, until shutdown", () =>
+    Effect.gen(function* () {
+      const initialHealth: NativeTelemetryClient.NativeTelemetryClientHealth = {
+        status: "starting",
+        hello: Option.none(),
+        lastSampleAt: Option.none(),
+        lastError: Option.none(),
+        restartCount: 0,
+        sampleIntervalMs: 1_000,
+      };
+      const healthyHealth: NativeTelemetryClient.NativeTelemetryClientHealth = {
+        ...initialHealth,
+        status: "healthy",
+        restartCount: 1,
+      };
+      const degradedHealth: NativeTelemetryClient.NativeTelemetryClientHealth = {
+        ...healthyHealth,
+        status: "degraded",
+        lastError: Option.some("transient"),
+      };
+      const healthRef = yield* Ref.make(initialHealth);
+      const nativeHealthChanges =
+        yield* PubSub.unbounded<NativeTelemetryClient.NativeTelemetryClientHealth>();
+      let subscribeAttempts = 0;
+      let interruptNextHealthRead = false;
+
+      const layerNative = NativeTelemetryClient.layerTest({
+        health: Effect.suspend(() => {
+          if (interruptNextHealthRead) {
+            interruptNextHealthRead = false;
+            return Effect.interrupt;
+          }
+          return Ref.get(healthRef);
+        }),
+        subscribeHealth: Ref.get(healthRef).pipe(
+          Effect.map((latest) => {
+            subscribeAttempts += 1;
+            return {
+              latest,
+              changes:
+                subscribeAttempts === 1
+                  ? Stream.fromEffect(Effect.interrupt)
+                  : Stream.fromPubSub(nativeHealthChanges),
+            };
+          }),
+        ),
+      });
+      const layerTelemetry = ResourceTelemetry.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            layerNative,
+            DesktopTelemetryReceiver.layerTest(),
+            ProcessAttribution.layer,
+            ResourceAttribution.layer,
+          ),
+        ),
+      );
+
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(layerTelemetry, scope);
+      const telemetry = Context.get(context, ResourceTelemetry.ResourceTelemetry);
+
+      yield* TestClock.adjust("1 second");
+      expect(subscribeAttempts).toBe(2);
+
+      yield* Ref.set(healthRef, healthyHealth);
+      yield* PubSub.publish(nativeHealthChanges, healthyHealth);
+      yield* Effect.yieldNow;
+      expect((yield* telemetry.latest).health.native.status).toBe("healthy");
+      expect((yield* telemetry.latest).health.restartCount).toBe(1);
+
+      // Per-item refreshHealth inheriting an interrupt must not kill the consumer.
+      interruptNextHealthRead = true;
+      yield* PubSub.publish(nativeHealthChanges, degradedHealth);
+      yield* Effect.yieldNow;
+      yield* Ref.set(healthRef, degradedHealth);
+      yield* PubSub.publish(nativeHealthChanges, degradedHealth);
+      yield* Effect.yieldNow;
+      expect((yield* telemetry.latest).health.native.status).toBe("degraded");
+
+      yield* PubSub.shutdown(nativeHealthChanges);
+      yield* Effect.yieldNow;
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust("1 minute");
+      expect(subscribeAttempts).toBe(2);
+    }),
+  );
+
+  it.effect("restarts desktop health updates after an inherited interrupt, until shutdown", () =>
+    Effect.gen(function* () {
+      const initialHealth: DesktopTelemetryReceiver.DesktopTelemetryReceiverHealth = {
+        status: "starting",
+        lastSampleAt: Option.none(),
+        lastError: Option.none(),
+      };
+      const healthyHealth: DesktopTelemetryReceiver.DesktopTelemetryReceiverHealth = {
+        status: "healthy",
+        lastSampleAt: Option.none(),
+        lastError: Option.none(),
+      };
+      const degradedHealth: DesktopTelemetryReceiver.DesktopTelemetryReceiverHealth = {
+        status: "degraded",
+        lastSampleAt: Option.none(),
+        lastError: Option.some("stale"),
+      };
+      const healthRef = yield* Ref.make(initialHealth);
+      const desktopHealthChanges =
+        yield* PubSub.unbounded<DesktopTelemetryReceiver.DesktopTelemetryReceiverHealth>();
+      let subscribeAttempts = 0;
+      let interruptNextHealthRead = false;
+
+      const layerDesktop = DesktopTelemetryReceiver.layerTest({
+        health: Effect.suspend(() => {
+          if (interruptNextHealthRead) {
+            interruptNextHealthRead = false;
+            return Effect.interrupt;
+          }
+          return Ref.get(healthRef);
+        }),
+        subscribeHealth: Ref.get(healthRef).pipe(
+          Effect.map((latest) => {
+            subscribeAttempts += 1;
+            return {
+              latest,
+              changes:
+                subscribeAttempts === 1
+                  ? Stream.fromEffect(Effect.interrupt)
+                  : Stream.fromPubSub(desktopHealthChanges),
+            };
+          }),
+        ),
+      });
+      const layerTelemetry = ResourceTelemetry.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NativeTelemetryClient.layerTest(),
+            layerDesktop,
+            ProcessAttribution.layer,
+            ResourceAttribution.layer,
+          ),
+        ),
+      );
+
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(layerTelemetry, scope);
+      const telemetry = Context.get(context, ResourceTelemetry.ResourceTelemetry);
+
+      yield* TestClock.adjust("1 second");
+      expect(subscribeAttempts).toBe(2);
+
+      yield* Ref.set(healthRef, healthyHealth);
+      yield* PubSub.publish(desktopHealthChanges, healthyHealth);
+      yield* Effect.yieldNow;
+      expect((yield* telemetry.latest).health.desktop.status).toBe("healthy");
+
+      // Per-item refreshHealth inheriting an interrupt must not kill the consumer.
+      interruptNextHealthRead = true;
+      yield* PubSub.publish(desktopHealthChanges, degradedHealth);
+      yield* Effect.yieldNow;
+      yield* Ref.set(healthRef, degradedHealth);
+      yield* PubSub.publish(desktopHealthChanges, degradedHealth);
+      yield* Effect.yieldNow;
+      expect((yield* telemetry.latest).health.desktop.status).toBe("degraded");
+
+      yield* PubSub.shutdown(desktopHealthChanges);
+      yield* Effect.yieldNow;
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust("1 minute");
+      expect(subscribeAttempts).toBe(2);
+    }),
+  );
+
+  it.effect(
+    "restarts native snapshot ingestion after an inherited interrupt while live subscribers remain",
+    () =>
+      Effect.gen(function* () {
+        const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+        const snap1 = nativeSnapshot({
+          sequence: 1,
+          sampledAtUnixMs: startedAt + 1_000,
+          childCpuTimeMs: 100,
+          childWriteBytes: 1_000,
+        });
+        const snap2 = nativeSnapshot({
+          sequence: 2,
+          sampledAtUnixMs: startedAt + 2_000,
+          childCpuTimeMs: 200,
+          childWriteBytes: 2_000,
+        });
+        const snap3 = nativeSnapshot({
+          sequence: 3,
+          sampledAtUnixMs: startedAt + 3_000,
+          childCpuTimeMs: 300,
+          childWriteBytes: 3_000,
+        });
+        const nativeSnapshots =
+          yield* PubSub.unbounded<NativeTelemetryClient.NativeTelemetrySnapshot>();
+        let snapshotSubscriptions = 0;
+        let interruptNextAttribution = false;
+
+        const layerAttribution = Layer.succeed(
+          ResourceAttribution.ResourceAttribution,
+          ResourceAttribution.ResourceAttribution.of({
+            record: () => Effect.void,
+            snapshot: Effect.suspend(() => {
+              if (interruptNextAttribution) {
+                interruptNextAttribution = false;
+                return Effect.interrupt;
+              }
+              return Effect.succeed({
+                readAt: DateTime.makeUnsafe(startedAt),
+                entries: [],
+              });
+            }),
+          }),
+        );
+        const layerNative = NativeTelemetryClient.layerTest({
+          snapshots: Stream.suspend(() => {
+            snapshotSubscriptions += 1;
+            return snapshotSubscriptions === 1
+              ? Stream.fromEffect(Effect.interrupt)
+              : Stream.fromPubSub(nativeSnapshots);
+          }),
+          sampleNow: Effect.never,
+          health: Effect.succeed({
+            status: "healthy",
+            hello: Option.none(),
+            lastSampleAt: Option.none(),
+            lastError: Option.none(),
+            restartCount: 0,
+            sampleIntervalMs: 1_000,
+          }),
+        });
+        const layerTelemetry = ResourceTelemetry.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerNative,
+              DesktopTelemetryReceiver.layerTest(),
+              ProcessAttribution.layer,
+              layerAttribution,
+            ),
+          ),
+        );
+
+        const telemetryScope = yield* Scope.make();
+        const context = yield* Layer.buildWithScope(layerTelemetry, telemetryScope);
+        const telemetry = Context.get(context, ResourceTelemetry.ResourceTelemetry);
+
+        const liveScope = yield* Scope.make();
+        const subscription = yield* telemetry.subscribe.pipe(Scope.provide(liveScope));
+
+        // First native snapshot stream attempt interrupts; advancing TestClock restarts it.
+        yield* TestClock.adjust("1 second");
+        expect(snapshotSubscriptions).toBe(2);
+
+        const nextSnapshot = yield* Stream.runHead(subscription.changes).pipe(Effect.forkChild);
+        yield* PubSub.publish(nativeSnapshots, nativeGeneration(snap1, 0));
+        const received = yield* Fiber.join(nextSnapshot);
+        expect(Option.isSome(received)).toBe(true);
+        expect(DateTime.toEpochMillis(Option.getOrThrow(received).readAt)).toBe(
+          snap1.sampledAtUnixMs,
+        );
+
+        // Per-item ingestNative inheriting an interrupt must not kill the live stream.
+        interruptNextAttribution = true;
+        yield* PubSub.publish(nativeSnapshots, nativeGeneration(snap2, 0));
+        yield* Effect.yieldNow;
+        yield* PubSub.publish(nativeSnapshots, nativeGeneration(snap3, 0));
+        yield* Effect.yieldNow;
+        expect(DateTime.toEpochMillis((yield* telemetry.latest).readAt)).toBe(
+          snap3.sampledAtUnixMs,
+        );
+
+        // End the stream so the supervisor would restart if liveScope stayed open, then releaseLive.
+        yield* PubSub.shutdown(nativeSnapshots);
+        yield* Effect.yieldNow;
+        yield* Scope.close(liveScope, Exit.void);
+        yield* TestClock.adjust("1 minute");
+        expect(snapshotSubscriptions).toBe(2);
+
+        yield* Scope.close(telemetryScope, Exit.void);
+      }),
+  );
+
+  it.effect("times out sampleNow when stdin write hangs under backpressure", () =>
+    Effect.gen(function* () {
+      const writeStarted = yield* Deferred.make<void>();
+      let blockSampleNow = true;
+      const { layerClient, emit } = yield* makeMockNativeTelemetryLayer(
+        "t3code-native-sample-timeout-",
+        (parsed): Effect.Effect<void> => {
+          if (parsed.type === "sampleNow" && blockSampleNow) {
+            return Deferred.succeed(writeStarted, undefined).pipe(Effect.andThen(Effect.never));
+          }
+          if (parsed.type === "sampleNow" && typeof parsed.requestId === "string") {
+            return emit({
+              ...nativeSnapshot({
+                sequence: 1,
+                sampledAtUnixMs: 1_000,
+                childCpuTimeMs: 10,
+                childWriteBytes: 100,
+              }),
+              requestId: parsed.requestId,
+            }).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        },
+      );
+
       yield* Effect.gen(function* () {
         const client = yield* NativeTelemetryClient.NativeTelemetryClient;
         const healthSub = yield* client.subscribeHealth;
-        yield* TestClock.adjust("1 second");
-        expect(attempts).toBe(2);
         yield* emit(TEST_HELLO_EVENT);
         yield* healthSub.changes.pipe(
           Stream.filter((health) => health.status === "healthy"),
           Stream.runHead,
         );
+
+        const fiber = yield* client.sampleNow.pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(writeStarted);
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.yieldNow;
+
+        const exit = fiber.pollUnsafe();
+        if (exit === undefined) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(exit).toBeDefined();
+        if (exit !== undefined) {
+          expect(Exit.isSuccess(exit)).toBe(true);
+          if (Exit.isSuccess(exit)) {
+            expect(Result.isFailure(exit.value)).toBe(true);
+            if (Result.isFailure(exit.value)) {
+              expect(exit.value.failure._tag).toBe("NativeTelemetryRequestTimedOut");
+              expect(exit.value.failure.message).toContain("'sampleNow'");
+              expect(exit.value.failure.message).toContain("5000ms");
+            }
+          }
+        }
+
+        // Subsequent sampleNow succeeds once backpressure clears (mutex & pending map released).
+        blockSampleNow = false;
+        const recovered = yield* client.sampleNow;
+        expect(recovered.snapshot.sequence).toBe(1);
       }).pipe(Effect.scoped, Effect.provide(layerClient));
-      yield* TestClock.adjust("1 minute");
-      expect(attempts).toBe(2);
+    }),
+  );
+
+  it.effect("times out readHistory when stdin write hangs under backpressure", () =>
+    Effect.gen(function* () {
+      const writeStarted = yield* Deferred.make<void>();
+      let blockHistory = true;
+      const { layerClient, emit } = yield* makeMockNativeTelemetryLayer(
+        "t3code-native-history-timeout-",
+        (parsed): Effect.Effect<void> => {
+          if (parsed.type === "readHistory" && blockHistory) {
+            return Deferred.succeed(writeStarted, undefined).pipe(Effect.andThen(Effect.never));
+          }
+          if (parsed.type === "readHistory" && typeof parsed.requestId === "string") {
+            return emit({
+              version: 3,
+              type: "historyChunk",
+              requestId: parsed.requestId,
+              done: true,
+              snapshots: [],
+            }).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        },
+      );
+
+      yield* Effect.gen(function* () {
+        const client = yield* NativeTelemetryClient.NativeTelemetryClient;
+        const healthSub = yield* client.subscribeHealth;
+        yield* emit(TEST_HELLO_EVENT);
+        yield* healthSub.changes.pipe(
+          Stream.filter((health) => health.status === "healthy"),
+          Stream.runHead,
+        );
+
+        // Trigger a sequence gap (0 -> 2) so readHistory takes the reseed path and writes to stdin.
+        const gapSeen = yield* client.snapshots.pipe(Stream.runHead, Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* emit(
+          nativeSnapshot({
+            sequence: 2,
+            sampledAtUnixMs: 2_000,
+            childCpuTimeMs: 10,
+            childWriteBytes: 100,
+          }),
+        );
+        yield* Fiber.join(gapSeen);
+
+        const leader = yield* client.readHistory(60_000).pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(writeStarted);
+        const follower = yield* client.readHistory(60_000).pipe(Effect.result, Effect.forkChild);
+        yield* Effect.yieldNow;
+
+        yield* TestClock.adjust("15 seconds");
+        yield* Effect.yieldNow;
+
+        const exitLeader = leader.pollUnsafe();
+        const exitFollower = follower.pollUnsafe();
+        if (exitLeader === undefined) {
+          yield* Fiber.interrupt(leader);
+        }
+        if (exitFollower === undefined) {
+          yield* Fiber.interrupt(follower);
+        }
+        expect(exitLeader).toBeDefined();
+        expect(exitFollower).toBeDefined();
+        for (const exit of [exitLeader, exitFollower]) {
+          if (exit !== undefined) {
+            expect(Exit.isSuccess(exit)).toBe(true);
+            if (Exit.isSuccess(exit)) {
+              expect(Result.isFailure(exit.value)).toBe(true);
+              if (Result.isFailure(exit.value)) {
+                expect(exit.value.failure._tag).toBe("NativeTelemetryRequestTimedOut");
+                expect(exit.value.failure.message).toContain("'readHistory'");
+                expect(exit.value.failure.message).toContain("15000ms");
+              }
+            }
+          }
+        }
+
+        // Reseed lock was released, so a subsequent readHistory succeeds once backpressure clears.
+        blockHistory = false;
+        const recovered = yield* client.readHistory(60_000);
+        expect(recovered).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(layerClient));
+    }),
+  );
+
+  it.effect("times out processTable when stdin write hangs under backpressure", () =>
+    Effect.gen(function* () {
+      const writeStarted = yield* Deferred.make<void>();
+      let blockProcessTable = true;
+      const { layerClient, emit } = yield* makeMockNativeTelemetryLayer(
+        "t3code-native-process-table-timeout-",
+        (parsed): Effect.Effect<void> => {
+          if (parsed.type === "processTable" && blockProcessTable) {
+            return Deferred.succeed(writeStarted, undefined).pipe(Effect.andThen(Effect.never));
+          }
+          if (parsed.type === "processTable" && typeof parsed.requestId === "string") {
+            return emit({
+              version: 3,
+              type: "processTable",
+              requestId: parsed.requestId,
+              processes: [],
+            }).pipe(Effect.asVoid);
+          }
+          return Effect.void;
+        },
+      );
+
+      yield* Effect.gen(function* () {
+        const client = yield* NativeTelemetryClient.NativeTelemetryClient;
+        const healthSub = yield* client.subscribeHealth;
+        yield* emit(TEST_HELLO_EVENT);
+        yield* healthSub.changes.pipe(
+          Stream.filter((health) => health.status === "healthy"),
+          Stream.runHead,
+        );
+
+        const fiber = yield* client.processTable.pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(writeStarted);
+        yield* TestClock.adjust("5 seconds");
+        yield* Effect.yieldNow;
+
+        const exit = fiber.pollUnsafe();
+        if (exit === undefined) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(exit).toBeDefined();
+        if (exit !== undefined) {
+          expect(Exit.isSuccess(exit)).toBe(true);
+          if (Exit.isSuccess(exit)) {
+            expect(Result.isFailure(exit.value)).toBe(true);
+            if (Result.isFailure(exit.value)) {
+              expect(exit.value.failure._tag).toBe("NativeTelemetryRequestTimedOut");
+              expect(exit.value.failure.message).toContain("'processTable'");
+              expect(exit.value.failure.message).toContain("5000ms");
+            }
+          }
+        }
+
+        blockProcessTable = false;
+        const recovered = yield* client.processTable;
+        expect(recovered).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(layerClient));
     }),
   );
 });

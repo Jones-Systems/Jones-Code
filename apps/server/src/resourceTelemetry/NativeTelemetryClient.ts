@@ -1060,27 +1060,26 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
       });
     });
 
+  const withHistoryTimeout = <A>(effect: Effect.Effect<A, NativeTelemetryClientError>) =>
+    effect.pipe(
+      Effect.timeoutOrElse({
+        duration: HISTORY_REQUEST_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new NativeTelemetryRequestTimedOut({
+              operation: "readHistory",
+              timeoutMs: Duration.toMillis(HISTORY_REQUEST_TIMEOUT),
+            }),
+          ),
+      }),
+    );
+
   const awaitHistoryResponse = (
     deferred: Deferred.Deferred<
       ReadonlyArray<ResourceMonitorSnapshotEvent>,
       NativeTelemetryClientError
     >,
-  ) =>
-    Deferred.await(deferred).pipe(
-      Effect.timeoutOption(HISTORY_REQUEST_TIMEOUT),
-      Effect.flatMap(
-        Option.match({
-          onNone: () =>
-            Effect.fail(
-              new NativeTelemetryRequestTimedOut({
-                operation: "readHistory",
-                timeoutMs: Duration.toMillis(HISTORY_REQUEST_TIMEOUT),
-              }),
-            ),
-          onSome: Effect.succeed,
-        }),
-      ),
-    );
+  ) => withHistoryTimeout(Deferred.await(deferred));
 
   // A failed shared read must not strand its followers or block the next retry.
   const releaseReseed = (
@@ -1144,13 +1143,15 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
       next.set(requestId, { deferred, snapshots: [], reseed });
       return next;
     });
-    const fetched = yield* writeCommand(Option.getOrThrow(current.handle), {
-      version: RESOURCE_MONITOR_PROTOCOL_VERSION,
-      type: "readHistory",
-      requestId,
-      windowMs: reseed ? HISTORY_RETENTION_MS : Math.max(0, Math.round(windowMs)),
-    }).pipe(
-      Effect.andThen(awaitHistoryResponse(deferred)),
+    // The timeout covers the write too: another command can hold the pipe under backpressure.
+    const fetched = yield* withHistoryTimeout(
+      writeCommand(Option.getOrThrow(current.handle), {
+        version: RESOURCE_MONITOR_PROTOCOL_VERSION,
+        type: "readHistory",
+        requestId,
+        windowMs: reseed ? HISTORY_RETENTION_MS : Math.max(0, Math.round(windowMs)),
+      }).pipe(Effect.andThen(Deferred.await(deferred))),
+    ).pipe(
       Effect.tapError((error) => releaseReseed(deferred, error)),
       Effect.onInterrupt(() =>
         releaseReseed(
@@ -1194,28 +1195,23 @@ export const make = Effect.fn("resourceTelemetry.nativeTelemetryClient.make")(fu
       next.set(requestId, deferred);
       return next;
     });
+    // The timeout covers the write too: another command can hold the pipe under backpressure.
     return yield* writeCommand(Option.getOrThrow(current.handle), {
       version: RESOURCE_MONITOR_PROTOCOL_VERSION,
       type: "sampleNow",
       requestId,
     }).pipe(
-      Effect.andThen(
-        Deferred.await(deferred).pipe(
-          Effect.timeoutOption(SAMPLE_REQUEST_TIMEOUT),
-          Effect.flatMap(
-            Option.match({
-              onNone: () =>
-                Effect.fail(
-                  new NativeTelemetryRequestTimedOut({
-                    operation: "sampleNow",
-                    timeoutMs: Duration.toMillis(SAMPLE_REQUEST_TIMEOUT),
-                  }),
-                ),
-              onSome: Effect.succeed,
+      Effect.andThen(Deferred.await(deferred)),
+      Effect.timeoutOrElse({
+        duration: SAMPLE_REQUEST_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new NativeTelemetryRequestTimedOut({
+              operation: "sampleNow",
+              timeoutMs: Duration.toMillis(SAMPLE_REQUEST_TIMEOUT),
             }),
           ),
-        ),
-      ),
+      }),
       Effect.ensuring(
         Ref.update(pendingSamples, (pending) => {
           const next = new Map(pending);
