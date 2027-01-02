@@ -110,9 +110,19 @@ export async function mountApp(options: {
 
     const environment = await installSeed(seed);
     cleanups.push(() => environment[Symbol.dispose]());
-    // The registry outlives a scene and holds the session answer for minutes. Without a new read,
-    // a scene that grants other scopes runs with those of the scene before it.
-    appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+    // The registry outlives a mounted app and holds idle-TTL subscriptions, queries and the
+    // connection runtime for minutes (such as session scopes and scheduledTasks.subscribe).
+    // Resetting it after unmount tears down every retained node so the next scene opens fresh
+    // streams against its own RPC handlers.
+    cleanups.push(async () => {
+      appAtomRegistry.reset();
+      // Let forked Effect scope finalizers from the destroyed runtime and subscriptions settle
+      // before the fake environment restores globalThis.fetch.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+    if (appAtomRegistry.getNodes().has(environmentSession.sessionStateAtom(ENVIRONMENT_ID))) {
+      appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+    }
 
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,

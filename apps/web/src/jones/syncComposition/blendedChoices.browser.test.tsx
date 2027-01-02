@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
+import * as Stream from "effect/Stream";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
@@ -29,8 +30,10 @@ import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
+  answerRpc,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  PROJECT_ID,
   refreshFakeShell,
   threadWithHistory,
   type FakeDriver,
@@ -40,6 +43,7 @@ import { AssistantSelectionToolbar } from "../../components/chat/AssistantSelect
 import { ReportErrorButton } from "../errorDesk/ReportErrorButton";
 import { fixerAction, openErrorReport, refreshErrorDesk } from "../errorDesk/errorDeskState";
 import { describeIncident, stateLabel } from "../errorDesk/errorText";
+import { mountApp } from "../prVisuals/kit/mountApp";
 
 // The socket is the only fake layer.
 vi.mock(
@@ -405,4 +409,84 @@ it("fills a report from a failed run's notice, but not from a usage limit", asyn
   expect(desk.asked.find(({ action }) => action === "report")).toMatchObject({
     threadId: "failed-thread",
   });
+});
+
+it("resets appAtomRegistry between PR visual scenes so later scenes receive fresh live subscriptions", async () => {
+  await page.viewport(1400, 900);
+  // First scene runs without answering scheduledTasks.subscribe (as sidebarWorkspace does),
+  // leaving an idle-TTL subscription open on the fake's default Stream.never.
+  const first = await mountApp({
+    theme: "dark",
+    seed: {
+      route: null,
+      threads: [{ id: "pr-visuals-scene-one", title: "Scene one", exchanges: [] }],
+    },
+  });
+  try {
+    await expect.element(page.getByText("Scene one", { exact: true })).toBeVisible();
+  } finally {
+    await first.dispose();
+  }
+
+  // Second scene answers scheduledTasks.subscribe (as dispatcherMains does) and expects the
+  // Mains button to appear instead of reusing the prior scene's unanswered live stream.
+  let subscriptions = 0;
+  using _tasks = answerRpc("scheduledTasks.subscribe", () => {
+    subscriptions += 1;
+    return Stream.concat(
+      Stream.succeed({
+        tasks: [
+          {
+            id: "watch-atlas",
+            title: "Watch atlas",
+            prompt: "Check main.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 600_000 },
+            projectId: PROJECT_ID,
+            threadId: "pr-visuals-scene-two-watch",
+            sendMode: "queue",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: "2026-03-17T18:00:00.000Z",
+            updatedAt: "2026-03-17T18:00:00.000Z",
+            nextRunAt: "2026-03-17T19:18:00.000Z",
+            lastRunAt: "2026-03-17T19:00:00.000Z",
+            lastRunStatus: "succeeded",
+            lastRunError: null,
+            runCount: 1,
+            gateScript: "main-status",
+            mainStatus: {
+              repository: "acme/atlas",
+              branch: "main",
+              state: "red",
+              finishedAt: "2026-03-17T19:00:00.000Z",
+              redSince: "2026-03-17T19:00:00.000Z",
+              failure: "Server tests",
+              runUrl: null,
+              checkedAt: "2026-03-17T19:08:00.000Z",
+            },
+          },
+        ],
+      }),
+      Stream.never,
+    );
+  });
+  const second = await mountApp({
+    theme: "dark",
+    seed: {
+      route: null,
+      threads: [{ id: "pr-visuals-scene-two-watch", title: "Watch atlas", exchanges: [] }],
+      serverCapabilities: { dispatcherSlotVersion: "jones.dispatcher-slot/v1" },
+    },
+  });
+  try {
+    await expect.element(page.getByRole("button", { name: /^Mains/ })).toBeVisible();
+    expect(subscriptions).toBe(1);
+  } finally {
+    await second.dispose();
+  }
 });
